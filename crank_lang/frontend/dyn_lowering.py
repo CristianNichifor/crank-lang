@@ -1,4 +1,4 @@
-"""Checked lowering for call-scoped trait views.
+"""Checked lowering for borrowed trait views.
 
 One method travels directly as a code word. Larger interfaces use a static
 table of typed code words per (trait, concrete type). In either case the

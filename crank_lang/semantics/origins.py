@@ -769,7 +769,8 @@ class Origins:
             self.check_write({CONTEXT}, held, writes, node)
         if name == "view" and arguments[0].attrs["resolved"].name == "str":
             return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
-        if name in {"view", "arena_from_slice", "allocator_of"}:
+        # A local trait view borrows the maker’s sole, named receiver.
+        if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local"):
             return actual_origins[0]
         if name in self.summaries:
             result = set() if self.enforce or self.summaries[name] else {UNKNOWN}
@@ -1036,7 +1037,7 @@ class Origins:
                 if self.ir_drops and not node.attrs.get("borrow_alias") and self.drops_view(node.attrs["resolved"]): self.guards.add(node.attrs["binding"])
                 if node.attrs.get("borrow_alias"):
                     self.bind_alias(node, roots)
-                elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]):
+                elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]) or "dyn_trait" in node.attrs:
                     self.bind_origins(node, roots)
                     # A mut result pins its argument as a view record with a mut view field does.
                     if node.attrs.get("mut_result"):

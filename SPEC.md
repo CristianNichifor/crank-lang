@@ -4249,9 +4249,15 @@ requirement, another occurrence of `Self`, an associated type in the
 signature or a compile-time argument rules out the method (E228).
 A concrete override is required for a default method.
 
-The view lasts only for the synchronous call. It cannot be stored, returned,
-captured or sent to a task (E171). The caller can change a mutable record
-after the call ends. A view contains two words. The first is the borrowed
+An immutable local may borrow a named record in a non-generic function
+with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
+constructor are required. The shared loan prevents writes and exclusive
+borrows of `c` through the last use of `s`, including deferred uses (E172).
+An exclusive view lasts only for the synchronous call. Neither kind of view
+can be copied into another binding, stored in a container, returned,
+captured or sent to a task (E171).
+
+A view contains two words. The first is the borrowed
 address. For a single method the second word is its typed function reference.
 For multiple methods it points to a shared read-only table of typed function
 references for the trait and concrete record. A table lists supertraits

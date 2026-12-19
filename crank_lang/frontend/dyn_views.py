@@ -1,11 +1,10 @@
-"""Call-scoped shared and exclusive trait views. Only explicit call arguments create loans."""
+"""Shared trait loans for calls and immutable locals, exclusive loans for calls only."""
 from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target
 
 
 def declare(checker):
-    from crank_lang.frontend import dyn_lowering
     checker.dyn_layouts = _Layouts(checker)
     for fn in list(checker.functions.values()):
         if not fn.attrs.get("dyn_params"): continue
@@ -14,31 +13,51 @@ def declare(checker):
         for p in fn.attrs["params"]:
             trait = p.attrs.get("dyn_trait")
             if not trait: continue
-            exclusive = p.attrs.get("dyn_mut", False)
-            view = Ty(("mutdyn$" if exclusive else "dyn$") + trait)
-            p.attrs["type"] = view
-            if view.name in checker.dyn_views: continue
-            if view.name in checker.records and checker.records[view.name].attrs.get("dyn_methods"):
-                checker.dyn_views[view.name] = checker.records[view.name].attrs["dyn_methods"]
-                continue
-            if trait not in checker.trait_supers:
-                checker.fail("E220", f"Unknown trait {source_name(trait)}", p)
-            slots = _borrowed_view_methods(checker, trait, mutable=True)
-            if not slots:
-                checker.fail("E228", "A borrowed trait view requires object-safe methods", p)
-            for tag in slots:
-                method = checker.trait_dispatch[tag]
-                _, receiver, *params = method.attrs["params"]
-                if receiver.attrs["mutable"] and not exclusive:
-                    checker.fail("E228", "A mut Self method requires a mut dyn parameter", p)
-                if (method.attrs["using"] or method.attrs.get("mut_return")
-                        or method.attrs["return"] != VOID and method.attrs["return"].name not in _PLAIN_SCALARS
-                        or any(a.attrs.get("readonly") or a.attrs["mutable"] or a.attrs["type"].name not in _PLAIN_SCALARS
-                               for a in params)):
-                    checker.fail("E228", "A borrowed trait view requires a method with scalar arguments and scalar or void result", p)
-            checker.dyn_views[view.name] = _ordered_methods(checker, trait, slots)
-            if view.name not in checker.records:
-                dyn_lowering.declare(checker, view, exclusive)
+            _declare_view(checker, p)
+
+
+def _declare_view(checker, p):
+    from crank_lang.frontend import dyn_lowering
+    trait = p.attrs["dyn_trait"]
+    exclusive = p.attrs.get("dyn_mut", False)
+    view = Ty(("mutdyn$" if exclusive else "dyn$") + trait)
+    p.attrs["type"] = view
+    if view.name in checker.dyn_views: return
+    if view.name in checker.records and checker.records[view.name].attrs.get("dyn_methods"):
+        checker.dyn_views[view.name] = checker.records[view.name].attrs["dyn_methods"]
+        return
+    if trait not in checker.trait_supers:
+        checker.fail("E220", f"Unknown trait {source_name(trait)}", p)
+    slots = _borrowed_view_methods(checker, trait, mutable=True)
+    if not slots:
+        checker.fail("E228", "A borrowed trait view requires object-safe methods", p)
+    for tag in slots:
+        method = checker.trait_dispatch[tag]
+        _, receiver, *params = method.attrs["params"]
+        if receiver.attrs["mutable"] and not exclusive:
+            checker.fail("E228", "A mut Self method requires a mut dyn parameter", p)
+        if (method.attrs["using"] or method.attrs.get("mut_return")
+                or method.attrs["return"] != VOID and method.attrs["return"].name not in _PLAIN_SCALARS
+                or any(a.attrs.get("readonly") or a.attrs["mutable"] or a.attrs["type"].name not in _PLAIN_SCALARS
+                       for a in params)):
+            checker.fail("E228", "A borrowed trait view requires a method with scalar arguments and scalar or void result", p)
+    checker.dyn_views[view.name] = _ordered_methods(checker, trait, slots)
+    if view.name not in checker.records:
+        dyn_lowering.declare(checker, view, exclusive)
+
+
+def local(checker, binding):
+    """Only explicit shared constructors can initialize a scoped trait loan."""
+    if any(p.attrs["comptime"] for p in checker.current.attrs.get("params", ())):
+        checker.fail("E228", "Local trait views require a non-generic function", binding)
+    if not hasattr(checker, "dyn_layouts"):
+        checker.dyn_layouts = _Layouts(checker)
+    _declare_view(checker, binding)
+    init = binding.children[0]
+    if init.kind != "call":
+        checker.fail("E171", "Initialize a local trait view directly with dyn(Trait, ref value)", init)
+    argument(checker, binding, init, [init], [binding])
+    init.attrs["dyn_local"] = True
 
 
 def _exclusive_arguments(checker, arg, args, params):

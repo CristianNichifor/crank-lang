@@ -1929,9 +1929,21 @@ class Parser:
             self.take(); return self.destructure(t)
         if text == "let" or text == "mut":
             self.take(); name = self.ident()
-            ty = self.typ() if self.accept(":") else None
-            self.expect("=")
-            n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
+            typed = self.accept(":")
+            if (typed and self.t.text in {"ref", "mut"} and self.tokens[self.pos + 1].text == "dyn"
+                    and self.tokens[self.pos + 2].kind == "id"):
+                from crank_lang.frontend.traits import trait_path
+                if text != "let" or self.t.text != "ref":
+                    raise Fault("E171", "A local trait view requires let and ref dyn Trait", self.t)
+                self.take(); self.take()
+                trait = trait_path(self)
+                self.expect("=")
+                n = Node("bind", name, name.text, [self.expr()],
+                         {"mutable": False, "type": Ty("dyn$" + trait), "dyn_trait": trait})
+            else:
+                ty = self.typ() if typed else None
+                self.expect("=")
+                n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
         elif text in LEAVING:
             n = self.leave()
         elif text == "match":
@@ -3916,6 +3928,9 @@ class Checker(ViewTypes):
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if "dyn_trait" in n.attrs:
+                from crank_lang.frontend.dyn_views import local
+                local(self, n)
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut" and init.children[0].kind == "call"
@@ -5520,7 +5535,7 @@ class Checker(ViewTypes):
         fn = self.functions.get(name)
         if not fn:
             if name == "dyn":
-                self.fail("E171", "Create a borrowed trait view only at a ref dyn parameter", n)
+                self.fail("E171", "Create a borrowed trait view at a dyn parameter or in a let binding typed ref dyn Trait", n)
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             if name in {"wrapping_add", "wrapping_mul"}: self.fail("E384", f"{name} is spelled int.{name}", n)
