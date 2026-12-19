@@ -60,6 +60,33 @@ class PricingProbeTests(unittest.TestCase):
             probe.profile.instrument(binary)
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_division_prices_follow_executed_branch(self):
+        snapshot = probe.profile.OP_WEIGHTS.copy()
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        binary = dynamic.division_module()
+        rows = dynamic.measure_divisions(review, binary)
+        self.assertEqual([(r['value'], r['raw'], r['weighted']) for r in rows[:5]],
+                         [(0, 6, 6), (7, 27, 50), (12, 49, 87), (19, 70, 131), (1543, 5531, 10418)])
+        self.assertEqual(rows[5:], rows[:3][::-1])
+
+        # Swapping the two prices preserves the total cost of the old loop.
+        review.OP_WEIGHTS[0xfd, 0xe7], review.OP_WEIGHTS[0xfd, 0xf3] = 16, 24
+        dynamic.measure(review, dynamic.loop_module())
+        with self.assertRaisesRegex(ValueError, 'Division op_weight at rounds=1'):
+            dynamic.measure_divisions(review, binary)
+        self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_division_probe_checks_classes_even_when_costs_match(self):
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        classify = review._simd_class
+        review._simd_class = lambda op: 'other' if op == 0xf3 else classify(op)
+        with self.assertRaisesRegex(ValueError, 'Division arithmetic at rounds=2'):
+            dynamic.measure_divisions(review, dynamic.division_module())
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_candidate_counts_execute_real_direct_checksum(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build
         from crank_lang.frontend.modules import compile_path
