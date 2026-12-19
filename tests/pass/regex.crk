@@ -135,3 +135,19 @@ fn main() -> regex.Error!void {
     assert(try full("ab+c", "abbc"))
     assert(!try matches("ab+c", "ac"))
 }
+
+test "maximum ambiguous prefix and anchored rejection" {
+    mut raw = [127]u8 { repeat 'a' }
+    for i in 0..63 { raw[2 * i + 1] = '*' }
+    raw[126] = 'b'
+    let pattern = try regex.compile(raw)
+    mut input = [8]u8 { repeat 'a' }
+    assert(!regex.full_match(ref pattern, input))
+    input[7] = 'b'
+    assert(regex.full_match(ref pattern, input))
+    let suffix = [4096]u8 { repeat 'a' }
+    assert(!try matches("^b.*", suffix))
+    assert(!try full("b.*", suffix))
+    assert(try matches("b.*", input))
+    assert_equal(live_allocations(), 0)
+}

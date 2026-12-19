@@ -68,6 +68,7 @@ outside the current API. No syntax for these features is accepted implicitly.
 
 The matcher maintains one reachability state per atom boundary. Each input
 byte visits at most 64 atoms, keeping competing matches in the same state set.
+Anchored and whole-input matches stop when all states become unreachable.
 For `m` atoms and `n` input bytes, matching takes O((m + 1)(n + 1)) time and
 uses a fixed array of 65 boolean states. Compilation takes linear time in the
 raw pattern length (byte-range expansion is bounded by the 256-byte alphabet).

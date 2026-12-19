@@ -1,4 +1,4 @@
-"""Compare the portable numeric endpoints to Python's independent IPv4 and wire codecs."""
+"""Compare the portable numeric endpoints to Python's independent IP and wire codecs."""
 
 import ipaddress
 import random
@@ -46,6 +46,16 @@ fn decode(input: []u8) {
     endpoint_value(value)
 }
 
+fn ipv6(input: []u8) {
+    let value = net_address.parse_ipv6_endpoint(input) catch |why| {
+        print(error_name(why))
+        return
+    }
+    let wire = net_address.encode_ipv6_endpoint(value)
+    print(wire[0], wire[1], wire[2], wire[3], wire[4], wire[5], wire[6], wire[7], wire[8],
+          wire[9], wire[10], wire[11], wire[12], wire[13], wire[14], wire[15], wire[16], wire[17])
+}
+
 fn main() {
 '''
 
@@ -63,6 +73,13 @@ def endpoint_line(address, port):
 
 
 def oracle(kind, raw):
+    if kind == "ipv6":
+        address_text, port = raw[1:].split(b"]:")
+        try:
+            packed = ipaddress.IPv6Address(address_text.decode("ascii")).packed
+        except ipaddress.AddressValueError:
+            return "Error.InvalidAddress"
+        return " ".join(map(str, struct.pack(">16sH", packed, int(port))))
     if kind == "address":
         address = oracle_address(raw)
         return "Error.InvalidAddress" if address is None else " ".join(map(str, address))
@@ -133,6 +150,15 @@ def cases():
     for length in range(13):
         if length != 6:
             yield "decode", rng.randbytes(length)
+
+
+    for index in range(24):
+        address = ipaddress.IPv6Address(rng.getrandbits(128) >> (16 * (index % 9)))
+        port = rng.randrange(65536)
+        for text in (address.compressed, address.exploded.upper(), address.compressed + ":"):
+            yield "ipv6", f"[{text}]:{port}".encode("ascii")
+        tail = ipaddress.IPv4Address(rng.getrandbits(32))
+        yield "ipv6", f"[::ffff:{tail}]:{port}".encode("ascii")
 
 
 def literal(raw):

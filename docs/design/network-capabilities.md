@@ -1,6 +1,6 @@
 # Network capabilities, first slices
 
-The numeric IPv4 foundation is implemented in [core:net_address](../../core/net_address.crk).
+The numeric IPv4 and IPv6 foundation is implemented in [core:net_address](../../core/net_address.crk).
 The socket API below is a design proposal. It follows the host token rules in
 [SPEC.md](../../SPEC.md) and the [thread and I/O plan](threads-and-task-io.md).
 There are no new host capabilities, permissions or socket imports in the
@@ -9,7 +9,7 @@ numeric slice.
 ## 1. Pure address values
 
 The `core:net_address` module holds numeric addresses and endpoints. Parsing
-uses strict dotted decimal IPv4 and decimal port text, with no allocation
+uses strict dotted decimal IPv4, bracketed IPv6 endpoints and decimal ports, with no allocation
 or retained input views. The fixed six-octet endpoint encoding carries the
 four IPv4 octets and the big-endian port. Use the same typed endpoint at the
 authority check and the OS adapter boundary. The adapter constructs the
@@ -20,9 +20,11 @@ the unspecified address and port zero. Whether an endpoint can be used
 for a particular socket operation is decided by that operation's policy.
 Parsing or decoding an endpoint grants no authority.
 
-IPv6, address scopes and DNS name resolution are separate extensions. Each
-will need defined normalization and policy comparison before it can enter
-the capability-bearing socket API.
+IPv6 uses 16 address octets followed by the same big-endian port. Expanded,
+compressed and mixed IPv6 spellings normalize to the same bytes. IPv4-mapped
+IPv6 remains in the IPv6 family. A future adapter must reject mapped addresses
+unless policy explicitly authorizes their IPv4 destination as well. Never
+strip a scope identifier to compare addresses. Scopes and DNS are unsupported.
 
 The portable module is separate from the proposed `core:net` socket API.
 Programs that only inspect or encode numeric addresses remain usable on

@@ -148,12 +148,16 @@ fn run(pattern: ref Pattern, input: []u8, anchored: bool) -> bool {
     for byte in input {
         mut previous = states[0]
         states[0] = !require_start
+        mut live = states[0]
         for i in 0..pattern.len {
             let old = states[i + 1]
-            let consumed = includes(ref pattern.atoms[i], byte) and (previous or (pattern.atoms[i].repeatable and old))
+            let consumed = (previous or (pattern.atoms[i].repeatable and old)) and includes(ref pattern.atoms[i], byte)
             states[i + 1] = consumed or (pattern.atoms[i].optional and states[i])
+            live = live or states[i + 1]
             previous = old
         }
+        // Only an unanchored search can restart at a later boundary.
+        if !live { return false }
         if states[pattern.len] and !require_end { return true }
     }
     return states[pattern.len]
