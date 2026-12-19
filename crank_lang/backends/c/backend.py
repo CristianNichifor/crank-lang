@@ -836,8 +836,11 @@ class CBackend(NativeBoundsFacts):
                 f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
                 f"{order('success')}, {order('failure')}); "
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
+    # Ordinary Wasm has no shared memory. The worker backend also selects
+    # builtins for its explicitly shared, atomics-enabled Clang build.
+    atomic_guard = "#ifndef __wasm__"
     def lower_atomic(self, fn, body, atomic):
-        """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
+        """Select compiler atomic builtins for targets with shared cells."""
         # mark_unused_names may have annotated the signature line, so split the body itself.
         signature, _, plain = body.partition("\n")
         plain = plain.lstrip(chr(10))
@@ -847,7 +850,7 @@ class CBackend(NativeBoundsFacts):
             cell = self.ctype(target.attrs["type"])
             writable = re.sub(r"\barg_target\b", "uni_cell", plain)
             plain = f"{{ {cell} *uni_cell = ({cell} *)arg_target;\n{writable}\n}}"
-        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
+        return f"{signature}\n{self.atomic_guard}\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def reaches_itself(self, fn):
         # GCC rejects always_inline on any call cycle, mutual recursion included.
         from crank_lang.semantics.arena_provenance import walk

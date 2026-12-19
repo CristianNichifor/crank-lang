@@ -72,13 +72,31 @@ The compiler accepts 1 through 30000 milliseconds. The default is 30000.
 This deadline excludes compilation. It stops all participants even when
 the caller is busy inside Wasm. A timeout produces no JSON result.
 
+## Shared counters and claims
+
+Several tasks can share a `ref atomic.AtomicCell(T)` from `base:atomic`.
+The worker build emits Wasm atomic instructions for load, store, swap,
+compare-exchange and wrapping addition. The usual cell type and memory
+order checks apply. The scalar build keeps single-threaded semantics.
+
+Run a shared counter and a single-winner claim across eight groups with
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_atomic.crk --workers 3
+```
+
+Four tasks per group increment the same counter and try to claim a second
+cell. The program returns zero after checking all 320,000 increments and
+one winner per group. Which task wins can vary. Avoid waiting for another
+task to run, since the caller can execute several tasks in sequence.
+
 ## Which programs can run
 
 - Use `main(host: Host) -> i32` and `task.parallel(host)`. At least one
   parallel group must execute. Each group needs two or more adjacent
   pool-eligible spawns. Check the task report with `crank effects sum.crk --target wasm`.
-- Use direct, nonrecursive calls with integers, booleans, fixed arrays and
-  slices. The runner rejects allocation, foreign code, exports, nested task
+- Use direct, nonrecursive calls with integers, booleans, fixed arrays,
+  slices and `base:atomic` cells. The runner rejects allocation, foreign code, exports, nested task
   groups and host effects other than thread selection, including output.
   It accepts a limited set of lowered instructions and checks task counts
   against the generated C.

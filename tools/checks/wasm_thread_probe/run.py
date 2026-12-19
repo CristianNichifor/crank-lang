@@ -58,6 +58,15 @@ def main():
     wide = OUTPUT / 'wide'
     wide.mkdir(exist_ok=True)
     build(HERE / 'spawn_nine.crk', wide, worker_only=True, workers=8)
+    atomic = OUTPUT / 'atomic'
+    atomic.mkdir(exist_ok=True)
+    build(HERE / 'spawn_atomic.crk', atomic, workers=3)
+    # The scheduler itself only uses i32 atomics. These 64-bit instructions
+    # must come from the five base:atomic operations in the Crank program.
+    instructions = (atomic / 'spawn-threaded.disassembly.txt').read_text()
+    for operation in ('load', 'store', 'rmw.add', 'rmw.xchg', 'rmw.cmpxchg'):
+        if 'i64.atomic.' + operation not in instructions:
+            raise ValueError(f'missing shared i64 atomic {operation}')
     contribution = emit_job('contribution')
     left, right = emit_job('left_job'), emit_job('right_job')
 
