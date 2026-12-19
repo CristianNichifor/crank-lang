@@ -87,6 +87,14 @@ class RegexDifferentialTests(unittest.TestCase):
         count = len(list(cases()))
         self.assertIn(f'{count}/{count} tests passed', result.stdout)
 
+    @unittest.skipUnless(shutil.which('clang'), 'Clang required')
+    def test_native(self):
+        from native_fixture import run_passing_tests
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'regex-differential.crk'
+            path.write_text(fixture(), encoding='utf-8')
+            run_passing_tests(path, len(list(cases())))
+
     def test_interpreter(self):
         self.run_backend('interpreter')
 
