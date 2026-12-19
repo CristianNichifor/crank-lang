@@ -41,9 +41,11 @@ def receive(sock, size):
 
 
 def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None,
-           request_bytes=None):
+           request_bytes=None, network=False):
     fd = stream.fileno()
     cmd = [sys.executable, HOST, source, '--peer', peer, '--backend', backend, '--timeout', str(timeout)]
+    if network:
+        cmd.append('--network')
     if request_bytes is not None:
         cmd.extend(['--request-bytes', str(request_bytes)])
     if accept_local is not None:
@@ -302,6 +304,73 @@ class InheritedListenerTests(unittest.TestCase):
 def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
     return [sys.executable, HOST, source, '--connect', target, '--peer', grant,
             '--backend', backend, '--timeout', '20']
+
+
+class NetworkGuestTests(unittest.TestCase):
+    source = run.ROOT / 'tests/fixtures/stream-net.crk'
+
+    def test_explicit_grant_and_compatible_program_required_before_connect(self):
+        with listening() as (server, _, local, other):
+            typed = outbound_command(local, local, source=self.source)
+            for args, message in (
+                    (typed, b'explicit --network'),
+                    ([*outbound_command(local, local), '--network'], b'requires a program using core:net'),
+                    ([*outbound_command(local, other, source=self.source), '--network'], b'endpoint not granted'),
+                    ([*outbound_command(local, local, 'direct-wasm', self.source), '--network'], b'native backend'),
+                    ([*outbound_command(local, local, 'wasm', self.source), '--network'], b'native backend')):
+                with self.subTest(message=message):
+                    result = subprocess.run(args, timeout=15, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+            server.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                server.accept()
+
+    def test_denied_held_stream_never_reaches_guest(self):
+        with pair() as (stream, peer, name):
+            peer.sendall(b'unread')
+            wrong = name.replace('127.0.0.1', '127.0.0.2')
+            with launch(stream, wrong, 'interpreter', self.source, network=True) as host:
+                out, err = host.communicate(timeout=10)
+                self.assertEqual((host.returncode, out), (1, b''))
+                self.assertIn(b'endpoint not granted', err)
+            self.assertEqual(receive(stream, 6), b'unread')
+
+    def test_interpreter_and_native_transfer_over_dedicated_pipes(self):
+        for backend in ('interpreter', 'native'):
+            with self.subTest(backend=backend), listening() as (server, _, target, _):
+                args = [*outbound_command(target, target, backend, self.source), '--network']
+                with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as host:
+                    try:
+                        host.stdin.write(b'never forward stdin')
+                        host.stdin.flush()
+                        server.settimeout(20)
+                        with server.accept()[0] as peer:
+                            peer.settimeout(15)
+                            self.assertEqual(receive(peer, 6), b'ready\n')
+                            for data in (b'a', bytes(range(256)) * 4):
+                                peer.sendall(data)
+                                self.assertEqual(receive(peer, len(data)), data)
+                            peer.shutdown(socket.SHUT_WR)
+                            self.assertEqual(receive(peer, 5), b'done\n')
+                            self.assertEqual(peer.recv(1), b'')
+                        out, err = host.communicate(timeout=10)
+                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    finally:
+                        if host.poll() is None:
+                            host.kill()
+
+    def test_accepted_connection_session_timeout_releases_peer(self):
+        with listening() as (server, client, local, peer):
+            client.connect(server.getsockname())
+            with launch(server, peer, 'interpreter', self.source, timeout=2, accept_local=local,
+                        network=True) as host:
+                self.assertEqual(receive(client, 6), b'ready\n')
+                out, err = host.communicate(timeout=10)
+                self.assertEqual((host.returncode, out), (1, b''))
+                self.assertIn(b'timed out', err)
+                self.assertEqual(client.recv(1), b'')
 
 
 class RequestTests(unittest.TestCase):
