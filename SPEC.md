@@ -3395,6 +3395,14 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   counts toward the nesting limit. Reversed or out-of-bounds spans fail with
   `InvalidSyntax`. All errors leave the output unchanged. Success returns
   the byte count and leaves subsequent bytes unchanged.
+- `children(data) -> json.Error!json.Children` validates one entire array or
+  object before the loop starts. Bind the result to a name, then use
+  `for child in entries`. Each `json.Child` holds a `key` slice and a `value`
+  of type `json.Value`. Object keys retain their original quotes and escapes.
+  Array keys are empty slices. The view and its items borrow the input.
+  Each traversal scans forward in source order and preserves duplicate keys.
+  Empty containers yield no items. Scalars fail with `InvalidSyntax`.
+  See [iterating JSON](docs/reference/json-children.md).
 - `visit(data, visitor)` validates a complete array or object, then calls
   `visitor(key, child)` for each immediate child in source order until it
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
@@ -3407,7 +3415,7 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   yields `Some`. Non-arrays fail with `InvalidSyntax`. The usual
   UTF-8, syntax and depth checks also apply after the selected element.
   The outer array counts toward the 64-container limit. Each call checks
-  the whole input, so use `visit` to traverse multiple elements.
+  the whole input, so use `children` or `visit` for a full traversal.
 - `lookup(data, key) -> json.Error!option.Option(json.Value)` validates
   a complete object and a UTF-8 search key. It returns the first immediate
   member whose decoded name matches the key byte for byte, without Unicode

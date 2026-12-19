@@ -1,5 +1,6 @@
 module core.json
 
+import "base:iter"
 import "core:utf8"
 import "core:option"
 import "core:format_digits"
@@ -295,26 +296,66 @@ export fn write_string(data: []u8, out: mut []u8) -> Error!usize {
     return needed
 }
 
+pub type Children { private raw: []u8 }
+pub type Child { key: []u8, value: Value }
+
+/// Validate the entire container before iteration. The view and each child
+/// borrow the input, including a quoted key for object members.
+export fn children(data: []u8) -> Error!Children {
+    let parent = try parse(data)
+    if parent.kind != Kind.Array and parent.kind != Kind.Object { fail Error.InvalidSyntax }
+    let raw = parent.raw
+    return Children { raw }
+}
+
+// A cursor holds both spans and the value kind. A zero end offset marks
+// exhaustion. Each advance starts at the end of the last child.
+type ChildCursor { private key: Span, private value: Span, private kind: Kind }
+
+fn read_child(raw: []u8, at: usize) -> Error!ChildCursor {
+    mut key_end = at
+    mut start = at
+    if raw[0] == '{' {
+        key_end = try string_end(raw, at)
+        start = skip(raw, try expect(raw, skip(raw, key_end), ':'))
+    }
+    let end = try value_end(raw, start, 63)
+    let key = Span { start: at, end: key_end }
+    let value = Span { start, end }
+    return ChildCursor { key, value, kind: try classify(raw[start]) }
+}
+
+fn child_cursor(raw: []u8, from: usize) -> ChildCursor {
+    let empty = Span { start: 0, end: 0 }
+    let done = ChildCursor { key: empty, value: empty, kind: Kind.Null }
+    let at = skip(raw, from)
+    if at >= raw.len or raw[at] == ']' or raw[at] == '}' { return done }
+    // children() validated the entire borrowed spelling before iteration.
+    return read_child(raw, at) catch |why| { assert(false) return done }
+}
+
+impl iter.Iterable for Children {
+    fn start(self: ref Children) -> ChildCursor { return child_cursor(self.raw, 1) }
+    fn has_item(self: ref Children, cursor: ChildCursor) -> bool { return cursor.value.end != 0 }
+    fn item(self: ref Children, cursor: ChildCursor) -> Child {
+        let key = self.raw[cursor.key.start..cursor.key.end]
+        let raw = self.raw[cursor.value.start..cursor.value.end]
+        return Child { key, value: Value { kind: cursor.kind, raw } }
+    }
+    fn advance(self: ref Children, cursor: ChildCursor) -> ChildCursor {
+        let at = skip(self.raw, cursor.value.end)
+        if at_byte(self.raw, at, ',') { return child_cursor(self.raw, at + 1) }
+        return child_cursor(self.raw, at)
+    }
+}
+
 /// Visit direct children in source order, preserving duplicate keys. An array
 /// supplies an empty key view, an object supplies a quoted JSON string.
 /// Validate the entire document before calling the visitor.
 export fn visit(data: []u8, visitor: ref fn([]u8, Value) -> bool) -> Error!void {
-    let parent = try parse(data)
-    if parent.kind != Kind.Array and parent.kind != Kind.Object { fail Error.InvalidSyntax }
-    let raw = parent.raw
-    mut at = skip(raw, 1)
-    while at < raw.len - 1 {
-        let start = at
-        mut key_end = at
-        if parent.kind == Kind.Object {
-            key_end = try string_end(raw, at)
-            at = skip(raw, try expect(raw, skip(raw, key_end), ':'))
-        }
-        let end = try value_end(raw, at, 63)
-        let child = Value { kind: try classify(raw[at]), raw: raw[at..end] }
-        if !visitor(raw[start..key_end], child) { return }
-        at = skip(raw, end)
-        if raw[at] == ',' { at = skip(raw, at + 1) }
+    let entries = try children(data)
+    for entry in entries {
+        if !visitor(entry.key, entry.value) { return }
     }
 }
 

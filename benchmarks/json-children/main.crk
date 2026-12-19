@@ -1,0 +1,22 @@
+import "core:json"
+
+// Validate the object once and reuse the borrowed view across traversals.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    let entries = json.children("{\"x\":1,\"x\":[2,3],\"z\":null}") catch |why| { return 0 }
+    mut total: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        for entry in entries {
+            total += entry.key.len as u64
+            total += entry.value.raw.len as u64
+        }
+    }
+    return total
+}
+
+fn main() { print(verify(8)) }
+
+test "each traversal includes all keys and value spellings" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 19)
+    assert_equal(verify(8), 152)
+}
