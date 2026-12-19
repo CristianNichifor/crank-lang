@@ -1,7 +1,7 @@
 # Run Crank over TCP with crank-stream
 
 This standalone host can connect once to an explicitly granted numeric
-TCP endpoint on Windows and POSIX. On POSIX it can also use an inherited
+TCP endpoint on Windows and POSIX. It can also use an inherited
 connection or accept one peer on an inherited listener. The host checks
 the actual peer before reading or starting the guest. The guest sees two
 byte pipes through the existing `core:io` API. It never inherits a TCP
@@ -22,6 +22,8 @@ Choose one mode and replace the example source with your Crank entry file.
 | Connect once | `--connect DESTINATION --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
+| Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
+| Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
 
 ## Connect once
 
@@ -152,6 +154,76 @@ host restores the original mode on success, refusal or timeout and closes
 its inherited copy before launching the guest. The caller retains its
 own listener.
 
+## Share a connection or listener on Windows
+
+Run the following launcher with CPython on Windows from the checkout root.
+It starts `python crank-stream`, uses the new process ID to share the
+socket and writes the binary sharing record to a private stdin pipe. The
+host expects one record of at most 4096 bytes followed by EOF. The handoff
+and any accept share the setup timeout. Guest stdin is a separate pipe.
+
+```python
+import socket
+import subprocess
+import sys
+
+def launch(sock, peer, local=None):
+    mode = "blocking" if sock.gettimeout() is None else "nonblocking"
+    argv = [sys.executable, "crank-stream", "tools/connected_stream/reply.crk",
+            "--shared-socket", mode, "--peer", peer, "--timeout", "15"]
+    if local is not None:
+        argv.extend(["--accept-local", local])
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE)
+    try:
+        with child.stdin:
+            child.stdin.write(sock.share(child.pid))
+        return child
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+
+def address(sock):
+    return "127.0.0.1:" + str(sock.getsockname()[1])
+
+for share_listener in (False, True):
+    with socket.socket() as server, socket.socket() as client:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(15)
+        client.bind(("127.0.0.1", 0))
+        client.settimeout(15)
+        peer = address(client)
+        client.connect(server.getsockname())
+        if share_listener:
+            child = launch(server, peer, address(server))
+        else:
+            with server.accept()[0] as connected:
+                child = launch(connected, peer)
+        with child, client.makefile("rb") as responses:
+            assert responses.readline() == b"ready\n"
+            client.sendall(b"hello\n")
+            assert responses.readline() == b"hello\n"
+            client.shutdown(socket.SHUT_WR)
+            assert responses.readline() == b"done\n"
+            assert child.wait(timeout=15) == 0
+```
+
+Pass a socket that the launcher already owns. The launcher above chooses
+both loopback endpoints. In a service use independent trusted peer and
+local grants. The host checks a connected peer before reading. In
+listener mode the host checks the bound address before accepting and
+checks the source of the first connection before running the guest.
+The host never binds a new socket in either mode.
+
+Give the host exclusive access until it exits. Winsock shares the
+blocking flag across copies and cannot report its original value.
+Use `blocking` for a blocking socket and `nonblocking` for a nonblocking
+socket or one with a finite Python timeout. The host restores this mode
+on cleanup and closes its own copy. The launcher may close its copy
+after `share` succeeds. A retained connection can delay EOF at the peer.
+Do not log, reuse or forward the sharing record.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -197,8 +269,8 @@ Host diagnostics go to stderr. Guest programs may also return 1 or 2.
 Windows uses two threads for byte transfer because Winsock cannot poll
 anonymous pipes. On timeout the host kills the guest to unblock pipe I/O
 and joins both threads before closing the socket. The TCP waits in those
-threads last at most 200 ms each. Windows rejects `--fd` and
-`--accept-local`.
+threads last at most 200 ms each. Windows rejects `--fd`. POSIX rejects
+`--shared-socket`.
 
 On POSIX, stopping the host with SIGINT or SIGTERM during transfer kills and reaps
 the guest, closes the host's descriptors and removes the temporary build
