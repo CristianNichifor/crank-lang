@@ -230,7 +230,7 @@ class Module:
     """Declare imports first, then function signatures; define bodies in any order.
 
     import_function(module, name, params, result) returns a unified function index.
-    No imports may be added after the first declare_function(), even before its
+    No function imports may be added after the first declare_function(), even before its
     body is defined. Imported functions can be called/exported but not defined.
 
     add_data(offset, data) appends an active memory-0 segment. Data may be added
@@ -250,6 +250,7 @@ class Module:
         self._bodies = {}
         self._exports = {}
         self._memory = None
+        self._shared_import = False
         self._min_pages = None
         self._data = []
         self._passive = None
@@ -503,8 +504,17 @@ class Module:
         self._export_name(name)
         self._exports[name] = (0, index)
 
-    def declare_memory(self, min_pages, max_pages=None, export=None) -> int:
-        """Declare memory32 (64 KiB pages); the module supports exactly one memory."""
+    def declare_memory(self, min_pages, max_pages=None, export=None, *, experimental_shared_import=False) -> int:
+        """Declare one memory32 (64 KiB pages).
+
+        The private W3 experiment imports a bounded shared env.memory. Its
+        host owns initialization and must provide disjoint worker stacks.
+        Ordinary Crank programs still use instance-local memory.
+        """
+        if type(experimental_shared_import) is not bool:
+            raise ValueError('experimental_shared_import must be a bool')
+        if experimental_shared_import and max_pages is None:
+            raise ValueError('Shared memory requires a maximum')
         if self._memory is not None:
             raise ValueError('Only one memory is supported')
         for pages in (min_pages,) if max_pages is None else (min_pages, max_pages):
@@ -514,8 +524,12 @@ class Module:
             raise ValueError('Memory maximum must be at least its minimum')
         if export is not None:
             self._export_name(export)
-        self._memory = (b'\x00' + _u32(min_pages) if max_pages is None
-                        else b'\x01' + _u32(min_pages) + _u32(max_pages))
+        self._shared_import = experimental_shared_import
+        if max_pages is None:
+            self._memory = b'\x00' + _u32(min_pages)
+        else:
+            flags = b'\x03' if self._shared_import else b'\x01'
+            self._memory = flags + _u32(min_pages) + _u32(max_pages)
         self._min_pages = min_pages
         if export is not None:
             self._exports[export] = (2, 0)
@@ -565,6 +579,9 @@ class Module:
         missing = [i for i in range(first_defined, len(self._functions)) if i not in self._bodies]
         if missing:
             raise ValueError(f'Undefined function bodies: {missing}')
+        if self._data and self._shared_import:
+            # Every new worker would reinitialize live shared bytes.
+            raise ValueError('Shared memory cannot use active data segments')
         if self._data and self._memory is None:
             raise ValueError('Active data segments require declared memory 0')
         for offset, contents in self._data:
@@ -576,14 +593,19 @@ class Module:
                           + _vector([] if result is None else [_type(result)])
                           for params, result in self._signatures]
             data += _section(1, _vector(signatures))
-        if self._imports:
-            data += _section(2, _vector(self._imports))
+        imports = self._imports
+        if self._shared_import:
+            # Memory 0 has a separate index space. Keep function indices and
+            # the declaration list unchanged, including on repeated encode().
+            imports = [*imports, b'\x03env\x06memory\x02' + self._memory]
+        if imports:
+            data += _section(2, _vector(imports))
         if len(self._functions) > first_defined:
             data += _section(3, _vector([_u32(i) for i in self._functions[first_defined:]]))
         if self._table:
             # One funcref table sized exactly to its segment: no growth, no null slot.
             data += _section(4, _vector([b'\x70\x01' + _u32(len(self._table)) + _u32(len(self._table))]))
-        if self._memory is not None:
+        if self._memory is not None and not self._shared_import:
             data += _section(5, _vector([self._memory]))
         if self._globals:
             data += _section(6, _vector(self._globals))
@@ -620,9 +642,15 @@ class Module:
                 segments.append(b'\x01' + _u32(len(self._passive)) + self._passive)
             data += _section(11, _vector(segments))
         data += self._debug_sections(starts)
-        if self.uses_simd128:
+        if self.uses_simd128 or self._shared_import:
             # LLVM expects target_features after the name section, including
             # when debug builds carry source locations and function names.
             name = b'target_features'
-            data += _section(0, _u32(len(name)) + name + _vector([b'+' + _u32(7) + b'simd128']))
+            required = []
+            if self._shared_import:
+                required.append(b'atomics')
+            if self.uses_simd128:
+                required.append(b'simd128')
+            features = [b'+' + _u32(len(feature)) + feature for feature in required]
+            data += _section(0, _u32(len(name)) + name + _vector(features))
         return data
