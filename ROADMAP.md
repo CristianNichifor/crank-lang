@@ -60,18 +60,27 @@ The latest merged changes on `dev` include the following.
 
 ## Available in the integration tree
 
-- [Native integer SIMD](docs/reference/simd-int.md) is opt-in. The default
-  remains scalar. Wasm instruction prices still require review.
-- The [borrowed dispatch API](docs/reference/borrowed-dispatch.md) selects
-  indirect calls for checked trait implementations from Python or `crank build`. Crank source
-  still uses static trait syntax.
-- [Wasm workers](docs/reference/wasm-workers.md) run eligible compute groups
-  with one Node worker. The scheduler still runs host effects on the caller.
-  [Function effects](docs/reference/function-effects.md) show which file
-  reads could be paired and why others stay sequential.
-- [TCP streams](tools/connected_stream/README.md) require explicit peer
-  grants. Windows and POSIX support outbound connections. Inherited sockets
-  and listeners require POSIX. File timestamps and locking remain experimental.
+- [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
+  floating-point arithmetic and comparisons. Scalar execution remains the
+  default. Wasm instruction prices still require review.
+- [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
+  `ref dyn Trait` parameters on all four backends. A shared view lasts for
+  one call and supports one method with scalar arguments and a scalar or
+  void result.
+- [Clang Wasm workers](docs/reference/wasm-workers.md) run compute groups
+  with one or two Node workers alongside the caller. Wasm I/O stays sequential.
+  Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
+  for eligible pairs of stable regular files. Writes stay sequential.
+- [TCP streams](tools/connected_stream/README.md) require explicit grants.
+  Windows and POSIX support outbound connections, inherited connections and
+  listeners. `io.read_exact` reports progress on short input and errors.
+- [Process capture](docs/reference/process.md) supports Windows and POSIX
+  on native and interpreter targets. `process.run_limited` bounds retained
+  output per stream. Temporary disk usage and runtime remain unbounded.
+- [WASI filters](docs/guides/wasi-held-streams.md) transform bounded byte
+  streams with explicit stdin and stdout grants on both Wasm backends.
+- Direct Wasm emits DWARF lexical scopes for nested blocks and tracks
+  changes to outer locals across those blocks.
 
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
