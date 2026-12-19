@@ -1,5 +1,7 @@
 """K0 no-trap integer proofs and execution on all three freestanding targets."""
 import ctypes
+import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +20,22 @@ TYPES = {
     "i64": ctypes.c_int64, "u64": ctypes.c_uint64, "usize": ctypes.c_uint64,
 }
 TARGETS = ("native", "clang", "direct")
+
+GUARDED_SLICE = """
+export extern "C" fn pick(xs: []u8, x: i32) -> u8 {
+    if xs.len < 4 { return 0 }
+    return xs[(x & 1) * 2 + 1]
+}
+
+export extern "C" fn reverse(xs: []u8, x: i32) -> u8 {
+    if xs.len >= 4 { return xs[3 - (x & 3)] }
+    return 0
+}
+"""
+SLICE_CASES = [(name, length, x, result if length >= 4 else 0)
+               for name, results in (("pick", (12, 14, 12, 14, 12, 14)), ("reverse", (14, 11, 14, 13, 12, 11)))
+               for length in (0, 3, 4)
+               for x, result in zip((-2147483648, -1, 0, 1, 2, 3), results, strict=True)]
 
 
 def operations(bits, signed, high, values):
@@ -145,6 +163,60 @@ class KernelIntegerTests(unittest.TestCase):
         self.assertEqual(len(results), len(cases))
         for (name, _, x, expected), result in zip(cases, results):
             self.assertEqual(result, {"value": str(expected)}, (name, x))
+
+    def test_guarded_slice_wasm(self):
+        runner = """
+import fs from 'node:fs';
+const {instance: {exports: e}} = await WebAssembly.instantiate(fs.readFileSync(process.argv[1]), {});
+new Uint8Array(e.memory.buffer, 1024, 4).set([11, 12, 13, 14]);
+const results = JSON.parse(process.argv[2]).map(([name, len, x]) => e[name](1024, len, x));
+console.log(JSON.stringify(results));
+"""
+        for target in ("clang", "direct"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory).resolve()
+                self.compile(GUARDED_SLICE, output, target)
+                module = output / "module.wasm"
+                binary = module.read_bytes()
+                self.assertEqual(wasm_imports(binary), [])
+                counts = wasm_opcode_counts(binary)
+                self.assertEqual(counts.get(0, 0), counts.get("unreachable_after_return", 0))
+                result = subprocess.run(["node", "--input-type=module", "-e", runner, str(module),
+                                         json.dumps(SLICE_CASES)], check=True, capture_output=True, timeout=30)
+                self.assertEqual(json.loads(result.stdout), [case[-1] for case in SLICE_CASES])
+
+    def test_slice_guard_limits(self):
+        bodies = (
+            "if xs.len < 3 { return 0 } return xs[x & 3]",
+            "if xs.len < 4 { return 0 } return ys[x & 3]",
+            "if xs.len >= 4 { return 0 } return xs[x & 3]",
+            "if xs.len < 4 { return 0 } return xs[(x & 3) - 1]",
+            "if xs.len < 4 { return 0 } return xs[(x & 1) * 2 + 2]",
+            "if xs.len < 4 { return 0 } return xs[(x + 1) & 3]",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for target in TARGETS:
+                for body in bodies:
+                    with self.subTest(target=target, body=body):
+                        source = f'export extern "C" fn pick(xs: []u8, ys: []u8, x: i32) -> u8 {{ {body} }}'
+                        with self.assertRaises(Fault) as caught:
+                            self.compile(source, Path(directory), target)
+                        self.assertEqual(caught.exception.diagnostic.code, "E720")
+
+    def test_slice_guard_does_not_survive_rebinding(self):
+        source = """
+export extern "C" fn pick(xs: mut []u8, ys: mut []u8, x: i32) -> u8 {
+    if xs.len < 4 { return 0 }
+    xs = ys
+    return xs[x & 3]
+}
+"""
+        for target in TARGETS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(Fault) as caught:
+                    self.compile(source, Path(directory), target)
+                self.assertEqual(caught.exception.diagnostic.code, "E720")
+                self.assertIn("index can trap", caught.exception.diagnostic.message)
 
     def test_unproven_lookups(self):
         # A mask does not establish a lower bound on a slice length. A fixed
