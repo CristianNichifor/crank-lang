@@ -201,7 +201,7 @@ export extern "C" fn probe()->usize {return keep() catch 0}
         # counts after each replacement mean no leak, and a second destroy of
         # the same owner would drop the count below the starting value.
         import tempfile
-        from crank_lang.backends.c.backend import build, native_call
+        from crank_lang.backends.c.backend import build
         source = ARENA_FIELD_REPLACE[:ARENA_FIELD_REPLACE.index('export extern "C" fn probe')] + '''fn steps()->Error!usize {
     mut heap = system_allocator()
     mut a=try arena(mut heap, 4096)
@@ -225,8 +225,7 @@ export extern "C" fn probe()->usize {let same=steps() catch 0 return same*10+liv
         ir = self.compile(source)
         with tempfile.TemporaryDirectory() as directory:
             build(ir, directory, target='native', optimize=True)
-            for _ in range(3):
-                self.assertEqual(native_call(directory, 'probe', []), 90)
+            self.assertEqual(helpers.native_probes(directory), [90] * 3)
 
     def test_fixed_region_field_replacement_returns_blocks(self):
         raw = '[256]u8{' + ','.join(['0'] * 256) + '}'

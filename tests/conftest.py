@@ -49,8 +49,6 @@ PLATFORM_GAPS = {
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
         # Remaining native build gaps
         "tests/test_allocators.py": WINDOWS_NATIVE,
-        "tests/test_arena_byte_builder.py": WINDOWS_NATIVE,
-        "tests/test_arena_domains.py": WINDOWS_NATIVE,
         "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_a_pending_buffer_is_released_before_defers_on_four_backends":
             WINDOWS_NATIVE,
         "tests/test_backend_cleanup.py::CleanupSchedulerTests::test_each_try_lowering_ends_pending_arguments_first_on_four_backends":
@@ -64,7 +62,6 @@ PLATFORM_GAPS = {
             WINDOWS_NATIVE,
         "tests/test_borrowed_access.py::BorrowedAccessTests::test_visitor_parser_fails_cleanly_after_committing_a_row":
             WINDOWS_NATIVE,
-        "tests/test_borrowed_results.py": WINDOWS_NATIVE,
         "tests/test_bounded_counters.py": WINDOWS_NATIVE,
         "tests/test_bounded_sums.py": WINDOWS_NATIVE,
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
@@ -144,21 +141,14 @@ PLATFORM_GAPS = {
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
         "tests/test_native_parallel.py::RealCompilerTests::test_parallel_objects_match_sequential_objects":
             WINDOWS_NATIVE,
-        "tests/test_nested_arena_domains.py": WINDOWS_NATIVE,
         "tests/test_no_hidden_heap.py::NoHiddenHeap::test_a_program_on_the_system_heap_needs_no_arena_runtime":
             WINDOWS_NATIVE,
         "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_owned_elements.py": WINDOWS_NATIVE,
         "tests/test_owned_list.py::OwnedListTests::test_owned_packet_wire_and_exit_status": WINDOWS_NATIVE,
         "tests/test_owning_buffer_construction.py": WINDOWS_NATIVE,
-        "tests/test_owning_key_policies.py": WINDOWS_NATIVE,
-        "tests/test_owning_slices.py": WINDOWS_NATIVE,
         "tests/test_provider_profile_integration.py": WINDOWS_NATIVE,
         "tests/test_ptr_allocation_model.py": WINDOWS_NATIVE,
         "tests/test_range_loop_ends.py": WINDOWS_NATIVE,
-        "tests/test_readonly_owners.py": WINDOWS_NATIVE,
-        "tests/test_ref_plain_aggregates.py": WINDOWS_NATIVE,
-        "tests/test_ref_return_views.py": WINDOWS_NATIVE,
         "tests/test_repeated_index.py": WINDOWS_NATIVE,
         "tests/test_reproducible_builds.py": WINDOWS_NATIVE,
         "tests/test_resident_parser_contract.py": WINDOWS_NATIVE,
@@ -315,7 +305,6 @@ PLATFORM_GAPS = {
             WINDOWS_NATIVE,
         "tests/test_source_fixes.py::CommandTests::test_every_backend_runs_the_result": WINDOWS_NATIVE,
         "tests/test_standard_programs.py": WINDOWS_NATIVE,
-        "tests/test_stored_views.py": WINDOWS_NATIVE,
         "tests/test_text.py::TextTests::test_strict_oracle_interpreter_and_native": WINDOWS_NATIVE,
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_utf8.py": WINDOWS_NATIVE,
