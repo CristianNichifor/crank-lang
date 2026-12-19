@@ -128,7 +128,7 @@ def check_generic_numbers(checker):
     The concrete copies are checked after erase, where the type is its base, so this follows the
     calls of the program with the distinct types still in place, as lowering will make the copies.
     """
-    from crank_lang.frontend.traits import impl_for
+    from crank_lang.frontend.traits import dispatch_call
     calls = checker.generic_calls
     pending = [call for name in calls if name not in checker.functions or not any(
         p.attrs["comptime"] for p in checker.functions[name].attrs["params"]) for call in calls[name]]
@@ -138,7 +138,7 @@ def check_generic_numbers(checker):
         if not any(isinstance(ty, Ty) and mentions(checker, ty) for ty in mapping.values()): continue
         callee = checker.functions.get(name)
         dispatch = callee.attrs.get("trait_dispatch") if callee is not None else None
-        if dispatch: name, mapping = impl_for(checker, dispatch, mapping["Self"], site)
+        if dispatch: name, mapping = dispatch_call(checker, dispatch, mapping, site)
         key = (name, tuple(sorted((parameter, str(value)) for parameter, value in mapping.items())))
         if key in seen: continue
         seen.add(key)

@@ -339,6 +339,67 @@ fn main() {}
 """
         self.assertEqual(self.fault(source), "E229")
 
+    def test_associated_function_keeps_method_arguments_after_dispatch(self):
+        trait = """pub trait Get {
+    fn get(comptime T: Type, x: T) -> T
+    fn other(comptime T: Type, x: T) -> T { return x }
+    fn count(comptime N: usize) -> usize
+}
+"""
+        source = """type Box(comptime U: Type) { x: U }
+impl(comptime U: Type) Get for Box(U) {
+    fn get(comptime T: Type, x: T) -> T { return x }
+    fn count(comptime M: usize) -> usize { return M }
+}
+fn take(comptime V: Type) -> i32 where V: Get { return Get.get(V, i32, 24) }
+fn main() {
+    print(Get.get(Box(i32), u8, 7))
+    print(Get.other(Box(i32), i32, 8))
+    print(Get.count(Box(i32), 13))
+    print(take(Box(i32)))
+}
+"""
+        for header, library in ((trait, None), ("import lib.{Get}\n", {"lib.crk": trait})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["7", "8", "13", "24"])
+
+    def test_associated_function_checks_distinct_method_arguments_before_erasure(self):
+        source = """distinct type UserId = u64
+trait Calc { fn add(comptime T: Type, x: T) -> T }
+type Number { x: i32 }
+impl Calc for Number { fn add(comptime T: Type, x: T) -> T { return x + x } }
+fn main() {
+    let x = UserId.wrap(3)
+    let y = Calc.add(Number, UserId, x)
+}
+"""
+        self.assertEqual(self.fault(source), "E404")
+
+    def test_imported_trait_checks_method_comptime_parameters_like_local_trait(self):
+        trait = """pub trait Get {
+    type Item
+    fn get(self: ref Self) -> Item
+    fn active(self: ref Self) -> bool { return true }
+}
+"""
+        library = {"lib.crk": trait}
+        for params, head in (("", "Data"), ("(comptime U: Type)", "Box(U)")):
+            source = f"""type Data {{ x: i32 }}
+type Box(comptime U: Type) {{ x: U }}
+impl{params} Get for {head} {{
+    fn get(comptime T: Type, self: ref Self) -> i32 {{ return 7 }}
+}}
+fn main() {{
+    let v = {head.replace("Box(U)", "Box(i32)")} {{ x: 1 }}
+    print(Get.get(v))
+}}
+"""
+            with self.subTest(head=head):
+                self.assertEqual(self.fault(trait + source), "E221")
+                self.assertEqual(self.fault("import lib.{Get}\n" + source, library), "E221")
+                valid = source.replace("comptime T: Type, ", "")
+                self.assertEqual(run_main(compile_source("import lib.{Get}\n" + valid, library)), ["7"])
+
     def test_impl_head_checks_generic_arity_without_a_receiver_signature(self):
         declarations = """type Pair(comptime T: Type, comptime U: Type) { x: T, y: U }
 type Plain { x: i32 }

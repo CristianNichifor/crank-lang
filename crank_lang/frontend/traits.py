@@ -132,7 +132,8 @@ def impl_self_type(fn):
 
 
 def impl_parameters(fn):
-    return [p.value for p in fn.attrs["params"] if p.attrs["comptime"]]
+    """Only compiler-added parameters precede the method signature."""
+    return [p.value for p in fn.attrs["params"] if p.attrs["comptime"] and not p.attrs.get("method_comptime")]
 
 
 def _application(checker, ty):
@@ -175,7 +176,11 @@ def _generic_head(head, generics):
 
 def _finish_method(m, impl, head):
     """Turn one impl method into the function Trait__Type__method."""
-    for p in m.attrs["params"]: p.attrs["type"] = _subst(p.attrs["type"], head)
+    for p in m.attrs["params"]:
+        p.attrs["type"] = _subst(p.attrs["type"], head)
+        # Keep a method's own comptime operands in its signature. An empty
+        # marker instead has a synthetic Self that module checking skips.
+        if m.value and p.attrs["comptime"]: p.attrs["method_comptime"] = True
     m.attrs["return"] = _subst(m.attrs["return"], head)
     m.attrs["params"] = [Node("param", g, g.text, attrs={"type": Ty("Type"), "mutable": False, "comptime": True})
                          for g in impl.attrs["generics"]] + m.attrs["params"]
@@ -425,6 +430,9 @@ def index(checker):
             # A generic impl owns its whole constructor, whatever it names its parameters.
             head = (tag[0], impl_self_type(fn).name if impl_parameters(fn) else impl_self_type(fn), tag[1])
             if head in heads:
+                # Different method arguments can specialize one declaration
+                # more than once for the same concrete Self.
+                if fn.attrs.get("specialization_identity") and heads[head].token == fn.token: continue
                 checker.diagnostics.append(Diagnostic("E226", f"Conflicting impls of {source_name(tag[0])} for {show(checker, impl_self_type(fn))}", fn.token, ""))
             heads[head] = fn
         tag = fn.attrs.get("trait_dispatch")
@@ -665,6 +673,19 @@ def impl_for(checker, tag, ty, site):
     if default is not None and default.attrs.get("trait_default") and implements(checker, trait, ty):
         return default.value, {"Self": ty}
     raise Fault("E223", f"{show(checker, ty)} does not implement {source_name(trait)}", site)
+
+
+def dispatch_call(checker, tag, mapping, site):
+    """Keep method arguments when replacing the dispatcher's Self with impl arguments."""
+    name, bindings = impl_for(checker, tag, mapping["Self"], site)
+    if len(mapping) > 1:
+        # Parameter names can differ between a declaration and its impl.
+        declared = checker.trait_dispatch[tag].attrs["params"][1:]
+        actual = checker.functions[name].attrs["params"][len(bindings):]
+        for param, target in zip(declared, actual, strict=True):
+            if param.attrs["comptime"]:
+                bindings[target.value] = mapping[param.value]
+    return name, bindings
 
 
 def check_bound(checker, fn, param, ty, site):

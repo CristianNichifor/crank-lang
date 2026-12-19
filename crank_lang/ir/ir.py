@@ -449,8 +449,8 @@ class Lowerer:
                 dispatch = self.checker.functions[name].attrs.get("trait_dispatch") if name in self.checker.functions else None
                 if dispatch:
                     # Static trait dispatch: the bounded call becomes a direct call to the impl.
-                    from crank_lang.frontend.traits import impl_for
-                    name, bindings = impl_for(self.checker, dispatch, bindings["Self"], self.active_instantiation or n.token)
+                    from crank_lang.frontend.traits import dispatch_call
+                    name, bindings = dispatch_call(self.checker, dispatch, bindings, self.active_instantiation or n.token)
                     if forwards: n.attrs["supplied"] = "type"
                 elif forwards: n.attrs["forwards_types"] = True
                 name = self.specialize(name, bindings, self.active_instantiation or n.token)
