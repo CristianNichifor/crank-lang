@@ -25,12 +25,12 @@ class WindowsReuseTests(unittest.TestCase):
         tools.update(runner_arch='X64', checkout_digest='a' * 64, environment_digest='b' * 64,
                      pip_freeze='e' * 64)
         unit = '<testsuites><testsuite tests="1" failures="0" errors="0"><testcase name="test"/></testsuite></testsuites>'
-        corpus = ('1 files with tests on win32; backends: interpreter, wasm, direct-wasm\n'
-                  'SKIP backend native for 1 files: known gap\n'
+        corpus = ('1 files with tests on win32; backends: interpreter, native, wasm, direct-wasm\n'
+                  'ok   tests/pass/a.crk [native] 0.1 s\n'
                   'ok   tests/pass/a.crk [interpreter] 0.1 s\n'
                   'ok   tests/pass/a.crk [wasm] 0.1 s\n'
                   'ok   tests/pass/a.crk [direct-wasm] 0.1 s\n'
-                  '3 of 3 runs passed; 1 file runs skipped by named backend gaps')
+                  '4 of 4 runs passed; 0 file runs skipped by named backend gaps')
         jobs, receipts = [], {}
         for index, (name, step) in enumerate(reuse.JOBS.items()):
             jobs.append(dict(name=name, id=index, run_id=1, run_attempt=1, status='completed', conclusion='success',
@@ -227,11 +227,26 @@ class WindowsReuseTests(unittest.TestCase):
         report = receipt['report']
         for changed in (report + '\nfailed: tests/pass/b.crk [wasm]',
                         report.replace('ok   tests/pass/a.crk [wasm]', 'FAIL tests/pass/a.crk [wasm]'),
-                        report.replace('SKIP backend native', 'SKIP backend wasm'),
-                        report.replace('3 of 3', '2 of 3')):
+                        report.replace('[native]', '[wasm]'),
+                        report.replace('0 file runs skipped', '1 file runs skipped'),
+                        report.replace('a.crk [native]', 'b.crk [native]'),
+                        report.replace('4 of 4', '3 of 4')):
             receipt['report'] = changed
             with self.subTest(report=changed):
                 self.verdict(False, 'test afresh')
+
+    def test_windows_corpus_requires_native_and_all_other_backends(self):
+        from scripts import ci_platform_corpus as corpus
+        path = corpus.ROOT / 'tests/pass/a.crk'
+        log = io.StringIO()
+        with (patch.object(corpus.sys, 'platform', 'win32'),
+              patch.object(corpus.sys, 'argv', ['corpus', '--jobs', '1']),
+              patch.object(corpus, 'files_with_tests', return_value=[path]),
+              patch.object(corpus, 'run', side_effect=lambda f, b: (f, b, unittest.mock.Mock(returncode=0), 0.1)),
+              patch('sys.stdout', log)):
+            self.assertEqual(corpus.main(), 0)
+        reuse.check_report('corpus (windows-latest)', log.getvalue())
+        self.assertIn('[native]', log.getvalue())
 
     def test_corpus_missing_result(self):
         receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']

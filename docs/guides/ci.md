@@ -283,22 +283,21 @@ when it fails:
   (`python -m pytest -n auto -rfEs tests`); pytest and its plugins come from
   `scripts/ci_platform_requirements.txt`, hash-pinned.
 - `corpus (OS)`: `scripts/ci_platform_corpus.py` runs `crank test FILE` over
-  every `tests/pass` file that has tests, with `--backend all` and
-  `--backend direct-wasm` (Linux: 350 runs, about 4 minutes on 14 cores).
+  every `tests/pass` file that has tests. Windows runs each backend
+  separately and requires four results per file. macOS runs `--backend all`
+  and `--backend direct-wasm`.
 
 Both use bash on Windows too. macOS takes LLVM and lld from Homebrew, since
 Apple Clang has no wasm32 target or wasm-ld; Windows uses the LLVM the image
 ships in `C:\Program Files\LLVM\bin`, whose Clang targets MSVC. These jobs
 are not required checks.
 
-What cannot run there yet is skipped by name, with its reason, and counted at
-the end of the run: `PLATFORM_GAPS` in `tests/conftest.py` for the unit
-suite and `GAPS` in `scripts/ci_platform_corpus.py` for the corpus. Known
-gaps on Windows:
+Windows runs each native test in a fresh Python subprocess that loads
+the DLL. A timeout or trap ends only that child. The corpus now requires
+native results alongside interpreter, Clang Wasm and Direct Wasm results.
+The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
+`tests/conftest.py`. Known Windows gaps include the following.
 
-- `crank test --backend native` runs each test in a forked child
-  (`crank_lang/tooling/run_tests.py` `run_native`) and loads `module.so`
-  with `ctypes.CDLL(None)`: no fork on Windows. The corpus skips native there.
 - Five test files import the POSIX `resource` module, one forks
   (`test_checked_mul64_differential.py`) and one test sets `preexec_fn`.
 - The C runtime has no Windows forms of `core:process` (`posix_spawn`,
@@ -309,9 +308,9 @@ gaps on Windows:
   (`-fPIC`, `-fPIE`, `-lm`, `ld.lld`) that Clang for
   `x86_64-pc-windows-msvc` rejects. `NativeTarget` in
   `crank_lang/backends/c/native_build.py` now picks the options per object
-  format, and on Windows a build links `program.exe` with lld-link. Still
-  missing there: C exports from `module.so` (no `dllexport`), native
-  LTO, and tests that run `output/program` by that name. The entries stay
+  format, and on Windows a build links `program.exe` with lld-link. The DLL
+  link explicitly exports entry points. Native LTO and tests that run
+  `output/program` by that name still need attention. The entries stay
   until a Windows run shows which pass.
 - More test helpers import the POSIX `resource` module.
 - Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
