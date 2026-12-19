@@ -290,20 +290,21 @@ Concurrency-design P11 still applies: a blocked worker occupies one of the bound
 pool's threads until it returns. This experiment addresses reading a handful of files
 and leaves suspension for large numbers of network connections.
 
-#### T3a. Guarded read pair experiment (proposal, 2026-12-18)
+#### T3a. Guarded read pairs
 
-**Activation.** Keep the default builds and current SPEC semantics sequential for
-file effects. The private driver in `benchmarks/paired-file-read/build.py` selects
-`experimental_file_threads=2` for one native build. Tests can also patch the
-internal `TASK_FILE_PAIR_EXPERIMENT` switch, which defaults to false.
-There is no CLI flag or public opt-in. The experimental
-lowering applies to hosted native Linux and macOS with at least two configured
-threads and no memory limit. Selecting `task.parallel(host)` alone retains existing
-behavior. Interpreter, Clang Wasm, Direct Wasm, unsupported native targets,
-single-threaded builds, disabled executors and builds with a memory limit use
-the existing caller path. A future public opt-in and its interface need a
-separate decision. No new capability or permission is required for the experiment. The `files` and `threads` permissions continue to
-be checked as before.
+**Activation.** Opt in per executable or library build on hosted Linux or
+macOS. For example, from the repository root run
+
+```sh
+./crank build tests/fixtures/task-file-read-branches.crk --target native --threads 2 --parallel-file-reads --build-facts -o outputs/read-pairs
+```
+
+The option requires at least two threads and rejects other targets, a
+memory limit or C-only emission. Without the option, `--threads` and
+`task.parallel(host)` still leave file operations on the caller. The
+`files` and `threads` permissions continue to apply. The private host
+cancellation adapter stays disabled. Use stable files and allow reordered
+access times, as described below.
 
 **Static eligibility.** Restrict the initial lowering to an entire checked
 `join_all` scope with exactly two consecutive direct spawns of the resolved bundled
@@ -327,7 +328,7 @@ at the end of the iteration. Each visit captures fresh arguments and repeats
 the guard on the current descriptors, even when an earlier open used the
 same descriptor number. A join error exits before the next iteration. Mutable or borrowed
 iteration, `while`, range-loop latches and enclosing task scopes remain
-outside the experiment. No spawn can add tasks to an outer scope from a loop.
+outside the supported subset. No spawn can add tasks to an outer scope from a loop.
 
 **Runtime guard.** Use the live descriptors held by those same mutable file
 capabilities. Check both with the POSIX regular-file identity query on the
@@ -349,12 +350,12 @@ error does not skip the second read. Fatal traps retain their existing terminati
 semantics. No write, open, close, rename, resize, arbitrary host call or I/O
 cancellation is newly eligible.
 
-The experimental execution assumes that the contents, sizes and read-relevant metadata of both
+The opt-in assumes that the contents, sizes and read-relevant metadata of both
 underlying files remain stable for the pair, including against modifications by
 other processes. There is no snapshot or lock of the file contents. Within that
 assumption, the byte results, typed errors, file positions and private buffer
 effects agree with sequential calls. Ordinary reads can update access times
-according to the filesystem's policy. The proposed experimental contract permits the times and relative
+according to the filesystem's policy. The option permits the times and relative
 order of these access-time updates and other external observations of when the
 reads occur to differ. Neither modification-time stability nor the descriptor
 identity check fixes access-time ordering. Callers requiring that ordering or
@@ -367,9 +368,9 @@ spawn and join ordering.
 [task report reference](../reference/function-effects.md#file-read-pairs)
 describes the fields and the `file_pair_excluded` explanation for reads
 outside a pair. The report uses the same checked-IR selector as the native
-experiment. The backend decides from checked IR and runtime guards independently
+build. The backend decides from checked IR and runtime guards independently
 of the report. The following excerpt shows the default scheduling and the
-private experiment's conditions.
+opt-in conditions.
 
 ```json
 {
@@ -378,7 +379,7 @@ private experiment's conditions.
     "kind": "guarded_file_read_pair",
     "companion": "second",
     "companion_line": 11,
-    "condition": "private experimental opt-in, hosted Linux or macOS with at least two threads, enabled executor, no memory limit, read rights on both handles, distinct regular held files verified by device and inode, available worker",
+    "condition": "--parallel-file-reads, hosted Linux or macOS with at least two threads, enabled executor, no memory limit, read rights on both handles, distinct regular held files verified by device and inode, available worker",
     "fallback": "caller in spawn order"
   }
 }
@@ -386,7 +387,8 @@ private experiment's conditions.
 
 The existing `because`, `file_read` and identifying fields retain their
 meaning. A static report neither evaluates descriptors nor measures actual
-worker participation. Public scheduling changes still require review.
+worker participation. Use `--build-facts` to see the selected candidates in
+`build.json` under `guarded_file_reads` when the build contains eligible pairs.
 
 **Required evidence.** Demonstrate both actual worker participation on distinct
 regular files and caller fallback on aliases (including hard links) and uncertain
@@ -504,7 +506,7 @@ sequential result of the same fixture.
 | --- | --- | --- |
 | T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
 | T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
-| T3a | Experimental guarded pair of independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata before public activation |
+| T3a | Opt-in guarded pair of independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata |
 | T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | broader file effects and parallel writes require a separate ordering, failure and cancellation decision before implementation; corresponding four-backend fixtures and TSan clean |
 | T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |

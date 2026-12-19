@@ -3862,6 +3862,21 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
+- With `crank build --target native --threads N --parallel-file-reads`,
+  hosted Linux and macOS builds may run two independent reads together.
+  The flag requires at least two threads and excludes `--memory-limit` and
+  `--emit c`. It grants no permissions. The entire `join_all` scope must
+  use `task.parallel(host)` and consist of two direct spawns of bundled
+  `fs.read` or `fs.read_at` followed by implicit joins. The compiler must
+  prove independent loans and safe argument capture. Both held descriptors
+  must be readable, regular and distinct by device and inode. Uncertain
+  identity, aliases or an unavailable worker keep the reads on the caller
+  in spawn order. Both reads finish before the first error is propagated,
+  in spawn order. Writes remain sequential.
+  The caller must keep both files stable through the pair, including against
+  external modification, and allow changes in access-time ordering. Omit
+  the flag if those conditions cannot be met. See the
+  [read pair rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
