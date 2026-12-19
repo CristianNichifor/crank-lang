@@ -106,14 +106,16 @@ will start at a particular time.
 
 The optional [program runner](program.py) accepts a trusted local entry
 file. From the repository root, substitute your program for the example
-path in the first command. The second runs the acceptance and refusal tests.
+path. Use `--run` for one execution. It compiles only the threaded module
+and prints its signed result, submission count and worker thread ID as JSON.
+The exit code reports host success even for a nonzero Crank result.
 
 ```sh
-python3 tools/checks/wasm_thread_probe/program.py tools/checks/wasm_thread_probe/spawn_pair.crk
+python3 tools/checks/wasm_thread_probe/program.py --run tools/checks/wasm_thread_probe/spawn_pair.crk
 python3 tools/checks/wasm_thread_probe/test_program.py
 ```
 
-The runner compiles the program in a temporary directory, then executes
+Without `--run`, the runner compiles the program in a temporary directory, then executes
 three independent runs with fresh memory. It compares ordinary scalar Wasm,
 a shared module with every worker start refused, and the same shared module
 with a real Node worker. A successful comparison prints JSON containing

@@ -31,11 +31,11 @@ test "sum of consecutive ranges" { assert_equal(try compute(task.sequential(), 1
 
 
 class ProgramTests(unittest.TestCase):
-    def probe(self, source, error=None):
+    def probe(self, source, error=None, *, run_once=False):
         with tempfile.TemporaryDirectory() as work:
             path = Path(work) / 'custom program.crk'
             path.write_text(source)
-            run = subprocess.run([sys.executable, HERE / 'program.py', path], cwd=work,
+            run = subprocess.run([sys.executable, HERE / 'program.py', path, *(['--run'] if run_once else [])], cwd=work,
                                  capture_output=True, text=True, timeout=60)
         if error:
             self.assertNotEqual(run.returncode, 0)
@@ -53,6 +53,13 @@ class ProgramTests(unittest.TestCase):
                 self.assertEqual([result[key] for key in ('scalar', 'refused', 'threaded')], [expected] * 3)
                 self.assertEqual(result['submissions'], groups)
                 self.assertGreater(result['workerThreadId'], 0)
+
+    def test_single_execution(self):
+        result = self.probe(PROGRAM, run_once=True)
+        self.assertEqual(result['result'], 289)
+        self.assertEqual(result['submissions'], 1)
+        self.assertGreater(result['threadId'], 0)
+        self.assertNotIn('scalar', result)
 
     def test_unsupported_programs(self):
         for source, reason in [
