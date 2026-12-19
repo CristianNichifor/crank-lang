@@ -1,4 +1,4 @@
-// One caller and up to two persistent Node workers share fresh memory per invocation.
+// One caller and up to eight persistent Node workers share fresh memory per invocation.
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -31,13 +31,15 @@ async function drain(peer) {
 }
 
 export async function execute(module, threaded = true, workers = 1) {
-    if (workers !== 1 && workers !== 2) throw new Error('expected one or two Wasm workers');
+    if (!Number.isInteger(workers) || workers < 1 || workers > 8)
+        throw new Error('expected 1 to 8 Wasm workers');
     const memory = new WebAssembly.Memory({initial: 4, maximum: 4, shared: true});
     const words = new Uint32Array(memory.buffer, 65536, workers);
-    // Page zero holds owner frames, page one the join words. Each peer
-    // starts with its own downward-growing stack at the end of a new page.
+    // Page zero holds owner frames and page one the join words. Pages
+    // two and three hold eight disjoint downward-growing stacks. The
+    // compiler bounds the sum of all generated frames at 16 KiB.
     const peers = Array.from({length: workers}, (_, slot) => ({
-        tickets: [], reports: [], workerStackTop: (3 + slot) * 65536,
+        tickets: [], reports: [], workerStackTop: 4 * 65536 - slot * 16384,
     }));
     let workerError;
     const guest = new WebAssembly.Instance(module, {env: {
@@ -46,12 +48,13 @@ export async function execute(module, threaded = true, workers = 1) {
             const slot = selector - 1;
             const peer = peers[slot];
             const frame = ticket & 65535;
-            // Each group starts with selector one. Only wider groups send
-            // a second ticket, so its generation may skip but never repeat.
+            // Each group starts with selector one and fills consecutive
+            // slots. Later slots can skip generations but never repeat.
             const group = peers[0].tickets.length + (selector === 1 ? 1 : 0);
             if (!peer || !group || (ticket >>> 16) !== group ||
                 lastGroup(peer) >= group ||
-                (slot && peers[0].tickets.at(-1) === ticket) ||
+                (slot && lastGroup(peers[slot - 1]) !== group) ||
+                peers.some(other => other.tickets.at(-1) === ticket) ||
                 Atomics.load(words, slot) !== (ticket >>> 0) ||
                 !frame || (frame & 3) || frame < guest.__stack_pointer.value || frame >= top)
                 throw new Error('invalid generated task ticket');
@@ -72,7 +75,7 @@ export async function execute(module, threaded = true, workers = 1) {
     }}).exports;
     checkLayout(guest);
     const top = guest.__stack_pointer.value;
-    const cancel = [guest.cancel_peer, guest.cancel_peer_second];
+    if (guest.worker_count() !== workers) throw new Error('worker count differs from the compiled module');
     try {
         const result = guest.uni_run();
         const submissions = peers[0].tickets.length;
@@ -83,13 +86,13 @@ export async function execute(module, threaded = true, workers = 1) {
         const active = peers.filter(peer => peer.worker);
         await Promise.all(active.map(drain));
         const report = {result, submissions, threadId: peers[0].threadId};
-        if (workers === 2) report.threadIds = active.map(peer => peer.threadId);
+        if (workers > 1) report.threadIds = active.map(peer => peer.threadId);
         return report;
     } catch (error) {
         // Retire all pending frames before reporting any trap. A peer can
-        // still be active while the owner is handling the other peer's failure.
+        // still be active while the owner is handling another peer's failure.
         for (const [slot, peer] of peers.entries()) {
-            if (peer.tickets.length) cancel[slot](peer.tickets.at(-1));
+            if (peer.tickets.length) guest.cancel_peer_at(slot, peer.tickets.at(-1));
         }
         for (const [slot, peer] of peers.entries()) {
             const group = lastGroup(peer);

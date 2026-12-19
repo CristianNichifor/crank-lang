@@ -110,8 +110,8 @@ def command(*args, timeout=30):
 
 def build(checker, output, *, worker_only=True, workers=1):
     """Emit the shared module and optionally a matching scalar reference."""
-    if workers not in (1, 2):
-        raise ValueError('--workers must be 1 or 2')
+    if type(workers) is not int or not 1 <= workers <= 8:
+        raise ValueError('--workers must be between 1 and 8')
     checker.include_tests = False
     backend = WasmTaskBackend(checker)
     sites = validate(backend.ir)
