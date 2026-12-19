@@ -420,6 +420,33 @@ fn main() {
                     self.assertEqual(self.fault(header + bad, library), "E103")
                 self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
 
+    def test_explicit_associated_type_operands_across_modules(self):
+        library = {"lib.crk": """pub trait Source {
+    type Item
+    fn read(self: ref Self) -> Item
+}
+pub enum Reply(comptime U: Type) { Found(U), Empty }
+pub fn keep(comptime U: Type, value: U) -> U { return value }
+"""}
+        source = """import "project:lib"
+type Cell { x: i32 }
+impl lib.Source for Cell { fn read(self: ref Self) -> i32 { return self.x } }
+fn lookup(comptime T: Type, c: ref T) -> lib.Reply(T.Item) where T: lib.Source {
+    let value = lib.keep(T.Item, lib.Source.read(c))
+    return lib.keep(lib.Reply(T.Item), lib.Reply(T.Item).Found(value))
+}
+fn main() {
+    let c = Cell { x: 42 }
+    print(lookup(c) == lib.Reply(i32).Found(42))
+}
+"""
+        self.assertEqual(run_main(compile_source(source, library)), ["true"])
+        for operand in ("keep(T.Item,", "keep(lib.Reply(T.Item),", "Reply(T.Item).Found"):
+            with self.subTest(operand=operand):
+                bad = source.replace(operand, operand.replace("T.Item", "T.Unknown"))
+                self.assertEqual(self.fault(bad, library), "E392")
+        self.assertEqual(self.fault(source.replace("keep(T.Item,", "keep(c.x,"), library), "E130")
+
     def test_associated_types_inside_generic_constructor_arguments(self):
         traits = """import "core:option"
 pub type Pair(comptime A: Type, comptime B: Type) { a: A, b: B }
@@ -722,6 +749,7 @@ fn read_box(comptime T: Type, x: ref T) -> i32 where T: Child { return Child.rea
         from tools.checks import fuzz_differential as fuzz
         root = Path(__file__).resolve().parent / "pass"
         expected = {
+            "traits-associated-operands.crk": ["42", "true", "true", "false"],
             "traits-default-associated.crk": ["4", "5", "42"],
             "traits-slice-arguments.crk": ["2", "3", "true", "-7", "42"],
             "traits-defaults.crk": ["true", "false", "7", "true", "false", "true", "false", "42", "7", "1", "2", "42", "true", "1"],

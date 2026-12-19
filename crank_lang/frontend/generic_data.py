@@ -521,7 +521,7 @@ class GenericData(ViewTypes):
                 callee.value = callee.token.text  # Variant names are local to the enum.
                 if owner.kind == "name": self.open_constructor(node)
                 else:
-                    ty = self.resolve(type_operand(owner), owner, {}, symbolic)
+                    ty = self.resolve(type_operand(owner, parameters=symbolic), owner, {}, symbolic)
                     callee.children[0] = Node("name", owner.token, ty.name,
                                               attrs={"applied_type": ty} if ty.args else {})
         if callee.kind == "name" and callee.value in {"buffer.reserve", "slab_reserve", "arena_reserve"} and len(node.children) > TYPE_OPERAND_POSITIONS[callee.value] + 1:
