@@ -14,6 +14,10 @@ if (mode === 'stall') {
     const slotAddress = workerStackTop - 2 * 16384;
     guest.stack_slot(slotAddress);
     const slot = new Uint32Array(memory.buffer, slotAddress, 1)[0];
+    if (mode === 'startup-failure') {
+        // A host accepted the job, then failed before worker entry.
+        if (!guest.cancel_peer(argument)) throw new Error('Pending peer was not cancelled');
+    }
     if (mode === 'late') {
         // Wait until the caller has timed out, even if this worker started early.
         const gate = new Int32Array(memory.buffer, argument + 6 * 4, 1);
@@ -21,7 +25,7 @@ if (mode === 'stall') {
             throw new Error('Late-start test gate was never released');
     }
     const iterations = new Uint32Array(memory.buffer, argument + 4, 1)[0];
-    const pauseAfter = mode === 'running' ? 1 : mode === 'finishing' ? iterations : 0;
+    const pauseAfter = mode === 'running' || mode === 'cancel-running' ? 1 : mode === 'finishing' ? iterations : 0;
     const completed = guest.worker_entry(argument, pauseAfter);
     parentPort.postMessage({threadId, stack: guest.__stack_pointer.value, slot, completed});
 }
