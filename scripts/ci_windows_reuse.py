@@ -82,14 +82,17 @@ def check_report(name, report):
                 'no successful unit test or failed report')
     else:
         lines = report.strip().splitlines()
+        require(len(lines) >= 3, 'incomplete or failed corpus report')
         plan = re.fullmatch(r'(\d+) files with tests on win32; backends: interpreter, wasm, direct-wasm', lines[0])
-        complete = re.fullmatch(r'(\d+) of (\d+) runs passed; (\d+) file runs skipped by named backend gaps', lines[-2])
-        require(plan and complete and lines[-1] == 'failed: none', 'incomplete or failed corpus report')
+        complete = re.fullmatch(r'(\d+) of (\d+) runs passed; (\d+) file runs skipped by named backend gaps', lines[-1])
+        require(plan and complete, 'incomplete or failed corpus report')
         files = int(plan[1])
         require(files > 0 and tuple(map(int, complete.groups())) == (files * 3, files * 3, files),
                 'corpus totals differ')
-        pairs = [re.fullmatch(r'ok\s+(\S.*) \[(interpreter|wasm|direct-wasm)\]\s+\d+\.\d+s', line)
-                 for line in lines if line.startswith('ok   ')]
+        require(lines[1].startswith(f'SKIP backend native for {files} files: ') and
+                len(lines[1].split(': ', 1)[1]) > 0, 'missing native gap explanation')
+        pairs = [re.fullmatch(r'ok\s+(\S.*) \[(interpreter|wasm|direct-wasm)\]\s+\d+\.\d+ s', line)
+                 for line in lines[2:-1]]
         require(len(pairs) == files * 3 and all(pairs), 'missing corpus results')
         for backend in ('interpreter', 'wasm', 'direct-wasm'):
             paths = [pair[1] for pair in pairs if pair[2] == backend]

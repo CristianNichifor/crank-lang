@@ -27,10 +27,10 @@ class WindowsReuseTests(unittest.TestCase):
         unit = '<testsuites><testsuite tests="1" failures="0" errors="0"><testcase name="test"/></testsuite></testsuites>'
         corpus = ('1 files with tests on win32; backends: interpreter, wasm, direct-wasm\n'
                   'SKIP backend native for 1 files: known gap\n'
-                  'ok   tests/pass/a.crk [interpreter]  0.1s\n'
-                  'ok   tests/pass/a.crk [wasm]  0.1s\n'
-                  'ok   tests/pass/a.crk [direct-wasm]  0.1s\n'
-                  '3 of 3 runs passed; 1 file runs skipped by named backend gaps\nfailed: none')
+                  'ok   tests/pass/a.crk [interpreter] 0.1 s\n'
+                  'ok   tests/pass/a.crk [wasm] 0.1 s\n'
+                  'ok   tests/pass/a.crk [direct-wasm] 0.1 s\n'
+                  '3 of 3 runs passed; 1 file runs skipped by named backend gaps')
         jobs, receipts = [], {}
         for index, (name, step) in enumerate(reuse.JOBS.items()):
             jobs.append(dict(name=name, id=index, run_id=1, run_attempt=1, status='completed', conclusion='success',
@@ -222,9 +222,20 @@ class WindowsReuseTests(unittest.TestCase):
         receipt['report'] = report.replace('tests="1"', 'tests="1" skipped="1"')
         self.verdict(False, 'skip count differs')
 
+    def test_corpus_rejects_unexpected_lines_and_wrong_skips(self):
+        receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']
+        report = receipt['report']
+        for changed in (report + '\nfailed: tests/pass/b.crk [wasm]',
+                        report.replace('ok   tests/pass/a.crk [wasm]', 'FAIL tests/pass/a.crk [wasm]'),
+                        report.replace('SKIP backend native', 'SKIP backend wasm'),
+                        report.replace('3 of 3', '2 of 3')):
+            receipt['report'] = changed
+            with self.subTest(report=changed):
+                self.verdict(False, 'test afresh')
+
     def test_corpus_missing_result(self):
         receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']
-        receipt['report'] = receipt['report'].replace('ok   tests/pass/a.crk [wasm]  0.1s\n', '')
+        receipt['report'] = receipt['report'].replace('ok   tests/pass/a.crk [wasm] 0.1 s\n', '')
         self.verdict(False, 'missing corpus results')
 
 
