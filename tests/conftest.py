@@ -130,7 +130,6 @@ PLATFORM_GAPS = {
         "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
         "tests/test_config_resident_measure.py::ResidentMeasurementTests::test_marker_race_does_not_claim_or_write_other_attempt":
             WINDOWS_OTHER,
-        "tests/test_crank_lock.py::LockFileTests::test_lock_records_digest_and_tree": WINDOWS_OTHER,
         "tests/test_emitted_c_bundle_reuse.py::BundleReuseTests::test_environment_strict_rehash_and_metadata_changes_rehash_on_a_hit":
             WINDOWS_OTHER,
         "tests/test_fix_permissions.py": WINDOWS_OTHER,
@@ -147,8 +146,6 @@ PLATFORM_GAPS = {
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # backslash paths
-        "tests/test_ci_phase_driver.py": WINDOWS_SEP,
-        "tests/test_config_resident.py": WINDOWS_SEP,
         "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
         "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",

@@ -1,7 +1,8 @@
 """Resident benchmark control checks; no timing samples are executed."""
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,9 +20,16 @@ class ResidentControlTests(unittest.TestCase):
         with self.assertRaises(ValueError): resident.expected_report((1,b'unexpected error\n'))
 
     def test_archived_builder_is_a_fresh_interpreter_and_lto_is_explicit(self):
-        command=resident.build_command(Path('/baseline'),Path('/wrapper.crk'),Path('/out'),'full')
-        self.assertEqual(command[2:],['_build','/baseline','/wrapper.crk','/out','full'])
-        with self.assertRaises(ValueError):resident.build_command('/baseline','/wrapper','/out','thin')
+        for root in (PurePosixPath('/work space'), PureWindowsPath('C:/work space')):
+            with self.subTest(root=root):
+                snapshot, wrapper, output = (root / name for name in ('baseline', 'wrapper.crk', 'out'))
+                command = resident.build_command(snapshot, wrapper, output, 'full')
+                self.assertEqual(command, [
+                    sys.executable, str(Path(resident.__file__).resolve()), '_build',
+                    str(snapshot), str(wrapper), str(output), 'full',
+                ])
+        with self.assertRaises(ValueError):
+            resident.build_command('/baseline', '/wrapper', '/out', 'thin')
 
     def test_seeded_pairs_stay_adjacent_for_each_input_and_round(self):
         jobs=resident.paired_jobs()

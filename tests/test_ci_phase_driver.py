@@ -90,10 +90,11 @@ class PhaseDriverTests(unittest.TestCase):
                 self.assertEqual(ci_verify.phases('units', [0, 2], 3), 1)
                 with self.assertRaises(ValueError):
                     ci_verify.phases('units', [1, 1], 3)
+            evidence = Path('outputs', 'conformance')
             self.assertEqual(sorted(commands), [
-                (['crank', '--output-dir', 'outputs/conformance/units-shard-0-of-3',
+                (['crank', '--output-dir', str(evidence / 'units-shard-0-of-3'),
                   '--shard-index', '0', '--shard-count', '3'], 'units-shard-0.stdout.log'),
-                (['crank', '--output-dir', 'outputs/conformance/units-shard-2-of-3',
+                (['crank', '--output-dir', str(evidence / 'units-shard-2-of-3'),
                   '--shard-index', '2', '--shard-count', '3'], 'units-shard-2.stdout.log')])
             for index in (0, 2):
                 receipt = json.loads((output / f'units-shard-{index}.json').read_text())

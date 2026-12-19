@@ -160,11 +160,17 @@ class LockFileTests(LockCase):
         self.assertEqual(self.lock.read_bytes(), first)
 
     def test_lock_records_digest_and_tree(self):
-        self.run_lock()
-        roots = lockfile.read_lock(self.lock)
-        self.assertEqual(roots["shared"]["files"], {"text/wrap.crk": lockfile.bytes_digest((WRAP).encode())})
-        self.assertEqual(roots["shared"]["tree"], lockfile.tree_digest(roots["shared"]["files"]))
-        self.assertNotIn("project", roots)
+        wrap = self.top / "shared/text/wrap.crk"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                contents = WRAP.replace("\n", newline).encode()
+                wrap.write_bytes(contents)
+                self.assertEqual(self.run_lock()[0], 0)
+                roots = lockfile.read_lock(self.lock)
+                expected = {"text/wrap.crk": lockfile.bytes_digest(contents)}
+                self.assertEqual(roots["shared"]["files"], expected)
+                self.assertEqual(roots["shared"]["tree"], lockfile.tree_digest(expected))
+                self.assertNotIn("project", roots)
 
     def test_hidden_folders_and_other_files_are_not_pinned(self):
         self.write("shared/.git/x.crk", "x")
