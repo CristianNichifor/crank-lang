@@ -1390,7 +1390,11 @@ class CBackend(NativeBoundsFacts):
         runs = n.attrs.get("error_runs", ((1, 0),))
         added = f"{runs[0][1] % 2 ** 32}u"
         for first, offset in runs[1:]: added = f"({code} >= {first}u ? {offset % 2 ** 32}u : {added})"
-        return code + (f" + {added}" if added != "0u" else "")
+        mapped = code + (f" + {added}" if added != "0u" else "")
+        if self.task_file_cancel_experiment:
+            stop = self.env.get(("@read_stop", id(n)))
+            if stop: return f"({stop} ? {stop} : {mapped})"
+        return mapped
     def filled_array(self, n, ty):
         """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
         value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
@@ -2955,11 +2959,18 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous = None
         pair_context = (file_pair, []) if file_pair is not None else None
+        single = None
+        if self.task_file_cancel_experiment and file_pair is None:
+            from crank_lang.backends.c.task_file_single import single_read, emit_single_read
+            single = single_read(body, self)
         for n in body:
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
             previous = key and key[:2]
-            self.stmt(n, file_pair=pair_context)
+            if single and n is single[0]:
+                emit_single_read(self, single)
+            else:
+                self.stmt(n, file_pair=pair_context)
             self.repeated_indexes = frozenset()
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
@@ -3770,8 +3781,12 @@ class CBackend(NativeBoundsFacts):
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False): header = "#define UNI_FILE_AT 1\n" + header
             header += "\n" + self.runtime_text("c_files_runtime.h")
-        if self.task_file_pair_experiment and any(re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies):
-            # Keep the no-pair source unchanged, including on an emitted-body
+        has_pair = self.task_file_pair_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
+        has_single = self.task_file_cancel_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
+        if has_pair or has_single:
+            # Keep source without eligible reads unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
             # A caller-only executor still needs the cancellation slots. The
             # runtime skips the identity guard and pool with fewer than two threads.
@@ -3782,7 +3797,7 @@ class CBackend(NativeBoundsFacts):
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
                 header += "\n" + self.runtime_text("c_task_file_cancel.h")
-            header += self.runtime_text("c_task_file_identity.h")
+            if has_pair: header += self.runtime_text("c_task_file_identity.h")
             header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
