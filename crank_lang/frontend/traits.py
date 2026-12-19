@@ -449,7 +449,11 @@ def index(checker):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.
             if fn.attrs["trait_generic"]:
-                held = any(other.attrs["trait_impl"][0] == required and impl_self_type(other).name == ty.name for other in heads.values())
+                # Task properties have no user-written constructor impl.
+                # Each use checks the fields of the actual instance below.
+                held = task_property(checker, required) is not None or any(
+                    other.attrs["trait_impl"][0] == required and impl_self_type(other).name == ty.name
+                    for other in heads.values())
             else: held = implements(checker, required, ty)
             if not held:
                 checker.diagnostics.append(Diagnostic(
@@ -602,12 +606,13 @@ def implements(checker, trait, ty):
     """True when ty has an impl of trait and of its supertraits whose own bounds hold for ty's arguments."""
     if ty.name in getattr(checker, "generics", ()):
         return trait in bound_traits(checker, ty.name)
-    property = task_property(checker, trait)
-    if property is not None: return task_property_holds(checker, property, ty)
     return all(_has_impl(checker, each, ty) for each in implied(checker, [trait]))
 
 
 def _has_impl(checker, trait, ty):
+    # Derived task properties can also occur transitively as supertraits.
+    property = task_property(checker, trait)
+    if property is not None: return task_property_holds(checker, property, ty)
     for fns in checker.trait_methods.values():
         for fn in fns:
             if fn.attrs["trait_impl"][0] != trait: continue

@@ -283,6 +283,49 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         self.assertIn("Default__Uid__make", found)
         self.assertNotIn("Default__make", found)
 
+    def test_derived_task_supertraits_on_concrete_and_generic_defaults(self):
+        source = """import "base:task"
+trait Transfer: task.Givable + task.Shareable + Equal {}
+trait Deliver: Transfer { fn read(self: ref Self) -> bool { return Equal.equal(self, self) } }
+type Data { value: i32 }
+impl Equal for Data from fields
+impl Transfer for Data {}
+impl Deliver for Data {}
+type Packet(comptime T: Type) { value: T }
+impl(comptime T: Type) Equal for Packet(T) where T: Equal {
+    fn equal(self: ref Self, other: ref Self) -> bool { return Equal.equal(self.value, other.value) }
+}
+impl(comptime T: Type) Transfer for Packet(T) {}
+impl(comptime T: Type) Deliver for Packet(T) {}
+fn read_packet(comptime T: Type, x: ref T) -> bool where T: Deliver { return Deliver.read(x) }
+"""
+        main = """fn main() {
+    let v = Data { value: 3 }
+    let p = Packet(Data) { value: v }
+    print(Deliver.read(v))
+    print(Deliver.read(p))
+    print(read_packet(p))
+}
+"""
+        self.assertEqual(run_main(compile_source(source + main)), ["true", "true", "true"])
+        for call in ("Deliver.read(p)", "read_packet(p)"):
+            with self.subTest(call=call):
+                invalid = 'import "base:c"\n' + source + f"""type Handle {{ p: Ptr(u8) }}
+impl Equal for Handle {{ fn equal(self: ref Self, other: ref Self) -> bool {{ return true }} }}
+fn bad(p: ref Packet(Handle)) -> bool {{ return {call} }}
+fn main() {{}}
+"""
+                self.assertEqual(self.fault(invalid), "E223")
+
+    def test_user_trait_named_givable_still_requires_a_constructor_impl(self):
+        source = """trait Givable {}
+trait Transfer: Givable {}
+type Packet(comptime T: Type) { value: T }
+impl(comptime T: Type) Transfer for Packet(T) {}
+fn main() {}
+"""
+        self.assertEqual(self.fault(source), "E229")
+
     def test_direct_generic_method_proves_transitive_supertrait_bounds(self):
         source = """trait Key {}
 trait Parent {}
