@@ -259,21 +259,25 @@ fn hex_digit(value: u8) -> u8 {
     return 'a' + value - 10
 }
 
-// Writes a JSON string including quotes. Validate and size before any store,
-// so errors leave the entire caller-provided output unchanged.
-export fn write_string(data: []u8, out: mut []u8) -> Error!usize {
+// Size the escaped spelling without overflowing even for a short buffer.
+fn string_size(data: []u8, available: usize) -> Error!usize {
     try utf8.validate(data)
-    if out.len < 2 { fail Error.NoRoom }
+    if available < 2 { fail Error.NoRoom }
     mut needed: usize = 2
     for byte in data {
         mut width: usize = 1
         if byte < 32 { width = 6 }
         else if byte == '"' or byte == 92 { width = 2 }
-        if width > out.len - needed { fail Error.NoRoom }
+        if width > available - needed { fail Error.NoRoom }
         needed += width
     }
-    out[0] = '"'
-    mut at: usize = 1
+    return needed
+}
+
+// The caller has sized the entire output before the first store.
+fn copy_string(data: []u8, out: mut []u8, start: usize) -> usize {
+    out[start] = '"'
+    mut at = start + 1
     for byte in data {
         if byte < 32 {
             out[at] = 92
@@ -293,7 +297,59 @@ export fn write_string(data: []u8, out: mut []u8) -> Error!usize {
         }
     }
     out[at] = '"'
-    return needed
+    return at + 1
+}
+
+// Writes a JSON string including quotes. Validate and size before any store,
+// so errors leave the entire caller-provided output unchanged.
+export fn write_string(data: []u8, out: mut []u8) -> Error!usize {
+    try string_size(data, out.len)
+    return copy_string(data, mut out, 0)
+}
+
+// Each part includes one byte for a separator or the closing delimiter.
+fn string_part_size(data: []u8, span: Span, available: usize) -> Error!usize {
+    let source = try part(data, span)
+    if available == 0 { fail Error.NoRoom }
+    return try string_size(source, available - 1) + 1
+}
+
+fn copy_string_part(data: []u8, span: Span, out: mut []u8, at: mut usize, separator: u8) {
+    at = copy_string(data[span.start..span.end], mut out, at)
+    out[at] = separator
+    at += 1
+}
+
+/// Quote each UTF-8 span directly, without staging encoded strings.
+export fn write_string_array(data: []u8, values: []Span, out: mut []u8) -> Error!usize {
+    if out.len < 2 { fail Error.NoRoom }
+    mut needed: usize = 1
+    for value in values { needed += try string_part_size(data, value, out.len - needed) }
+    out[0] = '['
+    mut at: usize = 1
+    for value in values { copy_string_part(data, value, mut out, mut at, ',') }
+    if at == 1 { at += 1 }
+    out[at - 1] = ']'
+    return at
+}
+
+/// Quote both keys and values from raw UTF-8 spans. Preserve duplicate keys.
+export fn write_string_object(data: []u8, members: []Member, out: mut []u8) -> Error!usize {
+    if out.len < 2 { fail Error.NoRoom }
+    mut needed: usize = 1
+    for member in members {
+        needed += try string_part_size(data, member.key, out.len - needed)
+        needed += try string_part_size(data, member.value, out.len - needed)
+    }
+    out[0] = '{'
+    mut at: usize = 1
+    for member in members {
+        copy_string_part(data, member.key, mut out, mut at, ':')
+        copy_string_part(data, member.value, mut out, mut at, ',')
+    }
+    if at == 1 { at += 1 }
+    out[at - 1] = '}'
+    return at
 }
 
 pub type Children { private raw: []u8 }

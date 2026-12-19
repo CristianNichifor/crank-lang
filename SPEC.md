@@ -3432,6 +3432,13 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   counts toward the nesting limit. Reversed or out-of-bounds spans fail with
   `InvalidSyntax`. All errors leave the output unchanged. Success returns
   the byte count and leaves subsequent bytes unchanged.
+- `write_string_array(data, values, mut out)` and
+  `write_string_object(data, members, mut out)` accept the same span types
+  and treat each selected byte range as raw UTF-8. Both keys and values
+  are quoted and escaped as by `write_string`. Empty spans produce empty
+  strings. Each span must be valid UTF-8 on its own. Span bounds, order,
+  duplicate keys, byte counts and unchanged output on failure follow
+  `write_array` and `write_object`. See [string containers](docs/reference/json-string-containers.md).
 - `children(data) -> json.Error!json.Children` validates one entire array or
   object before the loop starts. Bind the result to a name, then use
   `for child in entries`. Each `json.Child` holds a `key` slice and a `value`
