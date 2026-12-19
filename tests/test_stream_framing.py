@@ -21,6 +21,26 @@ def frame(data):
 
 
 class FrameTests(unittest.TestCase):
+    def test_short_read_does_not_wait_for_the_whole_buffer(self):
+        # The program requests 4096 bytes. Do not send more than one or
+        # close the writer until the first response has arrived.
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), ThreadPoolExecutor(1) as reader:
+                cmd = [*command(backend)[:-1], ROOT / "tools/connected_stream/reply.crk"]
+                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as child:
+                    try:
+                        self.assertEqual(reader.submit(child.stdout.readline).result(timeout=30), b"ready\n")
+                        child.stdin.write(b"!")
+                        child.stdin.flush()
+                        self.assertEqual(reader.submit(child.stdout.read, 1).result(timeout=10), b"!")
+                        child.stdin.close()
+                        self.assertEqual(child.wait(timeout=15), 0, child.stderr.read())
+                        self.assertEqual(child.stdout.read(), b"done\n")
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+
     def test_reply_before_eof_and_no_replay(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), ThreadPoolExecutor(1) as reader:
