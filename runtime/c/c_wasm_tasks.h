@@ -89,8 +89,13 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
         if (__builtin_wasm_memory_atomic_wait32((int *)JOIN_WORD, observed, 5000000000LL) == 2)
             break;
     }
-    if (__atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) != (generation | 2))
-        __builtin_trap();  /* The owner must discard this memory without replay. */
+    if (__atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) != (generation | 2)) {
+        /* Retire a pending ticket before the owner traps. A delayed worker
+           must not start on the abandoned frame during host teardown. If
+           the peer already claimed it, the host still discards the memory. */
+        cancel_peer(ticket);
+        __builtin_trap();
+    }
 }
 #endif
 #endif
