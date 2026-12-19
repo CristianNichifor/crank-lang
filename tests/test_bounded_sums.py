@@ -7,6 +7,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
+
 SOURCE = """module tests.bounded_sums
 import "core:host" as core_host
 import "core:io"
@@ -56,7 +59,7 @@ class BoundedSumTests(unittest.TestCase):
             self.assertEqual(emitted.count('<= (4294967295ULL - (uni_u64)'), 1)
             for data, fits in ((b'\xff', True), (b'\xff\xff', False), (b'', True)):
                 with self.subTest(data=data):
-                    native = subprocess.run([str(out / 'program')], input=data, capture_output=True, timeout=30)
+                    native = subprocess.run([str(out / host_target().program_name)], input=data, capture_output=True, timeout=30)
                     reference = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                                input=data, capture_output=True, timeout=60)
                     first = f'{7 + sum(data)} {sum(data)}\n'.encode()
@@ -107,7 +110,7 @@ fn main() {
             self.assertIn('uni_checked_u64_add', emitted[fallback:emitted.index('return', fallback)])
             # One checked add in each fallback loop.
             self.assertEqual(emitted.count('= uni_checked_u64_add('), 2)
-            run = subprocess.run([str(out / 'program')], capture_output=True, timeout=30)
+            run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=30)
             self.assertEqual(run.stdout, b'263 263\n18446744073709551615\n')
             self.assertEqual(run.returncode, 0)
 

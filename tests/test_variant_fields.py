@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from tools.checks.conformance import checked
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.interpreter.runtime import Interpreter
@@ -213,7 +214,7 @@ fn main() {}
             out = self.root / label
             built = run(sys.executable, "crank", "build", *flags, "-o", out, path)
             self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
-            ran = run(out / "program") if label == "native" else run("node", "runtime/js/wasm-call.mjs", out, "__run")
+            ran = run(out / host_target().program_name) if label == "native" else run("node", "runtime/js/wasm-call.mjs", out, "__run")
             self.assertEqual((ran.returncode, ran.stdout.strip()), (0, expected), label + ran.stderr)
 
 

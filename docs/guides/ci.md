@@ -296,7 +296,9 @@ Windows runs each native test in a fresh Python subprocess that loads
 the DLL. A timeout or trap ends only that child. Checked multiplication
 and index aliasing tests also isolate each call to a native export. They
 require a runtime trap report before accepting a Windows exception as an
-expected trap. The corpus requires native results alongside interpreter,
+expected trap. The UTF-8 and text tests run each set of validation inputs
+in a child process so Windows releases the DLL before the test removes its
+temporary directory. The corpus requires native results alongside interpreter,
 Clang Wasm and Direct Wasm results.
 The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
 `tests/conftest.py`. Known Windows gaps include the following.
@@ -317,8 +319,12 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
   format, and on Windows a build links `program.exe` with lld-link. The DLL
   link explicitly exports entry points. Explicit thin and full LTO builds
   use `lld-link` on Windows. The default LTO selection is unchanged.
-  Tests that run `output/program` by that name still need attention. The entries stay
-  until a Windows run shows which pass.
+  The standard programs, log summary and configuration checker use the
+  target executable name for both builds and runs. The C reference ports
+  use binary standard streams on Windows so byte comparisons include every
+  line ending and embedded byte. The standard programs also run the Rust,
+  Go and Zig ports when their toolchains are installed. Other tests that
+  still use a literal `output/program` remain in the exclusions.
 - More test helpers import the POSIX `resource` module.
 - Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
   while the compiler reports the long one; paths print with backslashes and

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build
 from crank_lang.tooling import alloc_profile
 from tools.checks.conformance import checked
@@ -53,7 +54,7 @@ class ReadStdinGrowthTests(unittest.TestCase):
             yield form, path
 
     def run_native(self, out, data):
-        done = subprocess.run([str(Path(out) / 'program')], input=data, capture_output=True, timeout=60)
+        done = subprocess.run([str(Path(out) / host_target().program_name)], input=data, capture_output=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, b''))
         return done.stdout.decode()
 

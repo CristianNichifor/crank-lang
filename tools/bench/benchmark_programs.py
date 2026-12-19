@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from applications.config_check import oracle as config_oracle
 from applications.kv import oracle as kv_oracle
 from applications.log_summary import oracle as log_oracle
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build as build_direct
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
@@ -900,21 +901,22 @@ def build_commands(workload, dest, tools):
     for key in commands:
         commands[key] += ['-o', str(dest / key)]
     commands['c'] = [tools['clang'], '-std=c11', '-O3', '-g', '-Wall', '-Wextra',
-                     str(port / 'main.c'), '-o', str(dest / 'c/program'), '-lm']
+                     str(port / 'main.c'), '-o', str(artifact(dest, 'c')),
+                     *host_target().link_options(), *host_target().math_library()]
     commands['rust'] = [tools['rustc'], '--edition=2021', '-C', 'opt-level=3', '-C',
-                        'overflow-checks=yes', str(port / 'main.rs'), '-o', str(dest / 'rust/program')]
-    commands['go'] = [tools['go'], 'build', '-trimpath', '-o', str(dest / 'go/program'), str(port / 'main.go')]
+                        'overflow-checks=yes', str(port / 'main.rs'), '-o', str(artifact(dest, 'rust'))]
+    commands['go'] = [tools['go'], 'build', '-trimpath', '-o', str(artifact(dest, 'go')), str(port / 'main.go')]
     if tools['zig']:
         libc = ['-lc'] if workload == 'expressions' else []
         # Zig tunes for the build host by default; baseline keeps it on the
         # portable x86-64 target the C, Rust, Go and Crank builds use.
         commands['zig'] = [tools['zig'], 'build-exe', '-O', 'ReleaseSafe', '-mcpu', 'baseline', *libc,
-                           str(port / 'main.zig'), '-femit-bin=' + str(dest / 'zig/program')]
+                           str(port / 'main.zig'), '-femit-bin=' + str(artifact(dest, 'zig'))]
     return commands
 
 
 def artifact(dest, key):
-    return dest / key / ('module.wasm' if key in WASM else 'program')
+    return dest / key / ('module.wasm' if key in WASM else host_target().program_name)
 
 
 def artifact_inventory(dest, commands):

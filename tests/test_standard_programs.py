@@ -6,14 +6,34 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from crank_lang.backends.c.native_build import COFF, ELF
 from tools.bench import benchmark_programs as bench
 
 TOOLS = {k: shutil.which(k) for k in ('clang', 'rustc', 'go', 'node', 'zig')}
 QUICK = ('medium', 'large')
 
 
-@unittest.skipUnless(all(TOOLS[k] for k in ('clang', 'rustc', 'go', 'node')), 'toolchains required')
+class ProgramPaths(unittest.TestCase):
+    def test_build_and_execution_use_the_same_platform_artifacts(self):
+        dest = Path('scratch directory')
+        tools = {name: name for name in TOOLS}
+        for target, filename in ((COFF, 'program.exe'), (ELF, 'program')):
+            with self.subTest(target=target.format), patch.object(bench, 'host_target', return_value=target):
+                commands = bench.build_commands('json', dest, tools)
+                for key in commands:
+                    expected = dest / key / ('module.wasm' if key in bench.WASM else filename)
+                    self.assertEqual(bench.artifact(dest, key), expected)
+                    if key in ('c', 'go', 'rust'):
+                        self.assertEqual(commands[key][commands[key].index('-o') + 1], str(expected))
+                    if key == 'zig':
+                        self.assertIn('-femit-bin=' + str(expected), commands[key])
+                self.assertEqual('-lm' in commands['c'], target == ELF)
+                self.assertEqual('-fuse-ld=lld' in commands['c'], target == COFF)
+
+
+@unittest.skipUnless(TOOLS['clang'] and TOOLS['node'], 'clang and node required')
 class StandardProgramTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -28,6 +48,11 @@ class StandardProgramTests(unittest.TestCase):
         dest = self.folder / workload
         commands = bench.build_commands(workload, dest, TOOLS)
         commands.pop('unified-debug')
+        # Keep the byte oracle and Crank engines running on hosts that
+        # lack one of the separate reference toolchains.
+        for key, tool in (('rust', 'rustc'), ('go', 'go')):
+            if not TOOLS[tool]:
+                commands.pop(key)
         for key, args in commands.items():
             (dest / key).mkdir(parents=True, exist_ok=True)
             bench.command(args, env=self.env, timeout=300)

@@ -1,5 +1,9 @@
 #include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -76,6 +80,9 @@ static uint32_t bump(struct table *t, const uint8_t *key, size_t len) {
 static int space(uint8_t byte) { return byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'; }
 
 int main(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;
+#endif
     uint8_t *data = NULL;
     size_t size = 0;
     struct table t = {0};

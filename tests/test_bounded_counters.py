@@ -7,6 +7,9 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
+
 SOURCE = """module tests.bounded_counters
 import "core:io"
 
@@ -59,7 +62,7 @@ class BoundedCounterTests(unittest.TestCase):
             for data, lines_fit, parity_fit in ((b'\n', True, True), (b'\n\n', False, False),
                                                  (b'a', True, True), (b'', True, True)):
                 with self.subTest(data=data):
-                    native = subprocess.run([str(out / 'program')], input=data, capture_output=True, timeout=30)
+                    native = subprocess.run([str(out / host_target().program_name)], input=data, capture_output=True, timeout=30)
                     reference = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                                input=data, capture_output=True, timeout=60)
                     newlines = data.count(b'\n')

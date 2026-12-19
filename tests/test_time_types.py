@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import TIME_CLOCK, TIME_DURATION, TIME_INSTANT, Ty, is_token, time_arithmetic, time_assignment
 
 FIXTURE = ROOT / "tests" / "pass" / "time-types.crk"
@@ -57,7 +58,7 @@ class Programs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             native = Path(folder) / "native"
             crank("build", FIXTURE, "-o", native, "--target", "native")
-            self.assertEqual(run(native / "program").stdout.splitlines(), EXPECTED)
+            self.assertEqual(run(native / host_target().program_name).stdout.splitlines(), EXPECTED)
             for backend in ("clang", "direct"):
                 with self.subTest(backend=backend):
                     out = Path(folder) / backend
@@ -85,7 +86,7 @@ class Programs(unittest.TestCase):
             self.assertNotEqual(crank("run", source, check=False).returncode, 0)
             native = Path(folder) / "native"
             crank("build", source, "-o", native, "--target", "native")
-            self.assertNotEqual(run(native / "program", check=False).returncode, 0)
+            self.assertNotEqual(run(native / host_target().program_name, check=False).returncode, 0)
 
     def test_a_scaled_duration_past_the_range_traps(self):
         with tempfile.TemporaryDirectory() as folder:

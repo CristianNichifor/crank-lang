@@ -10,6 +10,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.frontend.frontend import compile_source  # noqa: E402
 from crank_lang.ir.loop_accumulators import bounded_accumulator_operations  # noqa: E402
 
@@ -242,7 +243,7 @@ class LoopAccumulatorBackendTests(unittest.TestCase):
                                     '--release', '--native-artifact', 'exe', '-o', str(out)],
                                    check=True, capture_output=True, timeout=180)
                     self.assertEqual(len(CHECKED_U64_MUL.findall((out / 'module.c').read_text())), checked)
-                    run = subprocess.run([str(out / 'program')], capture_output=True, timeout=30)
+                    run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=30)
                     reference = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source)],
                                                capture_output=True, timeout=60)
                     self.assertEqual((run.returncode, run.stdout), (reference.returncode, reference.stdout), reference.stderr)
