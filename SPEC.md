@@ -3357,13 +3357,14 @@ Import `core:json_number` for numeric conversions. These functions allocate
 nothing and return errors from `json.Error`. Importing `core:json` alone
 does not load the numeric parser or its floating-point tables.
 
-- `read_i64(data)`, `read_u64(data)` and `read_f64(data)` validate a complete
-  JSON number and convert it with the corresponding `core:parse` conversion.
-  Integer reads reject fractions and exponents with `InvalidSyntax`. Negative
-  zero converts to zero for both integer types. Integer overflow and binary64
-  overflow fail with `OutOfRange`. Floating-point underflow follows
-  `core:parse`, including signed zero. Syntax validation alone imposes no
-  numeric range limit.
+- `read_i64(data)`, `read_u64(data)`, `read_f32(data)` and `read_f64(data)`
+  validate a complete JSON number and convert it with the corresponding
+  `core:parse` conversion. Integer reads reject fractions and exponents with
+  `InvalidSyntax`. Negative zero converts to zero for both integer types.
+  Floating-point reads round once to the target precision, ties to even.
+  `read_f32` does not pass through `f64`. Underflow preserves the sign of
+  zero. Overflow of any target type fails with `OutOfRange`. Syntax
+  validation alone imposes no numeric range limit.
 - `write_i64(value, mut out)` and `write_u64(value, mut out)` write decimal
   digits with a leading minus for negative values and return the byte count.
   A short buffer fails with `NoRoom` without modifying any bytes.

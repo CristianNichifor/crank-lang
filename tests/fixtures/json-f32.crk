@@ -1,0 +1,18 @@
+import "core:bytes"
+import "core:io"
+import "core:json_number"
+
+fn show(data: []u8) {
+    let n = json_number.read_f32(data) catch |why| {
+        print(error_name(why))
+        return
+    }
+    print(f32_to_bits(n))
+}
+
+fn main(host: Host) -> io.Error!void {
+    mut heap = system_allocator()
+    let data = try io.read_stream(host.stdin, mut heap)
+    let lines = bytes.split(view(data), 10)
+    for line in lines { show(line) }
+}

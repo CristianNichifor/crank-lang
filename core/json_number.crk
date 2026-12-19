@@ -19,6 +19,10 @@ export fn read_i64(data: []u8) -> json.Error!i64 { return numeric(i64, data) }
 
 export fn read_u64(data: []u8) -> json.Error!u64 { return numeric(u64, data) }
 
+/// Round the decimal directly to binary32, even when it is closer to a
+/// rounding boundary than binary64 can distinguish.
+export fn read_f32(data: []u8) -> json.Error!f32 { return numeric(f32, data) }
+
 export fn read_f64(data: []u8) -> json.Error!f64 { return numeric(f64, data) }
 
 export fn write_i64(value: i64, out: mut []u8) -> json.Error!usize {
