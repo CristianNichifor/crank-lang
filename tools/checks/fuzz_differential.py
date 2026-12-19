@@ -9,6 +9,7 @@ Trap text and exit signals are not compared.
     python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
     python3 tools/checks/fuzz_differential.py --seed 17 --minimize
     python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin
+    python3 tools/checks/fuzz_differential.py --replay main.crk --case finding.json
     python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin --mutations 16 --mutation-seed 7
     python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
 """
@@ -18,6 +19,7 @@ import io
 import json
 import time
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -903,11 +905,57 @@ def replay_error(path, error):
             'outcome': 'inconclusive' if isinstance(error, Inconclusive) else 'error'}
 
 
-def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False):
+def saved_case(path, reduced):
+    """Read only the input, build mode and expected results. Never select code from the report."""
+    if not path.is_file():
+        raise ValueError('--case requires a regular JSON file')
+    limit = 2 * 1024 * 1024
+    with path.open('rb') as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError('--case exceeds 2 MiB')
+    report = json.loads(raw)
+    if not isinstance(report, dict) or report.get('outcome') != 'diverged' or type(report.get('release')) is not bool:
+        raise ValueError('--case requires a saved divergence with a release setting')
+
+    def decode(data, key):
+        value = data.get(key)
+        if not isinstance(value, str):
+            raise ValueError(f'--case requires {key}')
+        return base64.b64decode(value, validate=True)
+
+    prefix = 'minimized_' if reduced else ''
+    stdin = decode(report, prefix + 'input_base64')
+    size = report.get(prefix + 'input_bytes')
+    if type(size) is not int or len(stdin) != size or size > MAX_INPUT:
+        raise ValueError('invalid saved input size')
+    entries = report.get('results')
+    backends = ('interpreter', 'native', 'clang-wasm', 'direct-wasm')
+    if not isinstance(entries, dict) or set(entries) != set(backends):
+        raise ValueError('--case requires results from all four backends')
+    expected = {}
+    for name in backends:
+        entry = entries[name]
+        status = entry.get('status') if isinstance(entry, dict) else None
+        if not isinstance(status, str) or not re.fullmatch(r'trap|exit:-?[0-9]+', status):
+            raise ValueError(f'invalid saved status for {name}')
+        expected[name] = {'status': status, 'output': decode(entry, 'stdout_base64')}
+    groups = divergence(expected)
+    if not groups or groups != report.get('groups'):
+        raise ValueError('saved divergence groups do not match backend results')
+    return stdin, report['release'], expected
+
+
+def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False,
+           case_path=None, reduced=False):
     """Compile in place to honor project permissions and imports. Run trusted code only."""
     from crank_lang.semantics.host_uses import HostUses
     from tools.checks.conformance import checked
 
+    if reduced and case_path is None:
+        raise ValueError('--reduced requires --case')
+    if case_path is not None and (input_path is not None or mutations):
+        raise ValueError('--case selects one saved input and cannot be combined with --input or --mutations')
     if not 0 <= mutations <= 100:
         raise ValueError('--mutations must be between 0 and 100')
     if not 0 <= mutation_seed < 1 << 64:
@@ -923,7 +971,12 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
     if refused:
         raise ValueError('replay supports standard streams only, found: ' + ', '.join(refused))
     stdin = b''
-    if input_path is not None:
+    if case_path is not None:
+        stdin, saved_release, expected = saved_case(case_path, reduced)
+        if release and not saved_release:
+            raise ValueError('--release conflicts with the saved debug build')
+        release = saved_release
+    elif input_path is not None:
         if not input_path.is_file():
             raise ValueError('--input requires a regular file')
         with input_path.open('rb') as stream:
@@ -937,7 +990,13 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         reduce_with = rerun if reduce_failure else None
         if not mutations:
             results = execute_checked(typed, Path(temp), release, stdin)
-            return replay_report(path, release, stdin, results, reduce_with)
+            entry = replay_report(path, release, stdin, results, reduce_with)
+            if case_path is not None:
+                # A reduction preserves backend groups and statuses, but stdout may change.
+                entry['reproduced'] = signature(results) == signature(expected)
+                if not reduced:
+                    entry['exact_match'] = results == expected
+            return entry
         report = {'program': str(path), 'release': release, 'mutation_seed': mutation_seed,
                   'mutations': mutations, 'outcome': 'agreed', 'agreed': 0}
         for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
@@ -963,8 +1022,9 @@ def replay_report(path, release, stdin, results, reduce_with=None):
              'results': {name: {'status': result['status'],
                                 'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
                          for name, result in results.items()}}
-    if groups and reduce_with:
+    if groups:
         entry['input_base64'] = base64.b64encode(stdin).decode('ascii')
+    if groups and reduce_with:
         try:
             reduced, attempts = minimize_input(stdin, signature(results), reduce_with)
             entry.update(minimized_input_base64=base64.b64encode(reduced).decode('ascii'),
@@ -986,7 +1046,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replay', type=Path, help='execute a trusted Crank program with standard streams only')
-    parser.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--case', type=Path, help='replay the stdin and build mode of a saved divergence report')
+    parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
+    inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
     parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
     parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
     mode.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
@@ -1000,6 +1063,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not (shutil.which('node') and shutil.which('clang')):
         parser.error('node and clang are required')
+    if args.case is not None and args.replay is None:
+        parser.error('--case requires --replay')
+    if args.reduced and args.case is None:
+        parser.error('--reduced requires --case')
     if args.input is not None and args.replay is None:
         parser.error('--input requires --replay')
     if args.mutations is not None and args.replay is None:
@@ -1008,11 +1075,12 @@ def main(argv=None):
         parser.error('--mutation-seed requires --mutations')
     if args.replay is not None:
         if args.report or args.jobs != 1 or args.profile != 'mixed':
-            parser.error('--replay supports --input, --mutations, --mutation-seed, --minimize and --release only')
+            parser.error('--replay cannot use --report, multiple jobs or generator profiles')
         try:
             with redirect_stdout(sys.stderr):
                 entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
-                               mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize)
+                               mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize,
+                               case_path=args.case, reduced=args.reduced)
         except Exception as error:
             entry = replay_error(args.replay, error)
         print(json.dumps(entry, indent=2))

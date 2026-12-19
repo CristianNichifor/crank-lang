@@ -42,8 +42,25 @@ with exit status 1. Its JSON report includes `case` and the exact binary input
 as `input_base64`. A divergence also includes backend groups, statuses and
 base64 stdout. Setup errors, such as a permission refusal, have no input case.
 
-If the report contains a failing case, extract it and replay without mutations.
-Use the same project, compiler and release setting.
+Replay a divergence directly from a saved JSON report of up to 2 MiB.
+Supply the trusted program explicitly. The tool ignores the program path
+in the report and checks the current project's permissions again.
+
+```sh
+python3 tools/checks/fuzz_differential.py \
+  --replay tests/fixtures/host-stream-read.crk --case "$work/report.json"
+```
+
+The tool restores the exact stdin bytes and the original debug or release
+mode. It runs one case without regenerating mutations. The new report sets
+`reproduced` when the same backends disagree with the same exit codes or
+trap statuses. `exact_match` also requires identical stdout for each backend.
+The command exits 0 if all four backends now agree and 1 if any divergence
+remains, even if it differs from the original finding.
+
+For a larger report or a campaign that ended in an execution error or an
+inconclusive case, extract the input manually. Use the same project, compiler
+and release setting.
 
 ```sh
 python3 - "$work/report.json" "$work/failed.bin" <<'PY'
@@ -68,8 +85,10 @@ may change. The original seed file stays untouched.
 
 The JSON report retains the original results and `input_base64`. It adds
 `minimized_input_base64`, `minimized_input_bytes` and `reduction_trials`.
-To replay the reduced case, use `minimized_input_base64` in the extraction
-example above and choose a fresh output file. An empty string represents
+To replay the reduced case, add `--reduced` to the `--case` command.
+This compares backend groups and statuses and omits `exact_match` because
+stdout may change during reduction. For manual extraction use
+`minimized_input_base64` and choose a fresh output file. An empty string represents
 zero bytes. The reduced input can equal the original if no deletion worked.
 If the disagreement changes during verification or execution fails, the
 report includes `reduction_error` and keeps the original finding. A

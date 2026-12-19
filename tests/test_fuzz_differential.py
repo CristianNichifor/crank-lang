@@ -199,6 +199,79 @@ class InputReductionTests(unittest.TestCase):
         self.assertNotIn('minimized_input_base64', report)
 
 
+class SavedCaseTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.case = Path(folder.name) / 'finding.json'
+        self.data = b'\x00\x80\xff'
+        self.results = {name: {'status': 'exit:0', 'output': self.data}
+                        for name in ('interpreter', 'native', 'clang-wasm', 'direct-wasm')}
+        self.results['native']['output'] = b'other'
+        # The recorded path is metadata. Only --replay selects executable code.
+        self.report = fuzz.replay_report(self.case.parent / 'absent.crk', True, self.data, self.results)
+        self.case.write_text(json.dumps(self.report))
+
+    def test_exact_reproduction_uses_explicit_program_and_saved_mode(self):
+        stdout = io.StringIO()
+        with patch.object(fuzz.shutil, 'which', return_value='/tool'), redirect_stdout(stdout), \
+                patch.object(fuzz, 'execute_checked', return_value=self.results) as run:
+            code = fuzz.main(['--replay', str(STREAM_PROGRAM), '--case', str(self.case)])
+        self.assertEqual(code, 1)
+        entry = json.loads(stdout.getvalue())
+        self.assertTrue(entry['exact_match'])
+        self.assertTrue(entry['reproduced'])
+        self.assertEqual(entry['program'], str(STREAM_PROGRAM))
+        self.assertEqual(run.call_args.args[2:], (True, self.data))
+        run.assert_called_once()
+
+    def test_same_groups_with_different_output_are_not_an_exact_match(self):
+        changed = {**self.results, 'native': {'status': 'exit:0', 'output': b'different'}}
+        with patch.object(fuzz, 'execute_checked', return_value=changed):
+            entry = fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case)
+        self.assertTrue(entry['reproduced'])
+        self.assertFalse(entry['exact_match'])
+
+    def test_reduced_zero_byte_input_compares_status_and_groups_only(self):
+        self.report.update(minimized_input_bytes=0, minimized_input_base64='')
+        self.case.write_text(json.dumps(self.report))
+        for status in ('exit:0', 'trap'):
+            current = {**self.results, 'native': {'status': status, 'output': b''}}
+            with self.subTest(status=status), patch.object(fuzz, 'execute_checked', return_value=current) as run:
+                entry = fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, reduced=True)
+                self.assertEqual(run.call_args.args[-1], b'')
+                self.assertEqual(entry['reproduced'], status == 'exit:0')
+                self.assertNotIn('exact_match', entry)
+
+    def test_invalid_reports_fail_before_execution(self):
+        changes = [{'release': 'false'}, {'input_base64': '!!'}, {'input_bytes': 0},
+                   {'input_base64': base64.b64encode(bytes(65537)).decode(), 'input_bytes': 65537},
+                   {'outcome': 'agreed'}, {'results': {}}, {'groups': []}]
+        with patch.object(fuzz, 'execute_checked') as run:
+            for index, fields in enumerate(changes):
+                self.case.write_text(json.dumps({**self.report, **fields}))
+                with self.subTest(index=index), self.assertRaises(ValueError):
+                    fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case)
+            self.case.write_bytes(bytes(2 * 1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, '2 MiB'):
+                fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case)
+            run.assert_not_called()
+
+    def test_refuses_conflicts_and_rechecks_project_permissions(self):
+        self.report['release'] = False
+        self.case.write_text(json.dumps(self.report))
+        with patch.object(fuzz, 'execute_checked') as run:
+            with self.assertRaisesRegex(ValueError, 'debug'):
+                fuzz.replay(STREAM_PROGRAM, None, True, case_path=self.case)
+            with self.assertRaisesRegex(ValueError, 'minimized_input_base64'):
+                fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, reduced=True)
+            with self.assertRaisesRegex(ValueError, 'mutations'):
+                fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, mutations=1)
+            with self.assertRaisesRegex(ValueError, 'standard streams only'):
+                fuzz.replay(STREAM_PROGRAM.with_name('host-read-arena.crk'), None, False, case_path=self.case)
+            run.assert_not_called()
+
+
 class ReplayTests(unittest.TestCase):
     def test_replay_respects_project_permissions_before_execution(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked') as execute:
@@ -237,6 +310,25 @@ class ReplayTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
+    def test_saved_divergence_now_agrees_on_all_backends(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'finding.json'
+            data = b'ab\x80c'
+            previous = {name: {'status': 'exit:1', 'output': data}
+                        for name in ('interpreter', 'native', 'clang-wasm', 'direct-wasm')}
+            previous['native']['status'] = 'trap'
+            path.write_text(json.dumps(fuzz.replay_report(STREAM_PROGRAM, False, data, previous)))
+            result = subprocess.run([sys.executable, fuzz.__file__, '--replay', STREAM_PROGRAM.resolve(),
+                                     '--case', path], cwd=temp, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report['outcome'], 'agreed')
+            self.assertFalse(report['reproduced'])
+            self.assertFalse(report['exact_match'])
+            self.assertEqual(report['input_bytes'], len(data))
+            for backend in report['results'].values():
+                self.assertEqual(base64.b64decode(backend['stdout_base64']), data + b'2\nstream is not readable\n')
+
     def test_mutation_campaign_on_all_four_backends(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'input.bin'
