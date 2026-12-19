@@ -1,3 +1,9 @@
+/* Darwin exposes st_mtimespec in its extended stat layout. */
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE 1
+#elif !defined(_WIN32) && !defined(__wasm__)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "c_file_time_runtime.h"
 #ifdef __wasm__
 #define WASI(name) __attribute__((import_module("wasi_snapshot_preview1"), import_name(#name)))

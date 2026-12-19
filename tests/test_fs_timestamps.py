@@ -36,7 +36,7 @@ class FileTimestampTests(unittest.TestCase):
     def compile_probe(self, folder, wasm=False):
         target = folder / ('probe.wasm' if wasm else 'probe.exe' if os.name == 'nt' else 'probe')
         flags = ['--target=wasm32', '-nostdlib', '-ffreestanding', '-fno-builtin',
-                 '-Wl,--no-entry', '-Wl,--export=_start', '-Wl,--export-memory'] if wasm else ['-D_POSIX_C_SOURCE=200809L']
+                 '-Wl,--no-entry', '-Wl,--export=_start', '-Wl,--export-memory'] if wasm else []
         self.run_ok(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                      *flags, '-I', ROOT / 'runtime/c', PROBE, '-o', target], folder)
         return target
