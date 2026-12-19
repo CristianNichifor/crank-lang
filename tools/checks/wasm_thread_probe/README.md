@@ -8,14 +8,14 @@ Run it offline with Python, Clang, LLD, LLVM objdump and Node available.
 python3 tools/checks/wasm_thread_probe/run.py
 ```
 
-The script builds one plain and two shared-memory wasm32 modules from the same
-C fixture. It records compiler versions, disassemblies and test results in
+The script builds plain and shared-memory Wasm modules from the same C
+fixture, including a pair linked with a compiled Crank export. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The seventeen Node handshake tests cover the following cases.
+The eighteen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -23,6 +23,10 @@ The seventeen Node handshake tests cover the following cases.
   the expected sum and a per-participant count. The worker reports its Node
   thread ID, instance stack pointer and address of a live C stack slot.
   The caller checks that the stack slots lie in separate reserved regions.
+- A separate pair of modules invokes the same freestanding Crank function
+  in each job. A real worker, caller-only fallback and a scalar module all
+  agree with an independent sum. Cancellation after the first peer effect
+  isolates the worker's first Crank result.
 - A worker exits cleanly after publishing completion but before sending its
   report. The host rejects the operation after teardown, preserves both
   participants' effects exactly once and allows a new generation to run.
@@ -84,6 +88,25 @@ An in-flight atomic effect can race with the cancellation check, so the
 cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
+
+## Compiled Crank work
+
+The runner uses the freestanding C backend to emit [contribution.crk](contribution.crk)
+and links the generated translation unit with the harness in
+`crank-scalar.wasm` and `crank-threaded.wasm`. Each participant calls the
+Crank export once per index from 1 through 1,000. The C harness adds each
+result to the shared total atomically in the threaded build. The independent
+sum of squares plus one per index is 333,834,500 per participant. The
+cancellation case expects the full caller contribution plus exactly 2 from
+the worker. The fixture's own four-backend check can also run separately.
+
+```sh
+./crank test tools/checks/wasm_thread_probe/contribution.crk --backend all
+```
+
+This tests a pure scalar Crank export on a worker. The C harness still
+owns dispatch, synchronization and cancellation. The test does not run
+Crank task lowering or share an allocator between instances.
 
 ## Node peer stacks and shutdown
 

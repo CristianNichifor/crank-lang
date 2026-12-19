@@ -56,12 +56,12 @@ function startPeer(memory, mode, token, module = threaded) {
     return null;
 }
 
-async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
+async function runThreaded(mode, wait = timeout, memory = sharedMemory(), module = threaded) {
     const words = state(memory);
     const workers = [];
     const reports = [];
     const errors = [];
-    const guest = new WebAssembly.Instance(threaded, {
+    const guest = new WebAssembly.Instance(module, {
         env: {
             memory,
             start_worker(start, argument) {
@@ -70,7 +70,7 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                 if (mode === 'refused') return -1;
                 let worker;
                 try {
-                    worker = startPeer(memory, mode, guest.generation(argument));
+                    worker = startPeer(memory, mode, guest.generation(argument), module);
                     if (!worker) return -1;
                 } catch {
                     return -1;
@@ -163,6 +163,31 @@ test('threaded module executes on a real worker and caller', async () => {
     assert.ok(run.workerReports[0].slot >= workerStackTop - 16384 &&
         run.workerReports[0].slot < workerStackTop);
     assert.ok(run.callerStack < workerStackTop - 16384);
+});
+
+test('compiled Crank contribution agrees on worker, caller and scalar paths', async () => {
+    const plain = new WebAssembly.Module(readFileSync(new URL('crank-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('crank-threaded.wasm', output)));
+    const scalarGuest = new WebAssembly.Instance(plain).exports;
+    // Independent sum of i*i + 1 over the inclusive range 1..1000.
+    const one = iterations * (iterations + 1) * (2 * iterations + 1) / 6 + iterations;
+    assert.equal(scalarGuest.contribution(7), 50);
+    assert.equal(scalarGuest.run_jobs(stateAddress, iterations, 0n), 2 * one);
+    const memory = sharedMemory();
+    const run = await runThreaded('normal', timeout, memory, module);
+    assert.equal(run.result, 2 * one);
+    assert.deepEqual(run.state, [2 * one, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
+    assert.ok(run.workerReports[0].threadId > 0);
+    assert.equal(run.workerReports[0].completed, 1);
+    const refused = await runThreaded('refused', timeout, memory, module);
+    assert.equal(refused.result, 2 * one);
+    assert.deepEqual(refused.state, [2 * one, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
+
+    // The barrier isolates the peer's first Crank result (1*1 + 1).
+    const partial = await runThreaded('cancel-running', timeout, memory, module);
+    assert.equal(partial.result, -1);
+    assert.deepEqual(partial.state, [one + 2, iterations, 1, iterations, 2, phase.cancelled, 1, 1]);
+    assert.equal(partial.workerReports[0].completed, 0);
 });
 
 test('clean exit without a report fails after teardown without replay', async () => {

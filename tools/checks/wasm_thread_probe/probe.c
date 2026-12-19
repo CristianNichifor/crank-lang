@@ -39,9 +39,17 @@ typedef struct {
     unsigned partial_ready;
 } State;
 
+#ifdef CRANK_JOB
+/* Link the freestanding Crank export as a separate C translation unit. */
+extern unsigned uni_export_contribution(unsigned index);
+#define CONTRIBUTION(index) uni_export_contribution(index)
+#else
+#define CONTRIBUTION(index) (index)
+#endif
+
 static void job(State *state) {
     for (unsigned i = 0; i < state->iterations; ++i)
-        ADD(&state->total, i + 1);
+        ADD(&state->total, CONTRIBUTION(i + 1));
 }
 
 /* Record an actual live C stack slot as an integer, without dereferencing
@@ -84,7 +92,7 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned token, unsigned pau
         return 0;
     unsigned count = 0;
     while (count < state->iterations && LOAD(&state->phase) == ((token << PHASE_BITS) | RUNNING)) {
-        ADD(&state->total, ++count);
+        ADD(&state->total, CONTRIBUTION(++count));
         STORE(&state->worker_count, count);
         if (pause_after && count == pause_after) {
 #ifdef GROWABLE

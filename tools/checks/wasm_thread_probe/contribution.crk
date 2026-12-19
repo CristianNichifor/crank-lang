@@ -1,0 +1,10 @@
+// Both participants call this pure function on their own instance stack.
+export extern "C" fn contribution(index: u32) -> u32 {
+    return index * index + 1
+}
+
+test "worker contribution" {
+    assert_equal(contribution(0), 1)
+    assert_equal(contribution(7), 50)
+    assert_equal(contribution(1000), 1000001)
+}

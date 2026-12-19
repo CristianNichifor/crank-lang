@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -18,6 +19,20 @@ def run(*args, timeout=30):
     return completed.stdout
 
 
+def emit_contribution():
+    sys.path.insert(0, str(ROOT))
+    from crank_lang.backends.c.backend import CBackend
+    from crank_lang.frontend.modules import compile_path
+
+    _, checker, diagnostics, _ = compile_path(HERE / 'contribution.crk')
+    if diagnostics:
+        raise RuntimeError(diagnostics)
+    source, _ = CBackend(checker, profile='freestanding').generate()
+    path = OUTPUT / 'contribution.c'
+    path.write_text(source, encoding='utf-8')
+    return str(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wasmtime', help='also run the legacy WASI threads guest with this CLI')
@@ -31,9 +46,12 @@ def main():
               '-Wl,--initial-memory=262144',
               '-Wl,-z,stack-size=16384', '-Wl,--export=__stack_pointer']
     shared = ['-matomics', '-mbulk-memory', '-Wl,--shared-memory', '-Wl,--import-memory']
+    contribution = emit_contribution()
     variants = {
         'scalar': ['-Wl,--export-memory'],
         'threaded': ['-DTHREADED', *shared],
+        'crank-scalar': ['-DCRANK_JOB', '-Wl,--export-memory', contribution],
+        'crank-threaded': ['-DCRANK_JOB', '-DTHREADED', *shared, contribution],
         'growable': ['-DTHREADED', '-DGROWABLE', *shared],
     }
     for name, flags in variants.items():
@@ -42,7 +60,7 @@ def main():
         run('clang', *common, f'-Wl,--max-memory={maximum}', *flags, str(HERE / 'probe.c'), '-o', str(path))
         disassembly = run('llvm-objdump', '-d', str(path))
         path.with_suffix('.disassembly.txt').write_text(disassembly)
-        if name != 'scalar':
+        if '-DTHREADED' in flags:
             for opcode in ('i32.atomic.rmw.add', 'i32.atomic.load', 'i32.atomic.store',
                            'i32.atomic.rmw.cmpxchg', 'memory.atomic.wait32', 'memory.atomic.notify'):
                 if opcode not in disassembly:
