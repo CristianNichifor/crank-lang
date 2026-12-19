@@ -339,6 +339,9 @@ For a debugger, build with
 `./crank build main.crk --target wasm --wasm-backend direct --dwarf -o out`.
 This implies `--line-table` and adds DWARF 4 line and function information
 and locations for scalar locals with a verified slot and live range.
+By-value 32-bit and 64-bit numeric parameters carry their Crank types
+when the Wasm slot matches. Borrowed parameters expose the raw address.
+A parameter location ends at the first possible overwrite of its slot.
 For a scalar declared inside a first-level `if` or `else` arm, the location
 starts after the initializer writes its slot and ends at the arm boundary.
 Reused slots, aliases, frame storage and deeper scopes may be omitted.
