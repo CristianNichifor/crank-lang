@@ -206,6 +206,41 @@ print(list(data))
     def test_pointers_and_c_functions_have_their_types(self):
         self.assertEqual(self.call(POINTERS, POINTERS_HOST), ['3 7 5 None 0.5 False', '4 7 5 0.5 True'])
 
+    def test_returned_records_keep_python_pointer_and_callback_owners_alive(self):
+        library = POINTERS + """error Bad { Empty }
+extern "C" type Box { nodes: [1]Node, _crank_keepalive: i32 }
+export extern "C" fn checked(nodes: []Node) -> Bad!Box {
+    if nodes.len == 0 { fail Bad.Empty }
+    return Box { nodes: [1]Node { nodes[0] }, _crank_keepalive: 57 }
+}
+"""
+        host = """import ctypes, gc, sys, weakref
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+
+def call(export):
+    leaf = module.Leaf(2.5)
+    callback = lambda n: n + 4
+    node = module.Node(value=1, last=ctypes.pointer(leaf))
+    node.visit = type(node.visit)(callback)
+    result = export(node) if export is module.bump else export([node])
+    return result, weakref.ref(leaf), weakref.ref(callback)
+
+for export in (module.bump, module.checked):
+    result, leaf, callback = call(export)
+    gc.collect()
+    if leaf() is None or callback() is None:
+        raise RuntimeError("expired owner")
+    if export is module.checked and result._crank_keepalive != 57:
+        raise RuntimeError("record field overwritten")
+    node = result if export is module.bump else result.nodes[0]
+    print(node.last.contents.weight, node.visit(3))
+    del node, result
+    gc.collect()
+    print(leaf() is None, callback() is None)
+"""
+        self.assertEqual(self.call(library, host), ['2.5 7', 'True True'] * 2)
+
     def test_text_pointers_and_array_fields(self):
         self.assertEqual(self.call(TEXT, TEXT_HOST), ["3 False b'h' b'hi' [1, 2, 3, 4] 32"])
 

@@ -353,6 +353,20 @@ def python_binding(surface):
             by_name[record.name] = claim(record.name, record, f"the type {record.name}")
             records.append(record)
         classes[record.tag] = by_name[record.name]
+    # ctypes copies the bits of a returned struct, but no references to
+    # Python-owned pointees or callback thunks. Records are in definition
+    # order, so a by-value nested record has already been classified.
+    pointer_records = {}
+    def contains_pointer(ty):
+        if ty.name == "array": return contains_pointer(ty.elem)
+        return is_c_pointer(ty) or is_c_function(ty) or ty.name in pointer_records
+
+    for record in surface.records:
+        if any(contains_pointer(field.c_type) for field in record.fields):
+            attr = "_crank_keepalive"
+            while any(field.name == attr for field in record.fields): attr += "_"
+            pointer_records[record.tag] = attr
+
     def typed(ty):
         if ty.name in _PY_SCALARS and not ty.args and ty.elem is None: return "ctypes." + _PY_SCALARS[ty.name]
         if ty.name == "array": return f"({typed(ty.elem)} * {ty.size})"
@@ -429,14 +443,24 @@ def python_binding(surface):
         restype = "ctypes.c_int32" if function.fallible else value
         lines += ["", f'{raw} = getattr(_library, "{function.symbol}")', f"{raw}.argtypes = [{', '.join(argtypes)}]", f"{raw}.restype = {restype}",
                   "", "", f"def {public}({', '.join(parameters)}):", f"    # {function.file}:{function.line}", *prepare]
-        if not function.fallible: lines.append(f"    return {raw}({', '.join(arguments)})")
+        keepalive = pointer_records.get(function.value.name)
+        owners = []
+        if keepalive:
+            owners = [name for param, name in zip(function.params, parameters, strict=True)
+                      if param.type.name == "slice" or contains_pointer(param.type)]
+        if not function.fallible:
+            call = f"{raw}({', '.join(arguments)})"
+            lines.append(f"    out = {call}" if owners else f"    return {call}")
         else:
             if value:
                 lines.append(f"    out = {value}()")
                 arguments.append("ctypes.byref(out)")
             scalar = function.value.name in _PY_SCALARS or value == "ctypes.c_void_p"
-            lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)",
-                      *([f"    return out{'.value' if scalar else ''}"] if value else [])]
+            lines += [f"    code = {raw}({', '.join(arguments)})", f"    if code: raise {enums.get(function.error, 'CrankError')}(code)"]
+            if value and not owners: lines.append(f"    return out{'.value' if scalar else ''}")
+        if owners:
+            lines += ["    # Keep argument storage alive for pointers and callbacks copied into the result.",
+                      f"    out.{keepalive} = ({', '.join(owners)},)", "    return out"]
         lines.append("")
     if surface.trap_hook:
         lines += ["", "_TrapHook = ctypes.CFUNCTYPE(None, ctypes.c_char_p)", f'_on_trap = getattr(_library, "{surface.library}_on_trap")',
