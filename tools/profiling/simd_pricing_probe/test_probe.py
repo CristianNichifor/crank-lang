@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import unittest
 
-from tools.profiling.simd_pricing_probe import run as probe
+from tools.profiling.simd_pricing_probe import dynamic, run as probe
 
 
 class PricingProbeTests(unittest.TestCase):
@@ -23,6 +23,59 @@ class PricingProbeTests(unittest.TestCase):
                             if opcode not in probe.DIVISION_LANES))
         self.assertEqual(probe.profile.OP_WEIGHTS, production)
         self.assertFalse(any((0xfd, opcode) in production for opcode in prices))
+
+    def test_candidate_loop_covers_every_price_without_modifying_production(self):
+        prices = probe.candidate_prices()
+        binary = dynamic.loop_module()
+        (_, counts), = probe.body_counts(binary)
+        self.assertEqual(len(prices), 51)
+        self.assertEqual(counts, {op: 60 if op == 0x0c else 1 for op in prices})
+        original = probe.profile.OP_WEIGHTS
+        snapshot = original.copy()
+        review = dynamic.candidate_profiler(prices)
+        self.assertIsNot(review.OP_WEIGHTS, original)
+        review.instrument(binary)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+        del prices[0x8e]
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction 0xfd 0x8e'):
+            dynamic.candidate_profiler(prices).instrument(binary)
+        review.instrument(binary)
+        self.assertIs(probe.profile.OP_WEIGHTS, original)
+        self.assertEqual(original, snapshot)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_candidate_loop_executes_exact_counts_even_on_repeated_calls(self):
+        snapshot = probe.profile.OP_WEIGHTS.copy()
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        binary = dynamic.loop_module()
+        records = dynamic.measure(review, binary)
+        self.assertEqual([(r['value'], r['raw'], r['weighted']) for r in records],
+                         [(0, 6, 6), (1, 195, 233), (257, 48579, 58345), (1, 195, 233), (0, 6, 6)])
+        review.OP_WEIGHTS[0xfd, 0xe7] = 1
+        with self.assertRaisesRegex(ValueError, 'Unexpected candidate totals'):
+            dynamic.measure(review, binary)
+        self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_candidate_counts_execute_real_direct_checksum(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(probe.ROOT / 'benchmarks/simd-checksum/narrow.crk')
+        self.assertEqual(diagnostics, [])
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        with tempfile.TemporaryDirectory() as folder:
+            build(checker, folder, experimental_simd=True)
+            binary = (Path(folder) / 'module.wasm').read_bytes()
+            rows = dynamic.measure(review, binary, checksum=True)
+        self.assertEqual([r['value'] for r in rows], [1179648, 946804, 1107572, 946804, 1179648])
+        self.assertEqual([r['raw'] for r in rows], [r['weighted'] for r in rows])
+        self.assertGreater(rows[2]['raw'], rows[1]['raw'])
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
 
     def test_llvm_counts_distinguish_unnamed_direct_functions(self):
         functions, names = probe.llvm_counts("""

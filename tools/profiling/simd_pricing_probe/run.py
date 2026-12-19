@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Compile an isolated SIMD pricing probe and compare static opcode inventories.
+"""Compare static SIMD inventories and run isolated candidate instruction counts.
 
 Run from any directory with Python, Clang, LLD, llvm-objdump and Node available.
 The candidate table is review data only. Production pricing is never modified.
-The probe writes tool versions, disassemblies, inventories and semantic smoke
-results under the repository's ignored outputs/simd-pricing-probe directory.
+In outputs/simd-pricing-probe, candidate-counts.json records exact dynamic
+counts on the synthetic all-opcode loop. With --include-narrow it also records
+the scalar and vector checksum results for Clang Wasm and Direct Wasm. Only
+actual compiler inventories contribute to coverage.json.
 """
 import argparse
 import csv
@@ -20,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.profiling import wasm_instruction_profile as profile
+from tools.profiling.simd_pricing_probe import dynamic
 
 
 def run(*args):
@@ -260,6 +263,10 @@ def main():
         direct.append(str(path))
     smoke = run('node', str(HERE / 'smoke.mjs'), *binaries)
     smoke += run('node', str(HERE / 'direct-smoke.mjs'), *direct)
+    review = dynamic.candidate_profiler(prices)
+    loop = dynamic.loop_module()
+    (output / 'candidate-loop.wasm').write_bytes(loop)
+    counts = {'candidate-loop': dynamic.measure(review, loop)}
     if args.include_narrow:
         # Always rebuild with this checkout and toolchain. Never count stale
         # observations from a previous checksum run as opcode coverage.
@@ -267,6 +274,9 @@ def main():
         narrow = ROOT / 'outputs/simd-checksum/narrow/report.json'
         for name, report in json.loads(narrow.read_text())['wasm'].items():
             reports['narrow/' + name] = report
+            binary = (narrow.parent / name).read_bytes()
+            counts[name] = dynamic.measure(review, binary, checksum=True)
+    (output / 'candidate-counts.json').write_text(json.dumps(counts, indent=2) + '\n')
     (output / 'smoke.log').write_text(smoke)
     (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
     missing, unobserved = coverage(reports, prices)
