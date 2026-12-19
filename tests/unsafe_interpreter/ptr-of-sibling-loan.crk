@@ -1,0 +1,28 @@
+// expect: 2 2 R035
+import "base:ptr"
+
+fn through(x: mut i32) {
+    unsafe {
+        let own = ptr.of_mut(mut x)
+        ptr.write(own, ptr.read(own) + 1)
+    }
+}
+
+fn later(x: mut i32, older: MutPtr(i32)) -> i32 {
+    unsafe { return ptr.read(older) }
+}
+
+fn nested(x: mut i32) {
+    unsafe {
+        let older = ptr.of_mut(mut x)
+        through(mut x)
+        print(ptr.read(older))
+        print(x)
+        print(later(mut x, older))
+    }
+}
+
+fn main() {
+    mut value = 1
+    nested(mut value)
+}

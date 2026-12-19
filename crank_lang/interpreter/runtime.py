@@ -54,7 +54,6 @@ class RawAllocation:
     root: object
     live: bool = True
     align: int = 1
-    depth: int = 0  # call depth that last derived a pointer to it
     @property
     def end(self): return self.base + self.size * len(self.places)
 
@@ -996,17 +995,19 @@ class Interpreter:
         memo = self.__dict__.setdefault("_raw_by_storage", {})
         found = memo.get(key)
         if found is not None and found[0].live:
-            # Taking the address again through a loan makes the pointer that
-            # loan's own (A3), so it no longer conflicts with it (R035).
-            found[0].depth = max(found[0].depth, self.depth)
-            return found[0].base
-        allocations = self.raw_allocations
-        base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
-        base += -base % max(16, self.raw_field_alignment(place_node))
-        allocation = RawAllocation(base, size, places, self.raw_root(place_node),
-                                   align=n.attrs.get("raw_element_align", size), depth=self.depth)
-        allocations.append(allocation)
-        memo[key] = (allocation, storage)  # storage keeps the id stable
+            base = found[0].base
+        else:
+            allocations = self.raw_allocations
+            base = allocations[-1].end + RAW_ALLOCATION_GAP if allocations else RAW_FIRST_ADDRESS
+            base += -base % max(16, self.raw_field_alignment(place_node))
+            allocation = RawAllocation(base, size, places, self.raw_root(place_node),
+                                       align=n.attrs.get("raw_element_align", size))
+            allocations.append(allocation)
+            memo[key] = (allocation, storage)  # storage keeps the id stable
+        # A3: re-derivation belongs to the active loans only. A later call at
+        # the same depth must not inherit the previous call's permissions.
+        for _, derived in self.__dict__.get("_raw_loans", ()):
+            derived[base] = derived.get(base, False) or n.attrs["raw_source"] == "of_mut"
         return base
     def raw_field_alignment(self, place):
         """align(N) of the record field a place names: the compiled backends place it at a multiple of N."""
@@ -1046,6 +1047,10 @@ class Interpreter:
         return any(Interpreter.raw_contains_container(child, container) for child in children)
     @staticmethod
     def raw_overlaps(loan, place):
+        # Explicit ref arguments and borrowed results wrap the underlying
+        # place. Compare storage identities, never wrapper or scalar values.
+        while isinstance(loan, ReadonlyReference): loan = loan.place
+        while isinstance(place, ReadonlyReference): place = place.place
         if loan is place: return True
         if type(place) is not Ref: return False
         storage, index = Interpreter.raw_element_position(place)
@@ -1068,10 +1073,12 @@ class Interpreter:
         conflict; older pointers do, for any access under a mut loan and for
         writes under a read-only one.
         """
-        for depth, held in self.__dict__.get("_raw_loans", ()):
-            if allocation.depth > depth: continue
+        for held, derived in self.__dict__.get("_raw_loans", ()):
+            through = derived.get(allocation.base)
             for loan, mutable in held:
-                if (mutable or write) and self.raw_overlaps(loan, place): self.raw_trap("R035", n)
+                if not write and (not mutable or through is not None): continue
+                if write and mutable and through: continue
+                if self.raw_overlaps(loan, place): self.raw_trap("R035", n)
     def raw_place(self, address, n, write=False):
         if address == 0: self.raw_trap("R030", n)
         allocation = self.raw_find(address)
@@ -1855,7 +1862,7 @@ class Interpreter:
                                                 or p.attrs["mutable"] or p.attrs.get("readonly"))]
             if loans:
                 stack = self.__dict__.setdefault("_raw_loans", [])
-                stack.append((self.depth, loans))
+                stack.append((loans, {}))
                 try: return self.invoke(fn, bindings, mapping)
                 finally: stack.pop()
         return self.invoke(fn, bindings, mapping)
