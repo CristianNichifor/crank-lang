@@ -486,6 +486,23 @@ fn main(host: Host) {
                 self.assertEqual(self.batches(fixture), [2])
                 self.race_free(fixture)
 
+    def test_private_record_channel(self):
+        # Exercise the real private SPSC helpers without exporting them to client code.
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder) / "records.crk"
+            fixture.write_text((ROOT / "core/sync.crk").read_text() + "\n" +
+                               (ROOT / "tests/fixtures/sync-channel-records.crk").read_text())
+            done = uni("test", fixture, "--backend", "all")
+            self.assertNotIn("SKIP", done.stdout)
+            native = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
+            text = "".join(p.read_text() for p in (native / ".native-cache").glob("*.c"))
+            self.assertRegex(text, r"uni_task_group\(u_task_group_\d+, 2,")
+            self.assertEqual(run(native / "program").stdout, "0\n")
+            done = self.sanitized(native)
+            self.assertNotIn("ThreadSanitizer", done.stderr)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout, "0\n")
+
     def test_shared_cells_agree_on_four_backends(self):
         for name, _ in SHARED_CELLS.items():
             with self.subTest(name):
