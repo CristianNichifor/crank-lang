@@ -6,7 +6,7 @@ and captures what it writes. It is native only.
 | Operation | Contract |
 | --- | --- |
 | `command(mut space, program) -> Error!Command` | A command that runs `program`, looked up on the `PATH` of the host when it names no folder. Its words live in `space`. |
-| `add(mut command, argument) -> Error!void` | Add one argument. An argument with a zero byte fails with `Failed`. |
+| `add(mut command, argument) -> Error!void` | Add one argument. An argument with a zero byte fails with `Failed`. A failed addition leaves the previous argument list intact. |
 | `run(host.process, command, mut output, mut errors) -> Error!i32` | Start the program, wait for it to end, append what it wrote to stdout to `output` and what it wrote to stderr to `errors`, and return its exit status. A program ended by signal `n` gives `128 + n`. |
 
 `output` and `errors` are `ByteBuilder`s of the caller, so the captured bytes stay in

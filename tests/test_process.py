@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from crank_lang.interpreter import os_process
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = '''import "core:byte_builder"
@@ -55,6 +58,68 @@ class ProcessTest(unittest.TestCase):
                 done = self.crank("run", "--backend", backend, str(self.source))
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertTrue(done.stdout.startswith(EXPECTED), done.stdout)
+
+    def test_rejected_argument_does_not_change_the_command(self):
+        self.source.write_text('''import "core:byte_builder"
+import "core:process"
+import "base:mem"
+
+error Error { include process.Error, include mem.ArenaError }
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    mut command = try process.command(mut heap, "printf")
+    try process.add(mut command, "%s")
+    process.add(mut command, [3]u8 { 'x', 0, 'y' }) catch |why| {
+        assert(why == process.Error.Failed)
+    }
+    try process.add(mut command, "ok")
+    mut output = try byte_builder.new(mut heap)
+    mut errors = try byte_builder.new(mut heap)
+    assert_equal(try process.run(host.process, command, mut output, mut errors), 0)
+    let out = byte_builder.into_bytes(move output)
+    assert(view(out) == "ok")
+
+    // With arena storage retained at each growth, capacities 64, 128 and
+    // 256 fit. A bulk append reserving 255 before the terminator would fail.
+    mut fitting = try arena(mut heap, 560)
+    mut large = try process.command(mut fitting, [63]u8 { repeat 'x' })
+    try process.add(mut large, [191]u8 { repeat 'b' })
+
+    mut space = try arena(mut heap, 128)
+    mut small = try process.command(mut space, "true")
+    // The 5-byte command grows to 10 and then 20 bytes. Only the
+    // terminator fails. The next addition fails in the argument itself.
+    mut refused = false
+    process.add(mut small, [15]u8 { repeat 'b' }) catch |why| {
+        assert(why == process.Error.OutOfMemory)
+        refused = true
+    }
+    assert(refused)
+    process.add(mut small, [256]u8 { repeat 'a' }) catch |why| {
+        assert(why == process.Error.OutOfMemory)
+        mut more = try byte_builder.new(mut heap)
+        assert_equal(try process.run(host.process, small, mut more, mut errors), 0)
+        return
+    }
+    assert(false)
+}
+''')
+        for backend in ("interpreter", "native"):
+            with self.subTest(backend=backend):
+                done = self.crank("run", "--backend", backend, str(self.source))
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_capture_setup_failure_releases_handles(self):
+        handles = bytearray(b"?" * 8)
+        with patch.object(os_process.tempfile, "TemporaryFile", side_effect=OSError):
+            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+        with (patch.object(os_process.subprocess, "run"),
+              patch.object(os_process.os, "dup", side_effect=[123, OSError()]),
+              patch.object(os_process.os, "close") as close):
+            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+            close.assert_called_once_with(123)
+        self.assertEqual(handles, b"?" * 8)
 
     def test_wasm_backends_refuse_the_import(self):
         for backend in ("wasm", "direct-wasm"):
