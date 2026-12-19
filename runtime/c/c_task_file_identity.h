@@ -1,4 +1,4 @@
-/* Private guard for a future file-task batch. Both descriptors must remain
+/* Guard for an opt-in file-read pair. Both descriptors must remain
    exclusively held until the batch finishes. This tests the opened objects,
    without reading a path, moving a file position, or taking ownership. The
    caller still has to prove the task, buffer and ordering rules. */
@@ -34,9 +34,14 @@ static inline int uni_task_files_independent(int left, int right) {
 static inline void uni_task_file_pair(uni_task *first, int left, uni_task *second, int right, uni_u8 executor) {
     uni_task *pair[2]={first,second};
 #if UNI_TASK_FILE_IDENTITY_SUPPORTED && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)
+#ifdef UNI_TASK_FILE_CANCEL_ENABLED
+    /* Observe a stop during either identity query even if the descriptors
+       turn out to alias. Both caller-side thunks must see the same stop. */
+    const uni_u8 checked_identity=executor;
+#endif
     if (executor && !uni_task_files_independent(left,right)) executor=0;
 #ifdef UNI_TASK_FILE_CANCEL_ENABLED
-    if (executor && uni_task_file_stop_after_guard()) executor=0;
+    if (checked_identity && uni_task_file_stop_after_guard()) executor=0;
 #endif
 #else
     (void)left; (void)right;
