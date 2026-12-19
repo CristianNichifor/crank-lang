@@ -35,7 +35,7 @@ test "lane arithmetic and reduction use the original precision" {
 test "IEEE division, absolute values and nontrapping roots" {
     let minus = f32_from_bits(0x80000000)
     let a = simd.from_array([4]f32 { -1.0, 0.0, minus, 6.25 })
-    let roots = simd.to_array(vf.sqrt(a))
+    let roots = simd.to_array(vf.square_root(a))
     assert(roots[0] != roots[0])
     assert_equal(f32_to_bits(roots[1]), 0)
     assert_equal(f32_to_bits(roots[2]), 0x80000000)
@@ -48,7 +48,7 @@ test "IEEE division, absolute values and nontrapping roots" {
     assert_equal(f32_to_bits(abs[0]), 0x7f800001)
     assert_equal(f32_to_bits(abs[2]), 0)
     let wide = simd.from_array([2]f64 { -4.0, 2.25 })
-    let w = simd.to_array(vf.sqrt(vf.abs(wide)))
+    let w = simd.to_array(vf.square_root(vf.abs(wide)))
     assert_equal(w, [2]f64 { 2.0, 1.5 })
 }
 
@@ -83,7 +83,7 @@ test "min and max propagate NaNs and order signed zeros while select_less keeps 
 }
 
 fn twice_root(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> simd.Vector(T, N) where T: vf.Lane {
-    let magnitude = vf.sqrt(vf.abs(a))
+    let magnitude = vf.square_root(vf.abs(a))
     return vf.add(magnitude, magnitude)
 }
 

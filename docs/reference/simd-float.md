@@ -19,7 +19,7 @@ test "sum of squared differences" {
 | Call | Result |
 | --- | --- |
 | `add(a, b)`, `sub(a, b)`, `mul(a, b)`, `div(a, b)` | Apply the corresponding scalar operation per lane. Division by zero follows IEEE floating-point rules. |
-| `sqrt(a)` | Per-lane `float.sqrt`. Negative values give NaN and negative zero stays negative zero. |
+| `square_root(a)` | Per-lane `float.sqrt`. Negative values give NaN and negative zero stays negative zero. |
 | `abs(a)` | Clear only the sign bit, preserving any NaN payload. |
 | `min(a, b)`, `max(a, b)` | Propagate NaN from either operand. For opposite signed zeros, choose negative zero for the minimum and positive zero for the maximum. |
 | `select_less(a, b)` | Copy the bits of `b` where `b < a`. Keep `a` on ties and unordered comparisons. |
