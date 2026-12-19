@@ -1,4 +1,4 @@
-"""Private interpreter probe for receiver-only calls over borrowed G3 tables.
+"""Private interpreter probe for scalar arguments over borrowed G3 tables.
 
 The Python context manager models a lexical loan on a single interpreter
 place. It does not expose a Crank constructor, change checking, or model
@@ -6,7 +6,53 @@ overlapping subplaces. Only the probe creates places and passes views.
 """
 from contextlib import contextmanager
 
+from crank_lang.frontend.frontend import VOID, _PLAIN_SCALARS
+from crank_lang.frontend.traits import _shape, impl_self_type, match_impl
+from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.interpreter.runtime import Cell
+
+
+def _target(table, slot):
+    """Check the target against its declaring trait before binding any cells."""
+    checker = table.checker
+    dispatcher = checker.trait_dispatch[slot.method]
+    fn = checker.functions.get(slot.function)
+    bindings = dict(slot.bindings)
+    if fn is dispatcher and dispatcher.attrs.get("trait_default"):
+        valid = bindings == {"Self": table.concrete}
+        head = table.concrete
+    elif fn is not None and fn.attrs.get("trait_impl") == slot.method:
+        valid = match_impl(checker, fn, table.concrete) == bindings
+        head = impl_self_type(fn)
+    else:
+        raise ValueError("wrong slot target")
+    # The trait dispatcher has a leading comptime Self. A generic impl
+    # instead has one leading parameter for each bound type argument.
+    expected = _shape(dispatcher, head, skip=1)
+    if not valid or _shape(fn, head, skip=len(bindings)) != expected:
+        raise ValueError("slot signature mismatch")
+    params, result, using = expected
+    if params[0][1] != slot.requires_mut:
+        raise ValueError("receiver mode mismatch")
+    if using or (result != VOID and result.name not in _PLAIN_SCALARS):
+        raise ValueError("probe requires a scalar or void result without capabilities")
+    for ty, mutable, readonly, comptime in params[1:]:
+        if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
+            raise ValueError("probe requires by-value scalar arguments")
+    return fn, fn.attrs["params"][len(bindings):], bindings
+
+
+def _scalar(vm, param, value):
+    ty = param.attrs["type"]
+    if ty.name in INTEGER_RANGES:
+        low, high = INTEGER_RANGES[ty.name]
+        valid = type(value) is int and low <= value <= high
+    else:
+        valid = type(value) is (bool if ty.name == "bool" else float)
+    if not valid:
+        raise ValueError(f"expected {ty} for {param.value}")
+    # Match the interpreter's rounding of f32 at the call boundary.
+    return Cell(vm.coerce(value, ty, param))
 
 
 class _Place:
@@ -18,6 +64,8 @@ class _Place:
 
     @contextmanager
     def borrow(self, table, *, mutable):
+        if type(mutable) is not bool:
+            raise ValueError("mutable must be a bool")
         if table.concrete != self.concrete:
             raise ValueError("wrong receiver type")
         if self.writer or (mutable and self.readers):
@@ -52,13 +100,18 @@ class _View:
     def __deepcopy__(self, memo):
         return self.__copy__()
 
-    def call(self, vm, owner, method):
+    def call(self, vm, owner, method, *args):
         if self.cell is None:
             raise ValueError("expired loan")
         index = self.table.index(owner, method, mutable=self.mutable)
         slot = self.table.slots[index]
-        fn = vm.checker.functions[slot.function]
-        params = [p for p in fn.attrs["params"] if not p.attrs["comptime"]]
-        if len(params) != 1:
-            raise ValueError("probe requires receiver-only methods")
-        return vm.invoke(fn, {params[0].value: self.cell}, dict(slot.bindings))
+        if vm.checker is not self.table.checker:
+            raise ValueError("table belongs to another checked program")
+        fn, params, bindings = _target(self.table, slot)
+        receiver, *values = params
+        if len(values) != len(args):
+            raise ValueError(f"expected {len(values)} arguments, got {len(args)}")
+        cells = {receiver.value: self.cell}
+        for param, value in zip(values, args):
+            cells[param.value] = _scalar(vm, param, value)
+        return vm.invoke(fn, cells, bindings)

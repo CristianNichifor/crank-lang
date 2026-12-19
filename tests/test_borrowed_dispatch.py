@@ -1,5 +1,6 @@
 """Private borrowed dispatch layout and execution. No public dyn syntax."""
 from copy import copy
+from dataclasses import replace
 import shutil
 import tempfile
 import unittest
@@ -29,6 +30,26 @@ impl Left for Double { fn offset(self: ref Self) -> i32 { return 3 } }
 impl Right for Double { fn offset(self: ref Self) -> i32 { return 4 } }
 impl Counter for Single { fn step(self: mut Self) { self.value += 1 } }
 impl Counter for Double { fn step(self: mut Self) { self.value += 2 } }
+"""
+
+
+ARGUMENTS = """
+trait Left { fn adjust(self: ref Self, amount: i32) -> i32 }
+trait Right { fn adjust(self: ref Self, amount: i32) -> i32 }
+trait Scale: Left + Right {
+    fn apply(self: mut Self, delta: i32, twice: bool)
+    fn narrow(self: ref Self, n: u8) -> u8 { return n }
+    fn rounded(self: ref Self, x: f32) -> f64 { return x as f64 }
+}
+type Item { value: i32 }
+impl Left for Item { fn adjust(self: ref Self, amount: i32) -> i32 { return self.value + amount } }
+impl Right for Item { fn adjust(self: ref Self, amount: i32) -> i32 { return self.value - amount } }
+impl Scale for Item {
+    fn apply(self: mut Self, delta: i32, twice: bool) {
+        self.value += delta
+        if twice { self.value += delta }
+    }
+}
 """
 
 
@@ -69,8 +90,89 @@ class BorrowedDispatchTests(unittest.TestCase):
             with place.borrow(table, mutable=False) as read:
                 self.assertEqual(read.call(self.vm, "Read", "get"), result)
 
+    def test_qualified_scalar_calls_and_defaults(self):
+        checker = self.checked(ARGUMENTS)
+        vm = Interpreter(checker)
+        table = _Layouts(checker).table("Scale", Ty("Item"))
+        place = _Place(table.concrete, {"value": 7})
+        self.assertEqual([table.index(parent, "adjust", mutable=False)
+                          for parent in ("Left", "Right")], [0, 1])
+        with place.borrow(table, mutable=False) as read:
+            self.assertEqual(read.call(vm, "Left", "adjust", 3), 10)
+            self.assertEqual(read.call(vm, "Right", "adjust", 3), 4)
+            self.assertEqual(read.call(vm, "Scale", "narrow", 255), 255)
+            self.assertEqual(read.call(vm, "Scale", "rounded", 16777217.0), 16777216.0)
+            with self.assertRaisesRegex(ValueError, "mutable receiver"):
+                read.call(vm, "Scale", "apply", 3, True)
+        with place.borrow(table, mutable=True) as write:
+            write.call(vm, "Scale", "apply", 3, True)
+            write.call(vm, "Scale", "apply", -1, False)
+            self.assertEqual(write.call(vm, "Left", "adjust", 2), 14)
+        self.assertEqual(place.cell.get(), {"value": 12})
+
+    def test_bad_arguments_are_refused_before_mutation(self):
+        checker = self.checked(ARGUMENTS)
+        vm = Interpreter(checker)
+        table = _Layouts(checker).table("Scale", Ty("Item"))
+        place = _Place(table.concrete, {"value": 7})
+        with place.borrow(table, mutable=True) as write:
+            for args, reason in [((1,), "expected 2 arguments"), ((1, True, 2), "expected 2 arguments"),
+                                 ((True, True), "expected i32"), ((1, 1), "expected bool"),
+                                 ((1 << 31, True), "expected i32"), ((place.cell, False), "expected i32")]:
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError, reason):
+                    write.call(vm, "Scale", "apply", *args)
+            for value in (-1, 256, 1.0, False):
+                with self.assertRaisesRegex(ValueError, "expected u8"):
+                    write.call(vm, "Scale", "narrow", value)
+            with self.assertRaisesRegex(ValueError, "expected f32"):
+                write.call(vm, "Scale", "rounded", 1)
+            with self.assertRaisesRegex(ValueError, "another checked program"):
+                write.call(Interpreter(self.checked(ARGUMENTS)), "Scale", "apply", 1, True)
+            self.assertEqual(place.cell.get(), {"value": 7})
+        with self.assertRaisesRegex(ValueError, "expired"):
+            write.call(vm, "Scale", "apply", 1, True)
+
+    def test_slot_target_and_signature_must_match(self):
+        checker = self.checked(ARGUMENTS)
+        vm = Interpreter(checker)
+        table = _Layouts(checker).table("Scale", Ty("Item"))
+        place = _Place(table.concrete, {"value": 7})
+        left, right, *_ = table.slots
+        wrong = replace(table, slots=(replace(left, function=right.function),))
+        with place.borrow(wrong, mutable=False) as read:
+            with self.assertRaisesRegex(ValueError, "wrong slot target"):
+                read.call(vm, "Left", "adjust", 1)
+        checker.functions[left.function].attrs["params"][1].attrs["readonly"] = True
+        with place.borrow(table, mutable=False) as read:
+            with self.assertRaisesRegex(ValueError, "signature mismatch"):
+                read.call(vm, "Left", "adjust", 1)
+
+    def test_secondary_loans_and_aggregate_values_are_outside_the_probe(self):
+        checker = self.checked("""
+type Item { value: i32 }
+trait Other {
+    fn read(self: ref Self, n: ref i32) -> i32 { return n }
+    fn change(self: ref Self, n: mut i32) { n += 1 }
+    fn take(self: ref Self, n: Item) -> i32 { return n.value }
+    fn consume(self: ref Self, data: Buffer(u8)) {}
+    fn produce(self: ref Self) -> Item { return Item { value: 1 } }
+}
+impl Other for Item {}
+""")
+        table = _Layouts(checker).table("Other", Ty("Item"))
+        vm = Interpreter(checker)
+        with _Place(table.concrete, {"value": 7}).borrow(table, mutable=False) as read:
+            for method in ("read", "change", "take", "consume"):
+                with self.subTest(method=method), self.assertRaisesRegex(ValueError, "by-value scalar"):
+                    read.call(vm, "Other", method, 1)
+            with self.assertRaisesRegex(ValueError, "scalar or void"):
+                read.call(vm, "Other", "produce")
+
     def test_overlap_expiry_and_read_only(self):
         place = _Place(Ty("Single"), {"value": 7})
+        with self.assertRaisesRegex(ValueError, "mutable must be a bool"):
+            with place.borrow(self.single, mutable="false"):
+                self.fail()
         with self.assertRaisesRegex(ValueError, "wrong receiver"):
             with place.borrow(self.double, mutable=False):
                 self.fail()
@@ -107,17 +209,17 @@ impl Marker for A {}
 
     def test_generic_impl_bindings(self):
         checker = self.checked("""
-trait Read { fn get(self: ref Self) -> i32 }
+trait Read { fn get(self: ref Self, offset: i32) -> i32 }
 type Box(comptime T: Type) { value: T, count: i32 }
 impl(comptime T: Type) Read for Box(T) {
-    fn get(self: ref Self) -> i32 { return self.count }
+    fn get(self: ref Self, offset: i32) -> i32 { return self.count + offset }
 }
 """)
         ty = Ty("Box", args=(Ty("u8"),))
         table = _Layouts(checker).table("Read", ty)
         self.assertEqual(dict(table.slots[0].bindings), {"T": Ty("u8")})
         with _Place(ty, {"value": 2, "count": 9}).borrow(table, mutable=False) as read:
-            self.assertEqual(read.call(Interpreter(checker), "Read", "get"), 9)
+            self.assertEqual(read.call(Interpreter(checker), "Read", "get", 2), 11)
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_indirect_slots_on_every_backend(self):

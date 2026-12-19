@@ -1,5 +1,5 @@
 """Private G3 layout experiment. No parser or lowering path calls this module."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from crank_lang.frontend.frontend import Ty
 from crank_lang.frontend.traits import _borrowed_view_methods, impl_for, implements
@@ -18,6 +18,7 @@ class _Table:
     trait: str
     concrete: Ty
     slots: tuple[_Slot, ...]
+    checker: object = field(repr=False)
 
     def index(self, owner, method, *, mutable):
         """Resolve a qualified call before erasure. Shared views never renumber slots."""
@@ -69,6 +70,6 @@ class _Layouts:
                 slots.append(_Slot(tag, receiver.attrs["mutable"], function, tuple(bindings.items())))
 
         append(trait)
-        table = _Table(trait, concrete, tuple(slots))
+        table = _Table(trait, concrete, tuple(slots), checker)
         self._tables[key] = table
         return table
