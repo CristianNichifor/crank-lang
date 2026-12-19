@@ -4,31 +4,63 @@ Run from the root after a build with --target wasm --wasm-backend direct --line-
     python -m tools.checks.direct_wasm_dwarf OUT/module.wasm OUT/lines.wasm
     llvm-dwarfdump-22 --debug-line --debug-info OUT/lines.wasm
 
-Named bodies with statement rows get subprogram entries. There are no
-variable locations, inline call stacks or debugger integration in this probe.
+Named bodies with statement rows get subprogram entries. Named, unchanged
+parameter slots get locations for their raw Wasm values. An indirect argument
+therefore shows its address. No source types, lexical locals or inline stacks
+are inferred from the Wasm name section.
 """
 import argparse
 from pathlib import Path
 import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
+from crank_lang.backends.direct_wasm.wasm_code import LOCAL_SET, LOCAL_TEE, Unsupported, decode
 from crank_lang.backends.shared.resource_profile import _Reader
 
 
-def _read_names(payload, names):
+def _name_map(reader, names, kind):
+    for _ in range(reader.leb()):
+        index = reader.leb()
+        symbol = bytes(reader.take(reader.leb()))
+        if index in names or b'\0' in symbol:
+            raise ValueError(f'invalid {kind} name map')
+        names[index] = symbol
+
+
+def _read_names(payload, names, locals_by_function):
     while payload:
         kind = payload.byte()
         subsection = _Reader(payload.take(payload.leb()))
-        if kind != 1:  # function names
+        if kind == 1:
+            _name_map(subsection, names, 'function')
+        elif kind == 2:
+            for _ in range(subsection.leb()):
+                function = subsection.leb()
+                _name_map(subsection, locals_by_function.setdefault(function, {}), 'local')
+        else:
             continue
-        for _ in range(subsection.leb()):
-            index = subsection.leb()
-            symbol = bytes(subsection.take(subsection.leb()))
-            if index in names or b'\0' in symbol:
-                raise ValueError('invalid function name map')
-            names[index] = symbol
         if subsection:
-            raise ValueError('unexpected trailing function name data')
+            raise ValueError('unexpected trailing name data')
+
+
+def _parameter_slots(body, arity, names):
+    # Direct Wasm names source parameters using their actual ABI indices.
+    # Hidden result and "using" slots can leave gaps. A named non-parameter
+    # local has no lexical scope information, so leave it out.
+    slots = {i: name for i, name in names.items() if i < arity and name}
+    if not slots:
+        return {}
+    reader = _Reader(body)
+    for _ in range(reader.leb()):
+        reader.leb()  # local count
+        reader.byte()  # value type
+    try:
+        for opcode, index, _ in decode(body[reader.pos:]):
+            if opcode in (LOCAL_SET, LOCAL_TEE):
+                slots.pop(index, None)  # cannot prove a whole-body location
+    except Unsupported:
+        return {}
+    return slots
 
 
 def _sections(binary):
@@ -36,12 +68,23 @@ def _sections(binary):
     if reader.take(8) != b'\0asm\x01\0\0\0':
         raise ValueError('expected a core Wasm module')
     code = lines = None
-    imports, names = 0, {}
+    imports, names, locals_by_function = 0, {}, {}
+    arities, functions = [], []
     while reader:
         kind, length = reader.byte(), reader.leb()
         start = reader.pos
         payload = _Reader(reader.take(length))
-        if kind == 2:
+        if kind == 1:
+            for _ in range(payload.leb()):
+                if payload.byte() != 0x60:
+                    raise ValueError('expected a Direct Wasm function type')
+                params, results = payload.take(payload.leb()), payload.take(payload.leb())
+                if any(t not in (0x7f, 0x7e, 0x7d, 0x7c) for group in (params, results) for t in group):
+                    raise ValueError('expected scalar Direct Wasm signature')
+                arities.append(len(params))
+            if payload:
+                raise ValueError('unexpected trailing type data')
+        elif kind == 2:
             # Direct Wasm imports functions only. They consume function
             # indices but have no entries in the code section.
             imports = payload.leb()
@@ -53,6 +96,14 @@ def _sections(binary):
                 payload.leb()
             if payload:
                 raise ValueError('unexpected trailing import data')
+        elif kind == 3:
+            for _ in range(payload.leb()):
+                signature = payload.leb()
+                if signature >= len(arities):
+                    raise ValueError('invalid function type index')
+                functions.append(arities[signature])
+            if payload:
+                raise ValueError('unexpected trailing function data')
         elif kind == 10:
             if code is not None:
                 raise ValueError('duplicate code section')
@@ -62,23 +113,28 @@ def _sections(binary):
             if name in (b'.debug_line', b'.debug_info', b'.debug_abbrev'):
                 raise ValueError(f'module already has {bytes(name).decode()}')
             if name == b'name':
-                _read_names(payload, names)
+                _read_names(payload, names, locals_by_function)
             if name == b'crank.lines':
                 if lines is not None:
                     raise ValueError('duplicate crank.lines')
                 lines = payload
     if code is None or lines is None:
         raise ValueError('expected Direct Wasm code and crank.lines (build with --line-table)')
-    return code[0], code[1], lines, imports, names
+    # Join unified indices to the code section's defined-function order.
+    metadata = [(names.get(i), arity, locals_by_function.get(i, {}))
+                for i, arity in enumerate(functions, imports)]
+    return code[0], code[1], lines, metadata
 
 
-def _sequences(base, code, lines, file_count, imports):
+def _sequences(base, code, lines, file_count, metadata):
     # crank.lines resets at each body, after its length field. End the
     # preceding sequence at the actual body end, before the next length.
     remaining = code.leb()
+    if remaining != len(metadata):
+        raise ValueError('inconsistent function and code counts')
     address = -base  # Wasm DWARF addresses are relative to the code payload.
     end, rows = None, []
-    index = imports - 1
+    index = -1
     for _ in range(lines.leb()):
         address += lines.leb()
         file, line = lines.leb(), lines.leb()
@@ -140,21 +196,33 @@ def _debug_info(subprograms):
         2, 0x2e, 0,  # DW_TAG_subprogram, no children
         0x03, 0x08,  # DW_AT_name, DW_FORM_string
         0x11, 1, 0x12, 1, 0, 0,
-        0,
+        3, 0x2e, 1,  # DW_TAG_subprogram with parameters
+        0x03, 0x08, 0x11, 1, 0x12, 1, 0, 0,
+        4, 0x05, 0,  # DW_TAG_formal_parameter
+        0x03, 0x08,  # DW_AT_name, DW_FORM_string
+        0x02, 0x18,  # DW_AT_location, DW_FORM_exprloc
+        0, 0, 0,
     ])
     info = bytearray(struct.pack('<HIB', 4, 0, 4))
     info += b'\x01' + struct.pack('<III', 0, subprograms[0][1], subprograms[-1][2])
-    for name, start, end in subprograms:
+    for name, start, end, slots in subprograms:
         if not name:
             continue
-        info += b'\x02' + name + b'\0' + struct.pack('<II', start, end)
+        info.append(3 if slots else 2)
+        info += name + b'\0' + struct.pack('<II', start, end)
+        for index, parameter in sorted(slots.items()):
+            # DW_OP_WASM_location (local, index), DW_OP_stack_value
+            location = b'\xed\x00' + uleb(index) + b'\x9f'
+            info += b'\x04' + parameter + b'\0' + uleb(len(location)) + location
+        if slots:
+            info += b'\0'
     info += b'\0'
     return _custom(b'.debug_abbrev', abbrev) + _custom(b'.debug_info', _unit(info))
 
 
 def append_debug_line(binary):
     """Append debug sections without moving code or existing metadata."""
-    base, code, lines, imports, names = _sections(binary)
+    base, code, lines, metadata = _sections(binary)
     # Minimum instruction length, max ops, default is_stmt, line base/range,
     # opcode base, standard opcode operand counts, empty directory table.
     header = bytearray(struct.pack('<BBBbBB', 1, 1, 1, -5, 14, 13))
@@ -168,9 +236,11 @@ def append_debug_line(binary):
     header += b'\0'
     unit = bytearray(struct.pack('<HI', 4, len(header))) + header
     subprograms = []
-    for index, start, rows, end in _sequences(base, code, lines, count, imports):
+    for index, start, rows, end in _sequences(base, code, lines, count, metadata):
         unit += _program(rows, end)
-        subprograms.append((names.get(index), start, end))
+        name, arity, local_names = metadata[index]
+        slots = _parameter_slots(code.data[start:end], arity, local_names)
+        subprograms.append((name, start, end, slots))
     result = binary + _custom(b'.debug_line', _unit(unit))
     return result + _debug_info(subprograms) if subprograms else result
 

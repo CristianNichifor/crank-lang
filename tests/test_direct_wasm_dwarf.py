@@ -75,6 +75,48 @@ class DirectWasmDwarfTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid function name'):
             append_debug_line(module.encode())
 
+    def test_only_unchanged_named_parameter_slots_have_locations(self):
+        module = Module()
+        module.import_function('host', 'read', (), None)
+        body = module.declare_function(('i32',) * 129, None)
+        # Reassign parameters 1 and 2. The unnamed first parameter models a
+        # hidden return pointer. Slot 129 is a local with no lexical lifetime.
+        code = b'\x41\x00\x21\x01\x41\x01\x22\x02\x1a'
+        module.define_function(body, ('i32',), code, [(0, 'main.crk', 2)])
+        module.set_debug_data({body: 'entry'}, {body: {
+            1: 'overwritten', 2: 'reused', 128: 'stable', 129: 'temporary'}})
+        binary = append_debug_line(module.encode())
+        info = sections(binary)[-1][1]
+        self.assertIn(b'stable\0\x05\xed\x00\x80\x01\x9f', info)
+        for omitted in (b'overwritten', b'reused', b'temporary'):
+            self.assertNotIn(omitted, info)
+        module.set_debug_data({body: 'entry'}, {body: {1: 'bad\0name'}})
+        with self.assertRaisesRegex(ValueError, 'invalid local name'):
+            append_debug_line(module.encode())
+
+    def test_undecodable_body_keeps_lines_without_guessing_locations(self):
+        module = Module()
+        body = module.declare_function(('i32',), None)
+        # SIMD instructions are outside the scalar decoder.
+        code = b'\xfd\x0c' + bytes(16) + b'\x1a'  # v128.const, drop
+        module.define_function(body, (), code, [(0, 'main.crk', 2)])
+        module.set_debug_data({body: 'entry'}, {body: {0: 'argument'}})
+        info = sections(append_debug_line(module.encode()))[-1][1]
+        self.assertIn(b'entry\0', info)
+        self.assertNotIn(b'argument', info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_named_parameter_locations_in_compiled_crank(self):
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        functions = info.split('DW_TAG_subprogram')[1:]
+        self.assertEqual(len(functions), 2)
+        for function in functions:
+            self.assertEqual(function.count('DW_TAG_formal_parameter'), 1)
+            parameter = function.split('DW_TAG_formal_parameter')[1]
+            self.assertRegex(parameter, r'DW_AT_name\s+\("x"\)')
+            self.assertRegex(parameter, r'DW_AT_location\s+\(DW_OP_WASM_location 0x0 0x0, DW_OP_stack_value\)')
+
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_engine_results_are_unchanged(self):
         script = """
