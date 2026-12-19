@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in native code-generation probe for i8/u8/i16/u16 wrapping vector addition."""
+"""Opt-in native code-generation probe for integer wrapping vector addition."""
 import argparse
 import json
 from pathlib import Path
@@ -15,24 +15,24 @@ sys.path.insert(0, str(ROOT))
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.frontend import Ty
 from crank_lang.frontend.modules import compile_path
-from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.integer_types import INTEGER_TYPES, FIXED_WIDTH_INTEGERS
 from crank_lang.ir.ir import lower
 
 
-NARROW = {name: row.bits for name, row in INTEGER_TYPES.items() if row.bits in (8, 16)}
+LANES = {name: row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
 
 
 class ProbeBackend(CBackend):
-    """Change only wrapping addition of narrow vectors in this process."""
+    """Change only wrapping addition of integer vectors in this process."""
 
     def simd(self, node):
         element = node.attrs['simd_shape'].elem
-        if node.value != 'wrapping_add' or element.name not in NARROW:
+        if node.value != 'wrapping_add' or element.name not in LANES:
             return super().simd(node)
         a, b = self.eager(node.children)
         ty = self.ty(node)
         result = self.temporary(ty, f'({self.ctype(ty)}){{0}}', track=False)
-        unsigned = self.ctype(Ty(f'u{NARROW[element.name]}'))
+        unsigned = self.ctype(Ty(f'u{LANES[element.name]}'))
         vector = self.fresh('probe_type')
         x, y = self.fresh('probe_x'), self.fresh('probe_y')
         self.line(f'typedef {unsigned} {vector} __attribute__((vector_size(16)));')
@@ -45,14 +45,14 @@ class ProbeBackend(CBackend):
 
 
 def emit(backend_class):
-    _, checker, diagnostics, _ = compile_path(HERE / 'narrow.crk')
+    _, checker, diagnostics, _ = compile_path(HERE / 'integer.crk')
     if diagnostics:
         raise RuntimeError(diagnostics)
     backend = backend_class(lower(checker), profile='freestanding')
     source, _ = backend.generate()
     # Keep separate aggregate-ABI wrappers as disassembly boundaries. The
     # actual Crank export wrappers still use scalar slices for runtime tests.
-    for element in NARROW:
+    for element in LANES:
         name = f'lane_add_{element}'
         fn = backend.ir.functions[name]
         ty = backend.ctype(fn.attrs['return'])
@@ -70,16 +70,18 @@ def execute(command):
 def measure(text, arch):
     """Count static instructions and identify each shape's hardware add."""
     result = {}
-    for element, bits in NARROW.items():
+    for element, bits in LANES.items():
         function = re.search(rf'(?m)^\s*[0-9a-f]+ <_?probe_{element}>:\n((?:\s*[0-9a-f]+:.*\n)+)', text)
         if function is None:
             raise RuntimeError(f'Missing probe_{element} in disassembly')
         instructions = [line.strip().split(':', 1)[1].strip() for line in function[1].splitlines()]
         instructions = [line for line in instructions if 'nop' not in line]
         if arch in ('x86_64', 'amd64'):
-            pattern = rf'\bpadd{"b" if bits == 8 else "w"}\b'
+            suffix = {8: 'b', 16: 'w', 32: 'd', 64: 'q'}[bits]
+            pattern = rf'\bpadd{suffix}\b'
         elif arch in ('aarch64', 'arm64'):
-            pattern = rf'\badd\s+v\d+\.{"16b" if bits == 8 else "8h"}\b'
+            shape = {8: '16b', 16: '8h', 32: '4s', 64: '2d'}[bits]
+            pattern = rf'\badd\s+v\d+\.{shape}\b'
         else:
             raise RuntimeError(f'No instruction matcher for {arch}')
         result[element] = {'instructions': len(instructions),

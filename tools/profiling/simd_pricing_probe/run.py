@@ -125,12 +125,34 @@ def llvm_counts(disassembly):
     return functions, mnemonics
 
 
+def direct_inventory(enabled, prices):
+    """Review the same integer fixture as the native probe, without installing weights."""
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+    from crank_lang.frontend.modules import compile_path
+
+    path = ROOT / 'tools/checks/simd_native_probe/integer.crk'
+    _, checker, diagnostics, _ = compile_path(path)
+    if diagnostics:
+        raise RuntimeError(diagnostics)
+    binary, _ = DirectWasmBackend(checker, experimental_v128=enabled).generate()
+    # Direct Wasm omits the optional name section. All SIMD in this fixture
+    # originates in explicit wrapping_add operations.
+    functions = {f'function_{index}': counts for index, counts in body_counts(binary)}
+    names = {0: 'v128.load', 11: 'v128.store', 0x6e: 'i8x16.add', 0x8e: 'i16x8.add',
+             0xae: 'i32x4.add', 0xce: 'i64x2.add'}
+    return report_inventory(path, binary, functions, names, enabled, prices)
+
+
 def inventory(path, disassembly, enabled, prices):
     binary = path.read_bytes()
     functions = binary_counts(binary)
     llvm, mnemonics = llvm_counts(disassembly)
     if {name: counts for name, counts in functions.items() if counts} != llvm:
         raise ValueError(f'Decoder and LLVM inventories disagree: {path}')
+    return report_inventory(path, binary, functions, mnemonics, enabled, prices)
+
+
+def report_inventory(path, binary, functions, mnemonics, enabled, prices):
     explicit, ambient = Counter(), Counter()
     for name, counts in functions.items():
         (ambient if name.startswith('ambient_') else explicit).update(counts)
@@ -199,6 +221,8 @@ def main():
         path.with_suffix('.disassembly.txt').write_text(disassembly)
         reports[name] = inventory(path, disassembly, enabled, prices)
         binaries.append(str(path))
+    reports['direct-off'] = direct_inventory(False, prices)
+    reports['direct-on'] = direct_inventory(True, prices)
     (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
     (output / 'smoke.log').write_text(run('node', str(HERE / 'smoke.mjs'), *binaries))
     missing, unobserved = coverage(reports, prices)

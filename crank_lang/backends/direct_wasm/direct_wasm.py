@@ -149,7 +149,11 @@ class DirectWasmBackend:
     stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
-                 wasi=False, whole=False):
+                 wasi=False, whole=False, experimental_v128=False):
+        # Internal only. The production profiler rejects unpriced SIMD operations.
+        if type(experimental_v128) is not bool:
+            raise ValueError("experimental_v128 must be a bool")
+        self.experimental_v128 = experimental_v128
         self.wasi = wasi
         from crank_lang.frontend.frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")

@@ -1,8 +1,8 @@
-# Narrow native SIMD code-generation probe
+# Integer native SIMD code-generation probe
 
 This opt-in experiment compares production scalar lowering with a private
-Clang `vector_size(16)` implementation of `simd.wrapping_add` for `i8`,
-`u8`, `i16` and `u16`. Both compile the same Crank fixture and retain the
+Clang `vector_size(16)` implementation of `simd.wrapping_add` for all eight
+fixed-width integer shapes. Both compile the same Crank fixture and retain the
 same 16-byte aligned aggregate ABI. The experimental implementation uses
 unsigned vector lanes and defined byte copying at the storage boundary.
 It is local to the probe process.
@@ -36,5 +36,5 @@ end-to-end application performance require separate measurements.
 
 This probe has no production build entry point, changes no Wasm compiler
 flags and requires no SIMD opcode prices. The normal compiler continues
-using scalar lowering. The experiment covers only native narrow integer
+using scalar lowering. The experiment covers only native integer
 wrapping addition, with x86-64 and arm64 native instruction matchers.
