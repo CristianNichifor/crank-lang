@@ -10,7 +10,7 @@ import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
+    BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
 from crank_lang.integer_types import INTEGER_TYPES
@@ -134,7 +134,7 @@ def _slots(body, arity, names, wasm_locals, bindings):
     limits, blocks, writes = {}, [], {}
     arm, arm_ends = None, {}
     try:
-        for opcode, index, raw in decode(body[reader.pos:]):
+        for opcode, index, raw in decode_structure(body[reader.pos:]):
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
                 if index >= total:
                     raise ValueError('invalid Wasm local index')
