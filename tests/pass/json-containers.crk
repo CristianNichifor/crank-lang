@@ -49,3 +49,10 @@ test "the outer container reserves one nesting level" {
     }
     assert(false)
 }
+
+fn main() -> json.Error!void {
+    mut out = [8]u8 { repeat 0 }
+    let parts = [2]json.Span { span(1, 5), span(0, 1) }
+    let size = try json.write_array("1true", parts, mut out)
+    assert(out[0..size] == "[true,1]")
+}
