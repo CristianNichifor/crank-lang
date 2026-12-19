@@ -1724,6 +1724,14 @@ calls are unavailable under the freestanding profile (**P001**).
   the host channel. It gives no guarantee of delivery to the peer. The
   caller advances by the returned count. Errors are `ReadFailed` and
   `WriteFailed`, respectively.
+- [Exact transfers](docs/reference/net.md) repeat short operations until
+  the slice is complete or an error occurs. Both helpers return
+  `net.Error!void` and reset a mutable `usize` counter to zero on entry.
+  `net.read_exact(mut conn, mut into, mut received)` reports the number of
+  bytes read, including on `UnexpectedEof` or `ReadFailed`.
+  `net.write_all(mut conn, data, mut sent)` reports bytes accepted by the
+  host channel, including on `WriteFailed`. An empty slice succeeds
+  without performing I/O.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores

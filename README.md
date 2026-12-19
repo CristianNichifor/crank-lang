@@ -124,6 +124,8 @@ For a separate application stream on the interpreter or hosted native
 backend, use [`--network`](tools/connected_stream/README.md) with
 [`core:net`](tests/fixtures/stream-net.crk). The host supplies one connected
 stream. A `network` permission alone never opens a socket.
+For fixed-size messages, [`net.read_exact` and `net.write_all`](docs/reference/net.md)
+report how many bytes transferred even when a call fails.
 
 ## Validation
 
