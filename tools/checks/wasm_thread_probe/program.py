@@ -13,6 +13,7 @@ sys.path.insert(0, str(HERE.parents[2]))
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.frontend import Fault, core_module_path, expression_children
 from crank_lang.frontend.modules import compile_path
+from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.task_report import report
 
@@ -72,7 +73,7 @@ def validate(ir):
             check_type(ty.elem)
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
-        elif ty.name not in {'bool', 'void', 'i8', 'u8', 'i16', 'u16', 'i32', 'u32', 'i64', 'u64', 'usize'}:
+        elif ty.name not in LANGUAGE_INTEGERS and ty.name not in {'bool', 'void'}:
             raise ValueError(f'unsupported task program type {ty}')
 
     for name in sorted(live):
