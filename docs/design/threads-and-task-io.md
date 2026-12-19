@@ -458,8 +458,11 @@ joined. A regular-file syscall already in flight can still block.
 The isolated [clock fixture](../../tests/fixtures/wasi-pollable-clock.wat)
 subscribes to a one-millisecond duration through Wasmtime's WASI 0.2
 provider. It borrows the resulting pollable for block and ready, then drops
-the owner. A stale borrow traps. Waiting on both I/O and a deadline still
-requires a separate multi-pollable test. Neither probe changes scheduling.
+the owner. A stale borrow traps. The [input fixture](../../tests/fixtures/wasi-pollable-input.wat)
+polls an input subscription and timer together. Linux tests keep a pipe
+writer open and verify the returned list indices for an empty pipe and a
+readable one. Each call drops both subscriptions before closing the input
+stream. These probes are isolated from the scheduler.
 
 ### 3.5 Relation to WASI 0.2 (proposal)
 
