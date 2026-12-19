@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The fourteen Node handshake tests cover the following cases.
+The fifteen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -55,6 +55,10 @@ The fourteen Node handshake tests cover the following cases.
   same slot. Every third submission is cancelled after its first addition.
   Delayed entry and cancellation messages from the previous submission
   precede each new entry. Their reports cannot release the new job.
+- Two persistent peers compete for a single submission. Exactly one claims
+  the job. A third request runs locally when both worker stacks are occupied.
+  A shutdown drains an earlier message, then a replacement worker reuses the
+  retired stack while the other peer continues running.
 - The last available generation succeeds once. Further submissions return
   `-3` without modifying the retired slot.
 - Import checks verify rejection of unshared memory and a shared memory with
@@ -65,16 +69,33 @@ The fourteen Node handshake tests cover the following cases.
 The local run passed on Linux x86-64 with Clang/LLVM/LLD 22.1.8 and Node
 25.1.0. The evidence establishes the Node handshake and shared-memory
 compatibility of this fixture. It uses a fixed start selector, fixed memory
-and stack regions, a single worker, and bounded synchronous guest waits.
+and stack regions, up to two Node peers, and bounded synchronous guest waits.
 Each submission uses pending, running, completed and cancelled
 states, with atomic compare-exchange for ownership and terminal transitions.
 The caller and worker can independently observe completion, but the host
-retains shared memory and both stack regions until worker exit. A separate
+retains shared memory and each peer stack until that worker exits. A separate
 bounded report wait and termination in `finally` protect host teardown.
 An in-flight atomic effect can race with the cancellation check, so the
 cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
+
+## Node peer stacks and shutdown
+
+The four-page Node fixture reserves page zero for the caller and page one
+for the submission and host observation words. Each of the final two pages
+provides a separate 16 KiB stack at its upper end. Before creating a worker,
+the host atomically claims one of two reservation words at byte offsets
+65,600 and 65,604. A synchronous construction failure returns the reservation
+immediately. A live worker retains its reservation across job completions
+and cancellation. Its exit event returns the reservation to the host.
+
+Persistent peers process a shutdown request on the same ordered channel as
+job requests. A peer returns from each earlier Wasm call and publishes its
+report before closing the port. The owner waits for exit, with forced
+termination as a last resort in this isolated test. The browser and WASI
+fixtures use their own memory layouts. None of these probes detects stack
+overflow or tests stack relocation during memory growth.
 
 ## Reusing a peer slot
 

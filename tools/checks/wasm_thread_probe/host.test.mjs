@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
+import {once} from 'node:events';
 import {Worker} from 'node:worker_threads';
 
 const output = new URL('../../../outputs/wave2/wasm-thread-probe/', import.meta.url);
@@ -31,6 +32,30 @@ function sharedMemory(maximum = pages) {
 const threaded = new WebAssembly.Module(readFileSync(new URL('threaded.wasm', output)));
 const scalar = new WebAssembly.Module(readFileSync(new URL('scalar.wasm', output)));
 
+// The four-page fixture reserves page 0 for the caller, page 1 for state
+// and observation words, and the final two pages for separate peer stacks.
+// The host owns reservations even when a guest has already reported success.
+function startPeer(memory, mode, token) {
+    const reservations = new Int32Array(memory.buffer, stateAddress + 64, 2);
+    for (let index = 0; index < reservations.length; ++index) {
+        if (Atomics.compareExchange(reservations, index, 0, 1) !== 0) continue;
+        const top = workerStackTop + index * 65536;
+        let worker;
+        try {
+            worker = new Worker(new URL('worker.mjs', import.meta.url), {
+                workerData: {module: threaded, memory, argument: stateAddress, workerStackTop: top, mode, token},
+            });
+        } catch (error) {
+            // Construction failed synchronously. No instance can own this stack.
+            Atomics.store(reservations, index, 0);
+            throw error;
+        }
+        worker.once('exit', () => Atomics.store(reservations, index, 0));
+        return worker;
+    }
+    return null;
+}
+
 async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     const words = state(memory);
     const workers = [];
@@ -45,9 +70,8 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                 if (mode === 'refused') return -1;
                 let worker;
                 try {
-                    worker = new Worker(new URL('worker.mjs', import.meta.url), {
-                        workerData: {module: threaded, memory, argument, workerStackTop, mode, token: guest.generation(argument)},
-                    });
+                    worker = startPeer(memory, mode, guest.generation(argument));
+                    if (!worker) return -1;
                 } catch {
                     return -1;
                 }
@@ -263,9 +287,7 @@ test('shared memory compatibility and scalar fallback', () => {
 test('one worker reuses a slot across cancellation and delayed messages', async () => {
     const memory = sharedMemory();
     const words = state(memory);
-    const worker = new Worker(new URL('worker.mjs', import.meta.url), {
-        workerData: {module: threaded, memory, argument: stateAddress, workerStackTop, mode: 'persistent'},
-    });
+    const worker = startPeer(memory, 'persistent');
     const id = worker.threadId;
     const guest = new WebAssembly.Instance(threaded, {env: {
         memory,
@@ -351,4 +373,70 @@ test('exhausted generations retire the slot instead of accepting an old token', 
     const retired = [...words];
     assert.equal(guest.run_jobs(stateAddress, iterations, timeout), -3);
     assert.deepEqual([...words], retired);
+});
+
+test('two persistent peers reserve separate stacks until exit and claim each job once', async () => {
+    const memory = sharedMemory();
+    const peers = [];
+    const guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, address) {
+            const token = guest.generation(address);
+            for (const peer of peers) peer.postMessage({token, pauseAfter: 0});
+            return peers[0].threadId;
+        },
+    }}).exports;
+
+    async function runPair() {
+        const reports = peers.map(peer => once(peer, 'message', {signal: AbortSignal.timeout(10000)}));
+        const result = guest.run_jobs(stateAddress, iterations, timeout);
+        const replies = (await Promise.all(reports)).map(([report]) => report);
+        assert.equal(result, expected);
+        assert.deepEqual(replies.map(reply => reply.result).sort(), [0, 1]);
+        const token = guest.generation(stateAddress);
+        for (const [index, reply] of replies.entries()) {
+            assert.equal(reply.threadId, peers[index].threadId);
+            assert.equal(reply.token, token);
+            assert.equal(reply.stack, workerStackTop + index * 65536);
+            assert(reply.slot >= reply.stack - 16384 && reply.slot < reply.stack);
+        }
+        assert.deepEqual(snapshot(state(memory)), [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
+        assert.equal(guest.release_slot(stateAddress, token), 1);
+    }
+
+    async function shutdown(peer) {
+        const signal = AbortSignal.timeout(5000);
+        const drained = once(peer, 'message', {signal});
+        const exit = once(peer, 'exit', {signal});
+        // A delayed request precedes shutdown on the same ordered channel.
+        peer.postMessage({token: 1, pauseAfter: 0});
+        peer.postMessage({shutdown: true});
+        // Queueing a shutdown does not transfer stack ownership.
+        const early = startPeer(memory, 'persistent');
+        if (early) peers.push(early);
+        assert.equal(early, null);
+        const [[reply], [code]] = await Promise.all([drained, exit]);
+        assert.equal(reply.token, 1);
+        assert.equal(reply.result, 0);
+        assert.equal(code, 0);
+    }
+
+    try {
+        // A structured clone failure must return the first reservation.
+        assert.throws(() => startPeer(memory, 'persistent', () => {}), {name: 'DataCloneError'});
+        peers.push(startPeer(memory, 'persistent'));
+        peers.push(startPeer(memory, 'persistent'));
+        await runPair();
+        const fallback = await runThreaded('normal', timeout, memory);
+        assert.equal(fallback.started, 0);
+        assert.deepEqual(fallback.state, [expected, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
+        await shutdown(peers[0]);
+        peers[0] = startPeer(memory, 'persistent');
+        await runPair();
+        const exits = peers.map(peer => once(peer, 'exit', {signal: AbortSignal.timeout(5000)}));
+        for (const peer of peers) peer.postMessage({shutdown: true});
+        assert.deepEqual(await Promise.all(exits), [[0], [0]]);
+    } finally {
+        await Promise.all(peers.map(peer => peer.terminate()));
+    }
 });

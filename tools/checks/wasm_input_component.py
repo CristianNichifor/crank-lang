@@ -1,13 +1,21 @@
 """Private WASI 0.2.3 adapter for a bounded stdin read with a monotonic timer.
 
-The guest may poll two subscriptions and read one byte at a time. It shares
+The guest may poll two subscriptions and read up to 4096 bytes per call. It shares
 scratch storage through core functions, never an ambient filesystem handle.
 """
 from crank_lang.backends.direct_wasm.wasm_binary import (
     Module, OP, call, const, local_get, local_set, local_tee, memory_op, sleb, uleb,
 )
-from crank_lang.backends.shared.wasm_component import _CORE_FUNC, _CORE_MEMORY, _FUNC, _TYPE, _name, _vec
+from crank_lang.backends.shared.wasm_component import (
+    Enum, List, Result, _CORE_FUNC, _CORE_MEMORY, _FUNC, _TYPE, _name, _vec,
+)
 from tools.checks.wasm_pollable_component import _PollableComponent, _export, _function
+
+
+MAX_CHUNK = 4096
+_CHUNK_PAYLOAD = 48
+_SCALAR_PAYLOAD = 16
+_READ_ERROR = Enum('read-error', ('deadline', 'closed', 'would-block', 'last-operation-failed', 'invalid-length'))
 
 
 class _Interface:
@@ -45,14 +53,14 @@ def _trap_if(condition):
     return condition + OP['if'] + b'\x40' + OP['unreachable'] + OP['end']
 
 
-def _scratch():
-    # 0..7 handles, 8..15 poll list descriptor, 16..23 shared list payload,
-    # 24..35 read result. Each list must be consumed before the next lowering.
+def _scratch(capacity, payload):
+    # 0..7 handles, 8..15 poll list descriptor, 24..35 read result.
+    # Poll indices and input bytes reuse a payload disjoint from both results.
     module = Module()
     module.declare_memory(1, 1, 'memory')
     alloc = module.declare_function(('i32',) * 4, 'i32', 'realloc')
-    module.define_function(alloc, (), _trap_if(local_get(0) + local_get(3) + _i32(8)
-                                              + OP['i32.gt_u'] + OP['i32.or']) + _i32(16))
+    module.define_function(alloc, (), _trap_if(local_get(0) + local_get(3) + _i32(capacity)
+                                              + OP['i32.gt_u'] + OP['i32.or']) + _i32(payload))
     for name, operation in [('load', 'i32.load'), ('byte', 'i32.load8_u')]:
         index = module.declare_function(('i32',), 'i32', name)
         module.define_function(index, (), local_get(0) + memory_op(operation))
@@ -99,14 +107,15 @@ class _InputComponent(_PollableComponent):
         stdin.function('get-stdin', [], sleb(owner, 33))
         return self._interface('wasi:cli/stdin@0.2.3', stdin.declarations)
 
-    def wrap_input(self, guest):
+    def wrap_input(self, guest, *, chunks=False):
         streams = self.streams()
         self.bind(self.stdin(), 'get-stdin', 'open')
         self.bind(streams, '[method]input-stream.subscribe', 'subscribe')
         self.bind(self.clock(), 'subscribe-duration', 'timer')
         self.bind(self.poll, 'poll', 'poll')
         self.bind(streams, '[method]input-stream.read', 'read')
-        self.add('core module', _scratch())
+        scratch = _scratch(MAX_CHUNK, _CHUNK_PAYLOAD) if chunks else _scratch(8, _SCALAR_PAYLOAD)
+        self.add('core module', scratch)
         self.add('core instance', b'\0\0\0')
         self.add('alias', _CORE_MEMORY + b'\x01\0' + _name('memory'))
         # Keep allocator private at core function 0. Only list-returning
@@ -122,6 +131,12 @@ class _InputComponent(_PollableComponent):
         for name, resource in [('drop', self.pollable), ('close', self.stream), ('drop-error', self.error)]:
             self.add('canon', b'\x03' + uleb(resource))
             names.append(name)
+        if chunks:
+            params = [('delay', self.valtype('u64')), ('limit', self.valtype('u32'))]
+            # The guest returns the read result address. The lift copies its
+            # list before the next call can reuse the scratch memory.
+            return self._lift(guest, 'host', 'run', params, Result(List('u8'), _READ_ERROR), names,
+                              prior_modules=1, options=[b'\x03\0'])
         params = [('delay', self.valtype('u64')), ('consume', self.valtype('bool'))]
         return self._lift(guest, 'host', 'run', params, 'u32', names, prior_modules=1)
 
@@ -131,12 +146,22 @@ def encode_input(guest):
     return _InputComponent(blocking=False).wrap_input(guest)
 
 
+def encode_chunk_reader():
+    """Lift run(delay: u64, limit: u32) -> result<list<u8>, read-error>."""
+    return _InputComponent(blocking=False).wrap_input(_guest(chunks=True), chunks=True)
+
+
 def _return_if(condition, value):
     return condition + OP['if'] + b'\x40' + _i32(value) + OP['return'] + OP['end']
 
 
 def input_guest(*, leak_subscription=False):
     """Emit the fixed-size pipe probe. The negative test omits one child drop."""
+    return _guest(chunks=False, leak_subscription=leak_subscription)
+
+
+def _guest(*, chunks, leak_subscription=False):
+    payload = _CHUNK_PAYLOAD if chunks else _SCALAR_PAYLOAD
     module = Module()
 
     def host(name, params, result=None):
@@ -154,39 +179,58 @@ def input_guest(*, leak_subscription=False):
     close = host('close', ('i32',))
     drop_error = host('drop-error', ('i32',))
 
-    # Return bytes 0..255, deadline 256, EOF 257, would-block 258 or
-    # last-operation-failed 259. Consume the owned error before returning.
-    read_one = module.declare_function(('i32', 'i32'), 'i32')
-    module.define_function(read_one, (), b''.join([
-        _return_if(local_get(1) + _i32(2) + OP['i32.and'], 256),
-        local_get(0) + const(1, 'i64') + _i32(24) + read,
+    # A successful chunk is already in canonical list form at 24. Return
+    # zero for that case, or the byte itself in the original scalar probe.
+    # Error codes start above the byte range and follow _READ_ERROR order.
+    def status(name):
+        return 256 + _READ_ERROR.labels.index(name)
+
+    read_status = module.declare_function(('i32', 'i32', 'i32'), 'i32')
+    module.define_function(read_status, (), b''.join([
+        _return_if(local_get(1) + _i32(2) + OP['i32.and'], status('deadline')),
+        local_get(0) + local_get(2) + OP['i64.extend_i32_u'] + _i32(24) + read,
         _i32(24) + byte + OP['if'] + b'\x40',
-        _return_if(_i32(28) + byte, 257),
-        _i32(32) + load + drop_error + _i32(259) + OP['return'] + OP['end'],
-        _return_if(_i32(32) + load + OP['i32.eqz'], 258),
-        _trap_if(_i32(32) + load + _i32(1) + OP['i32.ne']),
-        _i32(28) + load + byte,
+        _return_if(_i32(28) + byte, status('closed')),
+        _i32(32) + load + drop_error + _i32(status('last-operation-failed')) + OP['return'] + OP['end'],
+        _return_if(_i32(32) + load + OP['i32.eqz'], status('would-block')),
+        _trap_if(_i32(32) + load + local_get(2) + OP['i32.gt_u']),
+        _trap_if(_i32(28) + load + _i32(payload) + OP['i32.ne']),
+        _i32(0) if chunks else _i32(28) + load + byte,
     ]))
 
     run = module.declare_function(('i64', 'i32'), 'i32', 'run')
     stream, count, index, mask = 2, 3, 4, 5
+    if chunks:
+        # Keep invalid arguments side-effect free, including no subscription.
+        fail = (_i32(24) + _i32(1) + store
+                + _i32(28) + local_get(mask) + _i32(256) + OP['i32.sub'] + store)
+        check = (local_get(1) + _i32(1) + OP['i32.sub'] + _i32(MAX_CHUNK) + OP['i32.ge_u']
+                 + OP['if'] + b'\x40' + _i32(status('invalid-length')) + local_set(mask) + fail
+                 + _i32(24) + OP['return'] + OP['end'])
+        consume = local_get(stream) + local_get(mask) + local_get(1) + call(read_status) + local_set(mask)
+        finish = local_get(mask) + OP['if'] + b'\x40' + fail + OP['end'] + _i32(24)
+    else:
+        check = b''
+        consume = (local_get(1) + OP['if'] + b'\x40' + local_get(stream) + local_get(mask)
+                   + _i32(1) + call(read_status) + local_set(mask) + OP['end'])
+        finish = local_get(mask)
     module.define_function(run, ('i32',) * 4, b''.join([
+        check,
         _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(4) + local_get(0) + timer + store,
         _i32(0) + _i32(2) + _i32(8) + poll,
-        _trap_if(_i32(8) + load + _i32(16) + OP['i32.ne']),
+        _trap_if(_i32(8) + load + _i32(payload) + OP['i32.ne']),
         _i32(12) + load + local_set(count),
         _trap_if(local_get(count) + _i32(1) + OP['i32.sub'] + _i32(1) + OP['i32.gt_u']),
         OP['loop'] + b'\x40',
         local_get(count) + _i32(1) + OP['i32.sub'] + local_tee(count),
-        _i32(4) + OP['i32.mul'] + _i32(16) + OP['i32.add'] + load + local_set(index),
+        _i32(4) + OP['i32.mul'] + _i32(payload) + OP['i32.add'] + load + local_set(index),
         _trap_if(local_get(index) + _i32(1) + OP['i32.gt_u']),
         local_get(mask) + _i32(1) + local_get(index) + OP['i32.shl'] + OP['i32.or'] + local_set(mask),
         local_get(count) + OP['br_if'] + b'\0' + OP['end'],
-        local_get(1) + OP['if'] + b'\x40',
-        local_get(stream) + local_get(mask) + call(read_one) + local_set(mask) + OP['end'],
+        consume,
         _i32(4) + load + drop,
         b'' if leak_subscription else _i32(0) + load + drop,
-        local_get(stream) + close + local_get(mask),
+        local_get(stream) + close + finish,
     ]))
     return module.encode()

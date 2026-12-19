@@ -10,7 +10,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
-from tools.checks.wasm_input_component import encode_input, input_guest
+from tools.checks.wasm_input_component import encode_chunk_reader, encode_input, input_guest
 from tools.checks.wasm_pollable_component import encode_clock, encode_consumer
 
 
@@ -149,6 +149,8 @@ class WasiResourceImportTests(unittest.TestCase):
 
         engine = wasmtime.Engine()
         loaded = component.Component(engine, encode_input(input_guest()))
+        chunks = component.Component(engine, encode_chunk_reader())
+        self.assertEqual(set(chunks.type.imports(engine)), set(loaded.type.imports(engine)))
         self.assertEqual(set(loaded.type.imports(engine)), {
             'wasi:cli/stdin@0.2.3', 'wasi:clocks/monotonic-clock@0.2.3',
             'wasi:io/error@0.2.3', 'wasi:io/poll@0.2.3', 'wasi:io/streams@0.2.3',
@@ -185,6 +187,36 @@ class WasiResourceImportTests(unittest.TestCase):
                         result = subprocess.run(command, stdin=reader, text=True, capture_output=True, timeout=15)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout.splitlines(), list(map(str, expected)))
+
+    @unittest.skipUnless(sys.platform == 'linux' and importlib.util.find_spec('wasmtime'),
+                         'needs Linux pipes and Wasmtime Python bindings')
+    def test_chunk_reads_preserve_bounds_and_prior_results(self):
+        helper = FIXTURE.parents[1] / 'support/wasi-pollable-input.py'
+        maximum = bytes(range(256)) * 16
+        cases = [
+            # Invalid limits must leave the following bytes untouched. Keep
+            # earlier lists alive through later calls that overwrite scratch.
+            (b'\x00\xffabcde', [0, 2, 4097, 3, 0xffffffff, 128, 128],
+             ['invalid-length', '00ff', 'invalid-length', '616263', 'invalid-length', '6465', 'closed']),
+            (maximum, [4096, 4096], [maximum.hex(), 'closed']),
+        ]
+        for data, limits, expected in cases:
+            with self.subTest(limits=limits):
+                command = [sys.executable, str(helper), '5000000000', '--chunks', *map(str, limits)]
+                result = subprocess.run(command, input=data, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.decode().splitlines(), expected)
+
+    @unittest.skipUnless(sys.platform == 'linux' and importlib.util.find_spec('wasmtime'),
+                         'needs Linux pipes and Wasmtime Python bindings')
+    def test_chunk_read_deadline_with_writer_open(self):
+        helper = FIXTURE.parents[1] / 'support/wasi-pollable-input.py'
+        rd, wr = os.pipe()
+        with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb'):
+            result = subprocess.run([sys.executable, str(helper), '1000000', '--chunks', '4096', '32'],
+                                    stdin=reader, text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ['deadline', 'deadline'])
 
     @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_input_stream_cannot_close_with_a_live_subscription(self):
