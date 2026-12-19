@@ -38,10 +38,11 @@ def instruction(arch, operation, bits):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Cross-compile and inspect without executing")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     arch = args.target.split("-")[0] if args.target else platform.machine().lower()
     target = ["--target=" + args.target, "-ffreestanding"] if args.target else []
-    output = ROOT / "outputs" / "simd-native-probe" / arch
+    output = args.output.resolve() if args.output else ROOT / "outputs" / "simd-native-probe" / arch
     output.mkdir(parents=True, exist_ok=True)
     flags = ["clang", "-O2", "-std=c11", "-Werror"]
     for operation in ("sub", "mul"):

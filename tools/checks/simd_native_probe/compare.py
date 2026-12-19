@@ -34,6 +34,7 @@ def emit(checker, enabled):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", help="Cross-compile and inspect without executing")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     arch = args.target.split("-")[0] if args.target else platform.machine().lower()
     if arch in ("x86_64", "amd64"):
@@ -45,7 +46,7 @@ def main():
                    for bits, shape in ((8, "16b"), (16, "8h"), (32, "4s"), (64, "2d"))}
     else:
         parser.error("Expected x86-64 or arm64")
-    output = ROOT / "outputs" / "simd-native-probe" / arch
+    output = args.output.resolve() if args.output else ROOT / "outputs" / "simd-native-probe" / arch
     output.mkdir(parents=True, exist_ok=True)
     _, checker, diagnostics, _ = compile_path(HERE / "compare.crk")
     if diagnostics:
