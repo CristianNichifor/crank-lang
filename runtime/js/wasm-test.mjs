@@ -2,7 +2,7 @@
 import {readFile} from 'node:fs/promises';
 import {writeSync} from 'node:fs';
 import path from 'node:path';
-import {instantiate} from './wasm-runtime.mjs';
+import {instantiate, nodeRandomFill} from './wasm-runtime.mjs';
 import {nodeFiles} from './wasm-node-files.mjs';
 
 const [directory, ...names] = process.argv.slice(2);
@@ -15,7 +15,7 @@ for (const name of names) {
   let report = null, message = null, leaked = null;
   try {
     const instance = await instantiate(binary, keep(output),
-      {read: () => 0, write: keep(output), error: keep(errors), files: nodeFiles});
+      {randomFill: nodeRandomFill, read: () => 0, write: keep(output), error: keep(errors), files: nodeFiles});
     // Absent when the module has no allocator, and the bytes without --memory-limit.
     const live = () => [instance.exports.crank_live_allocations, instance.exports.crank_live_bytes]
       .map(read => read ? Number(read()) : null);

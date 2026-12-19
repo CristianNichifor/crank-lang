@@ -13,8 +13,8 @@ pub error Error {
     VariableNotSet = "environment variable not set",
 }
 
-// Host capability tokens (docs/STDLIB-DESIGN.md section 3). Every leaf is
-// { handle, rights } with private fields: only this module can build one,
+// Host capability tokens (docs/STDLIB-DESIGN.md section 3). Leaves hold private
+// rights and, where needed, a handle. Only this module can build one,
 // and the only root is the Host argument of main, minted by the entry
 // adapter. Tokens are affine and rights only shrink: new = old & mask.
 
@@ -45,6 +45,16 @@ pub type AnywhereAccess {
 pub type ProcessAccess {
     private rights: u32
 }
+
+// The authority to ask the host for random bytes, with no open handle.
+pub type RandomAccess {
+    private rights: u32
+}
+
+pub(package) fn random_access(system: ref Host) -> RandomAccess {
+    return RandomAccess { rights: 1 }
+}
+pub(package) fn random_can_fill(access: ref RandomAccess) -> bool { return (access.rights & 1) != 0 }
 
 // A token that several tasks may borrow at once, because using it changes
 // nothing that another user of it sees: a directory is only a place to start a

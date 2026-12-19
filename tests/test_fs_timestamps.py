@@ -1,0 +1,175 @@
+"""Private timestamp adapter probes; no Crank API or Wasm import is exposed."""
+import errno
+import os
+import stat
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from crank_lang.interpreter import os_dirs
+from scripts.check_wasi import wasi_command
+
+ROOT = Path(__file__).resolve().parents[1]
+PROBE = ROOT / 'tests/support/fs-timestamps-probe.c'
+NODE_FILES = ROOT / 'runtime/js/wasm-node-files.mjs'
+TIMES = (1_234_567_890, -123_456_789, -1)
+
+
+def held_file(folder, requested):
+    path = folder / 'held'
+    path.write_bytes(b'abc')
+    os.utime(path, ns=(requested, requested))
+    return path, path.stat().st_mtime_ns
+
+
+class FileTimestampTests(unittest.TestCase):
+    def run_ok(self, command, folder):
+        run = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        return run.stdout
+
+    def compile_probe(self, folder, wasm=False):
+        target = folder / ('probe.wasm' if wasm else 'probe.exe' if os.name == 'nt' else 'probe')
+        flags = ['--target=wasm32', '-nostdlib', '-ffreestanding', '-fno-builtin',
+                 '-Wl,--no-entry', '-Wl,--export=_start', '-Wl,--export-memory'] if wasm else []
+        self.run_ok(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                     *flags, '-I', ROOT / 'runtime/c', PROBE, '-o', target], folder)
+        return target
+
+    def test_interpreter_reads_held_object_with_no_position_change(self):
+        for requested in TIMES:
+            with self.subTest(requested=requested), tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                path, expected = held_file(folder, requested)
+                with path.open('rb') as rd, os.fdopen(os.open(path, os.O_WRONLY), 'wb') as wr:
+                    self.assertEqual(rd.read(1), b'a')
+                    wr.seek(2)
+                    self.assertEqual(os_dirs.modified_ns(rd.fileno()), (0, expected))
+                    self.assertEqual(os_dirs.modified_ns(wr.fileno()), (0, expected))
+                    self.assertEqual(wr.tell(), 2)
+                    if os.name != 'nt':
+                        path.rename(folder / 'old')
+                        path.write_bytes(b'replacement')
+                        self.assertEqual(os_dirs.modified_ns(rd.fileno()), (0, expected))
+                    self.assertEqual(rd.read(1), b'b')
+                    fd = rd.fileno()
+                self.assertEqual(os_dirs.modified_ns(fd), (-1, None))
+        self.assertEqual(os_dirs.modified_ns(-1), (-1, None))
+
+    def test_interpreter_unsupported_and_failed_queries(self):
+        for code, expected in ((errno.EACCES, -5), (errno.EPERM, -5), (errno.EROFS, -5),
+                               (errno.ENOSYS, -2), (errno.ENOTSUP, -2), (errno.EIO, -1)):
+            with self.subTest(errno=code), patch('os.fstat', side_effect=OSError(code, 'probe')):
+                self.assertEqual(os_dirs.modified_ns(3), (expected, None))
+        for value in (None, 1 << 63, -(1 << 63) - 1):
+            with self.subTest(value=value), patch('os.fstat', return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_mtime_ns=value)):
+                self.assertEqual(os_dirs.modified_ns(3), (-2, None))
+        with patch('os.fstat', return_value=SimpleNamespace(st_mode=stat.S_IFDIR, st_mtime_ns=0)):
+            self.assertEqual(os_dirs.modified_ns(3), (-2, None))
+        for value in (-(1 << 63), -1, 0, (1 << 63) - 1):
+            with self.subTest(value=value), patch('os.fstat', return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_mtime_ns=value)):
+                self.assertEqual(os_dirs.modified_ns(3), (0, value))
+
+    def test_native_conversion_and_held_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            probe = self.compile_probe(folder)
+            self.assertEqual(self.run_ok([probe], folder).strip(), b'ok')
+            if os.name != 'nt':  # Native Windows handle adapter is a separate unresolved route.
+                for requested in TIMES:
+                    with self.subTest(requested=requested), tempfile.TemporaryDirectory() as files:
+                        root = Path(files)
+                        path, expected = held_file(root, requested)
+                        self.assertEqual(self.run_ok([probe, str(expected)], root).strip(), b'ok')
+                        self.assertEqual(path.read_bytes(), b'replacement')
+                        self.assertEqual((root / 'old').read_bytes(), b'abc')
+
+    def test_node_held_descriptor_and_status_mapping(self):
+        script = """
+import assert from 'node:assert/strict';
+import {openSync, closeSync, readSync, writeFileSync, renameSync, constants, fstatSync} from 'node:fs';
+const {fileModifiedNs} = await import(process.argv[1]);
+const expected = BigInt(process.argv[2]);
+const fd = openSync('held', 'r');
+const writeFd = openSync('held', constants.O_WRONLY);
+const byte = Buffer.alloc(1);
+assert.equal(readSync(fd, byte), 1);
+assert.equal(byte.toString(), 'a');
+for (const handle of [fd, writeFd]) {
+    const raw = fstatSync(handle, {bigint: true}).mtimeNs;
+    if (process.platform === 'win32' && expected < 0n && raw !== expected) {
+        assert.equal(raw, expected + (1n << 32n) * 1000000000n);
+        assert.deepEqual(fileModifiedNs(handle), {status: -2});
+    } else {
+        assert.deepEqual(fileModifiedNs(handle), {status: 0, nanos: expected});
+    }
+}
+const limit = (1n << 31n) * 1000000000n;
+for (const nanos of [limit - 1n, limit, 2n * limit - 1n, 2n * limit]) {
+    const stat = () => ({isFile: () => true, mtimeNs: nanos});
+    const ambiguous = nanos >= limit && nanos < 2n * limit;
+    assert.deepEqual(fileModifiedNs(3, stat, 'win32'), ambiguous ? {status: -2} : {status: 0, nanos});
+    assert.deepEqual(fileModifiedNs(3, stat, 'linux'), {status: 0, nanos});
+}
+if (process.platform !== 'win32') {
+    renameSync('held', 'old');
+    writeFileSync('held', 'replacement');
+    assert.deepEqual(fileModifiedNs(fd), {status: 0, nanos: expected});
+}
+assert.equal(readSync(fd, byte), 1);
+assert.equal(byte.toString(), 'b');
+closeSync(writeFd);
+closeSync(fd);
+assert.deepEqual(fileModifiedNs(fd), {status: -1});
+assert.deepEqual(fileModifiedNs(-1), {status: -1});
+for (const [code, status] of [['EACCES', -5], ['EPERM', -5], ['EROFS', -5],
+                              ['ENOSYS', -2], ['ENOTSUP', -2], ['EIO', -1]]) {
+    assert.deepEqual(fileModifiedNs(3, () => { throw Object.assign(new Error(), {code}); }), {status});
+}
+for (const nanos of [undefined, 1n << 63n, -(1n << 63n) - 1n]) {
+    assert.deepEqual(fileModifiedNs(3, () => ({isFile: () => true, mtimeNs: nanos})), {status: -2});
+}
+assert.deepEqual(fileModifiedNs(3, () => ({isFile: () => false, mtimeNs: 0n})), {status: -2});
+for (const nanos of [-(1n << 63n), -1n, 0n, (1n << 63n) - 1n]) {
+    assert.deepEqual(fileModifiedNs(3, () => ({isFile: () => true, mtimeNs: nanos})), {status: 0, nanos});
+}
+"""
+        for requested in TIMES:
+            with self.subTest(requested=requested), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                _, expected = held_file(root, requested)
+                self.run_ok(['node', '--input-type=module', '-e', script, NODE_FILES.as_uri(), str(expected)], root)
+
+    def test_wasi_positive_and_wrapped_negative_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            probe = self.compile_probe(folder, wasm=True)
+            _, expected = held_file(folder, TIMES[0])
+            node = ['node', ROOT / 'tools/wasi-run.mjs', f'--dir={folder}::.', probe]
+            for command in (node, wasi_command(probe, folder=folder)):
+                with self.subTest(host=command[0]):
+                    cause, raw, status, value = struct.unpack('<QQqq', self.run_ok(command, folder))
+                    self.assertEqual((cause, raw, status, value), (0, expected, 0, expected))
+            # Native Node WASI wraps the unsigned pre-epoch value on Linux. This
+            # probe exposes the ambiguity; it never converts a wrapped value back
+            # to negative time. A host error also leaves the output untouched.
+            if os.name != 'nt':
+                _, expected = held_file(folder, TIMES[1])
+                cause, raw, status, value = struct.unpack('<QQqq', self.run_ok(node, folder))
+                if expected < 0 and not cause:
+                    self.assertEqual(raw, expected % (1 << 64))
+                    self.assertEqual((status, value), (-2, 42))
+                elif cause:
+                    self.assertIn(status, (-1, -2, -5))
+                    self.assertEqual(value, 42)
+                else:
+                    self.assertEqual((status, value), (0, expected))
+
+
+if __name__ == '__main__':
+    unittest.main()

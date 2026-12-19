@@ -24,13 +24,13 @@ def _sites(emitter):
             if n.kind == "index": seen.add(_position(n))
             return super().place(n)
 
-        def stmt(self, n):
+        def stmt(self, n, file_pair=None):
             if n.kind == "assign":
                 target = n.children[0]
                 while target.kind in {"member", "index"}:
                     if target.kind == "index": written.add(id(target))
                     target = target.children[0]
-            return super().stmt(n)
+            return super().stmt(n, file_pair=file_pair)
 
     emitter.__class__ = Recorder
     emitter.kept_checks = []

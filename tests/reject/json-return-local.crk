@@ -1,0 +1,11 @@
+// expect: E713
+import "core:json"
+
+fn escape() -> json.Error!json.Value {
+    let source = [4]u8 { 'n', 'u', 'l', 'l' }
+    return json.parse(view(source))
+}
+
+fn main() {
+    let value = escape() catch |why| { return }
+}

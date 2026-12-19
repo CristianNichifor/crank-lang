@@ -5,6 +5,7 @@ Each seed's program must print the same bytes and reach the same outcome
 The longer run is `python3 tools/checks/fuzz_differential.py --seeds 0:500 --jobs 4`.
 """
 import os
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -63,6 +64,18 @@ class GeneratorTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
+    def test_fuzz_cli_smoke(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            result = subprocess.run([sys.executable, root / 'crank', 'fuzz', '--seed', '0', '--json'],
+                                    cwd=temp, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(result.stdout)
+            self.assertTrue(report['ok'])
+            self.assertEqual(report['entries'][0]['seed'], 0)
+            self.assertEqual(report['entries'][0]['outcome'], 'agreed')
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
     def test_seed_set_agrees_across_backends(self):
         entries = [fuzz.check_seed(seed) for seed in SEEDS]
         for entry in entries:

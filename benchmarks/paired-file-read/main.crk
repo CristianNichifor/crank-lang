@@ -1,0 +1,40 @@
+// Two independent 256 KiB reads per scope, 128 scopes. The last byte is reset
+// before each read, so checking the nonzero marker detects a short read.
+import "core:host" as core_host
+import "core:fs"
+import "base:mem"
+
+const CHUNK: usize = 262144
+const PAIRS: usize = 128
+
+error Error { include fs.Error, include task.Error, include mem.Error, ShortRead = "short read" }
+
+fn pair(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read(mut right, mut b)
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut heap = system_allocator()
+    mut a = try buffer(u8, mut heap, CHUNK)
+    mut b = try buffer(u8, mut heap, CHUNK)
+    mut total: u64 = 0
+    for round in 0..PAIRS {
+        a[CHUNK - 1] = 0
+        b[CHUNK - 1] = 0
+        try pair(ref host, mut left, mut right, mut a, mut b)
+        if a[CHUNK - 1] == 0 or b[CHUNK - 1] == 0 { fail Error.ShortRead }
+        let left_sum = a[0] as u64 + a[CHUNK / 2] as u64 + a[CHUNK - 1] as u64
+        let right_sum = b[0] as u64 + b[CHUNK / 2] as u64 + b[CHUNK - 1] as u64
+        total += ((round as u64) + 1) * (left_sum + 3 * right_sum)
+    }
+    if try fs.read(mut left, mut a) != 0 or try fs.read(mut right, mut b) != 0 { fail Error.ShortRead }
+    print(PAIRS * CHUNK * 2, total)
+}

@@ -1,0 +1,119 @@
+import "core:json"
+
+fn expect(data: []u8, kind: json.Kind, spelling: []u8) {
+    let value = json.parse(data) catch |why| {
+        assert(false)
+        return
+    }
+    assert_equal(value.kind, kind)
+    assert(value.raw == spelling)
+}
+
+fn reject(data: []u8, reason: json.Error) {
+    let value = json.parse(data) catch |why| {
+        assert(why == reason)
+        return
+    }
+    assert(false)
+}
+
+fn valid() {
+    expect("  null\t", json.Kind.Null, "null")
+    expect("true", json.Kind.Boolean, "true")
+    expect("false", json.Kind.Boolean, "false")
+    expect("-0", json.Kind.Number, "-0")
+    expect("1.234E-9999", json.Kind.Number, "1.234E-9999")
+    expect("999999999999999999999999999999999999999999", json.Kind.Number, "999999999999999999999999999999999999999999")
+    expect("\"caf\u00e9\"", json.Kind.String, "\"caf\u00e9\"")
+    expect("\"\\uD83D\\uDE00\\/\\b\\f\\n\\r\\t\"", json.Kind.String, "\"\\uD83D\\uDE00\\/\\b\\f\\n\\r\\t\"")
+    expect("\"\\uD800\"", json.Kind.String, "\"\\uD800\"")
+    expect(" [ {}, [] , -1.5e+2, null ]\n\r", json.Kind.Array, "[ {}, [] , -1.5e+2, null ]")
+    expect("{\"a\": 0, \"a\": [true, {\"b\": false}]}", json.Kind.Object, "{\"a\": 0, \"a\": [true, {\"b\": false}]}")
+    assert_equal(live_allocations(), 0)
+}
+
+fn invalid() {
+    for data in [30]str { "", " ", "nullx", "true false", "fals", "+1", "-",
+        "01", "-01", "1.", ".2", "1e", "1e+", "--2", "NaN", "Infinity",
+        "\"a", "\"a\nb\"", "\"\\", "\"\\q\"", "\"\\u123\"", "\"\\ux000\"",
+        "[", "[1,]", "[0 1]", "{", "{x:1}", "{\"x\" 1}", "{\"x\":}", "{\"x\":2,}" } {
+        reject(view(data), json.Error.InvalidSyntax)
+    }
+    reject([3]u8 { 34, 255, 34 }, json.Error.InvalidUtf8)
+    reject([4]u8 { 34, 192, 128, 34 }, json.Error.InvalidUtf8)
+    reject([3]u8 { 34, 0, 34 }, json.Error.InvalidSyntax)
+    assert_equal(live_allocations(), 0)
+}
+
+fn nesting() {
+    mut deep = [131]u8 { repeat 0 }
+    for i in 0..65 {
+        deep[i] = '['
+        deep[130 - i] = ']'
+    }
+    deep[65] = '0'
+    expect(deep[1..130], json.Kind.Array, deep[1..130])
+    reject(deep, json.Error.NestingLimit)
+    // An empty container also counts toward the bound.
+    mut empty = [130]u8 { repeat 0 }
+    for i in 0..65 {
+        empty[i] = '['
+        empty[129 - i] = ']'
+    }
+    expect(empty[1..129], json.Kind.Array, empty[1..129])
+    reject(empty, json.Error.NestingLimit)
+    mut objects = [391]u8 { repeat 0 }
+    for i in 0..65 {
+        let at = i * 5
+        objects[at] = '{'
+        objects[at + 1] = '"'
+        objects[at + 2] = 'a'
+        objects[at + 3] = '"'
+        objects[at + 4] = ':'
+        objects[390 - i] = '}'
+    }
+    objects[325] = '0'
+    expect(objects[5..390], json.Kind.Object, objects[5..390])
+    reject(objects, json.Error.NestingLimit)
+}
+
+fn write_failure(data: []u8, out: mut []u8, reason: json.Error) {
+    let count = json.write_string(data, mut out) catch |why| {
+        assert(why == reason)
+        return
+    }
+    assert(false)
+}
+
+fn writing() {
+    let input = [7]u8 { 0, 10, 31, 34, 92, 195, 169 }
+    mut out = [32]u8 { repeat 255 }
+    let count = json.write_string(input, mut out) catch 0
+    assert(out[0..count] == "\"\\u0000\\u000a\\u001f\\\"\\\\\u00e9\"")
+    assert_equal(count, 26)
+    assert_equal(out[count], 255)
+    mut exact = [26]u8 { repeat 0 }
+    assert_equal(json.write_string(input, mut exact) catch 0, 26)
+    assert(exact == out[0..count])
+    expect(out[0..count], json.Kind.String, out[0..count])
+    assert_equal(json.write_string("", mut out) catch 0, 2)
+    assert(out[0..2] == "\"\"")
+    mut short = [3]u8 { 42, 42, 42 }
+    write_failure("ab", mut short, json.Error.NoRoom)
+    assert_equal(short, [3]u8 { 42, 42, 42 })
+    write_failure([1]u8 { 255 }, mut short, json.Error.InvalidUtf8)
+    assert_equal(short, [3]u8 { 42, 42, 42 })
+    assert_equal(live_allocations(), 0)
+}
+
+fn main() {
+    valid()
+    invalid()
+    nesting()
+    writing()
+}
+
+test "complete JSON values preserve spelling" { valid() }
+test "malformed JSON and UTF-8 fail explicitly" { invalid() }
+test "nesting limit applies to every container" { nesting() }
+test "strings are escaped without allocation or partial output" { writing() }

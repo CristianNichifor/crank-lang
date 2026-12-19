@@ -1,0 +1,123 @@
+import "core:net_address"
+
+fn expect_address(input: []u8, expected: [4]u8) -> net_address.Error!void {
+    let address = try net_address.parse_ipv4(input)
+    assert(view(address.octets) == view(expected))
+}
+
+fn expect_endpoint(input: []u8, address: [4]u8, port: u16) -> net_address.Error!void {
+    let endpoint = try net_address.parse_ipv4_endpoint(input)
+    assert(view(endpoint.address.octets) == view(address))
+    assert_equal(endpoint.port, port)
+    let wire = net_address.encode_ipv4_endpoint(endpoint)
+    let back = try net_address.decode_ipv4_endpoint(wire)
+    assert(view(back.address.octets) == view(address))
+    assert_equal(back.port, port)
+}
+
+fn rejects_address(input: []u8) {
+    let unused = net_address.parse_ipv4(input) catch |why| {
+        assert(why == net_address.Error.InvalidAddress)
+        return
+    }
+    assert(false)
+}
+
+fn rejects_endpoint(input: []u8, expected: net_address.Error) {
+    let unused = net_address.parse_ipv4_endpoint(input) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn rejects_encoding(input: []u8) {
+    let unused = net_address.decode_ipv4_endpoint(input) catch |why| {
+        assert(why == net_address.Error.InvalidEncoding)
+        return
+    }
+    assert(false)
+}
+
+fn addresses() -> net_address.Error!void {
+    try expect_address("127.0.0.1", [4]u8 { 127, 0, 0, 1 })
+    try expect_address("0.0.0.0", [4]u8 { 0, 0, 0, 0 })
+    try expect_address("255.255.255.255", [4]u8 { 255, 255, 255, 255 })
+    rejects_address("")
+    rejects_address("1")
+    rejects_address("1.2.3")
+    rejects_address("1.2.3.4.5")
+    rejects_address(".1.2.3")
+    rejects_address("1..2.3")
+    rejects_address("1.2.3.")
+    rejects_address("256.0.0.1")
+    rejects_address("999999999999999999999.0.0.1")
+    rejects_address("01.2.3.4")
+    rejects_address("+1.2.3.4")
+    rejects_address("-1.2.3.4")
+    rejects_address("1.2.3.4 ")
+    rejects_address("localhost")
+    rejects_address("::1")
+    rejects_address("0x7f.0.0.1")
+    rejects_address([7]u8 { '1', '.', '2', '.', '3', '.', 0 })
+}
+
+fn endpoints() -> net_address.Error!void {
+    try expect_endpoint("192.0.2.1:8080", [4]u8 { 192, 0, 2, 1 }, 8080)
+    try expect_endpoint("0.0.0.0:0", [4]u8 { 0, 0, 0, 0 }, 0)
+    try expect_endpoint("255.255.255.255:65535", [4]u8 { 255, 255, 255, 255 }, 65535)
+    rejects_endpoint("127.0.0.1", net_address.Error.InvalidEndpoint)
+    rejects_endpoint(":80", net_address.Error.InvalidAddress)
+    rejects_endpoint("127.0.0.1:", net_address.Error.InvalidPort)
+    rejects_endpoint("127.0.0.1:+80", net_address.Error.InvalidPort)
+    rejects_endpoint("127.0.0.1:080", net_address.Error.InvalidPort)
+    rejects_endpoint("127.0.0.1:65536", net_address.Error.InvalidPort)
+    rejects_endpoint("127.0.0.1:999999999999999999999", net_address.Error.InvalidPort)
+    rejects_endpoint("127.0.0.1:80:90", net_address.Error.InvalidPort)
+    rejects_endpoint("127.0.0.1:80 ", net_address.Error.InvalidPort)
+    rejects_endpoint("localhost:80", net_address.Error.InvalidAddress)
+    rejects_endpoint("[::1]:80", net_address.Error.InvalidAddress)
+}
+
+fn encoding() -> net_address.Error!void {
+    let endpoint = try net_address.parse_ipv4_endpoint("192.0.2.1:8080")
+    let wire = net_address.encode_ipv4_endpoint(endpoint)
+    let expected = [6]u8 { 192, 0, 2, 1, 31, 144 }
+    assert(view(wire) == view(expected))
+    let unaligned = [8]u8 { 99, 255, 128, 0, 1, 128, 1, 99 }
+    let decoded = try net_address.decode_ipv4_endpoint(unaligned[1..7])
+    assert_equal(decoded.port, 32769)
+    let address = [4]u8 { 255, 128, 0, 1 }
+    assert(view(decoded.address.octets) == view(address))
+    rejects_encoding("")
+    rejects_encoding(unaligned[0..5])
+    rejects_encoding(unaligned[0..7])
+
+    mut input = [6]u8 { 1, 2, 3, 4, 0, 80 }
+    let copied = try net_address.decode_ipv4_endpoint(input)
+    input[0] = 9
+    input[5] = 0
+    assert_equal(copied.address.octets[0], 1)
+    assert_equal(copied.port, 80)
+}
+
+fn main() -> net_address.Error!void {
+    try addresses()
+    try endpoints()
+    try encoding()
+}
+
+test "strict numeric IPv4 addresses" {
+    try addresses()
+    assert_equal(live_allocations(), 0)
+}
+
+test "strict numeric IPv4 endpoints" {
+    try endpoints()
+    assert_equal(live_allocations(), 0)
+}
+
+test "fixed big-endian endpoint encoding" {
+    try encoding()
+    assert_equal(live_allocations(), 0)
+}

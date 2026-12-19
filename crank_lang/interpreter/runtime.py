@@ -299,6 +299,7 @@ class Interpreter:
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
+        self.random_bytes = getattr(host_os, "urandom", None)  # injectable host random provider
         # Windows has no bytes view of the environment; its names and values are text.
         self.environment = (dict(host_os.environb) if hasattr(host_os, "environb") else
                             {host_os.fsencode(name): host_os.fsencode(value) for name, value in host_os.environ.items()})
@@ -960,6 +961,7 @@ class Interpreter:
                 # Wraps like the compiled backends; unreachable below 2^63 calls.
                 return wrap(a + b, self.resolve(n.attrs["resolved"]).name)
             return self.binary(n.value, a, b, n)
+        if k == "simd": return self.simd(n)
         if k == "call":
             if "raw_write" in n.attrs: return self.raw_write(n)
             return self.call(n)
@@ -1025,16 +1027,43 @@ class Interpreter:
                 return allocation
         return None
     @staticmethod
+    def raw_element_position(place):
+        storage, index = place.container, place.key
+        if isinstance(storage, Slice):
+            index += storage.start
+            storage = storage.storage
+        return storage, index
+    @staticmethod
+    def raw_contains_container(value, container):
+        """Whether inline record/array storage contains the accessed container."""
+        if value is container: return True
+        if isinstance(value, dict):
+            children = value.values()
+        elif isinstance(value, list):
+            children = value
+        else:
+            return False
+        return any(Interpreter.raw_contains_container(child, container) for child in children)
+    @staticmethod
     def raw_overlaps(loan, place):
         if loan is place: return True
         if type(place) is not Ref: return False
-        if type(loan) is Ref and loan.container is place.container and loan.key == place.key: return True
-        # An element of a lent array or field of a lent record.
-        return isinstance(place.container, (list, dict)) and loan.get() is place.container
+        storage, index = Interpreter.raw_element_position(place)
+        if isinstance(loan, Slice):
+            # Compare absolute element positions even when the pointer was
+            # derived from another slice descriptor of the same backing.
+            if storage is loan.storage:
+                return loan.start <= index < loan.start + loan.length
+            return any(Interpreter.raw_contains_container(element, storage) for element in loan)
+        if type(loan) is Ref:
+            loan_storage, loan_index = Interpreter.raw_element_position(loan)
+            if storage is loan_storage and index == loan_index: return True
+        # An element of a lent array or field of a lent record, at any inline depth.
+        return Interpreter.raw_contains_container(loan.get(), storage)
     def raw_check_loans(self, allocation, place, write, n):
         """R035: raw access to storage a live checked loan holds (A1, A2).
 
-        A loan is a mut or ref parameter of a running call. Pointers derived
+        A loan is a slice, mut or ref parameter of a running call. Pointers derived
         inside that call reach the storage through the loan and do not
         conflict; older pointers do, for any access under a mut loan and for
         writes under a read-only one.
@@ -1248,6 +1277,27 @@ class Interpreter:
             result.value.initialized = len(raw)
         return result
 
+    def simd(self, node):
+        """Operate on value copies of the private, aligned lane-array record."""
+        shape = node.attrs["simd_shape"]
+        operands = [self.snapshot(child) for child in node.children]
+        operation = node.value
+        if operation == "splat": return {"lanes": [operands[0]] * shape.size}
+        if operation == "from_array": return {"lanes": operands[0]}
+        lanes = operands[0]["lanes"]
+        if operation == "to_array": return lanes
+        if operation == "extract": return lanes[node.attrs["lane"]]
+        if operation == "replace":
+            lanes[node.attrs["lane"]] = operands[1]
+            return {"lanes": lanes}
+        if operation in {"equal", "not_equal"}:
+            equal = all(a == b for a, b in zip(lanes, operands[1]["lanes"]))
+            return equal if operation == "equal" else not equal
+        if operation == "wrapping_add":
+            return {"lanes": [self.numeric_intrinsic("int.wrapping_add", (a, b), shape.elem.name, node)
+                              for a, b in zip(lanes, operands[1]["lanes"])]}
+        raise Fault("R099", f"Unsupported SIMD operation {operation}", node.token)
+
     def numeric_intrinsic(self, name, values, type_name, n):
         """base:int and base:float operations on Python values."""
         if name == "float.sqrt":
@@ -1388,6 +1438,9 @@ class Interpreter:
                 os.ftruncate(handle, size)
             except (OSError, OverflowError): return -1
             return 0
+        if name == "host_file_kind":
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.kind(self.expr(args[0]))
         if name == "host_file_sync":
             from crank_lang.interpreter import os_dirs
             return os_dirs.sync(self.expr(args[0]))
@@ -1410,6 +1463,19 @@ class Interpreter:
             except OSError: return -1
             for index in range(min(len(raw), len(into))): into[index] = raw[index]
             return len(raw)
+        if name == "host_random_fill":
+            import errno
+            into = self.expr(args[0].children[0])
+            if len(into) > 65536: return -1
+            if not len(into): return 0
+            if self.random_bytes is None: return -2
+            try: raw = self.random_bytes(len(into))
+            except PermissionError: return -5
+            except NotImplementedError: return -2
+            except OSError as error: return -2 if error.errno == errno.ENOSYS else -1
+            if len(raw) != len(into): return -1
+            for index, byte in enumerate(raw): into[index] = byte
+            return 0
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
             if self.input_reader is None: return -1
@@ -1781,9 +1847,12 @@ class Interpreter:
         for value in moved: self.consume(value)
         if self.__dict__.get("_raw_allocations"):
             # Raw pointers exist, so record this call's checked loans (R035).
-            loans = [(bindings[p.value], bool(p.attrs["mutable"])) for p in fn.attrs["params"]
-                     if p.value in bindings and p.attrs["type"].name != "slice"
-                     and (p.attrs["mutable"] or p.attrs.get("readonly"))]
+            # A slice lends its original element range, even if the callee
+            # rebinds its local descriptor.
+            loans = [(bindings[p.value].get() if p.attrs["type"].name == "slice" else bindings[p.value],
+                      bool(p.attrs["mutable"])) for p in fn.attrs["params"]
+                     if p.value in bindings and (p.attrs["type"].name == "slice"
+                                                or p.attrs["mutable"] or p.attrs.get("readonly"))]
             if loans:
                 stack = self.__dict__.setdefault("_raw_loans", [])
                 stack.append((self.depth, loans))

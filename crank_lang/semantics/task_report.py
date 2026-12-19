@@ -1,7 +1,7 @@
 """Which spawns of a program can run at the same time, and why the others cannot: the tasks of crank effects."""
 
-from crank_lang.frontend.frontend import Ty, core_module_path
-from crank_lang.frontend.traits import source_name
+from crank_lang.frontend.frontend import core_module_path
+from crank_lang.semantics.task_file_candidates import bundled_read, mut_name_binding, read_parameters
 
 
 def report(ir):
@@ -32,12 +32,6 @@ def _block(body, function, found, ir):
         for key in ("body", "else"): _block(node.attrs.get(key, ()), function, found, ir)
 
 
-def _mut_name(node):
-    if node.kind == "prefix" and node.value == "mut" and node.children[0].kind == "name":
-        return node.children[0].attrs.get("binding")
-    return None
-
-
 def _file_read(call, ir):
     """Recognize a bare read or exact forwarding chain, with simple spawn arguments.
 
@@ -49,7 +43,7 @@ def _file_read(call, ir):
     if call.kind != "call" or "indirect" in call.attrs: return None
     target, actuals = ir.call_parts(call)
     if len(actuals) not in (2, 3): return None
-    file_slot, buffer_slot = map(_mut_name, actuals[:2])
+    file_slot, buffer_slot = map(mut_name_binding, actuals[:2])
     if file_slot is None or buffer_slot is None or file_slot == buffer_slot: return None
     if len(actuals) == 3 and actuals[2].kind not in {"name", "literal"}: return None
 
@@ -57,22 +51,11 @@ def _file_read(call, ir):
     while target in ir.functions and target not in seen:
         seen.add(target)
         function = ir.functions[target]
-        params = function.attrs.get("params", ())
-        if len(params) != len(actuals) or function.attrs.get("using"): return None
-        file, into = params[:2]
-        file_type = file.attrs["type"]
-        record = ir.records.get(file_type.name)
-        if (record is None or core_module_path(record.token) != "host"
-                or source_name(record.value) != "FileAccess" or not file.attrs.get("mutable")
-                or into.attrs["type"] != Ty("slice", Ty("u8")) or not into.attrs.get("mutable")):
-            return None
-        if len(params) == 3:
-            position = params[2]
-            if position.attrs["type"] != Ty("u64") or position.attrs.get("mutable") or position.attrs.get("readonly"):
-                return None
+        params = read_parameters(function, len(actuals), ir)
+        if params is None: return None
         if core_module_path(function.token) == "fs":
-            operation = source_name(target)
-            if (operation, len(params)) in {("read", 2), ("read_at", 3)}:
+            operation = bundled_read(function, len(params))
+            if operation is not None:
                 return {"operation": operation, "file_argument": 0, "buffer_argument": 1}
             return None
 
@@ -86,7 +69,7 @@ def _file_read(call, ir):
         if len(args) != len(params): return None
         bindings = [param.attrs.get("binding") for param in params]
         if None in bindings: return None
-        if [_mut_name(arg) for arg in args[:2]] != bindings[:2]:
+        if [mut_name_binding(arg) for arg in args[:2]] != bindings[:2]:
             return None
         if len(args) == 3 and (args[2].kind != "name" or args[2].attrs.get("binding") != bindings[2]):
             return None

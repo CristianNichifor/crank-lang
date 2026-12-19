@@ -1,0 +1,111 @@
+"""Bounded byte-pattern differential cases against Python's regex engine."""
+import itertools
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cases():
+    """Generate valid shared syntax; adapt only Crank's strict end anchor."""
+    bodies = (b'', b'a', b'.', b'a*a', b'a?a', b'a+b?c*', b'.*a', b'[^a]+',
+              b'[\\-]', b'[a-c0-9]', b'[\\]\\-]+',
+              b'\\n?', b'\\$+', b'\\\\', b'\x00', b'\xff', b'[\x00-\xff]*',
+              b'[^\x00-\x7f]', b'[a-z]*[a-z]?', b'[\x3f-\x40\x7f-\x80\xbf-\xc0]')
+    patterns = [(body, start, end) for body in bodies[:8] for start, end in
+                itertools.product((False, True), repeat=2)]
+    patterns.extend((body, False, False) for body in bodies[8:])
+    rng = random.Random(20261218)
+    atoms = (b'a', b'b', b'.', b'[ab]', b'[^a]', b'[a-c]', b'\\n', b'\\$', b'\xff')
+    quantifiers = (b'', b'?', b'*', b'+')
+    for _ in range(12):
+        body = b''.join(rng.choice(atoms) + rng.choice(quantifiers)
+                        for _ in range(rng.randrange(1, 5)))
+        patterns.append((body, bool(rng.randrange(2)), bool(rng.randrange(2))))
+    inputs = [bytes(chars) for length in range(4)
+              for chars in itertools.product(b'ab', repeat=length)]
+    inputs.extend((b'a\n', b'\na', b'\n', b'\x00', b'\xff', b'\x00\xff',
+                   b'$\\', b']--]', b'c9', b'?', b'@', b'\x7f', b'\x80', b'\xbf', b'\xc0'))
+    for body, start, end in patterns:
+        raw = (b'^' if start else b'') + body + (b'$' if end else b'')
+        # Python's $ can also match before a final LF; Crank always requires
+        # the true end of the input. All other generated syntax agrees.
+        oracle = re.compile((b'\\A' if start else b'') + body + (b'\\Z' if end else b''))
+        yield raw, oracle, inputs
+
+
+def literal(data):
+    # Arrays permit bytes that a Crank UTF-8 string literal cannot contain.
+    return f'[{len(data)}]u8 {{ ' + ', '.join(map(str, data)) + ' }'
+
+
+def fixture():
+    corpus = list(cases())
+    inputs = corpus[0][2]
+    count = len(inputs)
+    width = max(map(len, inputs))
+    samples = ', '.join(literal(data.ljust(width, b'\0')) for data in inputs)
+    lengths = ', '.join(str(len(data)) for data in inputs)
+    lines = ['import "core:regex"',
+             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8) {{',
+             f'    let samples = [{count}][{width}]u8 {{ {samples} }}',
+             f'    let lengths = [{count}]usize {{ {lengths} }}',
+             f'    for i in 0..{count} {{',
+             '        let sample = samples[i]',
+             '        let input = sample[0..lengths[i]]',
+             '        let search = regex.is_match(ref pattern, input)',
+             '        let full = regex.full_match(ref pattern, input)',
+             '        if search != (expected[i] & 1 != 0) or full != (expected[i] & 2 != 0) {',
+             '            print("input index", i, "search", search, "full", full, "expected bits", expected[i])',
+             '            assert(false)',
+             '        }', '    }', '}']
+    for index, (raw, oracle, inputs) in enumerate(corpus):
+        expected = bytes((oracle.search(data) is not None) + 2 * (oracle.fullmatch(data) is not None)
+                         for data in inputs)
+        lines.append(f'test "pattern {index}: {raw.hex()}" {{')
+        lines.append(f'    let pattern = try regex.compile({literal(raw)})')
+        lines.append(f'    verify(ref pattern, {literal(expected)})')
+        lines.append('}')
+    return '\n'.join(lines) + '\n'
+
+
+class RegexDifferentialTests(unittest.TestCase):
+    def run_backend(self, backend):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'regex-differential.crk'
+            path.write_text(fixture(), encoding='utf-8')
+            result = subprocess.run([sys.executable, str(ROOT / 'crank'), 'test', str(path),
+                                     '--backend', backend], cwd=ROOT, capture_output=True,
+                                    text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        count = len(list(cases()))
+        self.assertIn(f'{count}/{count} tests passed', result.stdout)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang required')
+    def test_native(self):
+        from native_fixture import run_passing_tests
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'regex-differential.crk'
+            path.write_text(fixture(), encoding='utf-8')
+            run_passing_tests(path, len(list(cases())))
+
+    def test_interpreter(self):
+        self.run_backend('interpreter')
+
+    @unittest.skipUnless(shutil.which('node'), 'Node required')
+    def test_direct_wasm(self):
+        self.run_backend('direct-wasm')
+
+    @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'Clang and Node required')
+    def test_clang_wasm(self):
+        self.run_backend('wasm')
+
+
+if __name__ == '__main__':
+    unittest.main()

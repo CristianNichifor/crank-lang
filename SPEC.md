@@ -196,6 +196,57 @@ a type or a value that is not an integer is E380.
 `f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
 bit or fails, so a NaN keeps its payload.
 
+### Explicit SIMD (experimental first slice)
+
+Import `"base:simd"` to use `simd.Vector(T, N)`. The element type and lane count
+are compile-time arguments. The admitted shapes are:
+
+| Lane type `T` | Count `N` |
+| --- | ---: |
+| `i8`, `u8` | 16 |
+| `i16`, `u16` | 8 |
+| `i32`, `u32`, `f32` | 4 |
+| `i64`, `u64`, `f64` | 2 |
+
+Other shapes are E385. The lane count uses the affine integer expression
+rules below. Generic functions may infer a type and lane count from a vector
+parameter, and concrete specializations recheck the shape. Generic records
+and enums still accept only type parameters.
+
+A vector is a copyable nominal value whose identity includes both arguments.
+Every vector occupies 16 bytes with alignment 16. Lane zero is first in memory,
+followed by increasing lane indices, each using its scalar representation.
+Vectors can be passed by Crank functions and stored in records, arrays and
+buffers. Construction, projection and indexing of the compiler-owned storage
+are private. A vector or composite containing a vector cannot cross the C ABI
+(E389).
+
+The following operations evaluate their runtime arguments in order, copying
+their values. None needs an allocator or can fail for admitted inputs.
+
+| Operation | Result |
+| --- | --- |
+| `simd.splat(T, N, x)` | A vector whose every lane is `x: T` |
+| `simd.from_array(a)` | A vector formed from the elements of a fixed array `[N]T` |
+| `simd.to_array(v)` | A copy of the vector's lanes as a fixed array `[N]T` |
+| `simd.extract(v, lane)` | A copy of the indexed lane as `T` |
+| `simd.replace(v, lane, x)` | A copy with lane `lane` replaced by `x: T`, leaving `v` usable |
+| `simd.wrapping_add(a, b)` | Corresponding integer lanes added modulo the lane width |
+
+The lane index in `extract` and `replace` must be a compile-time integer
+in `0..N-1` (E386), including after specialization. Vector arithmetic is
+through qualified functions. Unsupported operators or floating-point
+`wrapping_add` are E387. Equality `a == b` compares each corresponding
+lane with scalar equality, and `a != b` is its complement. NaN compares
+unequal to itself and positive and negative zero compare equal. Both
+equality and `wrapping_add` require the same vector shape (E388). Direct
+vector equality is supported in this slice. Conformance to the generic
+`Equal` trait is pending.
+
+The experimental implementation uses scalar lane operations on all backends.
+Hardware SIMD instruction emission and its Wasm instruction costs remain
+pending.
+
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
 Canonical affine forms establish shape equality, e.g. `N + N + 1 == 2 * N + 1`.
@@ -467,6 +518,32 @@ declared `const uint8_t *`.
   bytes are inside `data`, and then no byte has changed. `i8` and `u8` are
   E380: one byte is `data[at]`. They are the intrinsics `load_little_endian(data, T, at)`
   and `store_little_endian(mut data, T, at, value)`, with `int.byte_swap` for `be`.
+
+### Numeric network addresses (`core:net_address`)
+
+`IPv4Address` holds four `u8` octets and `IPv4Endpoint` holds an address
+and a `u16` port. These are ordinary copyable values. They carry no authority
+to open sockets, perform DNS lookup or access the host.
+
+- `parse_ipv4(data: []u8) -> Error!IPv4Address` accepts four nonempty ASCII
+  decimal octets (0..255) separated by dots. An octet has no leading zero
+  unless it is zero. Any other input is `Error.InvalidAddress`.
+- `parse_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint` accepts that
+  address followed by a colon and an ASCII decimal port (0..65535), again
+  with no leading zero unless it is zero. A missing colon is
+  `Error.InvalidEndpoint`; an invalid address or port is
+  `Error.InvalidAddress` or `Error.InvalidPort`, respectively, with the
+  address checked first. Whitespace, signs, hostnames and IPv6 are refused.
+- `encode_ipv4_endpoint(endpoint)` returns a `[6]u8`: the four address
+  octets in order, then the port in big-endian byte order.
+  `decode_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint` decodes exactly
+  six bytes; every other length is `Error.InvalidEncoding`. All six-byte
+  sequences represent numeric endpoints. This encoding is independent of
+  OS socket address layouts.
+
+These functions allocate no storage, retain no view into their inputs and
+have the same behavior on every backend. Actual network I/O remains
+behind the future capability-bearing `core:net` API.
 
 ### Views (`core:views`)
 
@@ -1521,6 +1598,14 @@ right, and `core:fs` streams through it:
   `dir.sync` of its directory.
 - `size(ref FileAccess) -> fs.Error!u64` is the size of the file in bytes as the host has it
   now, or fails with `SizeFailed`. It needs no right: any open file has a size.
+- `kind(ref FileAccess) -> fs.Error!fs.Kind` queries the held object, even after its name
+  has been moved or replaced. `fs.Kind` has two variants (`Regular`, `Other`) and implements
+  `Equal`. `Regular` identifies a regular file, and `Other` identifies another known
+  file type. An unavailable query or indeterminate type fails with `Unavailable`, a denied
+  query with `PermissionDenied`, and any other failure with `ReadFailed`. The call needs
+  neither read nor write right, allocates no guest storage, keeps the token and its rights,
+  and preserves the file's contents and position. It has the `files` host effect and is
+  unavailable in freestanding code.
 - `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
@@ -1540,11 +1625,12 @@ calls `discard` in a `catch` handler before it returns.
 Natively a handle is a POSIX file descriptor (`O_CLOEXEC`; calls are retried on
 `EINTR`); on Wasm it is a handle of the host (HOST-ABI.md); the interpreter makes
 the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
-`host_file_sync`, `host_file_size`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
+`host_file_sync`, `host_file_size`, `host_file_kind`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
-`tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
+`tests/fixtures/fs-kind.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:
@@ -1561,7 +1647,7 @@ same cause gives the same variant on all four backends:
 | `SymbolicLink` | a link in a path beneath a `DirectoryAccess`, or a loop of links |
 | `InvalidPath` | a NUL byte, or a name longer than the system takes |
 | `NoReadRight`, `NoWriteRight` | the token lacks the right; the host is not asked |
-| `Unavailable` | the host gives the program no file access: no file system, no directories, or no working directory under `--wasi` |
+| `Unavailable` | the host gives the program no file access: no file system, no directories, or no working directory under `--wasi`; also an unavailable or indeterminate file kind query |
 | `NotGranted` | only under `--wasi`: a path given to `open_path` is in no directory that the host gave |
 | `SyncUnsupported` | only under `--wasi`: the host syncs files, but no directory (Wasmtime) |
 | `ReadTooLarge` | the contents or the listing do not fit `space`, or pass 64 MiB |
@@ -1743,7 +1829,7 @@ one error enum and name the two ways a read can fail. Growth follows the allocat
   SystemAllocator, copied once into an exact provider block, and the
   temporary block is released.
 On Wasm, `core.fs` imports each of `env.path_open`, `file_read`, `file_write`,
-`file_sync`, `file_size`, `file_truncate` and `file_close` (HOST-ABI.md) only when a program reaches the function that
+`file_sync`, `file_size`, `file_kind`, `file_truncate` and `file_close` (HOST-ABI.md) only when a program reaches the function that
 uses it.
 `buffer`, `buffer.fill`, `buffer.reserve`, `clone` and `slab_reserve` allocate from
 the allocator they name. The system allocator has process/Wasm-instance
@@ -2384,6 +2470,7 @@ codec = []
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `process` | `process.run`: starting another program of the host (`core:process`) |
+| `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
 | `args`, `env` | `os.args`, `os.env` |
@@ -2416,8 +2503,7 @@ codec = []
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
   table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
-  `[permission]` would limit nothing. `process`, `network` and `random` do not
-  exist yet, so they are unknown permissions.
+  `[permission]` would limit nothing. `network` does not exist yet, so it is an unknown permission.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.
   An edited table is a new input of the incremental sessions and of the language
@@ -3181,6 +3267,30 @@ What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
 float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
 
+## JSON library
+
+`core:json` validates complete UTF-8 JSON values without allocating.
+
+- `parse(data: []u8) -> json.Error!json.Value` returns the top-level `kind`
+  (`Null`, `Boolean`, `Number`, `String`, `Array`, `Object`) and `raw`, a
+  read-only view of the input excluding surrounding JSON whitespace (space,
+  tab, CR and LF). The entire value, including any nested values, is checked.
+- Strings accept UTF-8, the JSON escapes and four hexadecimal digits after
+  an escaped `u`. Escape sequences retain their spelling, including individual
+  escaped surrogate code units. Numbers accept optional minus, the JSON
+  integer grammar, fraction and exponent, preserving their spelling without
+  imposing a numeric range. Duplicate object keys are syntactically valid.
+- At most 64 arrays or objects may be open simultaneously, including empty
+  containers. A fixed stack holds their closing delimiters. Excess nesting
+  fails with `NestingLimit`, malformed grammar with `InvalidSyntax`, and
+  malformed UTF-8 with `InvalidUtf8`.
+- `write_string(data: []u8, out: mut []u8) -> json.Error!usize` writes the
+  quoted JSON representation of UTF-8 bytes and returns the number of bytes
+  written. It escapes quotes, backslashes and control bytes (as lowercase
+  hexadecimal `\u00xx` escapes). Invalid UTF-8 or insufficient space
+  (`NoRoom`) leaves the output unchanged, and success leaves bytes beyond the
+  returned count unchanged.
+
 ## Sorting library
 
 `core:sort` sorts `mut []T` in place in the order of `T: Ordered`, without
@@ -3209,16 +3319,67 @@ not stable.
 
 ## Random numbers library
 
-`core:random` is a deterministic, seedable generator (xoshiro256** seeded
-through splitmix64). It is pure library code on `core:`: no OS, no allocation
-and no global state. The caller owns the `random.Random` value and passes it
+`core:random` supplies a deterministic, seedable generator (xoshiro256** seeded
+through splitmix64). The generator is pure library code on `core:`: no OS, no
+allocation and no global state. The caller owns the `random.Random` value and passes it
 as `mut`; the same seed gives the same sequence on every backend.
 `from_seed(seed)` makes one, `next_u64` returns 64 bits, `below(mut rng, bound)`
 a value in `0..bound` without modulo bias (R005 for a bound of 0), `next_f64` an
 `f64` in [0, 1) and `shuffle(T, mut rng, mut items)` a uniform permutation. It is
-not for cryptography; OS entropy is a later slice behind a `Host` capability.
+not for cryptography.
+
+`random.access(system: ref Host) -> host.RandomAccess` derives a narrow,
+affine capability from the root without reaching the host. The token carries
+one right, to fill bytes, and owns no resource. Multiple leaves may be derived
+from a full root. Only `core:host` constructs the token or reads its private
+rights. Derivation does not change `Host` layout or minting.
+
+`random.fill(source: ref host.RandomAccess, into: mut []u8) -> random.Error!void`
+borrows the destination exclusively and fills it entirely from the host
+random source, without Crank allocation or any change to the slice length.
+An authorized empty request succeeds without contacting the host. Missing
+rights fail with `PermissionDenied` before touching memory, even for an empty
+request. The wrapper issues requests of at most 65,536 bytes, stopping at the
+first failure. No successful short fill or replacement source is allowed.
+On provider failure the requested bytes are unspecified; bytes outside the
+slice remain unchanged. `PermissionDenied` also covers explicit provider
+refusal, `Unavailable` an absent or unsupported provider, and `Failed` other
+provider failures.
+
+Reachable calls to `fill` use the `random` permission and are host I/O effects
+(ineligible for native parallel task execution or freestanding builds).
+Capability derivation alone and seeded generator operations have no such
+effect. The core-only intrinsic `host_random_fill(mut into: []u8) -> i32`
+reports 0 on complete fill, -2 for unavailable, -5 for denial and -1 for other
+failures. Any other nonzero status is a failure. The operation makes no
+changes to existing deterministic generator or map seeding semantics.
 See [docs/reference/random.md](docs/reference/random.md). Cases:
 `tests/pass/random.crk`.
+
+## Byte regular expressions library
+
+`core:regex` compiles a bounded, case-sensitive byte pattern with
+`compile(raw: []u8) -> regex.Error!regex.Pattern`. The private pattern
+representation owns its contents and has no lifetime dependency on `raw`.
+`is_match(ref pattern, input)` reports whether a contiguous substring matches;
+`full_match(ref pattern, input)` requires the whole input. Empty matches are
+allowed, including at the end of the input. No UTF-8 validation or decoding is
+performed.
+
+The grammar is a concatenation of literals, dot (any byte except LF), byte
+classes (inclusive ranges and leading-`^` negation), and escaped punctuation
+or `n`, `r`, `t`. Each atom may have one of `?`, `*`, `+` as its quantifier.
+The optional outer anchors `^` and `$` require strict input boundaries.
+`regex.Error` is `Malformed` for invalid syntax, `Unsupported` for unsupported
+constructs, and `TooLarge` above 1024 pattern bytes or 64 consuming atoms.
+Grouping, alternation, counted repetition, shorthand classes and captures are
+outside this slice.
+
+For `m` atoms and `n` input bytes, matching visits at most `m` states per input
+byte, taking O((m + 1)(n + 1)) time with 65 fixed boolean states. No backtracking,
+recursion, allocation or host effects occur in either compilation or matching.
+See [docs/reference/regex.md](docs/reference/regex.md) for precise byte syntax
+and errors. Cases: `tests/pass/regex.crk`.
 
 ## Float sum and dot library
 

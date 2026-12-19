@@ -1,0 +1,22 @@
+import "core:fs"
+import "core:host"
+
+fn main(system: host.Host) -> fs.Error!void {
+    mut file = try fs.open_path(system.anywhere, "held")
+    defer fs.discard(move file)
+    mut byte = [1]u8 { 0 }
+    assert_equal(try fs.read(mut file, mut byte), 1)
+    let before = live_allocations()
+    let kind = fs.kind(ref file) catch |why| {
+        print(error_name(why))
+        assert_equal(live_allocations(), before)
+        assert_equal(try fs.read(mut file, mut byte), 1)
+        assert_equal(byte[0], 2)
+        return
+    }
+    assert_equal(live_allocations(), before)
+    if kind == fs.Kind.Regular { print("Regular") }
+    else { print("Other") }
+    assert_equal(try fs.read(mut file, mut byte), 1)
+    assert_equal(byte[0], 2)
+}

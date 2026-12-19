@@ -55,6 +55,26 @@ function checked(opened, check) {
 }
 const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : NOT_REGULAR;
 
+// Private timestamp adapter prototype, not mapped into Wasm imports yet.
+// A successful signed timestamp may itself be negative; the status is separate.
+export function fileModifiedNs(handle, stat = fstatSync, platform = process.platform) {
+  if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
+  try {
+    const info = stat(handle, {bigint: true});
+    const nanos = info.mtimeNs;
+    if (!info.isFile() || typeof nanos !== 'bigint' || nanos < -(1n << 63n) || nanos >= 1n << 63n)
+      return {status: UNAVAILABLE};
+    // Windows Node can widen negative seconds as an unsigned 32-bit value.
+    // The upper half of that range also describes real dates in 2038–2106.
+    if (platform === 'win32' && nanos >= (1n << 31n) * 1000000000n && nanos < (1n << 32n) * 1000000000n)
+      return {status: UNAVAILABLE};
+    return {status: 0, nanos};
+  } catch (error) {
+    if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) return {status: UNAVAILABLE};
+    return {status: failure(error) === -5 ? -5 : FAILED};
+  }
+}
+
 export const nodeFiles = {
   // What a path of the host names, links followed.
   openPath(path, directory) {
@@ -71,6 +91,20 @@ export const nodeFiles = {
   },
   sync(handle) { try { fsyncSync(handle); return 0; } catch { return -1; } },
   size(handle) { try { return fstatSync(handle, {bigint: true}).size; } catch { return -1n; } },
+  kind(handle) {
+    if (!Number.isInteger(handle) || handle < 0) return FAILED;
+    try {
+      const found = fstatSync(handle);
+      if (found.isFile()) return 0;
+      if (found.isDirectory() || found.isCharacterDevice() || found.isBlockDevice() ||
+          found.isFIFO() || found.isSocket() || found.isSymbolicLink()) return 1;
+      return UNAVAILABLE;
+    } catch (error) {
+      if (failure(error) === -5) return -5;
+      if (error.code === 'ENOSYS' || error.code === 'ENOTSUP' || error.code === 'EOPNOTSUPP') return UNAVAILABLE;
+      return FAILED;
+    }
+  },
   truncate(handle, size) { try { if (size >= 1n << 63n) return -1; ftruncateSync(handle, Number(size)); return 0; } catch { return -1; } },
   close(handle) { try { closeSync(handle); return 0; } catch { return -1; } },
   // An empty path opens the directory itself, afresh.

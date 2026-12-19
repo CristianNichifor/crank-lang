@@ -1682,8 +1682,51 @@ class MemoryEmitter(FunctionEmitter):
                 return emit_io(self, node, into=destination) + OP["drop"]
         return self.transfer(destination, node, ty)
 
+    def simd(self, node):
+        """Scalar lanes over the ordinary aggregate storage and calling convention."""
+        shape = node.attrs["simd_shape"]
+        lane_type, count = shape.elem, shape.size
+        stride = self.layout(lane_type).size
+        result_type = node.attrs["resolved"]
+        operation = node.value
+        carrier = value_type(lane_type)
+        code, operands = self.eager_slots(node.children)
+        if operation == "extract":
+            return code + local_get(operands[0]) + load(lane_type, node.attrs["lane"] * stride)
+        if operation in {"equal", "not_equal"}:
+            left, right = map(local_get, operands)
+            for lane in range(count):
+                offset = lane * stride
+                code += left + load(lane_type, offset) + right + load(lane_type, offset) + OP[f"{carrier}.eq"]
+                if lane:
+                    code += OP["i32.and"]
+            if operation == "not_equal":
+                code += OP["i32.eqz"]
+            return code
+
+        result = self.slot(result_type)
+        if operation in {"from_array", "to_array", "replace"}:
+            code += self.write(result, local_get(operands[0]), result_type)
+            if operation == "replace":
+                code += result + local_get(operands[1]) + store(lane_type, node.attrs["lane"] * stride)
+        elif operation == "splat":
+            for lane in range(count):
+                code += result + local_get(operands[0]) + store(lane_type, lane * stride)
+        elif operation == "wrapping_add":
+            left, right = map(local_get, operands)
+            for lane in range(count):
+                offset = lane * stride
+                # Narrow stores truncate the sum modulo the lane width.
+                code += (result + left + load(lane_type, offset) + right + load(lane_type, offset)
+                         + OP[f"{carrier}.add"] + store(lane_type, offset))
+        else:
+            self.backend.fail(node, f"unsupported SIMD operation {operation}")
+        return code + result
+
     def emit_expr(self, n):
         ty, k = n.attrs["resolved"], n.kind
+        if k == "simd":
+            return self.simd(n)
         if k == "deref":
             return self.read(self.place(n),ty)
         if k == "prefix" and n.value == "ref":

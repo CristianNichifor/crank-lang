@@ -1243,6 +1243,11 @@ class Origins:
                 grown = recursive and any(not found[name] <= self.summaries[name] for name in group)
                 for name in group: self.summaries[name] |= found[name]
         self.enforce = True
+        # An escaping local appears as a temporary in the caller's summary.
+        # Diagnose its return before a caller reports a secondary E171.
+        for name, roots in self.summaries.items():
+            if TEMPORARY in roots and name not in self.ir.imported:
+                self.analyze_function(self.ir.functions[name])
         for name, function in self.ir.functions.items():
             if (name not in self.summaries and self._analysis_reuse is not None
                     and self._analysis_reuse.skip_origins(function, self.ir)):

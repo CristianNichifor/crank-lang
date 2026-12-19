@@ -277,20 +277,120 @@ phase C library breadth.
 
 ### 3.2 Two ways to wait (proposal)
 
-**Blocking host calls on pool threads (first).** Before dispatching a group of file
-tasks, establish that the handles refer to distinct regular files using the host's
-file identity. Keep calls on the caller when independence is unknown. Complete earlier
-writes before evaluating a later spawn argument or running an inline task that could
-observe them. The [file ordering fixture](../../tests/fixtures/task-file-order.crk)
+**Blocking host calls on pool threads (first).** The proposed first experiment is restricted
+to independent regular-file reads, described below. Keep writes on the caller and
+complete them before evaluating a later spawn argument or running an inline task
+that could observe them. The [file ordering fixture](../../tests/fixtures/task-file-order.crk)
 covers independent writes, appends through hard links and a size query in a spawn
-argument. The current implementation keeps file calls on the caller.
+argument. By default file calls still run on the caller as specified today.
 
-Once these conditions hold, a pool thread blocks in the host call. Nothing yields; the
-other threads keep running. This needs no compiler transform, works the same natively
-and on threaded Wasm, and covers the common case: read or write a handful of files in
-parallel. Its limit is concurrency-design P11: a blocked worker is not replaced, so N
-blocking tasks stop N workers. That is acceptable for files (bounded by the number of
-tasks the source spawns) and not for thousands of network connections.
+A pool thread can block in the host call while the other threads keep running.
+Concurrency-design P11 still applies: a blocked worker occupies one of the bounded
+pool's threads until it returns. This experiment addresses reading a handful of files
+and leaves suspension for large numbers of network connections.
+
+#### T3a. Guarded read pair experiment (proposal, 2026-12-18)
+
+**Activation.** Keep the default builds and current SPEC semantics sequential for
+file effects. The first experiment is enabled only in the test process by patching
+`crank_lang.backends.c.backend.TASK_FILE_PAIR_EXPERIMENT` to true; the internal
+switch defaults to false. There is no CLI flag or public opt-in. The experimental
+lowering applies to hosted native Linux and macOS with at least two configured
+threads and no memory limit. Selecting `task.parallel(host)` alone retains existing
+behavior. Interpreter, Clang Wasm, Direct Wasm, unsupported native targets,
+single-threaded builds, disabled executors and builds with a memory limit use
+the existing caller path. A future public opt-in and its interface need a
+separate decision. No new capability or permission is required for the experiment. The `files` and `threads` permissions continue to
+be checked as before.
+
+**Static eligibility.** Restrict the initial lowering to an entire checked
+`join_all` scope with exactly two consecutive direct spawns of the resolved bundled
+`fs.read` or `fs.read_at` declarations, followed by their original implicit joins
+in source order. The executor must be the compiler-recognized explicit parallel
+executor. Each read must have the trusted signature and typed result, simple named
+mutable file and buffer arguments, and (for `read_at`) a literal or simple named
+position. Require complete, disjoint loan roots for both spawns, including backing
+storage for mutable views, and reject any position input that conflicts with the
+other read's loans. Confirm those facts after checked-function reuse as well as fresh
+checking. No intervening work, explicit joins, waits, other host effects,
+forwarding calls, fail-fast policy, cancellation or deadlines qualify. Capture
+only the validated arguments, without moving any potentially failing or observable
+argument evaluation ahead of the first call.
+
+**Runtime guard.** Use the live descriptors held by those same mutable file
+capabilities. Check both with the POSIX regular-file identity query on the
+descriptors (`fstat`), and require both to identify regular files and their device
+and inode pairs to differ; zero inode values are treated as unknown. Names, path
+resolution and separate Crank bindings
+cannot establish that two OS files differ. The guard checks identity without
+reopening or transferring either handle. A failed query, an invalid descriptor,
+nonregular file, equal identity, unavailable worker or other failure to establish
+safe dispatch falls back to executing both calls on the caller in source order.
+The pool remains bounded by the existing executor and need not run a second worker
+for every eligible pair.
+
+**Completion and observable behavior.** The two calls keep their original result
+types, file positions and destination buffer storage. Hold both loans and keep both
+frames live until all invocations complete. Only then perform the original implicit
+joins and propagate the first typed error in spawn order. A first read returning an
+error does not skip the second read. Fatal traps retain their existing termination
+semantics. No write, open, close, rename, resize, arbitrary host call or I/O
+cancellation is newly eligible.
+
+The experimental execution assumes that the contents, sizes and read-relevant metadata of both
+underlying files remain stable for the pair, including against modifications by
+other processes. There is no snapshot or lock of the file contents. Within that
+assumption, the byte results, typed errors, file positions and private buffer
+effects agree with sequential calls. Ordinary reads can update access times
+according to the filesystem's policy. The proposed experimental contract permits the times and relative
+order of these access-time updates and other external observations of when the
+reads occur to differ. Neither modification-time stability nor the descriptor
+identity check fixes access-time ordering. Callers requiring that ordering or
+sharing the files with concurrent modifiers must use the sequential behavior.
+The default contract and sequential fallback continue to preserve existing
+spawn and join ordering.
+
+**Reporting.** The current `crank effects` schema (version 3) reports a
+`file_read` object for recognized direct or forwarding reads. This is informational,
+and the entry's `runs` and `because` describe the default caller behavior. The
+proposal for a future public opt-in includes a backwards-compatible optional `conditional` object
+on each of the two eligible spawn entries, for example:
+
+```json
+{
+  "runs": "caller",
+  "conditional": {
+    "kind": "guarded_file_read_pair",
+    "companion": "second",
+    "condition": "experimental opt-in, supported native target, enabled threaded executor, no memory limit, distinct regular held files"
+  }
+}
+```
+
+The example shows the added field and existing `runs` value only. The existing
+`because`, `file_read` and identifying fields stay present with their original
+meaning. The companion names the other spawn handle within the same function and
+pair. Emit the optional object only where the complete static eligibility check
+succeeds; forwarding reads and unrelated caller or pooled tasks retain identical
+report entries. The object describes possible guarded dispatch when an experimental
+build enables it. A static report neither evaluates descriptors nor measures actual
+worker participation. The report remains observational: the backend must use the
+private checked-IR query and runtime guard, independently of JSON or reason text.
+The test-only experiment changes neither the production report nor the SPEC.
+The final field names and compatibility strategy need review before public
+activation; the reporting change must accompany any public scheduling change.
+
+**Required evidence.** Demonstrate both actual worker participation on distinct
+regular files and caller fallback on aliases (including hard links) and uncertain
+identity. Compare bytes, typed results and subsequent file positions to sequential
+results on all four backends, including first-error propagation after both reads.
+Keep the existing file-effect ordering fixture passing. Verify function and C
+emission reuse, including transitions from an eligible pair to an inline-effect
+scope, and confirm ordinary artifacts omit the guard and remain byte-identical.
+Test threaded debug and release builds and unsupported-platform fallback, with
+sanitizer and count-gate evidence in CI. Measure elapsed time and instructions on a
+read workload before asserting a performance improvement. The default stays
+sequential until the experiment's behavior and evidence have been reviewed.
 
 **Suspension (later, strategy C).** For many waits on few threads a task must give its
 thread back. Concurrency-design 5.3 already chose the portable mechanism: an inferred
@@ -376,7 +476,8 @@ sequential result of the same fixture.
 | --- | --- | --- |
 | T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
 | T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
-| T3 | Tasks with exclusive host tokens run beside others (T-3); arena opening inside a task (slot table lock) | a fixture writes N files from N tasks on threads natively, same bytes as the sequential run on all four backends; `crank effects` shows the new reasons; TSan clean |
+| T3a | Experimental guarded pair of independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata before public activation |
+| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | broader file effects and parallel writes require a separate ordering, failure and cancellation decision before implementation; corresponding four-backend fixtures and TSan clean |
 | T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |
 | W2 | Browser host: entry in a worker, cross-origin isolation documented in HOST-ABI.md | the JavaScript glue test runs a threaded fixture in a headless browser, or is listed as not covered with the reason |
@@ -386,7 +487,7 @@ sequential result of the same fixture.
 | S2 | `core:sync` channels under the recorded constraints | fixtures with one sender and one receiver give the same result under both executors |
 
 Order and dependencies: T1 to T4 need nothing new from outside and come first. W1 needs
-T3 only for its I/O fixtures. N1 waits for the phase D WASI 0.2 slice and the phase C
+T3a and the applicable T3b decisions only for its I/O fixtures. N1 waits for the phase D WASI 0.2 slice and the phase C
 `core:net` API review. S1 comes after N1, because suspension without a network has no
 user. W3 and S2 can move if a benchmark or program asks for them earlier.
 

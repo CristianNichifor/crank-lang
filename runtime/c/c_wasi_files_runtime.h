@@ -237,6 +237,18 @@ static int uni_host_file_close(int file) { return uni_wasi_fd_close(file); }
 /* Wasmtime syncs files but no directory: badf, for a handle that is open. */
 /* The size field of the filestat, at byte 32. */
 static uni_i64 uni_host_file_size(int file) { uni_u64 stat[8]; return uni_wasi_fd_filestat_get(file,stat) ? UNI_FILE_FAILED : (uni_i64)stat[4]; }
+static int uni_host_file_kind(int file) {
+    if (file<0) return UNI_FILE_FAILED;
+    uni_u64 stat[8];
+    int cause=uni_wasi_fd_filestat_get(file,stat);
+    if (cause==2 || cause==63 || cause==69 || cause==76) return UNI_FILE_DENIED;
+    if (cause==52 || cause==58) return UNI_FILE_UNAVAILABLE; /* nosys, notsup */
+    if (cause) return UNI_FILE_FAILED;
+    uni_u8 type=((uni_u8 *)stat)[16];
+    if (type==4) return 0;
+    if (type>=1 && type<=7) return 1;
+    return UNI_FILE_UNAVAILABLE;
+}
 static int uni_host_file_truncate(int file, uni_u64 size) { return size>>63 || uni_wasi_fd_filestat_set_size(file,size) ? UNI_FILE_FAILED : 0; }
 static int uni_host_file_sync(int file) { int cause=uni_wasi_fd_sync(file); return cause==8 ? UNI_FILE_NO_SYNC : cause ? UNI_FILE_FAILED : 0; }
 /* fd_readdir fills a buffer with 24-byte records (next cookie, inode, name

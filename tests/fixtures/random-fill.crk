@@ -1,0 +1,40 @@
+import "core:random"
+import "core:host" as core_host
+import "base:mem"
+
+fn status(access: ref core_host.RandomAccess, into: mut []u8) -> i32 {
+    random.fill(access, mut into) catch |why| {
+        if why == random.Error.PermissionDenied { return -5 }
+        if why == random.Error.Unavailable { return -2 }
+        if why == random.Error.Failed { return -1 }
+        return -99
+    }
+    return 0
+}
+
+fn probe(system: ref Host, count: u32, exact: bool) -> mem.Error!i32 {
+    let access = random.access(system)
+    mut heap = system_allocator()
+    let length = count as usize
+    mut room = try buffer(u8, mut heap, length + 2)
+    room[0] = 37
+    room[length + 1] = 83
+    let result = status(ref access, mut room[1..length + 1])
+    if room[0] != 37 or room[length + 1] != 83 { return -99 }
+    if result == 0 and exact {
+        for i in 0..length {
+            if room[i + 1] != ((i % 65536) % 251) as u8 { return -99 }
+        }
+    }
+    return result
+}
+
+export extern "C" fn fill_probe(host: Host, count: u32, exact: bool) -> i32 {
+    return probe(ref host, count, exact) catch -99
+}
+
+fn main(host: Host) {
+    assert_equal(probe(ref host, 0, false) catch -99, 0)
+    assert_equal(probe(ref host, 1, false) catch -99, 0)
+    assert_equal(probe(ref host, 65537, false) catch -99, 0)
+}

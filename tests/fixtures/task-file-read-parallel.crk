@@ -1,0 +1,77 @@
+import "core:host" as core_host
+import "core:fs"
+
+error Error { include task.Error, include fs.Error }
+
+fn reads(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read(mut right, mut b)
+    }
+}
+
+fn reads_again(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read(mut right, mut b)
+    }
+}
+
+fn positioned(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8, offset: u64) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read_at(mut right, mut b, offset)
+    }
+}
+
+fn positioned_first(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8, offset: u64) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read_at(mut left, mut a, offset)
+        let second = try spawn tasks, fs.read(mut right, mut b)
+    }
+}
+
+fn exercise(host: ref Host, name: []u8, repeated: bool) -> Error!void {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, name)
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    if repeated {
+        try reads_again(host, mut left, mut right, mut a, mut b)
+    } else {
+        try reads(host, mut left, mut right, mut a, mut b)
+    }
+    print(a[0], b[0])
+    let at = positioned(host, mut left, mut right, mut a, mut b, 2)
+    at catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+    try fs.read(mut left, mut a)
+    try fs.read(mut right, mut b)
+    print(a[0], b[0])
+}
+
+fn failing_position(host: ref Host) -> Error!void {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let offset: u64 = 18446744073709551615
+    let result = positioned_first(host, mut left, mut right, mut a, mut b, offset)
+    result catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+}
+
+fn main(host: Host) -> Error!void {
+    try exercise(host, "right", false)
+    try exercise(host, "left", true)
+    try exercise(host, "alias", true)
+    try failing_position(host)
+}

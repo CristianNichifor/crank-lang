@@ -1,0 +1,11 @@
+import "base:simd" as lanes
+
+pub type Quad = lanes.Vector(i32, 4)
+
+pub fn roundtrip(comptime T: Type, comptime N: usize, v: lanes.Vector(T, N)) -> lanes.Vector(T, N) {
+    return lanes.from_array(lanes.to_array(v))
+}
+
+pub fn lane_at(comptime T: Type, comptime N: usize, comptime L: usize, v: lanes.Vector(T, N)) -> T where L < N {
+    return lanes.extract(v, L)
+}

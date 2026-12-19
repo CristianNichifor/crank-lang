@@ -12,7 +12,8 @@ from crank_lang.frontend import frontend, key_policies, task_forms
 from crank_lang.frontend.builtin_registry import BUILTINS, FIELDS, having
 from crank_lang.frontend.frontend import (FLOAT_BITS_INTRINSICS, NUMERIC_INTRINSICS, PURE_SCALAR_INTRINSICS,
                                           RESERVED_DECLARATIONS, SETTLED_READ_INTRINSICS)
-from crank_lang.semantics import arena_provenance, function_effects, native_callback_effects
+from crank_lang.semantics import arena_provenance, function_effects, host_uses, native_callback_effects
+from tools.checks.conformance import checked
 
 SUMMARIES = {
     'function effects': function_effects._KNOWN_INTRINSICS,
@@ -66,6 +67,63 @@ class BuiltinRegistryTests(unittest.TestCase):
                 names = getattr(frontend, kind)
                 self.assertEqual(sorted(set(names) - set(BUILTINS)), [])
                 self.assertEqual(sorted(name for name in names if '.' not in name and 'reserved' not in BUILTINS[name]), [])
+
+    def test_file_kind_is_a_reserved_host_effect(self):
+        name = 'host_file_kind'
+        self.assertIn(name, RESERVED_DECLARATIONS)
+        self.assertIn(name, having('io'))
+        self.assertIn(name, having('profile_host'))
+        self.assertEqual(host_uses.HOST_FUNCTIONS[name], 'files')
+        self.assertNotIn(name, PURE_SCALAR_INTRINSICS)
+        self.assertNotIn(name, task_forms.TASK_SAFE_INTRINSICS)
+
+    def test_file_kind_intrinsic_is_inaccessible_to_user_code(self):
+        _, _, _, diagnostics = frontend.compile_source('fn main() { print(host_file_kind(3)) }')
+        self.assertEqual([diagnostic.code for diagnostic in diagnostics], ['E204'])
+
+    def test_file_kind_requires_files_permission(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            library = root / 'lib'
+            library.mkdir()
+            (library / 'inspect.crk').write_text(
+                'import "core:fs"\nimport "core:host"\n'
+                'pub fn query(file: ref host.FileAccess) -> fs.Error!fs.Kind { return fs.kind(ref file) }\n')
+            source = root / 'main.crk'
+            source.write_text('import "lib:inspect"\nimport "core:fs"\n'
+                              'fn main(host: Host) -> fs.Error!void {\n'
+                              '    let file = try fs.open_path(host.anywhere, "held")\n'
+                              '    defer fs.discard(move file)\n'
+                              '    let found = try inspect.query(ref file)\n'
+                              '    assert(found == fs.Kind.Regular)\n}\n')
+            for allowed in ('[]', '["files"]'):
+                with self.subTest(allowed=allowed):
+                    (root / 'crank.toml').write_text('[collections]\nlib = "lib"\n[permissions]\n'
+                                                    'project = ["anywhere", "files"]\nlib = ' + allowed + '\n')
+                    result = subprocess.run([sys.executable, ROOT / 'crank', 'check', '--unlocked', source],
+                                            cwd=root, capture_output=True, text=True, timeout=120)
+                    if allowed == '[]':
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('E410', result.stderr)
+                        self.assertIn('lib uses files', result.stderr)
+                        self.assertIn('host_file_kind', result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_file_kind_is_denied_in_reachable_freestanding_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'inspect.crk'
+            source.write_text('import "core:fs"\nimport "core:host"\n'
+                              'export fn inspect(file: ref host.FileAccess) -> fs.Error!fs.Kind {\n'
+                              '    return fs.kind(ref file)\n}\n')
+            ir = checked(source)
+            # Select the borrowed helper as a reachability root for this profile check.
+            # Opening or minting a file first would trigger another host-effect rejection.
+            ir.tests.append(ir.functions['inspect'])
+            with self.assertRaises(frontend.Fault) as caught:
+                resource_profile.prepare_freestanding(ir)
+            self.assertEqual(caught.exception.diagnostic.code, 'P001')
+            self.assertIn('host intrinsic host_file_kind is unavailable', str(caught.exception))
 
     def test_every_row_says_something(self):
         self.assertEqual(sorted(name for name, row in BUILTINS.items() if not any(row)), [])

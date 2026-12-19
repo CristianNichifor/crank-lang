@@ -1,0 +1,56 @@
+# Open-file lock prototype
+
+Status — private prototype for review. The language API and host ABI are not yet settled.
+
+The prototype attempts one exclusive, advisory whole-file lock on a regular
+file. It uses the held descriptor and does not reopen a path, move the cursor,
+change file contents, or allocate a separate lock file. Competing callers
+using the same OS locking mechanism see contention, even when they opened
+another name for the same object. There is no waiting for a competing holder.
+The OS operation itself may still take time, for example on remote storage.
+Uncooperative file operations may still proceed under advisory locking.
+
+The successful lock belongs to the open file description, lasts until its last
+reference is closed, and survives rename or replacement of the original path.
+Repeated acquisition on the same description is idempotent, not a counted
+lock. A separate open of the same regular file contends. Duplicated or
+inherited descriptors can keep the description alive after one descriptor
+closes. The prototype offers no duplication, transfer, shared mode, explicit
+unlock, timeout, or reentrancy count. Close releases a successfully acquired
+lock through the OS existing close path. The file remains open after every
+acquisition outcome.
+
+A lock can only be acquired after opening the file. Truncating or replacing a
+file when opening it can therefore happen before the lock is held. A future
+public write-open route for locked updates must account for this ordering.
+Filesystem/provider support and file rights can affect whether exclusive
+locking is possible. There is no claim of lock interoperability across
+providers that implement different lock mechanisms, or across network mounts.
+
+## Private result contract
+
+The interpreter adapter (`crank_lang/interpreter/file_locks.py`) and native C
+prototype (`runtime/c/c_file_locks_runtime.h`) use the same return values.
+
+| Value | Meaning |
+| --- | --- |
+| 0 | Exclusive lock acquired |
+| 1 | Lock contended |
+| -1 | Query or lock operation failed (includes invalid descriptor or nonregular file) |
+| -2 | Locking unavailable from this provider |
+| -5 | Permission denied |
+
+Linux and macOS use `flock(LOCK_EX | LOCK_NB)` and retry interruption.
+Contention (`EAGAIN` or `EWOULDBLOCK`) is distinct from other failures.
+Providers without this operation, including Windows in this prototype, return
+`Unavailable` for a nonnegative descriptor. A negative descriptor is always
+invalid. Neither adapter fabricates success. Node/private Wasm and WASI have
+no integrated lock route in this slice. A future provider callback must return
+`Unavailable` when missing or unsupported and must establish its own lock
+lifetime and interoperability guarantees before advertising support.
+
+The adapters are intentionally not emitted by the compiler or exposed in
+`core:fs`. This permits testing the descriptor contract and cross-process
+contention before committing to a guest API, effects or a new import. A future
+API should express contention separately from denial and unavailability and
+should preserve the consuming close/discard rules of `FileAccess`.

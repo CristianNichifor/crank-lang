@@ -103,9 +103,9 @@ class NativeTargetTests(unittest.TestCase):
                                 subprocess.CompletedProcess([], 0, stdout=wasm_output),
                             ]) as run:
                         results = fuzz.execute("fn main() {}", folder, release=release)
-                        output = Path(folder) / build_mode
+                        output = Path(folder).resolve() / build_mode
                         build.assert_called_once_with(checked.return_value, output, optimize=release)
-                        self.assertEqual(run.call_args_list[0].args[0], [output / expected])
+                        self.assertEqual(run.call_args_list[0].args[0], [str(output / expected)])
                         self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
                         self.assertIsNone(fuzz.divergence(results))
 

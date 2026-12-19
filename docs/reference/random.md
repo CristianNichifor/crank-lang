@@ -1,16 +1,16 @@
 # Random numbers (`core:random`)
 
-`core:random` is a deterministic pseudo-random generator: xoshiro256**
+`core:random` provides a deterministic pseudo-random generator: xoshiro256**
 (Blackman and Vigna) seeded through splitmix64. It belongs to `core:`, not
 `base:`, because it is a library on top of plain integer code rather than part
-of the freestanding runtime, and it needs no OS: there is no global generator,
+of the freestanding runtime. The generator needs no OS: there is no global generator,
 the caller owns the state and passes it as `mut`. A program that does not
 import it carries none of its code.
 
 The same seed gives the same sequence on the interpreter, native C, Clang Wasm
-and Direct Wasm. It is not for cryptography. Seeding from OS entropy needs
-authority, so it will come through a `Host` capability in a later slice; until
-then a seed is a value the program chooses.
+and Direct Wasm. The generator is not for cryptography. Programs choose their
+own seeds, including material obtained explicitly through the host capability
+below.
 
 | Call | Result |
 | --- | --- |
@@ -41,3 +41,38 @@ test "a seeded die and a shuffle" {
 ```
 
 Cases: `tests/pass/random.crk`.
+
+## Host random bytes
+
+Derive a `host.RandomAccess` from `Host` using `random.access(ref system)` and
+pass that narrow authority to code requiring random bytes. The call only
+obtains authority. `random.fill(ref source, mut bytes)` fills the entire
+caller-owned writable slice from the host's random source, without allocating
+Crank storage. It returns `random.Error!void` and requires the `random`
+permission when a permission table is present. The host supplies the source.
+
+```crk test no-run
+import "core:random"
+
+fn main(system: Host) -> random.Error!void {
+    let source = random.access(ref system)
+    mut bytes = [32]u8 { repeat 0 }
+    try random.fill(ref source, mut bytes[0..bytes.len])
+}
+```
+
+An authorized empty slice succeeds without asking the host. `PermissionDenied`
+means missing rights or an explicit provider refusal, `Unavailable` means
+there is no supported provider, and `Failed` covers other provider errors.
+On provider failure, the contents of the requested slice are unspecified and
+must be discarded or refilled before using them as random bytes. Bytes outside
+the slice remain unchanged. The host is contacted in chunks of at most
+65,536 bytes and no fallback source is substituted. Seeded operations remain
+available in freestanding programs.
+
+On native Windows, builds that reach `random.fill` use `BCryptGenRandom` and
+link against the system `bcrypt.lib` import library (`-lbcrypt` with the
+Clang driver). When linking emitted C or a static library containing the
+random runtime externally, include this dependency in the final executable
+or DLL link. MSVC-compatible object files also carry the corresponding
+linker directive.

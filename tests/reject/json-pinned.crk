@@ -1,0 +1,9 @@
+// expect: E715
+import "core:json"
+
+fn main() -> json.Error!void {
+    mut source = [4]u8 { 'n', 'u', 'l', 'l' }
+    let value = try json.parse(view(source))
+    source[0] = 'x'
+    print(value.raw)
+}

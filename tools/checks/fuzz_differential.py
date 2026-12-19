@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
@@ -633,24 +634,25 @@ def execute(source, workdir, release=False):
     """Return {backend: {'status', 'output'}} for the four executions of source."""
     from crank_lang.backends.c.backend import build
     from crank_lang.backends.c.native_build import host_target
-    from tools.checks.conformance import checked
+    from tools.checks.conformance import checked, command
     from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-    workdir = Path(workdir)
+    workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / 'main.crk'
-    path.write_text(source)
+    path.write_text(source, encoding='utf-8')
     typed = checked(path)
     results = {'interpreter': interpret(typed)}
     clang = workdir / ('release' if release else 'debug')
     build(typed, clang, optimize=release)
     build_direct(typed, workdir / 'direct')
-    native = subprocess.run([clang / host_target().program_name], capture_output=True, timeout=30)
+    native = command([clang / host_target().program_name], timeout=30, cwd=workdir)
     results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
                          'output': native.stdout}
     runner = workdir / 'runner.mjs'
-    runner.write_text(NODE_RUNNER)
-    wasm = subprocess.run(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
-                          capture_output=True, timeout=60, check=True)
+    runner.write_text(NODE_RUNNER, encoding='utf-8')
+    wasm = command(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
+                   timeout=60, cwd=workdir)
+    wasm.check_returncode()
     clang_wasm, direct = json.loads(wasm.stdout)
     for name, result in (('clang-wasm', clang_wasm), ('direct-wasm', direct)):
         results[name] = {'status': result['status'], 'output': base64.b64decode(result['output'])}
@@ -667,15 +669,18 @@ def divergence(results):
 
 def check_seed(seed, release=False, keep=None, profile='mixed'):
     """Run one seed; return a JSON-ready report entry."""
-    source = GENERATORS[profile](seed)
     with tempfile.TemporaryDirectory(prefix=f'fuzz-{seed}-') as temp:
         try:
+            source = GENERATORS[profile](seed)
             results = execute(source, Path(keep or temp) / str(seed), release)
         except Inconclusive as error:
             return {'seed': seed, 'outcome': 'inconclusive', 'detail': str(error)}
         except Exception as error:  # a generator or build failure is a finding too
             detail = getattr(getattr(error, 'diagnostic', None), 'code', '') or type(error).__name__
             message = getattr(getattr(error, 'diagnostic', None), 'message', None) or str(error)
+            if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                stderr = error.stderr.decode(errors='replace') if isinstance(error.stderr, bytes) else error.stderr
+                message += '\n' + stderr
             return {'seed': seed, 'outcome': 'error', 'detail': f'{detail}: {message}'[:2000]}
     groups = divergence(results)
     entry = {'seed': seed, 'outcome': 'diverged' if groups else 'agreed',
@@ -685,6 +690,37 @@ def check_seed(seed, release=False, keep=None, profile='mixed'):
         entry['results'] = {name: {'status': r['status'], 'output': r['output'].decode(errors='replace')}
                             for name, r in results.items()}
     return entry
+
+
+def run_cli(seed, count, profile, release, as_json):
+    """Run a bounded serial campaign from the public command line."""
+    if not 1 <= count <= 100:
+        raise ValueError('--count must be between 1 and 100')
+    if not 0 <= seed <= (1 << 64) - count:
+        raise ValueError('the seed range must fit unsigned 64-bit integers')
+    if not (shutil.which('node') and shutil.which('clang')):
+        raise ValueError('node and clang are required')
+    entries = []
+    for current in range(seed, seed + count):
+        # A compiler or host diagnostic must not corrupt the JSON report.
+        with redirect_stdout(sys.stderr):
+            entry = check_seed(current, release, profile=profile)
+        if entry['outcome'] != 'agreed':
+            entry['replay'] = f'crank fuzz --seed {current} --profile {profile}' + (' --release' if release else '')
+        entries.append(entry)
+        if not as_json:
+            detail = entry.get('detail') or entry.get('groups') or entry.get('status')
+            print(f"seed {current}: {entry['outcome']} ({detail})", flush=True)
+            if 'replay' in entry:
+                print(f"Replay: {entry['replay']}", flush=True)
+    agreed = sum(entry['outcome'] == 'agreed' for entry in entries)
+    ok = agreed == count
+    if as_json:
+        print(json.dumps({'ok': ok, 'seed': seed, 'count': count, 'profile': profile,
+                          'release': release, 'entries': entries}, indent=2))
+    else:
+        print(f'{agreed}/{count} seeds agreed')
+    return 0 if ok else 1
 
 
 def signature(results):

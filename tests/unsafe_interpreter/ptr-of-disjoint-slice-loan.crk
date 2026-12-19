@@ -1,0 +1,21 @@
+// expect: 3 5
+import "base:ptr"
+
+fn bump(values: mut []i32, p: MutPtr(i32)) -> i32 {
+    unsafe {
+        let q = ptr.of_mut(mut values)
+        ptr.write(q, ptr.read(q) + 1)
+        ptr.write(p, 5)
+    }
+    return values[0]
+}
+
+fn main() -> i32 {
+    mut values = [3]i32 {1, 2, 3}
+    unsafe {
+        let p = ptr.of_mut(mut values)
+        print(bump(mut values[1..3], p))
+    }
+    print(values[0])
+    return 0
+}

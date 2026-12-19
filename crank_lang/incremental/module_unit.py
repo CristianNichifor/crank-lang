@@ -237,6 +237,8 @@ class ModuleUnit(ModuleLoader):
     def _adopt(self, module):
         if module.path in self.adopted: return
         self.adopted[module.path] = module
+        if any(name == "base:simd" for name, _ in module.spellings):
+            self.has_simd = True
         tables = module.tables
         for name in ("modules", "exported_constants", "exported_aliases", "core_only"): getattr(self, name)[module.path] = tables[name]
         for name in ("type_operands", "runtime_arity", "trait_table", "type_spellings"): getattr(self, name).update(tables[name])
@@ -254,6 +256,7 @@ class ModuleUnit(ModuleLoader):
         self.taken = self._reached(own)
         units = [module.take(name) for module in self.adopted.values() for name in module.forms if name in self.taken]
         program = Node("program", own[0].token if own else self.program.token, children=[*units, *own])
+        if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in program.children): program.attrs["type_spellings"] = self.type_spellings
         program.attrs["module_names"] = self.store.names()
         return program
