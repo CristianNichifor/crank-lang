@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.connected_stream import run
 
@@ -309,6 +309,68 @@ class StreamCommandTests(unittest.TestCase):
                 self.assertIn(message, result.stderr if code else result.stdout)
                 self.assertEqual(result.stdout if code else result.stderr, b'')
                 self.assertNotIn(b'Traceback', result.stderr)
+
+    def test_idle_limit_must_be_positive_finite_and_bounded(self):
+        for limit in ('0', '-1', 'nan', 'inf', '86401'):
+            with self.subTest(limit=limit):
+                result = subprocess.run([HOST, 'absent.crk', '--fd', '3', '--peer', '127.0.0.1:42',
+                                         '--idle-timeout', limit], capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b'idle timeout', result.stderr)
+
+    def test_idle_peer_releases_guest_and_session(self):
+        with tempfile.TemporaryDirectory() as tmp, pair() as (stream, peer, name):
+            fd = stream.fileno()
+            cmd = [HOST, run.HERE / 'reply.crk', '--fd', str(fd), '--peer', name, '--idle-timeout', '0.2']
+            with subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  env={**os.environ, 'TMPDIR': tmp}) as child:
+                stream.close()
+                out, err = child.communicate(timeout=10)
+                self.assertEqual((child.returncode, out), (1, b''))
+                self.assertIn(b'idle stream timed out', err)
+                # The idle budget includes interpreter startup.
+                self.assertTrue(b'ready\n'.startswith(receive(peer, 6)))
+                self.assertEqual(peer.recv(1), b'')
+                self.assertFalse(list(Path(tmp).glob('crank-stream-*')))
+
+    def test_network_activity_refreshes_only_idle_budget(self):
+        # The guest writes at t=1, the socket sends at t=2 and receives at
+        # t=4. Both transfers are needed to stay alive until the t=6 cap.
+        child, stream = Mock(), Mock()
+        child.stdout.fileno.return_value = 10
+        child.stdin.fileno.return_value = 11
+        child.stdout.closed = child.stdin.closed = False
+        stream.send.return_value = 1
+        stream.recv.return_value = b'x'
+        clock = [0]
+
+        def poll(ms):
+            clock[0] += 1
+            return {1: [(10, run.select.POLLIN)], 2: [(12, run.select.POLLOUT)],
+                    4: [(12, run.select.POLLIN)]}.get(clock[0], [])
+
+        with patch.object(run.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(run.select, 'poll') as polling, patch.object(os, 'set_blocking'), \
+                patch.object(os, 'read', return_value=b'a'):
+            polling.return_value.poll.side_effect = poll
+            with self.assertRaisesRegex(TimeoutError, 'stream session timed out'):
+                run.relay(stream, child, timeout=6, idle_timeout=3)
+            self.assertEqual(clock[0], 6)
+            stream.send.assert_called_once_with(b'a', socket.MSG_DONTWAIT)
+            stream.recv.assert_called_once_with(run.CHUNK, socket.MSG_DONTWAIT)
+
+    def test_late_poll_cannot_restart_idle_clock(self):
+        child, stream = Mock(), Mock()
+        child.stdout.fileno.return_value = 10
+        child.stdin.fileno.return_value = 11
+        child.stdout.closed = child.stdin.closed = False
+        with patch.object(run.time, 'monotonic', side_effect=[0, 0, 2]), \
+                patch.object(run.select, 'poll') as polling, patch.object(os, 'set_blocking'):
+            polling.return_value.poll.return_value = [(12, run.select.POLLIN)]
+            with self.assertRaisesRegex(TimeoutError, 'idle stream timed out'):
+                run.relay(stream, child, timeout=30, idle_timeout=0.25)
+            polling.return_value.poll.assert_called_once_with(250)
+            stream.recv.assert_not_called()
 
     def test_termination_releases_guest_and_session(self):
         with tempfile.TemporaryDirectory() as tmp, pair() as (stream, peer, name):
