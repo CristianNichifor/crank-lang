@@ -14,7 +14,7 @@ from unittest.mock import call, patch
 
 from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.frontend.modules import compile_path
-from crank_lang.backends.c import native_build
+from crank_lang.backends.c import compiler_process, native_build
 
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required")
@@ -147,8 +147,9 @@ class NativeIncrementalTests(unittest.TestCase):
 
     def slow_compiler(self, slow):
         """A clang in front of the real one, which waits for a child where the shell test slow holds."""
-        tools = self.root / "tools"
-        tools.mkdir(exist_ok=True)
+        # A failed subtest may leave a marker. Only signal this build after
+        # its own compiler reports a PID.
+        tools = Path(tempfile.mkdtemp(dir=self.root))
         (tools / "clang").write_text(f'#!/bin/sh\nif {slow}; then sleep 60 & echo $! > {tools}/new.$$; mv {tools}/new.$$ {tools}/child; wait; fi\n'
                                      f'exec {shutil.which("clang")} "$@"\n')
         (tools / "clang").chmod(0o755)
@@ -206,6 +207,40 @@ class NativeIncrementalTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), f"clang did not finish {work} in 4 s, so the build stopped it")
                 self.assertLess(time.monotonic() - started, 40)
                 self.assert_ended(child)
+
+    def test_interrupt_during_launch_cancels_starting_and_queued_compilers(self):
+        from concurrent.futures import ThreadPoolExecutor
+        started, release = threading.Event(), threading.Event()
+        with patch.object(compiler_process, "Popen") as launch, patch.object(compiler_process, "_stop") as stop, \
+                ThreadPoolExecutor(max_workers=1) as pool:
+            process = launch.return_value
+            process.pid, process.returncode = 123, 0
+            process.communicate.return_value = (None, None)
+
+            def before_registration():
+                started.set()
+                self.assertTrue(release.wait(10))
+                return process
+
+            process.__enter__.side_effect = before_registration
+            compile_unit = compiler_process.worker(compiler_process.run)
+            starting = pool.submit(compile_unit, ["clang", "first.c"])
+            queued = pool.submit(compile_unit, ["clang", "second.c"])
+            try:
+                self.assertTrue(started.wait(10))
+                compiler_process.stop_all()
+            finally:
+                release.set()
+            for future in (starting, queued):
+                with self.assertRaises(KeyboardInterrupt):
+                    future.result(timeout=10)
+            stop.assert_called_once_with(123)
+            self.assertEqual(launch.call_count, 1)
+            process.communicate.assert_not_called()
+            # A fresh build on the very same worker can launch normally.
+            fresh = pool.submit(compiler_process.worker(compiler_process.run), ["clang", "fresh.c"])
+            self.assertEqual(fresh.result(timeout=10).returncode, 0)
+            self.assertEqual(launch.call_count, 2)
 
     def test_an_interrupted_build_ends_its_compilers(self):
         crank = Path(__file__).resolve().parents[1] / "crank"
