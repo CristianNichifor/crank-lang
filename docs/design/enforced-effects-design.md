@@ -124,7 +124,8 @@ sqlite = ["extern", "unsafe"]
 | `extern` | any call into C |
 | `unsafe` | any `unsafe` block |
 
-`process`, `network` and `random` join when they exist; until then, an error.
+The implemented permission list in SPEC.md also includes `process`,
+`network` for a preconnected stream, and `random` for host entropy.
 
 **Rule 3. With the table, every library is limited.** A missing line is an empty
 list. Without the table nothing is limited. `base:` and `core:` take no line:

@@ -82,7 +82,7 @@ def other_files(path):
     return [file for name in TARGETS if name != own and (file := target_file(plain, name)).is_file()]
 
 
-# The core: modules whose runtime only native builds have: Wasm and WASI start no other program.
+# Modules that require a native runtime. Wasm and WASI have no matching host adapter.
 NATIVE_ONLY_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
 
 

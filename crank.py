@@ -257,6 +257,19 @@ def evaluate_example(path, action):
     data = io.BytesIO((ROOT / "examples" / given).read_bytes() if given else b"")
     return evaluate(path.read_text(), action, str(path), input_reader=data.read)
 
+def check_target_imports(checker, diagnostics, target):
+    """Report the same native-only import failures as a build for this target."""
+    if diagnostics or target != "wasm" or not checker.native_only_imports:
+        return diagnostics
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.frontend.target_files import require_native_modules
+    try:
+        require_native_modules(checker, target)
+    except Fault as fault:
+        return [fault.diagnostic]
+    return diagnostics
+
+
 def check_other_targets(args, source, checker, result):
     """Check a program again for each other target that its modules have files for.
 
@@ -266,6 +279,7 @@ def check_other_targets(args, source, checker, result):
     for target in TARGETS:
         if target == checker.target_files[0]: continue
         ast, other, diagnostics, _ = compile_path(args.file, target=target)
+        diagnostics = check_target_imports(other, diagnostics, target)
         found = evaluate(source, "check", args.file, args.steps, (ast, other, diagnostics))
         if not found["ok"]:
             found["output"].append(f"The program fails for target {target}.")
@@ -864,6 +878,7 @@ def run_command(folders):
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
         ast, checker, diagnostics, _ = compile_path(args.file, target=target, platform=platform)
+        if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
         # Checked for native alone, a program may use C, which the interpreter refuses (E212).
         checker.native_only = target == "native" or checker.target_files is not None and checker.target_files[0] == "native"
