@@ -3751,8 +3751,11 @@ class CBackend(NativeBoundsFacts):
         if self.task_file_pair_experiment and any(re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies):
             # Keep the no-pair source unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
+            # A caller-only executor still needs the cancellation slots. The
+            # runtime skips the identity guard and pool with fewer than two threads.
+            minimum = 1 if self.task_file_cancel_experiment else 2
             header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
-                       " && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)\n"
+                       f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
@@ -4155,7 +4158,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.memory_limit = memory_limit
     if experimental_file_threads is not None:
         emitter.experimental_file_threads = experimental_file_threads
-        emitter.task_file_pair_experiment = (experimental_file_threads >= 2 and memory_limit is None
+        minimum = 1 if TASK_FILE_CANCEL_EXPERIMENT else 2
+        emitter.task_file_pair_experiment = (experimental_file_threads >= minimum and memory_limit is None
                                              and sys.platform in ("linux", "darwin"))
         emitter.task_file_cancel_experiment = emitter.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
     if target == "wasm": emitter.task_file_pair_experiment = False

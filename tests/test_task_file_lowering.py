@@ -241,6 +241,19 @@ class TaskFileLoweringTests(unittest.TestCase):
                         # to require worker reads and same-file caller fallback.
                         self.run_generated(source, EXPECTED, 2, ('-O2',), 7)
 
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX cancellable pair probe')
+    def test_caller_only_control_does_not_claim_worker_dispatch(self):
+        _, checker, diagnostics, _ = compile_path(BRANCH_FIXTURE, target='native')
+        self.assertFalse(diagnostics)
+        with tempfile.TemporaryDirectory() as temp, patch.object(backend, 'TASK_FILE_CANCEL_EXPERIMENT', True):
+            output = Path(temp)
+            for threads in (1, 0):
+                with self.subTest(threads=threads):
+                    backend.build(checker, output, target='native', native_artifact='exe',
+                                  build_facts=True, experimental_file_threads=threads)
+                    self.assertEqual('uni_task_file_requested' in (output / 'module.c').read_text(), threads == 1)
+                    self.assertNotIn('guarded_file_reads', json.loads((output / 'build.json').read_text()))
+
     def test_native_build_modes(self):
         variants = [(FIXTURE, (), EXPECTED), (FIXTURE, ('--release',), EXPECTED),
                     (FIXTURE, ('--memory-limit', '1MiB'), EXPECTED)]
