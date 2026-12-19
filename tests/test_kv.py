@@ -211,7 +211,7 @@ class StoreTests(unittest.TestCase):
                    "kv: the batch stopped there; what came before that line is kept\n"))
         self.assertEqual(self.kv("native", "compact"), (0, "", ""))
         self.assertEqual(self.store.read_bytes(), MAGIC + record(b"k" * 255, b"x" * 100_000) + record(b"v", b"x" * 1048576))
-        # The longest value fits the scratch arena, once and line after line.
+        # The output buffer can hold the longest value, once and line after line.
         self.assertEqual(self.kv("native", "get", "v"), (0, "x" * 1048576 + "\n", ""))
         self.assertEqual(self.kv("native", "batch", given=b"get v\nget v\nget v\n"), (0, ("x" * 1048576 + "\n") * 3, ""))
 
@@ -224,8 +224,10 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(sorted(imports), sorted((WASI_MODULE, name) for name in CALLS | unused))
 
     def test_unit_tests_pass_on_every_backend(self):
-        run = crank("test", "--backend", "all", APPLICATION / "checks.crk")
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        for name in ("checks.crk", "main.crk"):
+            with self.subTest(name):
+                run = crank("test", "--backend", "all", APPLICATION / name, cwd=self.root)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 class PermissionTests(unittest.TestCase):
