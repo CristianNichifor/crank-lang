@@ -21,3 +21,27 @@ test "compressed and mapped endpoint byte sums" {
     assert_equal(verify(2), 2917)
     assert_equal(verify(16), 23336)
 }
+
+export extern "C" fn verify_mixed(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut wire = [18]u8 { repeat 0 }
+    mut text = [47]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "192.0.2.1:443"
+        if i % 2 == 1 { input = "[::FFFF:C000:201]:443" }
+        let value = net_address.parse_endpoint(view(input)) catch |why| { return 0 }
+        let size = net_address.encode_endpoint(value, mut wire) catch |why| { return 0 }
+        let back = net_address.decode_endpoint(wire[0..size]) catch |why| { return 0 }
+        if value != back { return 0 }
+        let n = net_address.write_endpoint(back, mut text) catch |why| { return 0 }
+        for at in 0..n { sum += text[at] as u64 }
+    }
+    return sum
+}
+
+test "IPv4 and mapped IPv6 keep distinct wire and text forms" {
+    assert_equal(verify_mixed(0), 0)
+    assert_equal(verify_mixed(1), 654)
+    assert_equal(verify_mixed(2), 2074)
+    assert_equal(verify_mixed(16), 16592)
+}

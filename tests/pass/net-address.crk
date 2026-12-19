@@ -224,3 +224,77 @@ test "decimal IPv4 endpoint output and transactional writes" {
     }
     assert(false)
 }
+
+fn check_endpoint(input: []u8, expected: []u8, wire: []u8) -> net_address.Error!void {
+    let endpoint = try net_address.parse_endpoint(input)
+    mut buf = [48]u8 { repeat 42 }
+    let count = try net_address.write_endpoint(endpoint, mut buf)
+    assert_equal(count, expected.len)
+    assert(buf[0..count] == expected)
+    assert_equal(buf[count], 42)
+    let suffix = buf[wire.len + 1]
+    let encoded = try net_address.encode_endpoint(endpoint, mut buf[1..48])
+    assert_equal(encoded, wire.len)
+    assert(buf[1..encoded + 1] == wire)
+    assert_equal(buf[encoded + 1], suffix)
+    let back = try net_address.decode_endpoint(buf[1..encoded + 1])
+    assert(endpoint == back)
+    let before = buf
+    let size = net_address.write_endpoint(endpoint, mut buf[0..count - 1]) catch 0
+    assert_equal(size, 0)
+    assert_equal(before, buf)
+    let unused = net_address.encode_endpoint(endpoint, mut buf[0..wire.len - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(before, buf)
+        return
+    }
+    assert(false)
+}
+
+test "numeric endpoints retain family across text and wire conversions" {
+    try check_endpoint("192.0.2.1:443", "192.0.2.1:443", [6]u8 { 192, 0, 2, 1, 1, 187 })
+    try check_endpoint("[::FFFF:C000:201]:443", "[::ffff:192.0.2.1]:443",
+        [18]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 192, 0, 2, 1, 1, 187 })
+    let v4 = try net_address.parse_endpoint("192.0.2.1:443")
+    let mapped = try net_address.parse_endpoint("[::ffff:192.0.2.1]:443")
+    assert(v4 != mapped)
+    assert(mapped == try net_address.parse_endpoint("[::FFFF:C000:201]:443"))
+    assert(v4 != try net_address.parse_endpoint("192.0.2.1:444"))
+    assert(mapped != try net_address.parse_endpoint("[::ffff:192.0.2.2]:443"))
+    match v4 {
+        net_address.Endpoint.IPv4(value) { assert_equal(value.port, 443) }
+        net_address.Endpoint.IPv6(_) { assert(false) }
+    }
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_any_endpoint(input: []u8, expected: net_address.Error) {
+    let unused = net_address.parse_endpoint(input) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn reject_any_wire(input: []u8) {
+    let unused = net_address.decode_endpoint(input) catch |why| {
+        assert(why == net_address.Error.InvalidEncoding)
+        return
+    }
+    assert(false)
+}
+
+test "numeric endpoint refusals preserve the selected family's error" {
+    reject_any_endpoint("", net_address.Error.InvalidEndpoint)
+    reject_any_endpoint("localhost:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("::1:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("127.0.0.1:00", net_address.Error.InvalidPort)
+    reject_any_endpoint("[::1:80", net_address.Error.InvalidEndpoint)
+    reject_any_endpoint("[127.0.0.1]:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("[fe80::1%1]:80", net_address.Error.InvalidAddress)
+    reject_any_endpoint("[::1]:65536", net_address.Error.InvalidPort)
+    let wire = [19]u8 { repeat 0 }
+    for n in 0..20 {
+        if n != 6 and n != 18 { reject_any_wire(wire[0..n]) }
+    }
+}

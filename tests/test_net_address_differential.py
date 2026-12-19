@@ -170,18 +170,30 @@ def literal(raw):
 FORMAT_SOURCE = """
 import "core:net_address"
 
+fn endpoint_roundtrip(raw: []u8, expected: []u8) -> net_address.Error!bool {
+    let value = try net_address.decode_endpoint(raw)
+    let parsed = try net_address.parse_endpoint(expected)
+    if value != parsed { return false }
+    mut wire = [18]u8 { repeat 0 }
+    let count = try net_address.encode_endpoint(parsed, mut wire)
+    if wire[0..count] != raw { return false }
+    mut text = [47]u8 { repeat 0 }
+    let n = try net_address.write_endpoint(value, mut text)
+    return text[0..n] == expected
+}
+
 fn ipv4(raw: []u8, expected: []u8) -> net_address.Error!void {
     let value = try net_address.decode_ipv4_endpoint(raw)
     mut buf = [21]u8 { repeat 0 }
     let n = try net_address.write_ipv4_endpoint(value, mut buf)
-    print(buf[0..n] == expected)
+    print(buf[0..n] == expected and try endpoint_roundtrip(raw, expected))
 }
 
 fn ipv6(raw: []u8, expected: []u8) -> net_address.Error!void {
     let value = try net_address.decode_ipv6_endpoint(raw)
     mut buf = [47]u8 { repeat 0 }
     let n = try net_address.write_ipv6_endpoint(value, mut buf)
-    print(buf[0..n] == expected)
+    print(buf[0..n] == expected and try endpoint_roundtrip(raw, expected))
 }
 
 fn main() -> net_address.Error!void {
@@ -209,8 +221,10 @@ def format_cases():
 class NetAddressDifferentialTests(unittest.TestCase):
     def test_canonical_endpoint_spelling_against_python(self):
         inputs = list(format_cases())
-        for start in range(0, len(inputs), 64):
-            batch = inputs[start:start + 64]
+        # Exercise both codecs per input within the interpreter's execution budget.
+        batch_size = 24
+        for start in range(0, len(inputs), batch_size):
+            batch = inputs[start:start + batch_size]
             source = FORMAT_SOURCE + "".join(
                 f'    try {kind}({literal(raw)}, "{expected}")\n' for kind, raw, expected in batch
             ) + "}\n"

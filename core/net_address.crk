@@ -253,3 +253,43 @@ pub fn write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize
     at += try write_decimal(mut buf, at, endpoint.port)
     return finish(buf[0..at], mut out)
 }
+
+/// Numeric endpoint with an explicit family. Mapped addresses stay IPv6.
+pub enum Endpoint { IPv4(IPv4Endpoint), IPv6(IPv6Endpoint) }
+
+impl Equal for IPv4Address from fields
+impl Equal for IPv6Address from fields
+impl Equal for IPv4Endpoint from fields
+impl Equal for IPv6Endpoint from fields
+impl Equal for Endpoint from fields
+
+/// A leading bracket selects IPv6. Never retry a rejected input as another family.
+pub fn parse_endpoint(data: []u8) -> Error!Endpoint {
+    if data.len != 0 and data[0] == '[' {
+        return Endpoint.IPv6(try parse_ipv6_endpoint(data))
+    }
+    return Endpoint.IPv4(try parse_ipv4_endpoint(data))
+}
+
+/// Write a canonical numeric endpoint. 47 bytes always suffice.
+pub fn write_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize {
+    match endpoint {
+        Endpoint.IPv4(value) { return write_ipv4_endpoint(value, mut out) }
+        Endpoint.IPv6(value) { return write_ipv6_endpoint(value, mut out) }
+    }
+}
+
+/// Write one complete wire value. The returned length identifies the family.
+pub fn encode_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize {
+    match endpoint {
+        Endpoint.IPv4(value) { return finish(encode_ipv4_endpoint(value), mut out) }
+        Endpoint.IPv6(value) { return finish(encode_ipv6_endpoint(value), mut out) }
+    }
+}
+
+/// Decode a complete six-byte IPv4 or eighteen-byte IPv6 endpoint.
+pub fn decode_endpoint(data: []u8) -> Error!Endpoint {
+    if data.len == 6 { return Endpoint.IPv4(try decode_ipv4_endpoint(data)) }
+    if data.len == 18 { return Endpoint.IPv6(try decode_ipv6_endpoint(data)) }
+    fail Error.InvalidEncoding
+}

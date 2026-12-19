@@ -566,6 +566,25 @@ the number of bytes written. They leave the remaining bytes unchanged and
 append no terminator. If the result would exceed `out.len`, they fail with
 `Error.NoRoom` and leave the entire buffer unchanged.
 
+`Endpoint` is a copyable enum with variants `IPv4(IPv4Endpoint)` and
+`IPv6(IPv6Endpoint)`. All address and endpoint types implement `Equal`.
+Equality compares the family, address octets and, for endpoints, the port.
+An IPv4-mapped IPv6 address keeps its IPv6 family.
+
+- `parse_endpoint(data: []u8) -> Error!Endpoint` selects the IPv6 parser
+  when the first byte is `[` and the IPv4 parser otherwise. It propagates
+  the selected parser's errors without retrying another family.
+- `write_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize` uses
+  the corresponding text writer and its buffer rules.
+- `encode_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize`
+  writes the corresponding six or eighteen wire bytes and returns the
+  byte count. It leaves any suffix unchanged. A short buffer fails with
+  `Error.NoRoom` without modifying any bytes.
+- `decode_endpoint(data: []u8) -> Error!Endpoint` decodes exactly six
+  bytes as IPv4 or exactly eighteen as IPv6. Other lengths fail with
+  `Error.InvalidEncoding`. The caller supplies one complete wire value.
+  There is no family byte or length prefix.
+
 These functions allocate no storage, retain no view into their inputs and
 have the same behavior on every backend. Actual network I/O remains
 behind the future capability-bearing `core:net` API.
