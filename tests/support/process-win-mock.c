@@ -14,7 +14,7 @@ typedef struct { DWORD cb, dwFlags; HANDLE hStdInput, hStdOutput, hStdError; } S
 typedef struct { STARTUPINFOW StartupInfo; void *lpAttributeList; } STARTUPINFOEXW;
 typedef struct { HANDLE hProcess, hThread; } PROCESS_INFORMATION;
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
-enum { FALSE, TRUE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, DUPLICATE_SAME_ACCESS,
+enum { FALSE, TRUE, ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, DUPLICATE_SAME_ACCESS, FILE_GENERIC_WRITE,
        PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, EXTENDED_STARTUPINFO_PRESENT };
 static char objects[12];
 static HANDLE streams[3]={objects,objects+1,objects+2};
@@ -27,8 +27,10 @@ static HANDLE GetCurrentProcess(void) { return objects+10; }
 static HANDLE GetProcessHeap(void) { return objects+11; }
 static BOOL DuplicateHandle(HANDLE src, HANDLE file, HANDLE dst, HANDLE *out,
                             DWORD access, BOOL inherit, DWORD flags) {
-    assert(src==GetCurrentProcess() && dst==src && access==0);
-    assert(file==streams[step] && inherit && flags==DUPLICATE_SAME_ACCESS);
+    assert(src==GetCurrentProcess() && dst==src);
+    assert(file==streams[step] && inherit);
+    assert(access==(step ? FILE_GENERIC_WRITE : 0));
+    assert(flags==(step ? 0 : DUPLICATE_SAME_ACCESS));
     if (!proceed()) return FALSE;
     live[step+2]=1;
     *out=objects+step+2;

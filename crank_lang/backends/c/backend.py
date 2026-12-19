@@ -267,8 +267,8 @@ class CBackend(NativeBoundsFacts):
                  experimental_windows_process=False):
         if type(experimental_windows_process) is not bool:
             raise ValueError("experimental_windows_process must be a bool")
-        if experimental_windows_process and (profile != "hosted" or _function_emission_reuse is not None):
-            raise ValueError("experimental_windows_process requires uncached hosted emission")
+        if experimental_windows_process and profile != "hosted":
+            raise ValueError("experimental_windows_process requires hosted emission")
         self._windows_process = experimental_windows_process
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
@@ -2160,7 +2160,7 @@ class CBackend(NativeBoundsFacts):
             into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
             return self.temporary(ty, f"uni_random_fill({into}.data,{length})")
         if name == "host_process_run":
-            self.uses_files = self.uses_process = True
+            self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
             return self.temporary(ty, f"uni_process_run({words}.data,{self.length(words,self.ty(args[0]))},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         # The captured output of a child is an open file (c_process_runtime.h); the chunk is a local array, read in place.
@@ -3525,7 +3525,13 @@ class CBackend(NativeBoundsFacts):
             if cached is not None:
                 body = cached.text
                 self.helpers.update(cached.helpers)
+                # The call ABI is identical. Select the correct process
+                # runtime for this request, even on a reused body.
+                if cached.uses_process:
+                    self.uses_files = self.uses_process = True
             else:
+                if self._function_emission_reuse is not None:
+                    self._body_uses_process = False
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
@@ -3595,7 +3601,7 @@ class CBackend(NativeBoundsFacts):
                 body = mark_unused_names("\n".join(self.lines))
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
-                        fn, signature, body, self.helpers,
+                        fn, signature, body, self.helpers, uses_process=self._body_uses_process,
                         disabled=(self.region_enabled or self.arena_enabled
                                   or self.authority_enabled or self.provider_enabled))
             if self._function_emission_reuse is not None:
@@ -3975,7 +3981,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
+          experimental_windows_process=False):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3984,6 +3991,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    if type(experimental_windows_process) is not bool:
+        raise ValueError("experimental_windows_process must be a bool")
+    if experimental_windows_process and (target != "native" or profile != "hosted"):
+        raise ValueError("experimental_windows_process requires a hosted native build")
     # Private, build-local read-pair experiment. No change to CLI defaults or
     # to the thread budget of a later build in the same process.
     if experimental_file_threads is not None:
@@ -4111,7 +4122,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_wide_compare=native_simd or experimental_wide_compare,
                      experimental_add32=native_simd or experimental_add32,
                      experimental_add64=native_simd or experimental_add64,
-                     experimental_simd_int=native_simd or experimental_simd_int)
+                     experimental_simd_int=native_simd or experimental_simd_int,
+                     experimental_windows_process=experimental_windows_process)
     emitter._native_simd = native_simd
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
@@ -4477,6 +4489,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
         if emitter._native_simd_int:
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
+    if emitter._windows_process and getattr(emitter, "uses_process", False):
+        native_common.append("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
