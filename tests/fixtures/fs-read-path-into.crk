@@ -1,0 +1,28 @@
+import "core:fs"
+import "core:host"
+
+fn rejected(access: ref host.AnywhereAccess, into: mut []u8, name: []u8, reason: fs.Error) -> bool {
+    let count = fs.read_path_into(access, mut into, name) catch |why| { return why == reason }
+    return false
+}
+
+fn main(system: host.Host) -> fs.Error!void {
+    let access = host.anywhere_read_only(system.anywhere)
+    mut room = [5]u8 { repeat 33 }
+    let before = live_allocations()
+    let empty = try fs.read_path_into(ref access, mut room[0..0], "empty")
+    assert_equal(empty, 0)
+    let full = try fs.read_path_into(ref access, mut room[1..4], "café")
+    assert_equal(full, 3)
+    assert(room == "!abc!")
+    let short = try fs.read_path_into(ref access, mut room[1..4], "short")
+    assert_equal(short, 1)
+    assert(room == "!zbc!")
+    assert(rejected(ref access, mut room[1..4], "large", fs.Error.ReadTooLarge))
+    assert(rejected(ref access, mut room[0..0], "short", fs.Error.ReadTooLarge))
+    assert(rejected(ref access, mut room[1..4], "missing", fs.Error.NotFound))
+    assert(rejected(ref access, mut room[1..4], "short/child", fs.Error.NotDirectory))
+    assert(room == "!def!")
+    assert_equal(live_allocations(), before)
+    print("ok")
+}
