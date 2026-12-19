@@ -1982,7 +1982,8 @@ class CBackend(NativeBoundsFacts):
                 # Any element may be the one incremented, so the entry test
                 # bounds the largest element (see the slice loop emitter).
                 for item in lhs.children[1:]: visit(item, False)
-                return ("element", lhs.children[0].value), self.SUM_BITS[self.ty(lhs).name], rhs.value
+                array = lhs.children[0]
+                return ("element", array.value, array.attrs.get("binding")), self.SUM_BITS[self.ty(lhs).name], rhs.value
             if (lhs.kind == "name" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
                     and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
                     and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))):
@@ -2019,6 +2020,28 @@ class CBackend(NativeBoundsFacts):
         spoiled.add(loop.value)
         return {name: plan for name, plan in found.items()
                 if (name[1] if isinstance(name, tuple) else name) not in spoiled}
+    def counter_array_maximum(self, key, previous, source):
+        """Entry maximum for a bounded array of unsigned counters.
+
+        Only the immediately preceding binding in this block qualifies for
+        a constant maximum. A named slice copies its descriptor, whereas
+        evaluating a computed source could already have changed the array.
+        A filled array keeps one child, the maximum of all its copies.
+        """
+        _, name, binding = key
+        if (binding is not None and previous is not None and previous.kind == "bind"
+                and previous.attrs.get("binding") == binding and source.kind == "name"):
+            init = previous.children[0]
+            if init.kind == "array" and init.children and all(
+                    c.kind == "literal" and type(c.value) is int and self.ty(c) == self.ty(init).elem
+                    for c in init.children):
+                return f"{max(c.value for c in init.children)}ULL"
+        array = self.env[name]
+        current, k = self.fresh("top"), self.fresh("index")
+        self.line(f"uni_u64 {current} = 0;")
+        self.line(f"for (uni_u64 {k}=0; {k}<sizeof(({array}).data)/sizeof(({array}).data[0]); ++{k}) "
+                  f"if ((uni_u64)({array}).data[{k}] > {current}) {current} = (uni_u64)({array}).data[{k}];")
+        return current
     call_count_sums = frozenset()
     accumulator_operations = frozenset()
     monotone_differences = frozenset()
@@ -3039,20 +3062,20 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"UNI_ASSUME({expression}.len <= UNI_OBJECT_SIZE_MAX);")
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
-        previous = None
+        previous_store = None
         pair_context = (file_pair, []) if file_pair is not None else None
         single = None
         if self.task_file_cancel_experiment and file_pair is None:
             from crank_lang.backends.c.task_file_single import single_read, emit_single_read
             single = single_read(body, self)
-        for n in body:
+        for i, n in enumerate(body):
             key = self.scalar_element_store(n)
-            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
-            previous = key and key[:2]
+            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
+            previous_store = key and key[:2]
             if single and n is single[0]:
                 emit_single_read(self, single)
             else:
-                self.stmt(n, file_pair=pair_context)
+                self.stmt(n, file_pair=pair_context, previous=body[i - 1] if i else None)
             self.repeated_indexes = frozenset()
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
@@ -3185,7 +3208,7 @@ class CBackend(NativeBoundsFacts):
         self.line(f"{right} = {second}.result;")
         self.line("#endif")
 
-    def stmt(self, n, file_pair=None):
+    def stmt(self, n, file_pair=None, previous=None):
         enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
@@ -3198,7 +3221,7 @@ class CBackend(NativeBoundsFacts):
         scope = self.scopes.current
         start = scope.mark()
         try:
-            self.emit_statement(n, file_pair=file_pair)
+            self.emit_statement(n, file_pair=file_pair, previous=previous)
             if n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
@@ -3210,7 +3233,7 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "while":
             self.learn_after_loop(n, entry)
 
-    def emit_statement(self, n, file_pair=None):
+    def emit_statement(self, n, file_pair=None, previous=None):
         if file_pair is not None:
             (executor, first, second), frames = file_pair
             if n is first or n is second:
@@ -3420,12 +3443,7 @@ class CBackend(NativeBoundsFacts):
                     terms.append(f"{current} >= {limit}LL && {current} < {-limit}LL && {length} <= {-limit // step}ULL")
                     continue
                 if isinstance(name, tuple):
-                    # An incremented array element: bound the largest one.
-                    array = self.env[name[1]]
-                    current, k = self.fresh("top"), self.fresh("index")
-                    self.line(f"uni_u64 {current} = 0;")
-                    self.line(f"for (uni_u64 {k}=0; {k}<sizeof(({array}).data)/sizeof(({array}).data[0]); ++{k}) "
-                              f"if ((uni_u64)({array}).data[{k}] > {current}) {current} = (uni_u64)({array}).data[{k}];")
+                    current = self.counter_array_maximum(name, previous, source)
                 else:
                     current = f"(uni_u64){self.env[name]}"
                 terms.append(f"{length} <= ({limit}ULL - {current}) / {step}ULL")
