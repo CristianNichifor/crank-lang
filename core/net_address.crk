@@ -2,6 +2,7 @@ module core.net_address
 
 // Pure numeric network addresses. These values carry no host authority.
 import "core:bytes"
+import "core:format_digits"
 import "core:option"
 
 pub error Error {
@@ -9,6 +10,8 @@ pub error Error {
     InvalidEndpoint = "invalid endpoint separator",
     InvalidPort = "invalid port",
     InvalidEncoding = "invalid endpoint encoding",
+    NoRoom = "endpoint buffer full",
+    InvalidPrefix = "invalid numeric network prefix",
 }
 
 pub type IPv4Address { octets: [4]u8 }
@@ -162,4 +165,260 @@ pub fn decode_ipv6_endpoint(data: []u8) -> Error!IPv6Endpoint {
     mut octets = [16]u8 { repeat 0 }
     for i in 0..16 { octets[i] = data[i] }
     return IPv6Endpoint { address: IPv6Address { octets }, port: bytes.read_be(u16, data, 16) }
+}
+
+// Stage the complete spelling before touching the destination.
+fn finish(data: []u8, out: mut []u8) -> Error!usize {
+    if data.len > out.len { fail Error.NoRoom }
+    for i in 0..data.len { out[i] = data[i] }
+    return data.len
+}
+
+fn write_decimal(out: mut []u8, at: usize, value: u16) -> Error!usize {
+    return format_digits.decimal_u64(mut out, at, value as u64) catch |why| { fail Error.NoRoom }
+}
+
+fn dotted(out: mut []u8, start: usize, octets: []u8) -> Error!usize {
+    mut at = start
+    for i in 0..4 {
+        if i != 0 {
+            out[at] = '.'
+            at += 1
+        }
+        at += try write_decimal(mut out, at, octets[i] as u16)
+    }
+    return at
+}
+
+/// Write a decimal IPv4 endpoint. 21 bytes always suffice.
+pub fn write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize {
+    mut buf = [21]u8 { repeat 0 }
+    mut at = try dotted(mut buf, 0, endpoint.address.octets)
+    buf[at] = ':'
+    at += 1
+    at += try write_decimal(mut buf, at, endpoint.port)
+    return finish(buf[0..at], mut out)
+}
+
+fn ipv6_body(buf: mut []u8, octets: []u8) -> Error!usize {
+    // Only mapped IPv4 tails stay dotted.
+    if octets[0..12] == view([12]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255 }) {
+        let marker = view("::ffff:")
+        for i in 0..marker.len { buf[i] = marker[i] }
+        return dotted(mut buf, marker.len, octets[12..16])
+    }
+
+    // Compress only the first longest run of at least two zero groups.
+    mut start: usize = 8
+    mut width: usize = 1
+    mut run: usize = 0
+    mut words = [8]u16 { repeat 0 }
+    for i in 0..8 {
+        words[i] = bytes.read_be(u16, octets, i * 2)
+        if words[i] == 0 {
+            run += 1
+            if run > width {
+                start = i + 1 - run
+                width = run
+            }
+        } else { run = 0 }
+    }
+    mut at: usize = 0
+    mut i: usize = 0
+    while i < 8 {
+        if i == start {
+            buf[at] = ':'
+            buf[at + 1] = ':'
+            at += 2
+            i += width
+        } else {
+            if i != 0 and i != start + width {
+                buf[at] = ':'
+                at += 1
+            }
+            at += format_digits.hex_lower_u64(mut buf, at, words[i] as u64) catch |why| { fail Error.NoRoom }
+            i += 1
+        }
+    }
+    return at
+}
+
+/// Write a bracketed IPv6 endpoint. 47 bytes always suffice.
+pub fn write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize {
+    mut buf = [47]u8 { repeat 0 }
+    buf[0] = '['
+    mut at = 1 + try ipv6_body(mut buf[1..], endpoint.address.octets)
+    buf[at] = ']'
+    buf[at + 1] = ':'
+    at += 2
+    at += try write_decimal(mut buf, at, endpoint.port)
+    return finish(buf[0..at], mut out)
+}
+
+/// Numeric endpoint with an explicit family. Mapped addresses stay IPv6.
+pub enum Endpoint { IPv4(IPv4Endpoint), IPv6(IPv6Endpoint) }
+
+impl Equal for IPv4Address from fields
+impl Equal for IPv6Address from fields
+impl Equal for IPv4Endpoint from fields
+impl Equal for IPv6Endpoint from fields
+impl Equal for Endpoint from fields
+
+/// A leading bracket selects IPv6. Never retry a rejected input as another family.
+pub fn parse_endpoint(data: []u8) -> Error!Endpoint {
+    if data.len != 0 and data[0] == '[' {
+        return Endpoint.IPv6(try parse_ipv6_endpoint(data))
+    }
+    return Endpoint.IPv4(try parse_ipv4_endpoint(data))
+}
+
+/// Write a canonical numeric endpoint. 47 bytes always suffice.
+pub fn write_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize {
+    match endpoint {
+        Endpoint.IPv4(value) { return write_ipv4_endpoint(value, mut out) }
+        Endpoint.IPv6(value) { return write_ipv6_endpoint(value, mut out) }
+    }
+}
+
+/// Write one complete wire value. The returned length identifies the family.
+pub fn encode_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize {
+    match endpoint {
+        Endpoint.IPv4(value) { return finish(encode_ipv4_endpoint(value), mut out) }
+        Endpoint.IPv6(value) { return finish(encode_ipv6_endpoint(value), mut out) }
+    }
+}
+
+/// Decode a complete six-byte IPv4 or eighteen-byte IPv6 endpoint.
+pub fn decode_endpoint(data: []u8) -> Error!Endpoint {
+    if data.len == 6 { return Endpoint.IPv4(try decode_ipv4_endpoint(data)) }
+    if data.len == 18 { return Endpoint.IPv6(try decode_ipv6_endpoint(data)) }
+    fail Error.InvalidEncoding
+}
+
+/// Numeric address without a port. A mapped IPv4 address stays IPv6.
+pub enum Address { IPv4(IPv4Address), IPv6(IPv6Address) }
+
+impl Equal for Address from fields
+
+/// Parse a bare numeric address. IPv6 brackets belong only to endpoints.
+pub fn parse_address(data: []u8) -> Error!Address {
+    if data.len > 45 { fail Error.InvalidAddress }
+    match bytes.index_of(data, ':') {
+        option.Option.Some(_) { return Address.IPv6(try parse_ipv6(data)) }
+        option.Option.None { return Address.IPv4(try parse_ipv4(data)) }
+    }
+}
+
+/// Write dotted decimal without a port. 15 bytes always suffice.
+pub fn write_ipv4(address: IPv4Address, out: mut []u8) -> Error!usize {
+    mut buf = [15]u8 { repeat 0 }
+    let n = try dotted(mut buf, 0, address.octets)
+    return finish(buf[0..n], mut out)
+}
+
+/// Write canonical IPv6 without brackets or port. 39 bytes always suffice.
+pub fn write_ipv6(address: IPv6Address, out: mut []u8) -> Error!usize {
+    mut buf = [39]u8 { repeat 0 }
+    let n = try ipv6_body(mut buf, address.octets)
+    return finish(buf[0..n], mut out)
+}
+
+pub fn write_address(address: Address, out: mut []u8) -> Error!usize {
+    match address {
+        Address.IPv4(value) { return write_ipv4(value, mut out) }
+        Address.IPv6(value) { return write_ipv6(value, mut out) }
+    }
+}
+
+/// Combine separately supplied numeric address and port without reparsing.
+pub fn with_port(address: Address, port: u16) -> Endpoint {
+    match address {
+        Address.IPv4(value) { return Endpoint.IPv4(IPv4Endpoint { address: value, port }) }
+        Address.IPv6(value) { return Endpoint.IPv6(IPv6Endpoint { address: value, port }) }
+    }
+}
+
+/// Network address with host bits cleared, and a count of leading bits.
+pub type Prefix { network: Address, length: u8 }
+
+impl Equal for Prefix from fields
+
+fn clear_host_bits(octets: mut []u8, length: u8) -> Error!void {
+    if length as usize > octets.len * 8 { fail Error.InvalidPrefix }
+    mut at = (length / 8) as usize
+    let bits = length % 8
+    if bits != 0 {
+        // Only shift by 1..7. Full-width prefixes never index past the end.
+        octets[at] = octets[at] & (255 - (255 >> bits))
+        at += 1
+    }
+    for i in at..octets.len { octets[i] = 0 }
+}
+
+/// Normalize a numeric address and prefix length without changing family.
+pub fn prefix(address: Address, length: u8) -> Error!Prefix {
+    match address {
+        Address.IPv4(value) {
+            mut network = value
+            try clear_host_bits(mut network.octets, length)
+            return Prefix { network: Address.IPv4(network), length }
+        }
+        Address.IPv6(value) {
+            mut network = value
+            try clear_host_bits(mut network.octets, length)
+            return Prefix { network: Address.IPv6(network), length }
+        }
+    }
+}
+
+/// Parse a bare address and decimal bit count separated by a slash.
+pub fn parse_prefix(data: []u8) -> Error!Prefix {
+    if data.len > 49 { fail Error.InvalidPrefix }
+    match bytes.split_once(data, '/') {
+        option.Option.Some(parts) {
+            let address = parse_address(parts.left) catch |why| { fail Error.InvalidPrefix }
+            let length = try decimal(parts.right, 128, Error.InvalidPrefix)
+            return prefix(address, length as u8)
+        }
+        option.Option.None { fail Error.InvalidPrefix }
+    }
+}
+
+/// Mixed families and malformed manually constructed prefixes never match.
+pub fn contains(range: Prefix, address: Address) -> bool {
+    let candidate = prefix(address, range.length) catch |why| { return false }
+    return candidate.network == range.network
+}
+
+/// A numeric address prefix paired with an inclusive port interval.
+/// This value carries no host authority. Reversed intervals match nothing.
+pub type EndpointRange { addresses: Prefix, first: u16, last: u16 }
+
+impl Equal for EndpointRange from fields
+
+pub fn contains_endpoint(range: EndpointRange, endpoint: Endpoint) -> bool {
+    match endpoint {
+        Endpoint.IPv4(value) {
+            return value.port >= range.first and value.port <= range.last and contains(range.addresses, Address.IPv4(value.address))
+        }
+        Endpoint.IPv6(value) {
+            return value.port >= range.first and value.port <= range.last and contains(range.addresses, Address.IPv6(value.address))
+        }
+    }
+}
+
+/// Overlapping prefixes of the same family are nested. The more specific
+/// prefix is the intersection if its network belongs to both inputs.
+pub fn intersection(a: EndpointRange, b: EndpointRange) -> option.Option(EndpointRange) {
+    mut first = a.first
+    if b.first > first { first = b.first }
+    mut last = a.last
+    if b.last < last { last = b.last }
+    if first > last { return option.Option.None }
+    mut addresses = a.addresses
+    if b.addresses.length > addresses.length { addresses = b.addresses }
+    if !contains(a.addresses, addresses.network) or !contains(b.addresses, addresses.network) {
+        return option.Option.None
+    }
+    return option.Option.Some(EndpointRange { addresses, first, last })
 }

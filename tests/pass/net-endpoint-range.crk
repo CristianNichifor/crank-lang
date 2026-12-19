@@ -1,0 +1,41 @@
+import "core:net_address"
+import "core:option"
+
+fn interval(text: []u8, first: u16, last: u16) -> net_address.Error!net_address.EndpointRange {
+    let addresses = try net_address.parse_prefix(text)
+    return net_address.EndpointRange { addresses, first, last }
+}
+
+fn probe() -> net_address.Error!void {
+    let a = try interval("192.0.2.0/24", 80, 443)
+    let b = try interval("192.0.2.145/25", 443, 65535)
+    let expected = try interval("192.0.2.128/25", 443, 443)
+    let common = option.unwrap_or(net_address.intersection(a, b), a)
+    assert(common == expected)
+    assert(option.unwrap_or(net_address.intersection(b, a), b) == common)
+    assert(net_address.contains_endpoint(common, try net_address.parse_endpoint("192.0.2.128:443")))
+    assert(!net_address.contains_endpoint(common, try net_address.parse_endpoint("192.0.2.127:443")))
+    assert(!net_address.contains_endpoint(common, try net_address.parse_endpoint("192.0.2.129:444")))
+    assert(!net_address.contains_endpoint(common, try net_address.parse_endpoint("[::ffff:192.0.2.129]:443")))
+}
+
+fn main() -> net_address.Error!void { try probe() }
+
+test "the intersection preserves the tighter prefix and shared port" { try probe() }
+
+test "empty intersections never widen a numeric range" {
+    let any = try interval("::/0", 0, 65535)
+    let single = try interval("2001:db8::1/128", 0, 0)
+    assert(option.unwrap_or(net_address.intersection(any, single), any) == single)
+    assert(net_address.contains_endpoint(single, try net_address.parse_endpoint("[2001:db8::1]:0")))
+    assert(net_address.contains_endpoint(any, try net_address.parse_endpoint("[::1]:65535")))
+    assert(!option.is_some(net_address.intersection(any, try interval("0.0.0.0/0", 0, 65535))))
+    assert(!option.is_some(net_address.intersection(any, try interval("::/0", 9, 8))))
+    assert(!option.is_some(net_address.intersection(single, try interval("::/0", 1, 65535))))
+    assert(!option.is_some(net_address.intersection(single, try interval("2001:db8::2/128", 0, 0))))
+    let bad = net_address.Prefix { network: single.addresses.network, length: 64 }
+    let invalid = net_address.EndpointRange { addresses: bad, first: 0, last: 65535 }
+    assert(!option.is_some(net_address.intersection(single, invalid)))
+    assert(!option.is_some(net_address.intersection(invalid, any)))
+    assert_equal(live_allocations(), 0)
+}

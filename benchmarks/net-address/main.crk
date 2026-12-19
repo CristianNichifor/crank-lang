@@ -1,0 +1,98 @@
+import "core:net_address"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut buf = [47]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "[2001:0DB8:0:0:1:0:0:1]:443"
+        if i % 2 == 1 { input = "[::FFFF:C000:201]:65535" }
+        let value = net_address.parse_ipv6_endpoint(view(input)) catch |why| { return 0 }
+        let n = net_address.write_ipv6_endpoint(value, mut buf) catch |why| { return 0 }
+        for at in 0..n { sum += buf[at] as u64 }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "compressed and mapped endpoint byte sums" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 1388)
+    assert_equal(verify(2), 2917)
+    assert_equal(verify(16), 23336)
+}
+
+export extern "C" fn verify_mixed(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut wire = [18]u8 { repeat 0 }
+    mut text = [47]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "192.0.2.1:443"
+        if i % 2 == 1 { input = "[::FFFF:C000:201]:443" }
+        let value = net_address.parse_endpoint(view(input)) catch |why| { return 0 }
+        let size = net_address.encode_endpoint(value, mut wire) catch |why| { return 0 }
+        let back = net_address.decode_endpoint(wire[0..size]) catch |why| { return 0 }
+        if value != back { return 0 }
+        let n = net_address.write_endpoint(back, mut text) catch |why| { return 0 }
+        for at in 0..n { sum += text[at] as u64 }
+    }
+    return sum
+}
+
+test "IPv4 and mapped IPv6 keep distinct wire and text forms" {
+    assert_equal(verify_mixed(0), 0)
+    assert_equal(verify_mixed(1), 654)
+    assert_equal(verify_mixed(2), 2074)
+    assert_equal(verify_mixed(16), 16592)
+}
+
+export extern "C" fn verify_address(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut text = [39]u8 { repeat 0 }
+    mut wire = [18]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "192.0.2.1"
+        if i % 2 == 1 { input = "::FFFF:C000:201" }
+        let value = net_address.parse_address(view(input)) catch |why| { return 0 }
+        let n = net_address.write_address(value, mut text) catch |why| { return 0 }
+        let endpoint = net_address.with_port(value, 443)
+        let size = net_address.encode_endpoint(endpoint, mut wire) catch |why| { return 0 }
+        for at in 0..n { sum += text[at] as u64 }
+        for at in 0..size { sum += wire[at] as u64 }
+    }
+    return sum
+}
+
+test "bare address and endpoint wire byte sums" {
+    assert_equal(verify_address(0), 0)
+    assert_equal(verify_address(1), 824)
+    assert_equal(verify_address(2), 2740)
+    assert_equal(verify_address(16), 21920)
+}
+
+export extern "C" fn verify_prefix(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut input = "192.0.2.129/25"
+        mut member = "192.0.2.255"
+        mut outside = "192.0.2.127"
+        if i % 2 == 1 {
+            input = "2001:db8:0:0:ffff::/65"
+            member = "2001:db8:0:0:8000::1"
+            outside = "2001:db8::1"
+        }
+        let range = net_address.parse_prefix(view(input)) catch |why| { return 0 }
+        let hit = net_address.parse_address(view(member)) catch |why| { return 0 }
+        let miss = net_address.parse_address(view(outside)) catch |why| { return 0 }
+        if !net_address.contains(range, hit) or net_address.contains(range, miss) { return 0 }
+        sum += range.length as u64
+    }
+    return sum
+}
+
+test "partial-byte network prefix membership" {
+    assert_equal(verify_prefix(0), 0)
+    assert_equal(verify_prefix(1), 25)
+    assert_equal(verify_prefix(2), 90)
+    assert_equal(verify_prefix(16), 720)
+}

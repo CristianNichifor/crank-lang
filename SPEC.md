@@ -576,6 +576,86 @@ to open sockets, perform DNS lookup or access the host.
   `encode_ipv6_endpoint` and `decode_ipv6_endpoint` use exactly 18 bytes,
   the 16 octets followed by the big-endian port. Other lengths fail with
   `InvalidEncoding`.
+- `write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize`
+  writes the dotted decimal address, a colon and the decimal port. The
+  longest result is 21 bytes.
+- `write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize`
+  writes `[address]:port` in at most 47 bytes. Use lowercase hexadecimal
+  groups with no leading zeroes, compressing the first longest run of at
+  least two zero groups to `::`. Only IPv4-mapped addresses use a dotted
+  tail, as in `[::ffff:192.0.2.1]:443`.
+
+Both writers use ASCII, omit leading zeroes in decimal numbers and return
+the number of bytes written. They leave the remaining bytes unchanged and
+append no terminator. If the result would exceed `out.len`, they fail with
+`Error.NoRoom` and leave the entire buffer unchanged.
+
+`Address` is a copyable enum with variants `IPv4(IPv4Address)` and
+`IPv6(IPv6Address)`. It represents a numeric address without a port.
+
+- `parse_address(data: []u8) -> Error!Address` uses `parse_ipv6` when the
+  input contains a colon and `parse_ipv4` otherwise. It accepts a bare
+  address only. Brackets, endpoint syntax, hostnames and scope identifiers
+  fail with `Error.InvalidAddress`.
+- `write_ipv4(address: IPv4Address, out: mut []u8) -> Error!usize` and
+  `write_ipv6(address: IPv6Address, out: mut []u8) -> Error!usize` use the
+  canonical address spelling and buffer rules of the endpoint writers,
+  omitting brackets and port. The maximum lengths are 15 and 39 bytes,
+  respectively. `write_address(address: Address, out: mut []u8) -> Error!usize`
+  selects the writer by family.
+- `with_port(address: Address, port: u16) -> Endpoint` combines the address
+  and port without changing the address family. Port zero is valid.
+
+`Prefix` is a copyable record with fields `network: Address` and
+`length: u8`. Equality compares both fields. A network prefix describes
+a set of addresses and grants no network access.
+
+- `prefix(address: Address, length: u8) -> Error!Prefix` keeps the first
+  `length` bits in network byte order and clears all remaining bits.
+  IPv4 allows 0 through 32 bits and IPv6 allows 0 through 128 bits.
+  Larger lengths fail with `Error.InvalidPrefix`.
+- `parse_prefix(data: []u8) -> Error!Prefix` accepts a bare numeric address,
+  a slash and an ASCII decimal length without signs, whitespace or leading
+  zeroes except the single digit zero. It normalizes host bits as `prefix`
+  does. For example, `192.0.2.129/25` has network address `192.0.2.128`.
+  Malformed input fails with `Error.InvalidPrefix`.
+- `contains(range: Prefix, address: Address) -> bool` compares the family
+  and the specified leading bits. A zero-length prefix matches every
+  address of its own family. Full-width prefixes match one address.
+  IPv4-mapped addresses remain IPv6. A manually constructed prefix with
+  an invalid length or nonzero host bits matches nothing.
+
+`EndpointRange { addresses: Prefix, first: u16, last: u16 }` describes
+the numeric endpoints in that prefix whose ports lie in the inclusive
+interval from `first` to `last`. Port zero is an ordinary number.
+A reversed interval or invalid prefix describes the empty set.
+
+- `contains_endpoint(range, endpoint)` checks both the address and the port.
+- `intersection(a, b)` returns `option.Option(EndpointRange)`. For overlapping
+  ranges the value uses the more specific prefix and the shared port interval.
+  Disjoint families, prefixes or port intervals yield `None`.
+
+Both operations are pure. An endpoint range grants no network access.
+
+
+`Endpoint` is a copyable enum with variants `IPv4(IPv4Endpoint)` and
+`IPv6(IPv6Endpoint)`. All address and endpoint types implement `Equal`.
+Equality compares the family, address octets and, for endpoints, the port.
+An IPv4-mapped IPv6 address keeps its IPv6 family.
+
+- `parse_endpoint(data: []u8) -> Error!Endpoint` selects the IPv6 parser
+  when the first byte is `[` and the IPv4 parser otherwise. It propagates
+  the selected parser's errors without retrying another family.
+- `write_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize` uses
+  the corresponding text writer and its buffer rules.
+- `encode_endpoint(endpoint: Endpoint, out: mut []u8) -> Error!usize`
+  writes the corresponding six or eighteen wire bytes and returns the
+  byte count. It leaves any suffix unchanged. A short buffer fails with
+  `Error.NoRoom` without modifying any bytes.
+- `decode_endpoint(data: []u8) -> Error!Endpoint` decodes exactly six
+  bytes as IPv4 or exactly eighteen as IPv6. Other lengths fail with
+  `Error.InvalidEncoding`. The caller supplies one complete wire value.
+  There is no family byte or length prefix.
 
 These functions allocate no storage, retain no view into their inputs and
 have the same behavior on every backend. Actual network I/O remains
