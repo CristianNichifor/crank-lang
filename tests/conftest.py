@@ -494,8 +494,6 @@ PLATFORM_GAPS = {
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_no_trap_object_has_no_libc_symbol_and_no_trap": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_range_loop_step_is_proven_on_every_no_trap_target": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_wrapping_shift_kernel_builds_without_traps": "clang -shared -nostdlib cannot link a Mach-O shared object",
-        # the C fixture fails -Werror (variable set but not used) under Homebrew clang 23: 3 tests
-        "tests/test_native_provider_runtime.py::NativeProviderRuntimeTests": "the C fixture fails -Werror (variable set but not used) under Homebrew clang 23",
         # native stack overflow is a SIGSEGV without an R011 report on macOS: 3 tests
         "tests/test_test_runner.py::CompiledRunnerTests::test_direct_wasm_gap_is_a_visible_skip": "native stack overflow is a SIGSEGV without an R011 report on macOS",
         "tests/test_test_runner.py::CompiledRunnerTests::test_expected_traps_pass_on_four_backends": "native stack overflow is a SIGSEGV without an R011 report on macOS",
@@ -515,12 +513,8 @@ PLATFORM_GAPS = {
         "tests/test_task_scope.py::TaskScopeTest::test_the_code_beside_a_task_stays_out_of_its_arena": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
         # case arguments are split differently on macOS (not yet traced): 1 tests
         "tests/test_kv_benchmark.py::CaseTests::test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own": "case arguments are split differently on macOS (not yet traced)",
-        # the host C program fails -Werror under Apple clang (not yet traced): 1 tests
-        "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_export_called_during_a_foreign_call": "the host C program fails -Werror under Apple clang (not yet traced)",
         # tools/icount.c needs linux/perf_event.h: 1 tests
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable": "tools/icount.c needs linux/perf_event.h",
-        # ld64 refuses symbols left undefined at link time: 1 tests
-        "tests/test_recipes.py::EmitCTests::test_an_import_is_left_to_the_build_that_links": "ld64 refuses symbols left undefined at link time",
         # macOS make 3.81 reports the output up to date (not yet traced): 1 tests
         "tests/test_recipes.py::EmitCTests::test_the_dependency_file_survives_odd_names_and_names_the_config": "macOS make 3.81 reports the output up to date (not yet traced)",
     },

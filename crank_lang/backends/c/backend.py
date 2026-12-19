@@ -3706,10 +3706,10 @@ class CBackend(NativeBoundsFacts):
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
-            from crank_lang.frontend.c_interop import import_declaration, import_name
-            prototypes = {import_name(fn): import_declaration(fn) for fn in self.foreign_functions.values()}
-            if any("size_t" in line for line in prototypes.values()): header += "#include <stddef.h>\n"
-            header += structs + "\n".join(prototypes.values()) + "\n"
+            from crank_lang.frontend.c_interop import import_declarations
+            prototypes = import_declarations(self.foreign_functions.values())
+            if "size_t" in prototypes: header += "#include <stddef.h>\n"
+            header += structs + prototypes
         elif structs and self.profile == "freestanding":
             header += "\n" + FREESTANDING_C_TYPES + structs.removeprefix("#include <stddef.h>")
         elif structs:

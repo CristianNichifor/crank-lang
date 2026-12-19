@@ -214,11 +214,34 @@ int main(void) {
         run = self.run_host(HOST.replace("BEFORE", "bytes_on_trap(0);"))
         self.assertRegex(run.stderr, r"\A/.*/a\\nb/bytes\.crk:2:72: error\[R004\]: [^\n]*\n\Z")
 
-    def test_export_called_during_a_foreign_call(self):
+    def write_reentry_library(self):
         (self.folder / "bytes.crk").write_text(
             'extern "C" fn host_calls_back() -> i32;\n'
             'export extern "C" fn outer() -> i32 { unsafe { return host_calls_back() } }\n'
             'export extern "C" fn inner() -> i32 { return 1 }\n')
+
+    @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump required")
+    def test_foreign_import_uses_target_symbol_prefix(self):
+        # Compile just the emitted declarations to avoid needing target SDKs.
+        from crank_lang.frontend.c_interop import import_declarations
+        from tools.checks.conformance import checked
+        self.write_reentry_library()
+        ir = checked(self.folder / "bytes.crk")
+        declarations = import_declarations(ir.foreign_functions.values())
+        source = ("#include <stdint.h>\n" + declarations
+                  + "int invoke(void) { return uni_import_host_calls_back(); }\n")
+        for target, prefix in (("arm64-apple-macos11", "_"), ("x86_64-apple-macos11", "_"),
+                               ("x86_64-unknown-linux-gnu", "")):
+            with self.subTest(target=target):
+                subprocess.run(["clang", "--target=" + target, "-ffreestanding", "-c", "-x", "c", "-",
+                                "-o", "import.o"], input=source, cwd=self.folder, text=True, check=True, timeout=30)
+                symbols = subprocess.run(["llvm-objdump", "--syms", "import.o"], cwd=self.folder, text=True,
+                                         capture_output=True, check=True, timeout=30).stdout
+                unresolved = {line.split()[-1] for line in symbols.splitlines() if "*UND*" in line}
+                self.assertEqual(unresolved, {prefix + "host_calls_back"})
+
+    def test_export_called_during_a_foreign_call(self):
+        self.write_reentry_library()
         self.library("--emit", "c", "--release")
         run = self.run_host('#include "module.h"\nint host_calls_back(void) { return inner(); }\nint main(void) { return outer(); }\n')
         self.assertIn(run.returncode, (-signal.SIGILL, -signal.SIGTRAP))
