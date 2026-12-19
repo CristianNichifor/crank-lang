@@ -40,7 +40,8 @@ def _name(word):
 
 
 class Header:
-    def __init__(self, tree, main_file):
+    def __init__(self, tree, main_file, *, macos=False):
+        self.macos = macos
         self.records, self.typedefs, self.enums, self.order = {}, {}, {}, []
         self.emitted, self.lines, self.skipped, self.pending = {}, [], [], []
         current = [None]
@@ -116,6 +117,11 @@ class Header:
             if by_pointer: return "c.Char"
             raise Unmapped("plain char is neither i8 nor u8; only a pointer to it maps")
         normal = self.normal(text)
+        if self.macos:
+            # Darwin uses long long for int64_t. Its unsigned long is
+            # size_t, but Crank has no C spelling for signed long there.
+            if normal == "long": raise Unmapped("macOS long is distinct from int64_t")
+            if normal == "unsigned long": return "usize"
         if normal in SCALARS: return SCALARS[normal]
         if normal in LONG_LONG: return LONG_LONG[normal][0 if position in ("parameter", "result") and not by_pointer else 1]
         if words[0] in ("struct", "union"):
@@ -318,14 +324,44 @@ def included(header, clang, flags):
     return sorted({Path(p).resolve() for p in paths} - {Path(header).resolve()})
 
 
-def generate(header, pattern=".", clang="clang", flags=(), base="."):
+def _target(clang, flags, experimental_macos):
+    """Check the target of the actual AST invocation, including --target and -m flags."""
+    done = subprocess.run([clang, *flags, "-print-target-triple"], capture_output=True, text=True)
+    if done.returncode:
+        raise Unmapped(f"clang cannot determine the target: {done.stderr.strip()}")
+    triple = done.stdout.strip()
+    macos = bool(re.match(r"(x86_64|arm64|aarch64)-apple-(darwin|macosx)", triple))
+    if not (experimental_macos and macos) and not re.match(r"(x86_64|aarch64)-[^-]+-linux", triple):
+        raise Unmapped(f"target {triple} is not a supported 64-bit Linux target")
+
+    # A triple alone does not establish LP64 (e.g. Linux x32). Ask
+    # Clang to verify the C spellings too, without needing a target SDK.
+    wide = "long long" if macos else "long"
+    probe = f"""
+typedef char check_widths[__CHAR_BIT__ == 8 && sizeof(short) == 2 && sizeof(int) == 4 &&
+    sizeof(long) == 8 && sizeof(long long) == 8 && sizeof(void *) == 8 &&
+    sizeof(float) == 4 && sizeof(double) == 8 && sizeof(_Bool) == 1 ? 1 : -1];
+struct bindgen_layout {{ char first; long long second; }};
+typedef char check_layout[__builtin_offsetof(struct bindgen_layout, second) == 8 ? 1 : -1];
+typedef char check_size[__builtin_types_compatible_p(__SIZE_TYPE__, unsigned long) ? 1 : -1];
+typedef char check_signed[__builtin_types_compatible_p(__INT64_TYPE__, {wide}) ? 1 : -1];
+typedef char check_unsigned[__builtin_types_compatible_p(__UINT64_TYPE__, unsigned {wide}) ? 1 : -1];
+enum bindgen_positive {{ bindgen_zero }};
+typedef char check_enum[__builtin_types_compatible_p(enum bindgen_positive, unsigned int) ? 1 : -1];
+"""
+    done = subprocess.run([clang, *flags, "-fsyntax-only", "-x", "c", "-"], input=probe,
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise Unmapped(f"cannot verify the LP64 ABI for {triple}: {done.stderr.strip()}")
+    return triple, macos
+
+
+def generate(header, pattern=".", clang="clang", flags=(), base=".", *, experimental_macos=False):
     """The text of the binding file and the list of what was left out; base is the folder the file goes to."""
     header = Path(header)
     version = subprocess.run([clang, "--version"], capture_output=True, text=True).stdout.splitlines()
-    triple = subprocess.run([clang, "-print-target-triple"], capture_output=True, text=True).stdout.strip()
-    if not re.match(r"(x86_64|aarch64)-.*linux", triple):
-        raise Unmapped(f"target {triple} is not a 64-bit Linux target; the integer sizes are known only there")
-    bindings = Header(clang_tree(header, clang, list(flags)), str(header))
+    triple, macos = _target(clang, flags, experimental_macos)
+    bindings = Header(clang_tree(header, clang, list(flags)), str(header), macos=macos)
     lines = bindings.generate(pattern)
     macros, unbound = constants(header, pattern, clang, list(flags),
                                 {line.split()[1].rstrip(":") for line in lines if line.startswith(("const ", "type "))})
