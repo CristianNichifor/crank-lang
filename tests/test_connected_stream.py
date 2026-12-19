@@ -1,11 +1,13 @@
 """Integration checks with granted TCP streams, pipes and live Crank programs."""
 from contextlib import contextmanager
+import errno
 import os
 import shutil
 import socket
 import tempfile
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -129,6 +131,24 @@ def listening(host='127.0.0.1'):
 
 @unittest.skipUnless(os.name == 'posix', 'uses POSIX pass_fds')
 class InheritedListenerTests(unittest.TestCase):
+    def test_unavailable_listener_option_still_requires_accept_and_both_grants(self):
+        actual = socket.socket.getsockopt
+
+        def unsupported(stream, level, option, *args):
+            if (level, option) == (socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+                raise OSError(errno.ENOPROTOOPT, 'unsupported option')
+            return actual(stream, level, option, *args)
+
+        with listening() as (server, client, local, peer), patch.object(socket.socket, 'getsockopt', unsupported):
+            client.connect(server.getsockname())
+            with self.assertRaisesRegex(ValueError, 'listening TCP socket'):
+                run.check_listener(client)
+            with self.assertRaises(PermissionError), run.granted_stream(
+                    os.dup(server.fileno()), peer, local.replace('127.0.0.1', '127.0.0.2'), 1):
+                self.fail('unexpected accept')
+            with run.granted_stream(os.dup(server.fileno()), peer, local, 1) as stream:
+                self.assertEqual(stream.getpeername(), client.getsockname())
+
     def test_wrong_local_grant_leaves_queued_connection_untouched(self):
         with listening() as (server, client, local, peer):
             client.connect(server.getsockname())
@@ -230,12 +250,22 @@ class OutboundStreamTests(unittest.TestCase):
             self.assertEqual(stream.fileno(), -1)
 
     def test_refused_connection_without_fallback(self):
+        target = '127.0.0.1:8080'
+        with patch.object(socket.socket, 'connect', side_effect=ConnectionRefusedError) as connect:
+            with self.assertRaises(ConnectionRefusedError), run.outbound_stream(
+                    run.endpoint(target), run.peer_grant(target), 3):
+                self.fail('unexpected connection')
+            connect.assert_called_once_with(('127.0.0.1', 8080))
+
+    def test_non_listening_port_never_hands_off_a_stream(self):
         # Keep the port reserved without listening, so it cannot be claimed
         # by a different test in between address selection and connect.
         with socket.socket() as reserved:
             reserved.bind(('127.0.0.1', 0))
             target = f'127.0.0.1:{reserved.getsockname()[1]}'
-            with self.assertRaises(ConnectionRefusedError), run.outbound_stream(
+            # Darwin can drop the SYN while the bound port is reserved.
+            errors = (ConnectionRefusedError, TimeoutError) if sys.platform == 'darwin' else ConnectionRefusedError
+            with self.assertRaises(errors), run.outbound_stream(
                     run.endpoint(target), run.peer_grant(target), 3):
                 self.fail('unexpected connection')
 
