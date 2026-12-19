@@ -1,4 +1,4 @@
-"""Private G3 layout experiment. Used by the opt-in borrowed dispatch lowering."""
+"""Trait slot layouts for opt-in borrowed dispatch."""
 from dataclasses import dataclass, field
 
 from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS
@@ -105,8 +105,8 @@ def _validate_target(table, slot):
     while result.name == "error":
         result = result.elem
     if using or (result != VOID and result.name not in _PLAIN_SCALARS):
-        raise ValueError("probe requires a scalar or void payload without capabilities")
+        raise ValueError("borrowed dispatch requires a scalar or void payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
         if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
-            raise ValueError("probe requires by-value scalar arguments")
+            raise ValueError("borrowed dispatch requires by-value scalar arguments")
     return expected

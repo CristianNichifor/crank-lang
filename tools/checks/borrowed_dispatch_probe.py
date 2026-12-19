@@ -4,19 +4,11 @@ The Python context manager models lexical loans on a root place, inline
 record fields, fixed-array elements and subslice arguments of a named array.
 It does not expose a Crank constructor or change checking. Stored slices,
 buffers and dereferences remain outside the probe.
-
-compile_borrowed tests an alternative to the copying _record_adapters baseline.
-One internal environment pointer and a typed function value travel together
-for the duration of a checked loan. Different record layouts share the same
-indirect caller per slot. This does not model storing a vtable or escaping
-the loan. Plain record methods retain their original typed error results.
 """
 from contextlib import contextmanager
 
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _validate_target
-from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS, function_type
-from crank_lang.frontend.modules import compile_path
-from crank_lang.ir.borrowed_dispatch import lower_borrowed
+from crank_lang.frontend.frontend import Ty, VOID, _PLAIN_SCALARS, function_type
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.interpreter.runtime import Cell, InlineRef, Interpreter, Ref, view_of
 from crank_lang.ir.ir import Lowerer
@@ -250,15 +242,6 @@ def _bind_record_slots(ir):
         bindings.append((ref, thunk.value))
     for ref, target in bindings:
         ref.value = target
-
-
-def compile_borrowed(path, trait, *records):
-    """Check a regular Crank entry point and opt in to erased trait calls."""
-    _, checker, diagnostics, _ = compile_path(path)
-    if diagnostics:
-        d = diagnostics[0]
-        raise Fault(d.code, d.message, d.token, d.hint)
-    return lower_borrowed(checker, trait, *records)
 
 
 def _scalar(vm, param, value):

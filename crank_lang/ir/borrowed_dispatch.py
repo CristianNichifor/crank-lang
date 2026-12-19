@@ -1,4 +1,4 @@
-"""Private lowering of checked trait calls to a shared indirect site per slot.
+"""Opt-in lowering of checked trait calls to a shared indirect site per slot.
 
 Only a checked receiver loan may become the environment word. Its paired
 function reference restores the exact record type before calling the original
@@ -62,25 +62,27 @@ def _thunk(ir, i, target, concrete, mutable, signature):
     return thunk
 
 
-def lower_borrowed(checker, trait, *records):
-    """Lower ordinary trait calls for selected plain records. Keep normal lowering unchanged."""
-    if not records or len(set(records)) != len(records):
-        raise ValueError("expected distinct concrete record names")
+def apply_borrowed_dispatch(lowerer, selection):
+    """Rewrite only instantiated methods after normal checking and lowering."""
+    checker, ir = lowerer.checker, lowerer.ir
     layouts = _Layouts(checker)
-    lowerer = Lowerer(checker)
     selected = {}
-    for name in records:
+    for name in selection.records:
         ty = Ty(name)
         record = checker.records.get(name)
         if not record or record.kind != "type" or not checker.plain_value(ty):
-            raise ValueError("expected a plain concrete record")
-        table = layouts.table(trait, ty)
+            raise ValueError(f"{name}: expected a plain concrete record")
+        table = layouts.table(selection.trait, ty)
+        if not table.slots:
+            raise ValueError(f"{selection.trait}: trait has no dispatchable methods")
         for i, slot in enumerate(table.slots):
             params, result, _ = _validate_target(table, slot)
             signature = function_type((_ENV, *(p[0] for p in params[1:])), result)
-            key = lowerer.specialize(slot.function, dict(slot.bindings))
-            selected[key] = i, ty, slot.requires_mut, signature
-    ir = lowerer.lower()
+            # A default method may never have been instantiated. Do not
+            # introduce dead specializations or reorder existing diagnostics.
+            key = lowerer.specializations.get((slot.function, slot.bindings))
+            if key is not None:
+                selected[key] = i, ty, slot.requires_mut, signature
     # Check the final specialized ABI too, including defaults and inherited
     # implementations. The erased function type alone cannot distinguish
     # receiver modes or concrete layouts.
@@ -116,4 +118,3 @@ def lower_borrowed(checker, trait, *records):
             call.children[0].value = call.attrs["callee"] = routes[i]
             call.children[1:2] = [ref, _convert(loan, _ENV, mutable)]
     verify_ir(ir)
-    return ir
