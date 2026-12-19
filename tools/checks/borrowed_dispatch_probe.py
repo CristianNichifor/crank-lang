@@ -1,8 +1,8 @@
 """Private interpreter probe for scalar arguments over borrowed G3 tables.
 
-The Python context manager models lexical loans on an interpreter place
-and its inline record fields. It does not expose a Crank constructor or
-change checking. Indexed storage and dereferences remain outside the probe.
+The Python context manager models lexical loans on a root place, inline
+record fields and fixed-array elements. It does not expose a Crank constructor
+or change checking. Slices, buffers and dereferences remain outside the probe.
 """
 from contextlib import contextmanager
 
@@ -59,13 +59,15 @@ def _scalar(vm, param, value):
 
 
 def _inline_copy(value):
-    # Inline record fields are values. Reusing the same fixture dictionary
-    # for two siblings must not create an alias between their storage.
+    # Reusing a fixture dictionary or list for two inline values must
+    # not create an alias between their storage.
     if type(value) is dict:
         return {key: _inline_copy(item) for key, item in value.items()}
+    if type(value) is list:
+        return [_inline_copy(item) for item in value]
     if type(value) in (int, float, bool):
         return value
-    raise ValueError("expected an inline record or scalar")
+    raise ValueError("expected an inline record, array or scalar")
 
 
 class _Place:
@@ -78,32 +80,48 @@ class _Place:
         checker = table.checker
         ty, cell = self.concrete, self.cell
         if path and not checker.view_free(ty):
-            raise ValueError("field loans require a view-free root")
-        for name in path:
+            raise ValueError("projected loans require a view-free root")
+        for key in path:
+            if type(key) is int:
+                if ty.name != "array" or type(ty.size) is not int:
+                    raise ValueError("expected a fixed array")
+                if not 0 <= key < ty.size:
+                    raise ValueError("receiver index out of bounds")
+                values = cell.get()
+                if type(values) is not list or len(values) != ty.size:
+                    raise ValueError("wrong array storage")
+                ty, cell = ty.elem, InlineRef(cell, key)
+                continue
             record = checker.records.get(ty.name)
             if record is None or record.kind != "type":
                 raise ValueError("expected a record receiver")
-            field = next((f for f in record.children if f.value == name), None)
-            if field is None or type(cell.get()) is not dict or name not in cell.get():
+            field = next((f for f in record.children if f.value == key), None)
+            if field is None or type(cell.get()) is not dict or key not in cell.get():
                 raise ValueError("unknown receiver field")
-            ty, cell = field.attrs["type"], InlineRef(cell, name)
+            ty, cell = field.attrs["type"], InlineRef(cell, key)
         if table.concrete != ty:
             raise ValueError("wrong receiver type")
+        record = checker.records.get(ty.name)
+        if record is not None and record.kind == "type" and type(cell.get()) is not dict:
+            raise ValueError("wrong record storage")
         return cell
 
     @contextmanager
     def borrow(self, table, *, mutable, path=()):
         if type(mutable) is not bool:
             raise ValueError("mutable must be a bool")
-        if type(path) is not tuple or any(type(name) is not str for name in path):
-            raise ValueError("expected a tuple of field names")
+        if type(path) is not tuple or any(type(key) not in (str, int) for key in path):
+            raise ValueError("expected a tuple of field names and integer indices")
+        # As in Checker.field_path, the first index ends the path used
+        # for exclusivity. The full path still selects the actual receiver.
+        prefix = next((path[:i] for i, key in enumerate(path) if type(key) is int), path)
         for active, held in self._loans.items():
             if active.table.checker is not table.checker:
                 raise ValueError("loan belongs to another checked program")
-            if (mutable or active.mutable) and not table.checker.paths_disjoint(path, held):
+            if (mutable or active.mutable) and not table.checker.paths_disjoint(prefix, held):
                 raise ValueError("overlapping loan")
         view = _View(self._receiver(table, path), table, mutable)
-        self._loans[view] = path
+        self._loans[view] = prefix
         try:
             yield view
         finally:

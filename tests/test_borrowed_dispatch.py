@@ -281,6 +281,73 @@ impl Read for Box { fn get(self: ref Self) -> i32 { return Read.get(ref self.pai
             fresh.call(vm, "Counter", "step")
         self.assertEqual(place.cell.get()["first"]["value"], 8)
 
+    def test_indexed_receiver_loans_match_static_field_path_rules(self):
+        source = PROGRAM + """
+type Pair { first: Single, second: Single }
+type Rack { items: [2]Pair, spare: [1]Single }
+fn bump(a: mut Single, b: mut Single) { a.value += 1 b.value += 1 }
+"""
+        checker = self.checked(source)
+        vm = Interpreter(checker)
+        table = _Layouts(checker).table("Counter", Ty("Single"))
+        seed = {"value": 7}
+        pair = {"first": seed, "second": seed}
+        place = _Place(Ty("Rack"), {"items": [pair, pair], "spare": [seed]})
+        first = ("items", 0, "first")
+        with place.borrow(table, mutable=True, path=first) as writer:
+            for field, path, conflict in [
+                ("items[0].second", ("items", 0, "second"), True),
+                ("items[1].first", ("items", 1, "first"), True),
+                ("items[1].second", ("items", 1, "second"), True),
+                ("spare[0]", ("spare", 0), False),
+            ]:
+                with self.subTest(field=field):
+                    call = f"fn both(r: mut Rack) {{ bump(mut r.items[0].first, mut r.{field}) }}"
+                    _, _, _, diagnostics = compile_source(source + call + "\nfn main() {}")
+                    self.assertEqual([d.code for d in diagnostics], ["E112"] if conflict else [])
+                    if conflict:
+                        for mode in (False, True):
+                            with self.assertRaisesRegex(ValueError, "overlapping"):
+                                with place.borrow(table, mutable=mode, path=path):
+                                    self.fail()
+                    else:
+                        with place.borrow(table, mutable=True, path=path) as sibling:
+                            writer.call(vm, "Counter", "step")
+                            self.assertEqual(sibling.call(vm, "Read", "get"), 7)
+                            sibling.call(vm, "Counter", "step")
+        with place.borrow(table, mutable=False, path=first) as a:
+            with place.borrow(table, mutable=False, path=("items", 1, "first")) as b:
+                self.assertEqual(a.call(vm, "Read", "get"), 8)
+                self.assertEqual(b.call(vm, "Read", "get"), 7)
+        self.assertEqual(place.cell.get()["spare"][0]["value"], 8)
+
+    def test_nested_array_receiver_bounds_storage_and_expiry(self):
+        row = Ty("array", Ty("Single"), 2)
+        matrix = Ty("array", row, 2)
+        values = [{"value": 4}, {"value": 9}]
+        place = _Place(matrix, [values, values])
+        for path in [(-1, 0), (0, -1), (2, 0), (1, 2), (True, 0), (0, 1.0), ("0", 1), (0,)]:
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                with place.borrow(self.single, mutable=True, path=path):
+                    self.fail()
+        for malformed in [values[:1], values + values, {"value": 4}]:
+            with self.subTest(storage=malformed), self.assertRaisesRegex(ValueError, "array storage"):
+                with _Place(row, malformed).borrow(self.single, mutable=True, path=(0,)):
+                    self.fail()
+        with self.assertRaisesRegex(ValueError, "record storage"):
+            with _Place(row, [values, values]).borrow(self.single, mutable=True, path=(0,)):
+                self.fail()
+        with place.borrow(self.single, mutable=False, path=(0, 0)) as read:
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                with place.borrow(self.single, mutable=True, path=(1, 1)):
+                    self.fail()
+        with place.borrow(self.single, mutable=True, path=(1, 1)) as writer:
+            with self.assertRaisesRegex(ValueError, "expired"):
+                read.call(self.vm, "Read", "get")
+            writer.call(self.vm, "Counter", "step")
+        self.assertEqual(place.cell.get()[1][1]["value"], 10)
+        self.assertEqual(place.cell.get()[0][1]["value"], 9)
+
     def test_rejects_bad_views_and_accepts_markers(self):
         layouts = _Layouts(self.checked("""
 trait Marker {}
