@@ -3868,7 +3868,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
-          trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None):
+          trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
+          experimental_simd=False):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3877,6 +3878,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    if type(experimental_simd) is not bool:
+        raise ValueError("experimental_simd must be a bool")
+    if experimental_simd and (target != "native" or emit is not None or profile != "hosted"):
+        raise ValueError("experimental_simd requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
     outside = emit == "c" or native_artifact == "static"  # somebody else links the result
     if outside:
@@ -3965,7 +3970,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
-    emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering)
+    emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
+                     experimental_narrow_add=experimental_simd)
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4227,6 +4233,10 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The flag is part of every object's compile command, so it is part of
     # every object cache key; the default stays a portable build.
     native_common += target_cpu_option(target_cpu, target, optimize)
+    # Include the experiment in the compile receipt and in every object key,
+    # including units whose generated C happens to be identical.
+    if emitter._native_vector_add_widths:
+        native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     if NATIVE_THREADS: native_common += native.thread_options(NATIVE_THREADS)

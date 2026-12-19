@@ -1,11 +1,12 @@
-"""The native narrow-add experiment is local to a single uncached emitter."""
+"""Native narrow-add emission, execution and object cache isolation."""
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.frontend.modules import compile_path
 
 
@@ -35,6 +36,46 @@ class NativeSimdTests(unittest.TestCase):
             self.generate(experimental_narrow_add="false")
         with self.assertRaisesRegex(ValueError, "uncached emission"):
             self.generate(experimental_narrow_add=True, _function_emission_reuse=object())
+
+    def test_build_rejects_other_targets_before_emission(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for options in ({"target": "both"}, {"target": "wasm"}, {"target": "native", "emit": "c"},
+                            {"target": "native", "profile": "freestanding"}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
+                    build(self.checker, folder, experimental_simd=True, **options)
+            with self.assertRaisesRegex(ValueError, "must be a bool"):
+                build(self.checker, folder, target="native", experimental_simd="false")
+            self.assertFalse(list(Path(folder).iterdir()))
+
+    @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
+                         "requires Clang and an archiver")
+    def test_native_build_isolates_cache_and_executes_both_variants(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            seen = {}
+            for options in ({}, {"experimental_simd": True}, {"experimental_simd": False},
+                            {"experimental_simd": True}):
+                enabled = options.get("experimental_simd", False)
+                _, manifest = build(self.checker, output, target="native", native_artifact="static",
+                                    optimize=True, **options)
+                source = (output / "module.c").read_text()
+                self.assertEqual(source.count("vector_size(16)"), 4 if enabled else 0)
+                facts = json.loads((output / "build.json").read_text())
+                self.assertEqual("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1" in facts["compile"], enabled)
+                cache = json.loads((output / ".native-cache/build.json").read_text())
+                unit, = cache["units"]
+                self.assertEqual(unit["reused"], enabled in seen)
+                if enabled in seen:
+                    self.assertEqual(seen[enabled], (unit["key"], manifest))
+                    continue
+                seen[enabled] = unit["key"], manifest
+                exe = output / "probe.exe"
+                subprocess.run(["clang", FIXTURE / "harness.c", output / "libmodule.a", "-o", exe],
+                               check=True, timeout=60)
+                result = subprocess.run([exe], capture_output=True, text=True, check=True, timeout=30)
+                self.assertIn("all wrapping results matched", result.stdout)
+            self.assertNotEqual(seen[True][0], seen[False][0])
+            self.assertEqual(seen[True][1], seen[False][1])
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_native_oracle_and_wasm_fallback(self):

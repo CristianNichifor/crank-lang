@@ -152,16 +152,27 @@ and refusal to instrument unpriced instructions even in unreachable code.
 There are no production SIMD prices yet. The profiler decoder is independent
 of Direct Wasm lowering.
 
-The internal `DirectWasmBackend(..., experimental_v128=True)` option emits
-SIMD128 for all eight integer shapes and their operations in section 2.
-Function signatures still use the aggregate ABI. Float vectors and default
-builds retain scalar lowering. The [integer probe](../../tests/test_simd_v128_probe.py)
-executes both variants in Node and checks the decoded instruction inventory
-against LLVM disassembly. Two instructions used for signed extraction,
-`i8x16.extract_lane_s` and `i16x8.extract_lane_s`, are absent from the
-[review table](../../tools/profiling/simd_pricing_probe/candidate-prices.tsv).
-The probe leaves the candidate cost undefined for this module. The production
-profiler rejects both instructions independently.
+The internal Python build APIs accept `experimental_simd=True`. The CLI
+and default builds retain scalar lowering. The experiment keeps the aggregate
+ABI and the flat export manifest.
+
+- Direct Wasm supports hosted core modules without WASI. Integer operations
+  across all eight shapes use SIMD128. Float operations stay scalar.
+  Modules that emit vector instructions declare `+simd128` in the
+  `target_features` custom section. For an opted-in build, `build.json`,
+  when requested, records both the option and actual SIMD128 use.
+- Hosted native Clang builds with `target="native"` use vector wrapping
+  addition for 8-bit and 16-bit integers. The compile command records the
+  option in every object cache key. The [archive test](../../tests/test_simd_native.py)
+  switches modes in one output folder and runs each variant against a C oracle.
+  Clang Wasm, combined targets and standalone C emission reject the option.
+
+The [integer probe](../../tests/test_simd_v128_probe.py) executes both Wasm
+variants in Node and checks the decoded inventory against LLVM disassembly.
+The [review table](../../tools/profiling/simd_pricing_probe/candidate-prices.tsv)
+covers the 41 C probe opcodes below plus `i8x16.extract_lane_s` and
+`i16x8.extract_lane_s` from Direct Wasm. The production profiler continues
+to reject both signed extraction instructions independently.
 
 An isolated C probe on Linux x86-64 with Clang and LLVM 22.1.8 and Node 25.1.0
 modeled the proposed aligned aggregate and operations for all ten shapes,

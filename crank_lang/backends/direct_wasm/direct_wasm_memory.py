@@ -1743,6 +1743,7 @@ class MemoryEmitter(FunctionEmitter):
         carrier = value_type(lane_type)
         code, operands = self.eager_slots(node.children)
         if self.backend.experimental_v128 and lane_type.name in INTEGER_TYPES:
+            self.backend.module.uses_simd128 = True
             return code + self.integer_v128(node, INTEGER_TYPES[lane_type.name], operands)
         if operation == "extract":
             return code + local_get(operands[0]) + load(lane_type, node.attrs["lane"] * stride)
