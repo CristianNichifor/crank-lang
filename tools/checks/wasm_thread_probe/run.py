@@ -52,6 +52,9 @@ def main():
     triple = OUTPUT / 'triple'
     triple.mkdir(exist_ok=True)
     build(HERE / 'spawn_three.crk', triple, worker_only=True)
+    two_peers = OUTPUT / 'two-peers'
+    two_peers.mkdir(exist_ok=True)
+    build(HERE / 'spawn_three.crk', two_peers, worker_only=True, workers=2)
     contribution = emit_job('contribution')
     left, right = emit_job('left_job'), emit_job('right_job')
 

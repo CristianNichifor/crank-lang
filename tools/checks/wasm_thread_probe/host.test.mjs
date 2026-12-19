@@ -804,3 +804,82 @@ test('a timed-out generated group rejects late deliveries even at the last gener
         await worker.terminate();
     }
 });
+
+test('two slots tolerate independent refusal, stale tickets and wrong-slot delivery', () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('two-peers/spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 2);
+    const last = [0, 0];
+    let submissions = 0;
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(selector, ticket) {
+            const index = selector - 1;
+            const generation = ticket >>> 16;
+            assert.equal(index, submissions % 2);
+            assert.equal(generation, 1 + Math.floor(submissions++ / 2));
+            const run = [guest.run_peer, guest.run_peer_second];
+            const cancel = [guest.cancel_peer, guest.cancel_peer_second];
+            assert.equal(run[1 - index](ticket), 0);
+            assert.equal(cancel[1 - index](ticket), 0);
+            assert.equal(run[index](last[index]), 0);
+            assert.equal(cancel[index](last[index]), 0);
+            assert.equal(Atomics.load(join, index), ticket >>> 0);
+            last[index] = ticket;
+            // Each four-group entry tries all refusal combinations. Accepted
+            // deliveries run synchronously to control ordering at publication.
+            if (generation & (1 << index)) return -1;
+            assert.equal(run[index](ticket), 1);
+            assert.equal(run[index](ticket), 0);
+            return selector;
+        },
+    }}).exports;
+    const top = guest.__stack_pointer.value;
+    for (let i = 1; i <= 256; ++i) {
+        assert.equal(guest.uni_run(), 0);
+        assert.equal(guest.__stack_pointer.value, top);
+        assert.equal(submissions, 8 * i);
+        const done = 4 * i * 65536 + 2;
+        assert.deepEqual([...join], [done, done]);
+    }
+});
+
+test('cancelling either pending peer retires both tickets without replay', () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('two-peers/spawn-threaded.wasm', output)));
+    for (const cancelFirst of [true, false]) {
+        const memory = sharedMemory();
+        const join = new Uint32Array(memory.buffer, stateAddress, 2);
+        // The second peer skipped a pair and is one generation behind.
+        join.set([0xfffe0002, 0xfffd0002]);
+        const tickets = [];
+        const guest = new WebAssembly.Instance(module, {env: {
+            memory,
+            start_worker(selector, ticket) {
+                tickets.push(ticket);
+                assert.equal(ticket >>> 16, 65535);
+                if (selector === 2) {
+                    const cancelled = cancelFirst ? guest.cancel_peer(tickets[0]) : guest.cancel_peer_second(ticket);
+                    assert.equal(cancelled, 1);
+                }
+                return selector;
+            },
+        }}).exports;
+        assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
+        assert.equal(tickets.length, 2);
+        assert.deepEqual([...join], [0xffff0003, 0xffff0003]);
+        assert.equal(guest.run_peer(tickets[0]), 0);
+        assert.equal(guest.run_peer_second(tickets[1]), 0);
+    }
+});
+
+test('an unfinished second peer prevents serial fallback at counter exhaustion', () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('two-peers/spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 2);
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory, start_worker() { assert.fail('Unexpected submission'); },
+    }}).exports;
+    join.set([0xffff0002, 0xffff0001]);
+    assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
+    assert.deepEqual([...join], [0xffff0002, 0xffff0001]);
+});
