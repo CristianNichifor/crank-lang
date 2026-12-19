@@ -72,3 +72,18 @@ test "operands and conversions are copied" {
     assert_equal(simd.extract(vector, 1), 2)
     assert_equal(simd.extract(vector, 0), -1)
 }
+
+type Tagged { tag: u8, value: Quad }
+impl Equal for Tagged from fields
+
+fn same(comptime T: Type, a: T, b: T) -> bool where T: Equal {
+    return a == b
+}
+
+test "derived equality delegates vector fields to lane equality" {
+    let v = simd.splat(i32, 4, 7)
+    let a = Tagged { tag: 1, value: v }
+    assert(same(a, a))
+    assert(!same(a, Tagged { tag: 2, value: v }))
+    assert(!same(a, Tagged { tag: 1, value: simd.replace(v, 3, 8) }))
+}
