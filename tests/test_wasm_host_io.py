@@ -190,6 +190,26 @@ class WasmHostIOTests(unittest.TestCase):
             assert.deepEqual([...reply.stdoutBytes], [239,187,191,240,159,153,130,33,10]);
         """)
 
+    def test_guest_classifies_negative_counts_after_growth_and_recovers(self):
+        self.engines("""
+            const module = new WebAssembly.Module(bytes);
+            let error, reads;
+            const guest = new WebAssembly.Instance(module, {env: {
+                write() {}, integer() {}, number() {}, write_bytes() { return 0; }, write_error() { return 0; },
+                read(ptr, capacity) {
+                    if (++reads === 1) return capacity;
+                    return error;
+                },
+            }}).exports;
+            for (error of [-2147483648, -1, 0]) {
+                reads = 0;
+                const length = guest.length();
+                assert.equal(reads, 2);
+                if (error) assert.equal(length, -1n);
+                else assert.ok(length > 0n);
+            }
+        """)
+
     def test_guest_checks_read_count_without_js_adapter(self):
         self.engines("""
             const module = new WebAssembly.Module(bytes);
