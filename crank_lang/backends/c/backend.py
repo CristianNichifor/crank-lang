@@ -1498,12 +1498,16 @@ class CBackend(NativeBoundsFacts):
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
                 bits, ordered = self.fresh("bits"), self.fresh("ordered")
                 compare, sign = ("<", "<") if name == "min" else (">", ">=")
-                nan = "__builtin_nanf" if shape.elem.name == "f32" else "__builtin_nan"
+                # Materialize a quiet NaN without adding compiler-specific builtins.
+                width, pattern = (32, "0x7fc00000u") if shape.elem.name == "f32" else (64, "0x7ff8000000000000ULL")
+                nan = self.fresh("nan")
+                self.line(f"{self.ctype(shape.elem)} {nan};")
+                self.line(f"__builtin_memcpy(&{nan}, &(uni_u{width}){{{pattern}}}, sizeof {nan});")
                 self.line(f"__typeof__({x} == {y}) {bits};")
                 self.line(f"__builtin_memcpy(&{bits}, &{x}, sizeof {bits});")
                 take_left = f"({x} {compare} {y}) | (({x} == {y}) & ({bits} {sign} 0))"
                 self.line(f"__typeof__({x}) {ordered} = ({take_left}) ? {x} : {y};")
-                self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan}("") : {ordered};')
+                self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan} : {ordered};')
             elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.
