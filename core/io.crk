@@ -1,6 +1,7 @@
 module core.io
 
 import "core:host"
+import "core:fs"
 
 // The names are kept apart from fs.Error and parse.Error, so one error enum
 // can include all three.
@@ -70,4 +71,46 @@ export fn read(input: ref host.Stream, into: mut []u8) -> Error!usize {
 export fn write_stream(output: ref host.Stream, data: []u8) -> Error!void {
     if !host.can_write(output) { fail Error.NoOutputRight }
     return write_to(host.stream_handle(output), data)
+}
+
+pub error CopyError {
+    include fs.Error,
+    include Error,
+    EmptyScratch = "file copy needs scratch space",
+}
+
+/// Copy up to limit bytes from the current file position to stdout or stderr.
+/// The return value can be smaller at EOF. Each read is written before the next
+/// read, even on a short read. A failed write leaves its input chunk consumed.
+/// Both handles remain with the caller. A positive limit needs nonempty scratch.
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+/// import "core:io"
+///
+/// fn main(system: host.Host) -> io.CopyError!void {
+///     mut file = try fs.open_path(system.anywhere, "report.txt")
+///     defer fs.discard(move file)
+///     mut block = [1024]u8 { repeat 0 }
+///     let copied = try io.copy_file_to_stream(mut file, system.stdout, mut block, 4096)
+/// }
+/// ```
+export fn copy_file_to_stream(file: mut host.FileAccess, output: ref host.Stream,
+    scratch: mut []u8, limit: u64) -> CopyError!u64 {
+    if !host.file_can_read(file) { fail CopyError.NoReadRight }
+    let handle = host.stream_handle(output)
+    if !host.can_write(output) or (handle != 1 and handle != 2) { fail CopyError.NoOutputRight }
+    if limit > 0 and scratch.len == 0 { fail CopyError.EmptyScratch }
+    mut copied: u64 = 0
+    while copied < limit {
+        let remaining = limit - copied
+        mut size = scratch.len
+        if remaining < size as u64 { size = remaining as usize }
+        let count = try fs.read(mut file, mut scratch[0..size])
+        if count == 0 { break }
+        try write_to(handle, scratch[0..count])
+        copied += count as u64
+    }
+    return copied
 }
