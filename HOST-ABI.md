@@ -349,8 +349,11 @@ next loop condition cannot see the previous iteration's local. A mutable
 outer variable stays visible across assignments in inner scopes when every
 store matches its expected control path in the emitted code. The debugger
 reads its current value directly from its dedicated slot.
-Reused slots, aliases, frame storage and lowered matches or ranges may
-be omitted.
+For integer ranges, the index is visible after the loop guard succeeds
+and before the step writes the next index. A `continue` leaves the body
+before the step. Match arms expose scalar locals and positional payloads
+when the emitted branch bounds their lifetime. Reused slots, aliases,
+frame storage and declarations without a surviving scope may be omitted.
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.
 The option supports hosted debug core modules, including WASI, and rejects

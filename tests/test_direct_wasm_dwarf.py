@@ -320,7 +320,7 @@ export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
         # Slot 0 has one initializer, plus one store per source assignment.
         def variables(code, ty='i32', writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', ty, [()] * writes)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', ty, [()] * writes, False)})[2]
 
         write = '41 07 21 00'
         self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
@@ -364,7 +364,7 @@ export extern "C" fn branch(x: u64) -> u64 {
     def test_assignment_paths_must_match_and_stay_inside_the_declaration(self):
         def variables(code, paths):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'i32', paths)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', 'i32', paths, False)})[2]
 
         write = '41 07 21 00'
         first = '41 01 04 40 ' + write + ' 0b'
@@ -375,43 +375,24 @@ export extern "C" fn branch(x: u64) -> u64 {
         # Equal opcode paths in separate branches still have distinct PCs.
         self.assertFalse(variables(first + ' 41 01 04 40 ' + first + ' 0b', [(4,), (4, 4)]))
 
-    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
-    def test_debugger_reads_updated_values_in_nested_arms(self):
-        source = self.root / 'main.crk'
-        source.write_text("""export extern "C" fn score(x: i32) -> i32 {
-    mut total = x
-    if x > 0 {
-        mut bonus = int.wrapping_add(x, 2)
-        if x > 5 {
-            let doubled = int.wrapping_add(x, x)
-            bonus = int.wrapping_add(bonus, doubled)
-        } else {
-            let offset = int.wrapping_sub(x, 1)
-            bonus = int.wrapping_add(bonus, offset)
-        }
-        total = int.wrapping_add(total, bonus)
-    }
-    return total
-}
-""")
+    def debugger_locations(self, source, block_count):
         build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
         subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
         info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
                               text=True, check=True, timeout=20).stdout
-        self.assertEqual(info.count('DW_TAG_lexical_block'), 3)
+        self.assertEqual(info.count('DW_TAG_lexical_block'), block_count)
         locations = {}
         for variable in info.split('DW_TAG_variable')[1:]:
             name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', variable)[1]
             match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
             locations[name] = tuple(int(v, 16) for v in match.groups())
-        # Stop just after initialization, after the inner join, and after the
-        # outer join. Use the actual Wasm stack frame, with no instrumentation.
-        pcs = [locations[name][0] for name in ('doubled', 'offset')]
-        pcs.extend(locations[name][1] + 1 for name in ('offset', 'bonus'))
+        return locations
+
+    def debugger_values(self, locations, pcs, inputs):
         script = """
 import {Session} from 'node:inspector';
 import {readFileSync} from 'node:fs';
-const [path, pcs] = process.argv.slice(1);
+const [path, pcs, inputs] = process.argv.slice(1);
 const session = new Session();
 session.connect();
 session.post('Debugger.enable');
@@ -433,16 +414,123 @@ session.on('Debugger.paused', ({params: {callFrames: [frame]}}) => {
     session.post('Debugger.resume');
 });
 const {score} = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path))).exports;
-console.log(JSON.stringify([score(7), score(3), score(-1), snapshots]));
+console.log(JSON.stringify([JSON.parse(inputs).map(x => score(x)), snapshots]));
 session.disconnect();
 """
-        result = subprocess.run(['node', '--input-type=module', '-e', script, self.original, json.dumps(pcs)],
+        result = subprocess.run(['node', '--input-type=module', '-e', script, self.original,
+                                 json.dumps(pcs), json.dumps(inputs)],
                                 capture_output=True, text=True, check=True, timeout=20)
-        large, small, negative, snapshots = json.loads(result.stdout)
-        self.assertEqual((large, small, negative), (30, 10, -1))
-        self.assertEqual([pc for pc, _ in snapshots], [pcs[i] for i in (0, 2, 3, 1, 2, 3, 3)])
+        results, snapshots = json.loads(result.stdout)
         visible = [{name: slots[index] for name, (low, high, index) in locations.items() if low <= pc < high}
                    for pc, slots in snapshots]
+        return results, [pc for pc, _ in snapshots], visible
+
+    def test_range_index_requires_a_guard_read_and_exactly_two_stores(self):
+        def indices(guard, extra=''):
+            body = bytes.fromhex('01 01 7f 41 00 21 00 02 40 03 40 ' + guard
+                                 + ' 20 00 41 01 6a 21 00 ' + extra + ' 0c 00 0b 0b 0b')
+            return _slots(body, 0, {}, False, {0: (b'i', 'i32', [(), (2, 3)], True)})[2]
+
+        guard = '20 00 41 03 4e 0d 01'  # i >= 3, br_if 1
+        self.assertEqual(indices(guard), {0: (b'i', (b'i32', 5, 4), (18, 23))})
+        self.assertFalse(indices(''))
+        self.assertFalse(indices('41 00 0d 01'))
+        self.assertFalse(indices(guard, '41 00 21 00'))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_range_index_and_latched_body_across_continue(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn score(limit: i32) -> i32 {
+    mut sum: i32 = 0
+    for i in 0..limit {
+        if i == 1 { continue }
+        let piece = int.wrapping_add(i, 2)
+        sum = int.wrapping_add(sum, piece)
+    }
+    return sum
+}
+""")
+        locations = self.debugger_locations(source, 2)
+        self.assertEqual(set(locations), {'sum', 'i', 'piece'})
+        entry, step, index = locations['i']
+        init, leave, _ = locations['piece']
+        self.assertTrue(entry < init < leave < step)
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[entry - 2:entry], bytes([0x0d, 1]))  # br_if 1
+        self.assertEqual(code[step:step + 2], bytes([0x21, index]))
+        # A block is structural. V8 stops at the first instruction inside.
+        self.assertEqual(code[entry:entry + 2], bytes([0x02, 0x40]))
+        entry += 2
+        results, stops, visible = self.debugger_values(locations, [entry, init, step], [0, 3])
+        self.assertEqual(results, [0, 6])
+        self.assertEqual(stops, [entry, init, step, entry, step, entry, init, step])
+        self.assertEqual(visible, [
+            {'sum': 0, 'i': 0}, {'sum': 0, 'i': 0, 'piece': 2}, {'sum': 2},
+            {'sum': 2, 'i': 1}, {'sum': 2},
+            {'sum': 2, 'i': 2}, {'sum': 2, 'i': 2, 'piece': 4}, {'sum': 6},
+        ])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_match_payload_only_inside_its_arm(self):
+        source = self.root / 'main.crk'
+        source.write_text("""enum Maybe { None, Some(i32) }
+
+export extern "C" fn score(x: i32) -> i32 {
+    let value = Maybe.Some(x)
+    mut sum: i32 = 0
+    match value {
+        Maybe.Some(v) {
+            let piece = int.wrapping_add(v, 2)
+            sum = piece
+        }
+        Maybe.None { sum = 1 }
+    }
+    return sum
+}
+""")
+        locations = self.debugger_locations(source, 1)
+        self.assertEqual(set(locations), {'sum', 'v', 'piece'})
+        payload, end, _ = locations['v']
+        piece, stop, _ = locations['piece']
+        self.assertEqual(stop, end)
+        self.assertLess(payload, piece)
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[end], 0x05)  # else
+        results, stops, visible = self.debugger_values(locations, [payload, piece], [7, -3])
+        self.assertEqual(results, [9, -1])
+        self.assertEqual(stops, [payload, piece] * 2)
+        self.assertEqual(visible, [
+            {'sum': 0, 'v': 7}, {'sum': 0, 'v': 7, 'piece': 9},
+            {'sum': 0, 'v': -3}, {'sum': 0, 'v': -3, 'piece': -1},
+        ])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_updated_values_in_nested_arms(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn score(x: i32) -> i32 {
+    mut total = x
+    if x > 0 {
+        mut bonus = int.wrapping_add(x, 2)
+        if x > 5 {
+            let doubled = int.wrapping_add(x, x)
+            bonus = int.wrapping_add(bonus, doubled)
+        } else {
+            let offset = int.wrapping_sub(x, 1)
+            bonus = int.wrapping_add(bonus, offset)
+        }
+        total = int.wrapping_add(total, bonus)
+    }
+    return total
+}
+""")
+        locations = self.debugger_locations(source, 3)
+        # Stop just after initialization, after the inner join, and after the
+        # outer join. Use the actual Wasm stack frame, with no instrumentation.
+        pcs = [locations[name][0] for name in ('doubled', 'offset')]
+        pcs.extend(locations[name][1] + 1 for name in ('offset', 'bonus'))
+        results, stops, visible = self.debugger_values(locations, pcs, [7, 3, -1])
+        self.assertEqual(results, [30, 10, -1])
+        self.assertEqual(stops, [pcs[i] for i in (0, 2, 3, 1, 2, 3, 3)])
         self.assertEqual(visible, [
             {'total': 7, 'bonus': 9, 'doubled': 14}, {'total': 7, 'bonus': 23}, {'total': 30},
             {'total': 3, 'bonus': 5, 'offset': 2}, {'total': 3, 'bonus': 7}, {'total': 10},
@@ -482,7 +570,7 @@ session.disconnect();
     def test_loop_local_requires_dedicated_slot_and_same_loop(self):
         def variables(code, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'u8', [(2, 3)] * writes)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', 'u8', [(2, 3)] * writes, False)})[2]
 
         init = '41 07 21 00'
         loop = '02 40 03 40 ' + init + ' 0c 00 0b 0b'
@@ -546,7 +634,7 @@ session.disconnect();
     def test_branch_location_requires_all_writes_in_the_same_arm(self):
         def variables(code, arm=4, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'i32', [(arm,)] * writes)})[2]
+            return _slots(body, 0, {}, False, {0: (b'value', 'i32', [(arm,)] * writes, False)})[2]
 
         init = '41 07 21 00 01'
         then = '41 01 04 40 ' + init
