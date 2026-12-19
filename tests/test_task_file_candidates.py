@@ -56,7 +56,7 @@ fn main() {{}}
 
     def test_conditional_report_preserves_defaults_and_distinguishes_scoped_handles(self):
         ir, scope = self.program(FIRST + '\n' + SECOND, before='''if offset == 1 {
-            try task_scope other = task.scope(task.parallel(host), task.Policy.join_all) {
+            try task_scope other = task.scope(task.sequential(), task.Policy.join_all) {
                 let first = try spawn other, fs.read(mut left, mut a)
                 let second = try spawn other, fs.read(mut right, mut b)
             }
@@ -74,6 +74,22 @@ fn main() {{}}
         self.assertEqual(preview, ordinary)
         self.assertEqual(report(ir), ordinary)
         self.assertEqual(ir.dump(), before)
+
+    def test_guarded_pair_does_not_cross_loop_task_or_wait_boundaries(self):
+        nested = """ {
+            try task_scope other = task.scope(task.parallel(host), task.Policy.join_all) {
+                let first = try spawn other, fs.read(mut left, mut a)
+                let second = try spawn other, fs.read(mut right, mut b)
+            }
+        }"""
+        for outer in ('while offset == 1', 'try task_scope parent = task.scope(task.parallel(host), task.Policy.join_all)',
+                      'if offset == 1'):
+            with self.subTest(outer=outer):
+                ir, _ = self.program(FIRST + '\n' + SECOND, before=outer + nested)
+                if outer.startswith('if'):
+                    ir.functions['work'].children[0].attrs['task_wait'] = ['outer']
+                preview = report(ir, experimental_file_pairs=True)
+                self.assertEqual(['conditional' in entry for entry in preview], [False, False, True, True])
 
     def test_conditional_report_requires_native_eligibility(self):
         for body in (FIRST.replace('fs.read', 'relay') + '\n' + SECOND,
