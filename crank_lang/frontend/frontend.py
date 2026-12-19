@@ -313,7 +313,7 @@ _TYPE_TYPE = Ty("Type")
 NUMBERS = LANGUAGE_INTEGERS | {"f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuilder", "Arena", "NativeAllocator", "Allocator", "SystemAllocator", "EnvPtr"}
 # EnvPtr is a compiler-only, non-owning address. It points into a closure
-# arena for own fn, or at a shared receiver for a call-scoped trait view.
+# arena for own fn, or at the receiver of a call-scoped trait view.
 # The paired code word determines the exact type when reading the address.
 ENV_POINTER = "EnvPtr"
 CLOSURE_ENV_INTRINSICS = frozenset({"closure_env_address", "closure_env_read"})
@@ -1759,12 +1759,15 @@ class Parser:
                 readonly = not mutable and bool(self.accept("ref"))
                 if self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id":
                     from crank_lang.frontend.traits import trait_path
-                    if not readonly or ct or foreign or getattr(self, "in_trait", False):
-                        raise Fault("E228", "A borrowed trait parameter needs ref dyn Trait on an ordinary function", self.t)
+                    if not (readonly or mutable) or ct or foreign or getattr(self, "in_trait", False):
+                        raise Fault("E228", "Use ref dyn Trait or mut dyn Trait on an ordinary function", self.t)
                     self.take()
                     dyn_params = True
                     trait = trait_path(self)
-                    attrs = {"type": Ty("dyn$" + trait), "mutable": False, "comptime": False, "dyn_trait": trait}
+                    # The view itself travels by value. Only its receiver can be writable.
+                    attrs = {"type": Ty(("mutdyn$" if mutable else "dyn$") + trait),
+                             "mutable": False, "comptime": False, "dyn_trait": trait}
+                    if mutable: attrs["dyn_mut"] = True
                 else:
                     attrs = {"type": self.typ(), "mutable": mutable, "comptime": ct}
                     if readonly: attrs["readonly"] = True
@@ -3817,7 +3820,9 @@ class Checker(ViewTypes):
     def writes_through_result(self, n):
         place = n
         while place.kind in {"member", "index", "slice"}: place = place.children[0]
-        if place.kind != "deref" or not self.writable_result(place.children[0]): return False
+        if place.kind != "deref": return False
+        source = place.children[0]
+        if not (self.writable_result(source) or source.attrs.get("dyn_mut_receiver")): return False
         place.attrs["mut_through"] = True  # the backends write through the reference
         return True
     def check_alias_bind(self, n, init):
@@ -5335,7 +5340,7 @@ class Checker(ViewTypes):
                 self.expr(args[0])
                 return Ty(ENV_POINTER)
             if "dyn_receiver" in n.attrs:
-                # The generated view maker erases a checked shared place.
+                # The generated view maker erases a checked receiver loan.
                 self.expect_type(Ty("ref", n.attrs["dyn_receiver"]), self.expr(args[0]), args[0])
                 return Ty(ENV_POINTER)
             # A read-only view of the environment record at an EnvPtr; the
@@ -5548,7 +5553,7 @@ class Checker(ViewTypes):
         for p, arg in pairs:
             if self.dyn_views and "dyn_trait" in p.attrs:
                 from crank_lang.frontend.dyn_views import argument
-                argument(self, p, arg, args)
+                argument(self, p, arg, args, params)
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)

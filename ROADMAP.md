@@ -64,7 +64,7 @@ The latest merged changes on `dev` include the following.
   floating-point arithmetic and comparisons. Scalar execution remains the
   default. Wasm instruction prices still require review.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
-  `ref dyn Trait` parameters on all four backends. A shared view lasts for
+  `ref dyn Trait` and `mut dyn Trait` on all four backends. A view lasts for
   one call and supports multiple methods, including inherited methods,
   with scalar arguments and scalar or void results.
 - [Clang Wasm workers](docs/reference/wasm-workers.md) run compute groups

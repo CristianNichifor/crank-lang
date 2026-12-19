@@ -1,0 +1,39 @@
+trait Read { fn get(self: ref Self) -> i32 }
+trait Update: Read { fn add(self: mut Self, delta: i32) }
+
+type Single { value: i32 }
+type Double { value: i32, hits: i32 }
+
+impl Read for Single { fn get(self: ref Self) -> i32 { return self.value } }
+impl Read for Double { fn get(self: ref Self) -> i32 { return self.value } }
+impl Update for Single { fn add(self: mut Self, delta: i32) { self.value += delta } }
+impl Update for Double {
+    fn add(self: mut Self, delta: i32) {
+        self.value += delta * 2
+        self.hits += 1
+    }
+}
+
+fn update(target: mut dyn Update, delta: i32) -> i32 {
+    Update.add(mut target, delta)
+    return Read.get(target)
+}
+
+fn forward(target: mut dyn Update, delta: i32) -> i32 {
+    return update(mut target, delta)
+}
+
+fn run() -> i32 {
+    mut a = Single { value: 3 }
+    mut b = Double { value: 9, hits: 0 }
+    let one = forward(dyn(Update, mut a), 2)
+    let two = forward(dyn(Update, mut b), 3)
+    a.value += 1
+    return one + two + a.value + b.value + b.hits
+}
+
+fn main() { print(run()) }
+
+test "mutable dispatch writes through the original receiver" {
+    assert_equal(run(), 42)
+}

@@ -843,7 +843,7 @@ class ModuleLoader:
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
             if context.attrs.get("dyn_trait"):
-                return Ty("dyn$" + context.attrs["dyn_trait"])
+                return Ty(("mutdyn$" if context.attrs.get("dyn_mut") else "dyn$") + context.attrs["dyn_trait"])
             if t.name == "@simd.Vector":
                 return Ty(t.name, ty(t.elem, context, parameters, strict, argument=True),
                           ty(t.size, context, parameters, strict))

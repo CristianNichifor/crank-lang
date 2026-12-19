@@ -72,11 +72,53 @@ shared by every view of the same trait and record type. Parent methods come
 first, followed by local methods in declaration order. Calling through the
 view needs no allocation or type test.
 
-Every method must be object-safe, take a shared receiver and by-value scalar
-arguments, return a scalar or void and require no capability. Each needs a
+Every method must be object-safe, take by-value scalar arguments after its
+receiver, return a scalar or void and require no capability. Each needs a
 concrete implementation, including overrides of defaults. The function
-receiving the view must be ordinary and non-generic. Mutable views, storing
-or returning a view, capturing one and passing it to a task are unsupported.
+receiving the view must be ordinary and non-generic. Neither shared nor
+exclusive views can be stored, returned, captured or sent to a task.
+
+## Exclusive receivers
+
+A `mut dyn` parameter borrows a writable record for one call. Use `mut`
+when creating the view, forwarding it or calling a method with a `mut Self`
+receiver. Shared methods still take the view without `mut`.
+
+```crk test
+trait Update {
+    fn add(self: mut Self, delta: i32)
+    fn get(self: ref Self) -> i32
+}
+
+type Count { value: i32 }
+
+impl Update for Count {
+    fn add(self: mut Self, delta: i32) { self.value += delta }
+    fn get(self: ref Self) -> i32 { return self.value }
+}
+
+fn update(target: mut dyn Update, delta: i32) -> i32 {
+    Update.add(mut target, delta)
+    return Update.get(target)
+}
+
+fn forward(target: mut dyn Update) -> i32 {
+    return update(mut target, 4)
+}
+
+test "mutation reaches the original record" {
+    mut x = Count { value: 3 }
+    let result = forward(dyn(Update, mut x))
+    assert_equal(result, 7)
+    assert_equal(x.value, 7)
+}
+```
+
+The [two-receiver example](../../tests/pass/dyn-mutable.crk) also calls
+a shared method inherited from a parent trait. Bind complex arguments
+before calling through a mutable view. Other arguments must be scalar
+names or literals passed by value. Finish any outstanding loan of the
+record before creating an exclusive view.
 
 ## Selecting ordinary trait calls at build time
 
