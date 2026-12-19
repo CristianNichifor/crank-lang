@@ -328,12 +328,23 @@ the module does, and a host may ignore them.
   `file:line:col` of the function's declaration in UTF-8. Functions the
   compiler adds have no entry.
 
-- `crank.lines`, with `--line-table` only: a vector of file names, then a vector of
+- `crank.lines`, with `--line-table` or `--dwarf`: a vector of file names, then a vector of
   `(offset step, file, line)`, all unsigned LEB128. An entry is the first
   instruction of a statement; its offset in the module is the sum of the steps
   up to it, `file` is one more than the index of its file, and `line` its
   line. The start of every function body is an entry with file 0, which has no
   line. The line of an offset is that of the last entry at or before it.
+
+For a debugger, build with
+`./crank build main.crk --target wasm --wasm-backend direct --dwarf -o out`.
+This implies `--line-table` and adds DWARF 4 line and function information
+and locations for scalar locals with a verified slot and live range.
+Reused slots, aliases and values with no reliable location may be omitted.
+Source paths and names are visible in the output. Use
+`llvm-dwarfdump --verify out/module.wasm` to validate the sections.
+The option supports hosted debug core modules, including WASI, and rejects
+components, release builds and `--no-trap`. A build receipt records
+`wasm.dwarf` only when requested.
 
 `instantiate` reads `crank.places` when the engine's stack runs out: R011 gets
 the place of the innermost function on the engine's stack trace that has one.
