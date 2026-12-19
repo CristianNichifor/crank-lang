@@ -48,7 +48,7 @@ PLATFORM_GAPS = {
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_checked_mul64_differential.py": "calls each native export in an os.fork child",
-        # the native build: 132 entries, 538 failing tests
+        # Remaining native build gaps
         "tests/test_allocators.py": WINDOWS_NATIVE,
         "tests/test_arena_byte_builder.py": WINDOWS_NATIVE,
         "tests/test_arena_domains.py": WINDOWS_NATIVE,
@@ -129,12 +129,21 @@ PLATFORM_GAPS = {
         "tests/test_map.py": WINDOWS_NATIVE,
         "tests/test_match_patterns.py::MatchPatternTests::test_fixtures_agree_on_four_backends": WINDOWS_NATIVE,
         "tests/test_msvc_emitted_c.py": WINDOWS_NATIVE,
-        "tests/test_native_artifacts.py": WINDOWS_NATIVE,
         "tests/test_native_c_interop.py": WINDOWS_NATIVE,
         "tests/test_native_descending_indexes.py": WINDOWS_NATIVE,
-        "tests/test_native_incremental.py": WINDOWS_NATIVE,
+        "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":
+            "uses a shell compiler wrapper and /proc to check child lifetime",
+        "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers":
+            "uses a shell compiler wrapper, SIGINT and /proc",
+        "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache":
+            "compares relinked binaries byte for byte, including PE timestamps",
         "tests/test_native_index_proof_aliasing.py": WINDOWS_NATIVE,
-        "tests/test_native_lto.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_native_lto.py::NativeLTOTests::test_lld_symlink_preserves_invocation_flavor_and_hashes_resolved_binary":
+            "exercises the ELF ld.lld symlink and absolute -fuse-ld path",
+        "tests/test_native_lto.py::NativeLTOTests::test_thin_lto_objects_preserve_sanitized_owner_cleanup":
+            "links a sanitized ELF executable with libm",
+        "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
+            "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
         "tests/test_native_parallel.py::RealCompilerTests::test_parallel_objects_match_sequential_objects":
             WINDOWS_NATIVE,
         "tests/test_nested_arena_domains.py": WINDOWS_NATIVE,

@@ -12,12 +12,13 @@ from crank_lang.backends.c.backend import build, native_call
 from crank_lang.frontend.frontend import compile_source
 # Bind native_build.run to the real function now: backend imports native_build
 # lazily, so a first import under a patch of compiler_process.run would keep the mock.
-from crank_lang.backends.c import native_build  # noqa: F401
+from crank_lang.backends.c import native_build
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = 'export extern "C" fn twice(n: i32) -> i32 { return n * 2 }'
 PROGRAM = LIBRARY + ' fn main() -> i32 { return twice(11) }'
-BINARIES = {'program', 'module.so', 'module.wasm'}
+EXECUTABLE = native_build.host_target().program_name
+BINARIES = {EXECUTABLE, 'module.so', 'module.wasm'}
 
 
 @unittest.skipUnless(shutil.which('clang'), 'Clang required for native builds')
@@ -40,17 +41,17 @@ class NativeArtifactTests(unittest.TestCase):
         result = self.cli(PROGRAM, '--target', 'native', '--native-artifact', 'exe', '--release')
         self.assertEqual(result.returncode, 0, result.stderr)
         reported = {Path(p).name for p in result.stdout.splitlines()}
-        self.assertEqual(reported & BINARIES, {'program'})
+        self.assertEqual(reported & BINARIES, {EXECUTABLE})
         self.assertEqual((dest / 'module.so').read_bytes(), b'previous build')
-        self.assertEqual(subprocess.run([dest / 'program'], timeout=5).returncode, 22)
+        self.assertEqual(subprocess.run([dest / EXECUTABLE], timeout=5).returncode, 22)
 
     def test_requested_link_steps_defaults_and_shared_export(self):
         for target, choice, source, expected in [
-            ('native', None, PROGRAM, {'program', 'module.so'}),
+            ('native', None, PROGRAM, {EXECUTABLE, 'module.so'}),
             ('native', None, LIBRARY, {'module.so'}),
-            ('native', 'exe', PROGRAM, {'program'}),
-            ('native', 'both', PROGRAM, {'program', 'module.so'}),
-            ('both', 'exe', PROGRAM, {'program', 'module.wasm'}),
+            ('native', 'exe', PROGRAM, {EXECUTABLE}),
+            ('native', 'both', PROGRAM, {EXECUTABLE, 'module.so'}),
+            ('both', 'exe', PROGRAM, {EXECUTABLE, 'module.wasm'}),
             ('both', 'shared', PROGRAM, {'module.so', 'module.wasm'}),
         ]:
             with self.subTest(target=target, choice=choice, source=source):
@@ -68,7 +69,16 @@ class NativeArtifactTests(unittest.TestCase):
                         self.assertIn('-O2' if '--target=wasm32' in args else '-O3', args)
                         self.assertEqual('-shared' in args, Path(args[-1]).name == 'module.so')
                     if 'module.so' in expected:
-                        self.assertEqual(native_call(tmp, 'twice', ['5']), 10)
+                        if sys.platform == 'win32':
+                            # An in-process ctypes call keeps the DLL mapped and
+                            # prevents removing this temporary directory.
+                            script = ("from crank_lang.backends.c.backend import native_call; import sys; "
+                                      "print(native_call(sys.argv[1], 'twice', ['5']))")
+                            call = subprocess.run([sys.executable, '-c', script, tmp], cwd=ROOT, timeout=10,
+                                                  capture_output=True, text=True, check=True)
+                            self.assertEqual(call.stdout.strip(), '10')
+                        else:
+                            self.assertEqual(native_call(tmp, 'twice', ['5']), 10)
 
     def test_target_cpu_is_opt_in_and_keys_the_object_cache(self):
         _, _, checked, errors = compile_source(PROGRAM)
@@ -85,7 +95,7 @@ class NativeArtifactTests(unittest.TestCase):
                 if cpu is not None:
                     self.assertTrue(next(iter(flags)).endswith('=' + cpu))
                 keys[cpu] = {p.name for p in (Path(tmp) / '.native-cache').glob('*.o')}
-                self.assertEqual(subprocess.run([Path(tmp) / 'program']).returncode, 22)
+                self.assertEqual(subprocess.run([Path(tmp) / EXECUTABLE]).returncode, 22)
         self.assertTrue(all(keys.values()))
         self.assertFalse(set.intersection(*keys.values()))
         for target, optimize in (('wasm', True), ('native', False)):
