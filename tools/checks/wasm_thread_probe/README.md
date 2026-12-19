@@ -8,14 +8,14 @@ Run it offline with Python, Clang, LLD, LLVM objdump and Node available.
 python3 tools/checks/wasm_thread_probe/run.py
 ```
 
-The script builds one plain and one shared-memory wasm32 module from the same
+The script builds one plain and two shared-memory wasm32 modules from the same
 C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The fifteen Node handshake tests cover the following cases.
+The sixteen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -59,17 +59,19 @@ The fifteen Node handshake tests cover the following cases.
   the job. A third request runs locally when both worker stacks are occupied.
   A shutdown drains an earlier message, then a replacement worker reuses the
   retired stack while the other peer continues running.
+- A persistent peer pauses with a live guest stack marker while its caller
+  grows shared memory twice. The second job is cancelled. A third job
+  completes after the host reaches the memory limit and further growth fails.
 - The last available generation succeeds once. Further submissions return
   `-3` without modifying the retired slot.
 - Import checks verify rejection of unshared memory and a shared memory with
   an incompatible maximum. The scalar module has no imports, a plain memory
   and the same result. LLVM disassembly confirms that atomics are emitted only
-  for the threaded fixture.
+  for the threaded fixtures.
 
 The local run passed on Linux x86-64 with Clang/LLVM/LLD 22.1.8 and Node
 25.1.0. The evidence establishes the Node handshake and shared-memory
-compatibility of this fixture. It uses a fixed start selector, fixed memory
-and stack regions, up to two Node peers, and bounded synchronous guest waits.
+compatibility of this fixture. It uses a fixed start selector, fixed stack regions, up to two Node peers, and bounded synchronous guest waits.
 Each submission uses pending, running, completed and cancelled
 states, with atomic compare-exchange for ownership and terminal transitions.
 The caller and worker can independently observe completion, but the host
@@ -94,8 +96,19 @@ Persistent peers process a shutdown request on the same ordered channel as
 job requests. A peer returns from each earlier Wasm call and publishes its
 report before closing the port. The owner waits for exit, with forced
 termination as a last resort in this isolated test. The browser and WASI
-fixtures use their own memory layouts. None of these probes detects stack
-overflow or tests stack relocation during memory growth.
+fixtures use their own memory layouts.
+
+The separate `growable.wasm` fixture imports four shared pages with a
+six-page maximum. The owner grows memory after the worker publishes the
+address of a local variable and reaches its first addition. Both instances
+retain the same stack reservations. The owner keeps the original shared
+views for synchronization and takes a fresh view for the new extent. The
+worker checks its live marker after the barrier and atomically increments
+a sentinel in the last word of memory. This also runs on the cancelled
+path as test instrumentation, independently of the job counter. The
+host verifies release of the original stack reservation through the enlarged
+view after worker exit. This covers host-driven growth with fixed stack
+addresses. Stack overflow detection and stack relocation remain open.
 
 ## Reusing a peer slot
 

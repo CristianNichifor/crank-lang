@@ -87,12 +87,27 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned token, unsigned pau
         ADD(&state->total, ++count);
         STORE(&state->worker_count, count);
         if (pause_after && count == pause_after) {
+#ifdef GROWABLE
+            /* The owner grows shared memory while this frame is live. Publish
+               the stack address before signaling the test barrier. */
+            volatile unsigned marker = token;
+            STORE((unsigned *)65616, (unsigned)&marker);
+#endif
             STORE(&state->partial_ready, 1);
             __builtin_wasm_memory_atomic_notify((int *)&state->partial_ready, 1);
             if (!LOAD(&state->gate))
                 __builtin_wasm_memory_atomic_wait32((int *)&state->gate, 0, 5000000000LL);
             if (!LOAD(&state->gate))
                 return -1;  /* The test did not release its barrier. */
+#ifdef GROWABLE
+            unsigned pages = __builtin_wasm_memory_size(0);
+            if (pages <= 4 || marker != token)
+                __builtin_trap();
+            /* Exchange a sentinel with the host at the new upper bound. */
+            unsigned *last = (unsigned *)(pages * 65536 - sizeof(unsigned));
+            if (ADD(last, 1) != marker)
+                __builtin_trap();
+#endif
         }
     }
     if (count != state->iterations || !transition(state, token, RUNNING, COMPLETED))

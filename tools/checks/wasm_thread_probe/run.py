@@ -28,19 +28,21 @@ def main():
     (OUTPUT / 'tool-versions.txt').write_text(versions)
     common = ['--target=wasm32', '-std=c11', '-O2', '-Wall', '-Werror',
               '-ffreestanding', '-nostdlib', '-Wl,--no-entry',
-              '-Wl,--initial-memory=262144', '-Wl,--max-memory=262144',
+              '-Wl,--initial-memory=262144',
               '-Wl,-z,stack-size=16384', '-Wl,--export=__stack_pointer']
     shared = ['-matomics', '-mbulk-memory', '-Wl,--shared-memory', '-Wl,--import-memory']
     variants = {
         'scalar': ['-Wl,--export-memory'],
         'threaded': ['-DTHREADED', *shared],
+        'growable': ['-DTHREADED', '-DGROWABLE', *shared],
     }
     for name, flags in variants.items():
         path = OUTPUT / f'{name}.wasm'
-        run('clang', *common, *flags, str(HERE / 'probe.c'), '-o', str(path))
+        maximum = 393216 if name == 'growable' else 262144
+        run('clang', *common, f'-Wl,--max-memory={maximum}', *flags, str(HERE / 'probe.c'), '-o', str(path))
         disassembly = run('llvm-objdump', '-d', str(path))
         path.with_suffix('.disassembly.txt').write_text(disassembly)
-        if name == 'threaded':
+        if name != 'scalar':
             for opcode in ('i32.atomic.rmw.add', 'i32.atomic.load', 'i32.atomic.store',
                            'i32.atomic.rmw.cmpxchg', 'memory.atomic.wait32', 'memory.atomic.notify'):
                 if opcode not in disassembly:
@@ -49,7 +51,7 @@ def main():
             raise ValueError(f'Unexpected atomic instructions in {path}')
     if args.wasmtime:
         path = OUTPUT / 'wasi.wasm'
-        run('clang', *common, *shared, str(HERE / 'wasi.c'), '-o', str(path))
+        run('clang', *common, '-Wl,--max-memory=262144', *shared, str(HERE / 'wasi.c'), '-o', str(path))
         version = run(args.wasmtime, '--version').strip()
         run(args.wasmtime, '-S', 'threads=y', '-W', 'threads=y', str(path))
         print(f'WASI thread-spawn passed with {version}')

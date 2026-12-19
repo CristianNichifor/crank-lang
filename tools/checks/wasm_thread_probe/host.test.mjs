@@ -35,7 +35,7 @@ const scalar = new WebAssembly.Module(readFileSync(new URL('scalar.wasm', output
 // The four-page fixture reserves page 0 for the caller, page 1 for state
 // and observation words, and the final two pages for separate peer stacks.
 // The host owns reservations even when a guest has already reported success.
-function startPeer(memory, mode, token) {
+function startPeer(memory, mode, token, module = threaded) {
     const reservations = new Int32Array(memory.buffer, stateAddress + 64, 2);
     for (let index = 0; index < reservations.length; ++index) {
         if (Atomics.compareExchange(reservations, index, 0, 1) !== 0) continue;
@@ -43,7 +43,7 @@ function startPeer(memory, mode, token) {
         let worker;
         try {
             worker = new Worker(new URL('worker.mjs', import.meta.url), {
-                workerData: {module: threaded, memory, argument: stateAddress, workerStackTop: top, mode, token},
+                workerData: {module, memory, argument: stateAddress, workerStackTop: top, mode, token},
             });
         } catch (error) {
             // Construction failed synchronously. No instance can own this stack.
@@ -439,4 +439,65 @@ test('two persistent peers reserve separate stacks until exit and claim each job
     } finally {
         await Promise.all(peers.map(peer => peer.terminate()));
     }
+});
+
+test('shared growth preserves a paused frame, cancellation and stack ownership', async () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('growable.wasm', output)));
+    const memory = sharedMemory(6);
+    // Keep views of the original shared prefix across growth.
+    const words = state(memory);
+    const reservations = new Int32Array(memory.buffer, stateAddress + 64, 2);
+    const marker = new Uint32Array(memory.buffer, stateAddress + 80, 1);
+    const liveSlots = [];
+    const peer = startPeer(memory, 'persistent', undefined, module);
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(_, address) {
+            const token = guest.generation(address);
+            peer.postMessage({token, pauseAfter: 1});
+            assert.notEqual(Atomics.wait(words, partialReady, 0, 5000), 'timed-out');
+            assert.equal(Atomics.load(words, partialReady), 1);
+            const slot = Atomics.load(marker, 0);
+            assert(slot >= workerStackTop - 16384 && slot < workerStackTop);
+            liveSlots.push(slot);
+            if (token <= 2) {
+                assert.equal(memory.grow(1), pages + token - 1);
+            } else {
+                assert.throws(() => memory.grow(1), RangeError);
+            }
+            // Existing views still point at the same bytes. Acquire a fresh
+            // view for the new extent and place a sentinel in its final word.
+            const extended = new Uint32Array(memory.buffer);
+            assert.equal(extended.byteLength, Math.min(6, pages + token) * 65536);
+            assert.equal(Atomics.load(extended, marker.byteOffset / 4), slot);
+            assert.deepEqual([...reservations], [1, 0]);
+            Atomics.store(extended, extended.length - 1, token);
+            if (token === 2) {
+                assert.equal(guest.cancel_peer(address, token), 1);
+            } else {
+                Atomics.store(words, gate, 1);
+                Atomics.notify(words, gate);
+            }
+            return peer.threadId;
+        },
+    }}).exports;
+    try {
+        for (let token = 1; token <= 3; ++token) {
+            const report = once(peer, 'message', {signal: AbortSignal.timeout(10000)});
+            const result = guest.run_jobs(stateAddress, iterations, timeout);
+            const [reply] = await report;
+            const cancelled = token === 2;
+            assert.equal(reply.token, token);
+            assert.equal(reply.result, cancelled ? 0 : 1);
+            assert.equal(reply.stack, workerStackTop);
+            assert.equal(result, cancelled ? -1 : expected);
+            assert.equal(words[0], cancelled ? expected / 2 + 1 : expected);
+            assert.equal(new Uint32Array(memory.buffer).at(-1), token + 1);
+            assert.equal(guest.release_slot(stateAddress, token), 1);
+        }
+        assert.equal(new Set(liveSlots).size, 1);
+    } finally {
+        await peer.terminate();
+    }
+    assert.deepEqual([...new Int32Array(memory.buffer, reservations.byteOffset, 2)], [0, 0]);
 });
