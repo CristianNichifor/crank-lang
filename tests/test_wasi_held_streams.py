@@ -300,6 +300,53 @@ class HeldStreamTests(unittest.TestCase):
                                 self.assertEqual(operations, [('read', 4)])
                                 self.assertEqual(drops, [5, 3])
 
+    def test_partial_frame_waits_to_transform_until_after_backpressure(self):
+        from wasmtime.component import ResourceHost
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'filter.crk'
+            source.write_text('export extern "C" fn transform(byte: u8) -> u8 { return 1 / byte }\n')
+            for backend in ('direct', 'clang'):
+                if backend == 'clang' and not shutil.which('clang'):
+                    continue
+                binary = build_filter(source, backend=backend, cancellable=True)
+                for status in ('cancelled', 'deadline', 'last-operation-failed'):
+                    with self.subTest(backend=backend, status=status):
+                        cancel_at = 3 if status == 'cancelled' else 99
+                        deadline_at = 3 if status == 'deadline' else None
+                        reads = [b'\0', b'']
+                        if status == 'last-operation-failed':
+                            reads.append(ResourceHost.own(7, ERROR_TYPE))
+                        with self.controlled_provider(
+                                reads, [], cancel_at=cancel_at, deadline_at=deadline_at, binary=binary) as provider:
+                            adapter, reader, writer, cancel, operations, drops, _ = provider
+                            steps = adapter.steps(reader, writer, 4, 5000, cancel=cancel)
+                            self.assertEqual(next(steps), Progress(1, 0, 'would-block'))
+                            self.assertEqual(drops, [5, 3])
+                            self.assertEqual(list(steps), [Progress(1, 0, status)])
+                            failed = status == 'last-operation-failed'
+                            self.assertEqual(operations, [('read', 4), ('read', 3)] + ([('read', 3)] if failed else []))
+                            self.assertEqual(drops, [5, 3] + ([7] if failed else []) + [5, 3])
+
+    def test_transform_trap_leaves_caller_owners_droppable(self):
+        from wasmtime import WasmtimeError
+
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'filter.crk'
+            source.write_text('export extern "C" fn transform(byte: u8) -> u8 { return 1 / byte }\n')
+            for backend in ('direct', 'clang'):
+                if backend == 'clang' and not shutil.which('clang'):
+                    continue
+                binary = build_filter(source, backend=backend, cancellable=True)
+                # The provider drops all three caller owners on exit.
+                with self.subTest(backend=backend), self.controlled_provider(
+                        [b'\0'], [], cancel_at=99, binary=binary) as provider:
+                    adapter, reader, writer, cancel, operations, drops, _ = provider
+                    with self.assertRaisesRegex(WasmtimeError, 'wasm trap'):
+                        adapter.transfer(reader, writer, 1, 5000, cancel=cancel)
+                    self.assertEqual(operations, [('read', 1)])
+                    self.assertEqual(drops, [5, 3])
+
     def test_read_some_bounds_each_request_and_flushes_before_the_next_read(self):
         data = bytes(range(256)) * 16
         with self.controlled_provider([b'', data, b'ab', None], [4096, 1, 2, 1], read_some=True) as provider:

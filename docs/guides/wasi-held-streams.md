@@ -27,8 +27,10 @@ access and receives no stream input.
 The [host](../../crank_lang/tooling/wasm_held_streams.py) builds the library with
 `--component`, checks its manifest and embeds its import-free core module
 in the input component. The library has separate linear memory. It receives
-one byte at a time in input order after the adapter releases its stream
-borrow and pollables. No handle or guest pointer crosses that boundary.
+one byte at a time in input order once the frame is complete or reaches EOF.
+The transform runs in a separate call after the read drops its subscriptions
+and returns its stream and cancellation borrows. No handle or guest pointer
+crosses that boundary.
 
 The CLI inherits stdin and stdout. A parent can attach an already connected
 TCP descriptor to both, as in the [Linux test](../../tests/test_wasi_held_streams.py).
@@ -62,7 +64,7 @@ fuel budget for the entire session. An embedding supplies its own execution limi
 For explicit backpressure handling, call `steps` with the same arguments
 and keep the returned iterator. It yields cumulative progress when a stream
 reports `would-block` and once on termination. Resume that iterator when
-ready. It retains a partially transformed frame, the unaccepted output suffix
+ready. It retains a partially read frame, the unaccepted output suffix
 or a pending flush check. An empty suffix after backpressure checks the
 existing flush without replaying the write. Keep both stream owners alive
 and exclusive until the iterator terminates or is closed. Closing the

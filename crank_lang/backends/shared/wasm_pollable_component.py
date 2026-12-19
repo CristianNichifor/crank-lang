@@ -78,7 +78,7 @@ class _PollableComponent(_Component):
         self.add('canon', b'\x03' + uleb(self.pollable))
         return self._lift(guest, namespace, entry, params, 'bool', self.bindings + ['drop'])
 
-    def _lift(self, guest, namespace, entry, params, result, names, *, prior_modules=0, options=()):
+    def _instantiate_guest(self, guest, namespace, names, prior_modules):
         # Every preceding module has one instance. The synthetic namespace
         # and instantiated guest occupy the next two core instance indices.
         self.add('core module', bytes(guest))
@@ -86,10 +86,19 @@ class _PollableComponent(_Component):
         self.add('core instance', b'\x01' + _vec(exports))
         imports = [_name(namespace) + b'\x12' + uleb(prior_modules)]
         self.add('core instance', b'\0' + uleb(prior_modules) + _vec(imports))
-        self.add('alias', _CORE_FUNC + b'\x01' + uleb(prior_modules + 1) + _name(entry))
+        return prior_modules + 1
+
+    def _lift_entry(self, instance, core_function, entry, params, result, options):
+        self.add('alias', _CORE_FUNC + b'\x01' + uleb(instance) + _name(entry))
         signature = self.define(_function(params, self.valtype(result)))
-        self.add('canon', b'\0\0' + uleb(len(names)) + _vec(options) + uleb(signature))
+        self.add('canon', b'\0\0' + uleb(core_function) + _vec(options) + uleb(signature))
         self.export(entry, _FUNC, self.funcs)
+        # The lift and its export both occupy component function indices.
+        self.funcs += 2
+
+    def _lift(self, guest, namespace, entry, params, result, names, *, prior_modules=0, options=()):
+        instance = self._instantiate_guest(guest, namespace, names, prior_modules)
+        self._lift_entry(instance, len(names), entry, params, result, options)
         return self.encode()
 
 
