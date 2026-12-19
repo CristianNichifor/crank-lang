@@ -1,4 +1,4 @@
-"""Isolated Win32 anonymous pipe cancellation, outside generated programs."""
+"""Isolated Win32 pipe cancellation, outside generated programs."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -71,12 +71,113 @@ int main(void) {
 '''
 
 
+OVERLAPPED_HARNESS = r'''
+#define _WIN32_WINNT 0x0601
+#include <assert.h>
+#include <stdio.h>
+#include <windows.h>
+
+static HANDLE wake, input, output, completion;
+static int cancelled, drained, closed;
+static enum { CANCEL, TIMEOUT, RACE, DATA } mode;
+
+static void send_byte(void) {
+    DWORD written;
+    assert(WriteFile(output, "x", 1, &written, NULL) && written == 1);
+}
+
+/* Force each outcome only after a real read has returned ERROR_IO_PENDING. */
+static DWORD observe_wait(DWORD count, const HANDLE *events, BOOL all, DWORD timeout) {
+    assert(count == 2 && !all && events[0] == wake);
+    completion = events[1];
+    if (mode == RACE || mode == DATA) {
+        send_byte();
+        assert(WaitForSingleObject(completion, 5000) == WAIT_OBJECT_0);
+    }
+    if (mode == CANCEL || mode == RACE) assert(SetEvent(wake));
+    return WaitForMultipleObjects(count, events, all, timeout);
+}
+static BOOL observe_cancel(HANDLE file, OVERLAPPED *op) {
+    assert(file == input && op && op->hEvent == completion);
+    ++cancelled;
+    return CancelIoEx(file, op);
+}
+static BOOL observe_result(HANDLE file, OVERLAPPED *op, DWORD *count, BOOL wait) {
+    assert(file == input && op->hEvent == completion && wait);
+    BOOL ok = GetOverlappedResult(file, op, count, wait);
+    ++drained;
+    return ok;
+}
+static BOOL observe_close(HANDLE handle) {
+    assert(handle != input && handle != wake && handle != output);
+    if (completion) assert(handle == completion && drained == 1);
+    ++closed;
+    return CloseHandle(handle);
+}
+#define WaitForMultipleObjects observe_wait
+#define CancelIoEx observe_cancel
+#define GetOverlappedResult observe_result
+#define CloseHandle observe_close
+#include "c_cancel_windows_overlapped.h"
+#undef CloseHandle
+
+int main(void) {
+    char name[128];
+    snprintf(name, sizeof name, "\\\\.\\pipe\\crank-read-%lu", GetCurrentProcessId());
+    input = CreateNamedPipeA(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                             PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, NULL);
+    assert(input != INVALID_HANDLE_VALUE);
+    output = CreateFileA(name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    assert(output != INVALID_HANDLE_VALUE);
+    wake = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(wake);
+
+    unsigned char byte = 42;
+    for (int i = 0; i < 4; ++i) {
+        mode = i;
+        completion = NULL;
+        cancelled = drained = closed = 0;
+        uint64_t deadline = GetTickCount64() + (mode == TIMEOUT ? 50 : 5000);
+        int result = uni_win_overlapped_read_until(wake, input, &byte, 1, &deadline);
+        assert(completion && drained == 1 && closed == 1);
+        assert(cancelled == (mode != DATA));
+        if (mode == CANCEL) {
+            assert(result == UNI_WIN_PIPE_CANCELLED && byte == 42);
+            assert(uni_win_overlapped_read_until(wake, input, &byte, 1, NULL) == UNI_WIN_PIPE_CANCELLED);
+            assert(closed == 1);
+        } else if (mode == TIMEOUT) {
+            assert(result == UNI_WIN_PIPE_DEADLINE && byte == 42);
+            assert(GetTickCount64() >= deadline);
+        } else {
+            assert(result == 1 && byte == 'x');
+            byte = 42;
+        }
+        assert(ResetEvent(wake));
+    }
+    completion = NULL;
+    assert(CloseHandle(output));
+    output = NULL;
+    assert(uni_win_overlapped_read_until(wake, input, &byte, 1, NULL) == 0);
+    assert(closed == 2);
+    assert(CloseHandle(input));
+    assert(CloseHandle(wake));
+    return 0;
+}
+'''
+
+
+@unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'requires Windows and Clang')
 class WindowsPipeTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'requires Windows and Clang')
     def test_borrowed_pipe_cancellation(self):
+        self.run_probe(HARNESS)
+
+    def test_pending_overlapped_read(self):
+        self.run_probe(OVERLAPPED_HARNESS)
+
+    def run_probe(self, harness):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'probe.c'
-            source.write_text(HARNESS, encoding='utf-8')
+            source.write_text(harness, encoding='utf-8')
             exe = source.with_suffix('.exe')
             subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Werror', '-I', ROOT / 'runtime/c',
                             source, '-o', exe], check=True, timeout=60)
