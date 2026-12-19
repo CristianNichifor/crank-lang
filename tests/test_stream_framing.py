@@ -61,6 +61,22 @@ class FrameTests(unittest.TestCase):
                         if child.poll() is None:
                             child.kill()
 
+    def test_skip_respects_limit_and_next_message_boundary(self):
+        keep = frame(b"yes")
+        cases = (
+            (frame(bytes(range(256)) * 4) + keep + frame(b"") + keep,
+             b"1024\n" + keep + b"0\n" + keep),
+            ((1025).to_bytes(4, "big"), b"Error.TooLarge\n"),
+            (frame(b"abcdefgh")[:-1], b"Error.Truncated\n"),
+        )
+        for backend in BACKENDS:
+            cmd = [*command(backend)[:-1], PROGRAM.with_name("stream-skip.crk")]
+            for wire, expected in cases:
+                with self.subTest(backend=backend, size=len(wire)):
+                    run = subprocess.run(cmd, input=wire, capture_output=True, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(run.stdout, expected)
+
     def test_invalid_input_never_echoes_a_partial_message(self):
         for backend in BACKENDS:
             for tail, reason in ((b"\x00", b"Truncated"), (frame(b"ab")[:-1], b"Truncated"),
