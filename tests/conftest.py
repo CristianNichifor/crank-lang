@@ -506,8 +506,6 @@ PLATFORM_GAPS = {
         "tests/test_task_scope.py::TaskScopeTest::test_the_code_beside_a_task_stays_out_of_its_arena": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
         # case arguments are split differently on macOS (not yet traced): 1 tests
         "tests/test_kv_benchmark.py::CaseTests::test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own": "case arguments are split differently on macOS (not yet traced)",
-        # macOS limits a path to 1024 bytes: 1 tests
-        "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_a_report_is_one_whole_line_for_any_path": "macOS limits a path to 1024 bytes",
         # the host C program fails -Werror under Apple clang (not yet traced): 1 tests
         "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_export_called_during_a_foreign_call": "the host C program fails -Werror under Apple clang (not yet traced)",
         # tools/icount.c needs linux/perf_event.h: 1 tests
