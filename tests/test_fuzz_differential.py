@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.checks import fuzz_differential as fuzz  # noqa: E402
 
 SEEDS = range(8)
+STREAM_PROGRAM = Path(__file__).parent / 'fixtures' / 'host-stream-read.crk'
 
 
 class GeneratorTests(unittest.TestCase):
@@ -64,6 +65,56 @@ class GeneratorTests(unittest.TestCase):
                     self.assertEqual(trapping[0], len(lines) - 2)
 
 
+class MutationTests(unittest.TestCase):
+    def test_seeded_mutations_preserve_bounds_and_start_with_original(self):
+        cases = list(fuzz.mutate_inputs(b'abc', 5, 9))
+        self.assertEqual(cases, [b'abc', b'arc', b'bc', b'ab\x80c', b'a\x7fc', b'ab#'])
+        self.assertEqual(cases[:3], list(fuzz.mutate_inputs(b'abc', 2, 9)))
+        for original in (b'', b'\xff', bytes(65535), bytes(65536)):
+            with self.subTest(length=len(original)):
+                cases = fuzz.mutate_inputs(original, 100, (1 << 64) - 1)
+                self.assertEqual(next(cases), original)
+                sizes = [len(case) for case in cases if case != original]
+                self.assertEqual(len(sizes), 100)
+                self.assertLessEqual(max(sizes), 65536)
+
+    def test_invalid_campaign_limits_fail_before_compilation(self):
+        with patch('tools.checks.conformance.checked') as compile_program:
+            for count, seed in [(-1, 0), (101, 0), (1, -1), (1, 1 << 64)]:
+                with self.subTest(count=count, seed=seed), self.assertRaises(ValueError):
+                    fuzz.replay(STREAM_PROGRAM, None, False, mutations=count, mutation_seed=seed)
+            compile_program.assert_not_called()
+
+    def test_campaign_preserves_input_for_first_failure_and_replays_exact_bytes(self):
+        def execute(typed, folder, release, data, **options):
+            return {'interpreter': {'status': 'exit:0', 'output': data},
+                    'native': {'status': 'exit:0', 'output': data.replace(b'\x80', b'\xff')}}
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked', side_effect=execute) as run:
+            source = Path(temp) / 'seed.bin'
+            source.write_bytes(b'abc')
+            report = fuzz.replay(STREAM_PROGRAM, source, True, mutations=20, mutation_seed=9)
+            self.assertEqual(report['outcome'], 'diverged')
+            self.assertEqual((report['case'], report['agreed']), (3, 3))
+            self.assertEqual([call.kwargs['reuse_build'] for call in run.call_args_list], [False, True, True, True])
+            self.assertFalse(run.call_args.args[1].exists())
+            self.assertEqual(source.read_bytes(), b'abc')
+            case = Path(temp) / 'failed.bin'
+            case.write_bytes(base64.b64decode(report['input_base64'], validate=True))
+            self.assertEqual(case.read_bytes(), b'ab\x80c')
+            replay = fuzz.replay(STREAM_PROGRAM, case, report['release'])
+            self.assertEqual(replay['results'], report['results'])
+
+    def test_campaign_keeps_empty_baseline_on_budget_failure(self):
+        with patch.object(fuzz, 'execute_checked', side_effect=fuzz.Inconclusive('step budget')) as run:
+            report = fuzz.replay(STREAM_PROGRAM, None, False, mutations=100)
+        self.assertEqual(report['outcome'], 'inconclusive')
+        self.assertEqual(report['detail'], 'step budget')
+        self.assertEqual(report['case'], 0)
+        self.assertEqual(report['input_base64'], '')
+        run.assert_called_once()
+
+
 class ReplayTests(unittest.TestCase):
     def test_replay_respects_project_permissions_before_execution(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked') as execute:
@@ -72,9 +123,10 @@ class ReplayTests(unittest.TestCase):
             program = root / 'main.crk'
             program.write_text('fn main() { print(1) }\n')
             from crank_lang.frontend.frontend import Fault
-            with self.assertRaises(Fault) as denied:
-                fuzz.replay(program, None, False)
-            self.assertEqual(denied.exception.diagnostic.code, 'E410')
+            for count in (0, 2):
+                with self.subTest(mutations=count), self.assertRaises(Fault) as denied:
+                    fuzz.replay(program, None, False, mutations=count)
+                self.assertEqual(denied.exception.diagnostic.code, 'E410')
             execute.assert_not_called()
 
     def test_replay_refuses_file_access_and_large_inputs_before_execution(self):
@@ -101,6 +153,20 @@ class ReplayTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
+    def test_mutation_campaign_on_all_four_backends(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'input.bin'
+            path.write_bytes(b'abc')
+            result = subprocess.run([sys.executable, fuzz.__file__, '--replay', STREAM_PROGRAM.resolve(),
+                                     '--input', path, '--mutations', '4', '--mutation-seed', '9'],
+                                    cwd=temp, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report['outcome'], 'agreed')
+            self.assertEqual(report['agreed'], 5)
+            self.assertEqual(report['mutation_seed'], 9)
+            self.assertEqual(list(Path(temp).iterdir()), [path])
+
     def test_replay_binary_input_on_all_four_backends(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'case.bin'

@@ -9,6 +9,7 @@ Trap text and exit signals are not compared.
     python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
     python3 tools/checks/fuzz_differential.py --seed 17 --minimize
     python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin
+    python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin --mutations 16 --mutation-seed 7
     python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
 """
 import argparse
@@ -688,15 +689,16 @@ def execute(source, workdir, release=False):
     return execute_checked(checked(path), workdir, release)
 
 
-def execute_checked(typed, workdir, release, stdin=b''):
+def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False):
     from crank_lang.backends.c.backend import build
     from crank_lang.backends.c.native_build import host_target
     from tools.checks.conformance import command
     from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
     results = {'interpreter': interpret(typed, stdin)}
     clang = workdir / ('release' if release else 'debug')
-    build(typed, clang, optimize=release)
-    build_direct(typed, workdir / 'direct')
+    if not reuse_build:
+        build(typed, clang, optimize=release)
+        build_direct(typed, workdir / 'direct')
     native = command([clang / host_target().program_name], input=stdin, timeout=30, cwd=workdir)
     results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
                          'output': native.stdout}
@@ -841,11 +843,50 @@ def minimize(source, release=False, *, trials=None, expected=None, expected_stat
     return '\n'.join(lines) + '\n'
 
 
-def replay(path, input_path, release):
+MAX_INPUT = 65536
+
+
+def mutate_inputs(original, count, seed):
+    """Yield the baseline, then bounded edits of the same original, never a growing chain."""
+    rng = random.Random(seed)
+    yield original
+    for index in range(count):
+        data = bytearray(original)
+        if not data:
+            data.extend(rng.randbytes(1 + index % 16))
+        else:
+            offset = rng.randrange(len(data))
+            width = rng.randint(1, min(16, len(data) - offset))
+            operation = index % 4
+            if operation == 1:
+                del data[offset:offset + width]
+            elif operation == 2 and len(data) < MAX_INPUT:
+                at = rng.randrange(len(data) + 1)
+                data[at:at] = rng.randbytes(min(width, MAX_INPUT - len(data)))
+            elif operation == 3:
+                byte = rng.choice((0, 10, 127, 128, 255))
+                data[offset:offset + width] = bytes([byte]) * width
+            if data == original:
+                data[offset] ^= 1 << rng.randrange(8)
+        yield bytes(data)
+
+
+def replay_error(path, error):
+    diagnostic = getattr(error, 'diagnostic', None)
+    detail = f'{diagnostic.code}: {diagnostic.message}' if diagnostic else str(error)
+    return {'program': str(path), 'detail': detail,
+            'outcome': 'inconclusive' if isinstance(error, Inconclusive) else 'error'}
+
+
+def replay(path, input_path, release, *, mutations=0, mutation_seed=0):
     """Compile in place to honor project permissions and imports. Run trusted code only."""
     from crank_lang.semantics.host_uses import HostUses
     from tools.checks.conformance import checked
 
+    if not 0 <= mutations <= 100:
+        raise ValueError('--mutations must be between 0 and 100')
+    if not 0 <= mutation_seed < 1 << 64:
+        raise ValueError('--mutation-seed must fit an unsigned 64-bit integer')
     if path.suffix != '.crk' or not path.is_file():
         raise ValueError('--replay requires a .crk file')
     typed = checked(path)
@@ -861,11 +902,32 @@ def replay(path, input_path, release):
         if not input_path.is_file():
             raise ValueError('--input requires a regular file')
         with input_path.open('rb') as stream:
-            stdin = stream.read(65537)
-        if len(stdin) > 65536:
+            stdin = stream.read(MAX_INPUT + 1)
+        if len(stdin) > MAX_INPUT:
             raise ValueError('--input exceeds 65536 bytes')
     with tempfile.TemporaryDirectory(prefix='fuzz-replay-') as temp:
-        results = execute_checked(typed, Path(temp), release, stdin)
+        if not mutations:
+            results = execute_checked(typed, Path(temp), release, stdin)
+            return replay_report(path, release, stdin, results)
+        report = {'program': str(path), 'release': release, 'mutation_seed': mutation_seed,
+                  'mutations': mutations, 'outcome': 'agreed', 'agreed': 0}
+        for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
+            try:
+                # The build belongs exclusively to this checked program and temporary directory.
+                results = execute_checked(typed, Path(temp), release, data, reuse_build=index > 0)
+                if divergence(results) is None:
+                    report['agreed'] += 1
+                    continue
+                report.update(replay_report(path, release, data, results))
+            except Exception as error:
+                report.update(replay_error(path, error))
+            # Save the exact input even if execution stopped before all backends returned.
+            report.update(case=index, input_base64=base64.b64encode(data).decode('ascii'))
+            break
+        return report
+
+
+def replay_report(path, release, stdin, results):
     groups = divergence(results)
     return {'program': str(path), 'release': release, 'input_bytes': len(stdin),
             'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
@@ -886,6 +948,8 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replay', type=Path, help='execute a trusted Crank program with standard streams only')
     parser.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
+    parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
+    parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
     mode.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
     mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
@@ -899,17 +963,19 @@ def main(argv=None):
         parser.error('node and clang are required')
     if args.input is not None and args.replay is None:
         parser.error('--input requires --replay')
+    if args.mutations is not None and args.replay is None:
+        parser.error('--mutations requires --replay')
+    if args.mutation_seed is not None and not args.mutations:
+        parser.error('--mutation-seed requires --mutations')
     if args.replay is not None:
         if args.minimize or args.report or args.jobs != 1 or args.profile != 'mixed':
-            parser.error('--replay supports --input and --release only')
+            parser.error('--replay supports --input, --mutations, --mutation-seed and --release only')
         try:
             with redirect_stdout(sys.stderr):
-                entry = replay(args.replay, args.input, args.release)
+                entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
+                               mutation_seed=args.mutation_seed or 0)
         except Exception as error:
-            diagnostic = getattr(error, 'diagnostic', None)
-            detail = f'{diagnostic.code}: {diagnostic.message}' if diagnostic else str(error)
-            entry = {'program': str(args.replay), 'detail': detail,
-                     'outcome': 'inconclusive' if isinstance(error, Inconclusive) else 'error'}
+            entry = replay_error(args.replay, error)
         print(json.dumps(entry, indent=2))
         return 0 if entry['outcome'] == 'agreed' else 1
     if args.seed is not None:
