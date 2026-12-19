@@ -167,8 +167,63 @@ def literal(raw):
     return f"[{len(raw)}]u8 {{ {', '.join(map(str, raw))} }}"
 
 
+FORMAT_SOURCE = """
+import "core:net_address"
+
+fn ipv4(raw: []u8, expected: []u8) -> net_address.Error!void {
+    let value = try net_address.decode_ipv4_endpoint(raw)
+    mut buf = [21]u8 { repeat 0 }
+    let n = try net_address.write_ipv4_endpoint(value, mut buf)
+    print(buf[0..n] == expected)
+}
+
+fn ipv6(raw: []u8, expected: []u8) -> net_address.Error!void {
+    let value = try net_address.decode_ipv6_endpoint(raw)
+    mut buf = [47]u8 { repeat 0 }
+    let n = try net_address.write_ipv6_endpoint(value, mut buf)
+    print(buf[0..n] == expected)
+}
+
+fn main() -> net_address.Error!void {
+"""
+
+
+def format_cases():
+    rng = random.Random(245)
+    for _ in range(32):
+        address = ipaddress.IPv4Address(rng.getrandbits(32))
+        port = rng.randrange(65536)
+        wire = address.packed + struct.pack(">H", port)
+        yield "ipv4", wire, f"{address}:{port}"
+        # Python versions differ on mapped IPv6 spelling. Request a dotted tail explicitly.
+        yield "ipv6", bytes(10) + b"\xff\xff" + wire, f"[::ffff:{address}]:{port}"
+    # Cover every placement of zero groups, including equal-length runs.
+    for mask in range(256):
+        words = [rng.randrange(1, 65536) if mask & (1 << i) else 0 for i in range(8)]
+        address = ipaddress.IPv6Address(struct.pack(">8H", *words))
+        port = rng.randrange(65536)
+        yield "ipv6", address.packed + struct.pack(">H", port), f"[{address.compressed}]:{port}"
+
+
 @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
 class NetAddressDifferentialTests(unittest.TestCase):
+    def test_canonical_endpoint_spelling_against_python(self):
+        inputs = list(format_cases())
+        for start in range(0, len(inputs), 64):
+            batch = inputs[start:start + 64]
+            source = FORMAT_SOURCE + "".join(
+                f'    try {kind}({literal(raw)}, "{expected}")\n' for kind, raw, expected in batch
+            ) + "}\n"
+            with tempfile.TemporaryDirectory(prefix="net-format-") as directory:
+                results = execute(source, directory)
+            self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+            for backend, result in results.items():
+                with self.subTest(backend=backend, start=start):
+                    self.assertEqual(result["status"], "exit:0", result)
+                    lines = result["output"].splitlines()
+                    for case, got in zip(batch, lines, strict=True):
+                        self.assertEqual(got, b"true", case)
+
     def test_numeric_addresses_and_wire_bytes_against_python(self):
         inputs = list(cases())
         # Keep each program comfortably within the interpreter's execution budget.

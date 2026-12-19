@@ -552,6 +552,19 @@ to open sockets, perform DNS lookup or access the host.
   `encode_ipv6_endpoint` and `decode_ipv6_endpoint` use exactly 18 bytes,
   the 16 octets followed by the big-endian port. Other lengths fail with
   `InvalidEncoding`.
+- `write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize`
+  writes the dotted decimal address, a colon and the decimal port. The
+  longest result is 21 bytes.
+- `write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize`
+  writes `[address]:port` in at most 47 bytes. Use lowercase hexadecimal
+  groups with no leading zeroes, compressing the first longest run of at
+  least two zero groups to `::`. Only IPv4-mapped addresses use a dotted
+  tail, as in `[::ffff:192.0.2.1]:443`.
+
+Both writers use ASCII, omit leading zeroes in decimal numbers and return
+the number of bytes written. They leave the remaining bytes unchanged and
+append no terminator. If the result would exceed `out.len`, they fail with
+`Error.NoRoom` and leave the entire buffer unchanged.
 
 These functions allocate no storage, retain no view into their inputs and
 have the same behavior on every backend. Actual network I/O remains

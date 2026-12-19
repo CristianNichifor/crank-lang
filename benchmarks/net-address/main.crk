@@ -1,0 +1,23 @@
+import "core:net_address"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut buf = [47]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "[2001:0DB8:0:0:1:0:0:1]:443"
+        if i % 2 == 1 { input = "[::FFFF:C000:201]:65535" }
+        let value = net_address.parse_ipv6_endpoint(view(input)) catch |why| { return 0 }
+        let n = net_address.write_ipv6_endpoint(value, mut buf) catch |why| { return 0 }
+        for at in 0..n { sum += buf[at] as u64 }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "compressed and mapped endpoint byte sums" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 1388)
+    assert_equal(verify(2), 2917)
+    assert_equal(verify(16), 23336)
+}

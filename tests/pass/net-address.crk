@@ -172,3 +172,55 @@ test "invalid IPv6 and ambiguous endpoints" {
     }
     assert(false)
 }
+
+fn check_spelling(input: []u8, expected: []u8) -> net_address.Error!void {
+    let endpoint = try net_address.parse_ipv6_endpoint(input)
+    mut buf = [49]u8 { repeat 33 }
+    let count = try net_address.write_ipv6_endpoint(endpoint, mut buf[1..expected.len + 1])
+    assert_equal(count, expected.len)
+    assert_equal(buf[0], 33)
+    assert_equal(buf[count + 1], 33)
+    assert(buf[1..count + 1] == expected)
+    let back = try net_address.parse_ipv6_endpoint(buf[1..count + 1])
+    assert_equal(back.address.octets, endpoint.address.octets)
+    assert_equal(back.port, endpoint.port)
+    let saved = buf
+    let unused = net_address.write_ipv6_endpoint(endpoint, mut buf[0..count - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(buf, saved)
+        return
+    }
+    assert(false)
+}
+
+test "canonical IPv6 endpoint output and transactional writes" {
+    try check_spelling("[::]:0", "[::]:0")
+    try check_spelling("[0:0:0:0:0:0:0:1]:80", "[::1]:80")
+    try check_spelling("[2001:0DB8:0:0:1:0:0:1]:443", "[2001:db8::1:0:0:1]:443")
+    try check_spelling("[1:0:0:2:0:0:0:0]:5", "[1:0:0:2::]:5")
+    try check_spelling("[1::2:3:4:5:6:7]:1", "[1:0:2:3:4:5:6:7]:1")
+    try check_spelling("[::FFFF:C000:201]:65535", "[::ffff:192.0.2.1]:65535")
+    try check_spelling("[2001:db8::192.0.2.1]:1", "[2001:db8::c000:201]:1")
+    let longest = view("[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535")
+    try check_spelling(longest, longest)
+    assert_equal(live_allocations(), 0)
+}
+
+test "decimal IPv4 endpoint output and transactional writes" {
+    mut buf = [21]u8 { repeat 33 }
+    let short = try net_address.parse_ipv4_endpoint("0.0.0.0:0")
+    let n = try net_address.write_ipv4_endpoint(short, mut buf)
+    assert(buf[0..n] == view("0.0.0.0:0"))
+    assert_equal(buf[n], 33)
+    let longest = view("255.255.255.255:65535")
+    let endpoint = try net_address.parse_ipv4_endpoint(longest)
+    assert_equal(try net_address.write_ipv4_endpoint(endpoint, mut buf), 21)
+    assert(view(buf) == longest)
+    let unused = net_address.write_ipv4_endpoint(short, mut buf[0..8]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert(view(buf) == longest)
+        assert_equal(live_allocations(), 0)
+        return
+    }
+    assert(false)
+}

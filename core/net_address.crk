@@ -2,6 +2,7 @@ module core.net_address
 
 // Pure numeric network addresses. These values carry no host authority.
 import "core:bytes"
+import "core:format_digits"
 import "core:option"
 
 pub error Error {
@@ -9,6 +10,7 @@ pub error Error {
     InvalidEndpoint = "invalid endpoint separator",
     InvalidPort = "invalid port",
     InvalidEncoding = "invalid endpoint encoding",
+    NoRoom = "endpoint buffer full",
 }
 
 pub type IPv4Address { octets: [4]u8 }
@@ -162,4 +164,92 @@ pub fn decode_ipv6_endpoint(data: []u8) -> Error!IPv6Endpoint {
     mut octets = [16]u8 { repeat 0 }
     for i in 0..16 { octets[i] = data[i] }
     return IPv6Endpoint { address: IPv6Address { octets }, port: bytes.read_be(u16, data, 16) }
+}
+
+// Stage the complete spelling before touching the destination.
+fn finish(data: []u8, out: mut []u8) -> Error!usize {
+    if data.len > out.len { fail Error.NoRoom }
+    for i in 0..data.len { out[i] = data[i] }
+    return data.len
+}
+
+fn write_decimal(out: mut []u8, at: usize, value: u16) -> Error!usize {
+    return format_digits.decimal_u64(mut out, at, value as u64) catch |why| { fail Error.NoRoom }
+}
+
+fn dotted(out: mut []u8, start: usize, octets: []u8) -> Error!usize {
+    mut at = start
+    for i in 0..4 {
+        if i != 0 {
+            out[at] = '.'
+            at += 1
+        }
+        at += try write_decimal(mut out, at, octets[i] as u16)
+    }
+    return at
+}
+
+/// Write a decimal IPv4 endpoint. 21 bytes always suffice.
+pub fn write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize {
+    mut buf = [21]u8 { repeat 0 }
+    mut at = try dotted(mut buf, 0, endpoint.address.octets)
+    buf[at] = ':'
+    at += 1
+    at += try write_decimal(mut buf, at, endpoint.port)
+    return finish(buf[0..at], mut out)
+}
+
+fn ipv6_body(buf: mut []u8, octets: []u8) -> Error!usize {
+    // All endpoints start with '['. Keep mapped IPv4 tails dotted.
+    if octets[0..12] == view([12]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255 }) {
+        let prefix = view("::ffff:")
+        for i in 0..prefix.len { buf[i + 1] = prefix[i] }
+        return dotted(mut buf, 1 + prefix.len, octets[12..16])
+    }
+
+    // Compress only the first longest run of at least two zero groups.
+    mut start: usize = 8
+    mut width: usize = 1
+    mut run: usize = 0
+    mut words = [8]u16 { repeat 0 }
+    for i in 0..8 {
+        words[i] = bytes.read_be(u16, octets, i * 2)
+        if words[i] == 0 {
+            run += 1
+            if run > width {
+                start = i + 1 - run
+                width = run
+            }
+        } else { run = 0 }
+    }
+    mut at: usize = 1
+    mut i: usize = 0
+    while i < 8 {
+        if i == start {
+            buf[at] = ':'
+            buf[at + 1] = ':'
+            at += 2
+            i += width
+        } else {
+            if i != 0 and i != start + width {
+                buf[at] = ':'
+                at += 1
+            }
+            at += format_digits.hex_lower_u64(mut buf, at, words[i] as u64) catch |why| { fail Error.NoRoom }
+            i += 1
+        }
+    }
+    return at
+}
+
+/// Write a bracketed IPv6 endpoint. 47 bytes always suffice.
+pub fn write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize {
+    mut buf = [47]u8 { repeat 0 }
+    buf[0] = '['
+    mut at = try ipv6_body(mut buf, endpoint.address.octets)
+    buf[at] = ']'
+    buf[at + 1] = ':'
+    at += 2
+    at += try write_decimal(mut buf, at, endpoint.port)
+    return finish(buf[0..at], mut out)
 }
