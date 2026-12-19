@@ -245,6 +245,9 @@ class ModuleStoreTests(unittest.TestCase):
                    "fn main() { print(number(i32), other(i32)) }\n")
         self.assertEqual(self.check(), ["deep", "middle", "main"])
         self.assertEqual(self.check(), [])
+        interface = Interface(self.folder / "deep.crk")
+        for dispatcher in ("Payload__", "Payload__empty"):
+            self.assertEqual(interface.items[dispatcher]["declared"]["access"], "private")
         # Changing one private impl invalidates the caller. The other
         # module's identically spelled trait cannot satisfy the bound.
         self.write("deep.crk", library("number", "bool", "false"))
