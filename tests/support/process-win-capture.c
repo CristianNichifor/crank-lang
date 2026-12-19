@@ -1,0 +1,120 @@
+/* Host-independent pipe simulation. No API in this test may block. */
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "c_process_windows_args.h"
+
+typedef int HANDLE, BOOL;
+typedef uint16_t WCHAR;
+typedef uint32_t DWORD;
+typedef uint64_t ULONGLONG;
+enum { FALSE, TRUE, ERROR_BROKEN_PIPE, ERROR_READ_FAULT, ERROR_INVALID_PARAMETER,
+       ERROR_TIMEOUT, WAIT_OBJECT_0, WAIT_TIMEOUT, WAIT_FAILED };
+enum scenario { OK, PIPE_ONE, PIPE_TWO, SPAWN, PEEK, READ, WAIT, STATUS, TIMEOUT,
+                BUSY, BROKEN, BAD_COMMAND };
+static enum scenario mode;
+static unsigned opened, live, waits, elapsed, last;
+static DWORD pending[2], consumed[2];
+static DWORD GetLastError(void) { return last; }
+static ULONGLONG GetTickCount64(void) { return elapsed; }
+static void CloseHandle(HANDLE h) {
+    assert(h>=1 && h<=5 && (live & (1u<<h)));
+    live &= ~(1u<<h);
+    last=99;
+}
+static BOOL CreatePipe(HANDLE *read_end, HANDLE *write_end, void *security, DWORD size) {
+    assert(opened<2 && !security && size==4096);
+    if ((mode==PIPE_ONE && !opened) || (mode==PIPE_TWO && opened)) {
+        *read_end=*write_end=77;
+        last=123;
+        return FALSE;
+    }
+    *read_end=1+2*opened;
+    *write_end=*read_end+1;
+    live|=3u<<*read_end;
+    ++opened;
+    return TRUE;
+}
+static HANDLE uni_process_windows_spawn(const WCHAR *application, WCHAR *line, const HANDLE streams[3]) {
+    assert(*application=='a' && line[0]=='a' && line[2]=='"' && line[3]=='b' && line[6]=='"' && !line[7]);
+    assert(streams[0]==42 && streams[1]==2 && streams[2]==4);
+    if (mode==SPAWN) { last=123; return 0; }
+    live|=1u<<5;
+    return 5;
+}
+static DWORD WaitForSingleObject(HANDLE child, DWORD delay) {
+    assert(child==5 && live==((1u<<1)|(1u<<3)|(1u<<5)));
+    assert(delay<=5 && ++waits<10);
+    if (mode==WAIT) { last=123; return WAIT_FAILED; }
+    elapsed+=delay;
+    if (mode==TIMEOUT) return WAIT_TIMEOUT;
+    if (mode==BUSY) {
+        assert(delay==0);
+        elapsed++;
+        pending[0]=pending[1]=8192;
+        return WAIT_TIMEOUT;
+    }
+    /* A child exits after two fair turns. A descendant still has both
+       writers open. The final snapshot has more than one chunk. */
+    if (waits==3) {
+        if (mode==OK) assert(consumed[0]==8192 && consumed[1]==8192);
+        return WAIT_OBJECT_0;
+    }
+    return WAIT_TIMEOUT;
+}
+static BOOL GetExitCodeProcess(HANDLE child, DWORD *code) {
+    assert(child==5);
+    if (mode==STATUS) { last=123; return FALSE; }
+    *code=0xffffffffu;
+    return TRUE;
+}
+static BOOL PeekNamedPipe(HANDLE pipe, void *buffer, DWORD size, DWORD *read_count,
+                          DWORD *available, DWORD *remaining) {
+    assert((pipe==1 || pipe==3) && !buffer && !size && !read_count && !remaining);
+    if (mode==PEEK) { last=123; return FALSE; }
+    if (mode==BROKEN) { last=ERROR_BROKEN_PIPE; return FALSE; }
+    *available=mode==TIMEOUT ? 0 : pending[pipe/2];
+    return TRUE;
+}
+static BOOL ReadFile(HANDLE pipe, uint8_t *into, DWORD size, DWORD *got, void *overlapped) {
+    int index=pipe/2;
+    assert(!overlapped && size && size<=4096 && size<=pending[index]);
+    if (mode==READ) { last=123; return FALSE; }
+    *got=waits==3 && size>2000 ? 2000 : size;
+    for (DWORD i=0; i<*got; ++i) into[i]=index ? 'E' : 'O';
+    consumed[index]+=*got;
+    pending[index]-=*got;
+    return TRUE;
+}
+#include "c_process_windows_capture.h"
+
+int main(void) {
+    static uint8_t errors[16384];
+    for (mode=OK; mode<=BAD_COMMAND; ++mode) {
+        opened=waits=elapsed=0;
+        pending[0]=pending[1]=16384;
+        consumed[0]=consumed[1]=0;
+        uint8_t prefix[4]={0};
+        uni_process_stream outputs[2]={{prefix,3,0,FALSE},{errors,sizeof errors,0,FALSE}};
+        const uint8_t command[]="a\0b c";
+        WCHAR app[]={'a',0}, words[16], line[16];
+        uni_process_result result=uni_process_windows_capture(app,42,command,
+            sizeof command-(mode==BAD_COMMAND),words,line,16,outputs,7);
+        if (mode==OK || mode==BROKEN) {
+            assert(!result.error && result.exit_code==0xffffffffu);
+            if (mode==OK) {
+                assert(!pending[0] && !pending[1]);
+                assert(outputs[0].truncated && outputs[0].used==3 && !memcmp(prefix,"OOO",4));
+                assert(!outputs[1].truncated && outputs[1].used==sizeof errors);
+                for (size_t i=0; i<sizeof errors; ++i) assert(errors[i]=='E');
+            } else assert(!outputs[0].used && !outputs[1].used);
+        } else if (mode==BAD_COMMAND) assert(result.error==ERROR_INVALID_PARAMETER && !opened);
+        else if (mode==TIMEOUT || mode==BUSY) assert(result.error==ERROR_TIMEOUT && elapsed==7);
+        else assert(result.error==123);
+        if (mode==PEEK || mode==READ || mode==WAIT || mode==TIMEOUT || mode==BUSY) {
+            assert(result.unfinished==5);
+            CloseHandle(result.unfinished);
+        } else assert(!result.unfinished);
+        assert(!live);
+    }
+}

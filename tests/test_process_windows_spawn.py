@@ -22,6 +22,9 @@ class WindowsSpawn(unittest.TestCase):
     def test_release_and_error_preservation_at_each_step(self):
         self.exercise("process-win-mock.c")
 
+    def test_bounded_capture_and_failure_cleanup(self):
+        self.exercise("process-win-capture.c")
+
     @unittest.skipUnless(sys.platform == "win32", "requires Windows process handles")
     def test_standard_streams_and_excluded_inheritable_event(self):
         self.exercise("process-win-child.c")

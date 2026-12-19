@@ -7,6 +7,7 @@
 #include <string.h>
 #include "c_process_windows_args.h"
 #include "c_process_windows_spawn.h"
+#include "c_process_windows_capture.h"
 
 static HANDLE capture(const WCHAR *name) {
     HANDLE file=CreateFileW(name,GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_NEW,
@@ -24,6 +25,18 @@ static void check(HANDLE file, const char *expected) {
     assert(CloseHandle(file));
 }
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"bulk")) {
+        /* Fill stderr first and then stdout, well past either pipe quota. */
+        char block[16384];
+        DWORD sent;
+        for (int i=0; i<2; ++i) {
+            memset(block,i ? 'O' : 'E',sizeof block);
+            HANDLE pipe=GetStdHandle(i ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+            for (int j=0; j<16; ++j)
+                assert(WriteFile(pipe,block,sizeof block,&sent,NULL) && sent==sizeof block);
+        }
+        ExitProcess(0xffffffffu);
+    }
     if (argc>1) {
         assert(argc==3 && !strcmp(argv[1],"quoted word"));
         /* If an unrelated inheritable event leaked, the parent will see it. */
@@ -54,6 +67,14 @@ int main(int argc, char **argv) {
     assert(GetExitCodeProcess(child,&code) && code==17);
     assert(CloseHandle(child));
     assert(WaitForSingleObject(event,0)==WAIT_TIMEOUT && CloseHandle(event));
+    uint8_t prefix[10]={0};
+    uni_process_stream output[2]={{prefix,9,0,FALSE},{NULL,0,0,FALSE}};
+    const uint8_t bulk[]="probe.exe\0bulk";
+    uni_process_result result=uni_process_windows_capture(path,files[0],bulk,sizeof bulk,
+                                                          words,line,128,output,10000);
+    assert(!result.error && !result.unfinished && result.exit_code==0xffffffffu);
+    assert(output[0].truncated && output[1].truncated);
+    assert(output[0].used==9 && !output[1].used && !memcmp(prefix,"OOOOOOOOO",10));
     check(files[0],"X");
     check(files[1],"out");
     check(files[2],"err");

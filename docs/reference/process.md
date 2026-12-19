@@ -76,6 +76,17 @@ the [Windows handle list](https://learn.microsoft.com/en-us/windows/win32/api/pr
 It requires a caller that has checked the process right and resolved an absolute
 executable path. The caller owns the returned process handle and the captures.
 
-Windows execution still needs executable lookup, temporary file management,
-exit status mapping and coordination with concurrent launches that inherit
+The [private capture probe](../../runtime/c/c_process_windows_capture.h)
+uses a pair of anonymous pipes. Each turn drains up to 4096 bytes per stream
+even after the caller's buffers fill. The probe retains each prefix and flags
+truncation independently. After the direct child exits it drains a snapshot of
+the remaining bytes, so it need not wait for descendants to close inherited
+writers. The raw Windows exit code is separate from launch and I/O errors.
+
+The wait budget starts after launch. A timeout or I/O failure closes the pipes
+and returns any unfinished process handle for the caller to manage and close.
+The child may still be running. Replaying the command could repeat effects.
+
+Windows execution still needs executable lookup, public exit status and
+truncation rules, and coordination with concurrent launches that inherit
 all handles. The public `process.run` path does not use this experiment.
