@@ -149,7 +149,53 @@ class NativeSimdTests(unittest.TestCase):
                            check=True, timeout=60)
             subprocess.run([exe], check=True, timeout=30)
 
-    def check_variants(self, checker, harness, switches):
+    def test_simd_int_requires_bundled_specializations_and_uncached_emission(self):
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_simd_int=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_simd_int=True, _function_emission_reuse=object())
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "hosted native"):
+                build(self.checker, folder, target="wasm", experimental_simd_int=True)
+            # Even a same-named generic in a same-named project module must
+            # retain its own semantics.
+            root = Path(folder)
+            (root / "simd_int.crk").write_text('''import "base:simd"
+pub fn wrapping_sub(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    return b
+}
+''')
+            (root / "main.crk").write_text('''import "base:simd"
+import simd_int.{wrapping_sub}
+fn main() {
+    let a = simd.splat(u16, 8, 1)
+    let b = simd.splat(u16, 8, 2)
+    assert(wrapping_sub(a, b) == b)
+}
+''')
+            _, checker, diagnostics, _ = compile_path(root / "main.crk")
+            self.assertEqual(diagnostics, [])
+            self.assertEqual(CBackend(checker, experimental_simd_int=True).generate(), CBackend(checker).generate())
+
+    @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
+                         "requires Clang and an archiver")
+    def test_simd_int_oracles_cache_and_wasm_fallback(self):
+        from tools.checks.simd_native_probe.arithmetic import fixture_for
+        for op in ("sub", "mul"):
+            with self.subTest(op=op), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                _, checker, diagnostics, _ = compile_path(fixture_for(root, op))
+                self.assertEqual(diagnostics, [])
+                self.check_variants(checker, "harness.c", {"experimental_simd_int": ("INT", 8)},
+                                    flags=["-DPROBE_WRAPPING_" + op.upper()])
+                source, _ = CBackend(checker, profile="freestanding", experimental_simd_int=True).generate()
+                path = root / "probe.c"
+                path.write_text(source)
+                plain = subprocess.check_output(["clang", "--target=wasm32", "-ffreestanding", "-E", "-P", path],
+                                                timeout=30)
+                self.assertNotIn(b"u_vector_", plain)
+
+    def check_variants(self, checker, harness, switches, *, flags=()):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
             seen = {}
@@ -172,7 +218,7 @@ class NativeSimdTests(unittest.TestCase):
                     continue
                 seen[enabled] = unit["key"], manifest
                 exe = output / "probe.exe"
-                subprocess.run(["clang", FIXTURE / harness, output / "libmodule.a", "-o", exe],
+                subprocess.run(["clang", *flags, FIXTURE / harness, output / "libmodule.a", "-o", exe],
                                check=True, timeout=60)
                 result = subprocess.run([exe], capture_output=True, text=True, check=True, timeout=30)
                 if harness == "harness.c":

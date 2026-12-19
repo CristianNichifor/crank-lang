@@ -1,0 +1,32 @@
+import "base:simd"
+import "core:simd_int"
+
+fn main() {
+    let a = simd.from_array([4]i32 { -2147483648, -3, 0, 2147483647 })
+    let b = simd.from_array([4]i32 { -1, 7, 42, -1 })
+    let diff = simd_int.wrapping_sub(a, b)
+    let product = simd_int.wrapping_mul(i32, 4, a, b)
+    assert_equal(simd.to_array(diff), [4]i32 { -2147483647, -10, -42, -2147483648 })
+    assert_equal(simd.to_array(product), [4]i32 { -2147483648, -21, 0, -2147483647 })
+    assert(simd.wrapping_add(diff, b) == a)
+}
+
+test "signed lanes wrap independently and inputs remain usable" { main() }
+
+fn boundaries(comptime T: Type, comptime N: usize, low: simd.Vector(T, N), high: simd.Vector(T, N)) {
+    let ones = simd.splat(T, N, 1 as T)
+    assert(simd_int.wrapping_sub(low, ones) == high)
+    assert(simd_int.wrapping_mul(high, high) == ones)
+}
+
+test "unsigned and signed limits for all eight integer shapes" {
+    boundaries(simd.splat(u8, 16, 0), simd.splat(u8, 16, 255))
+    boundaries(simd.splat(i8, 16, -128), simd.splat(i8, 16, 127))
+    boundaries(simd.splat(u16, 8, 0), simd.splat(u16, 8, 65535))
+    boundaries(simd.splat(i16, 8, -32768), simd.splat(i16, 8, 32767))
+    boundaries(simd.splat(u32, 4, 0), simd.splat(u32, 4, 4294967295))
+    boundaries(simd.splat(i32, 4, -2147483648), simd.splat(i32, 4, 2147483647))
+    boundaries(simd.splat(u64, 2, 0), simd.splat(u64, 2, 18446744073709551615))
+    boundaries(simd.splat(i64, 2, -9223372036854775808), simd.splat(i64, 2, 9223372036854775807))
+    assert_equal(live_allocations(), 0)
+}

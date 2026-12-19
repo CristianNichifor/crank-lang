@@ -1,0 +1,9 @@
+// expect: E361
+import "base:simd"
+import "core:simd_float"
+
+fn main() {
+    let single = simd.splat(f32, 4, 1.0)
+    let wide = simd.splat(f64, 2, 1.0)
+    let invalid = simd_float.mul(single, wide)
+}

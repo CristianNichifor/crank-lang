@@ -243,12 +243,29 @@ equality and `wrapping_add` require the same vector shape (E388). Direct
 vector equality is supported in this slice. Conformance to the generic
 `Equal` trait is pending.
 
+[`core:simd_int`](docs/reference/simd-int.md) supplies `wrapping_sub`
+and `wrapping_mul` for two integer vectors of the same shape. Each lane
+uses the corresponding scalar wrapping operation. The result retains
+the input shape. Floating-point lanes are rejected at specialization (E380).
+
 [`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
 `equal`, `less` and `less_equal` comparisons for two vectors of the same
 shape `V`. Their result is a `Mask(V)`. Lane zero occupies the low bit.
-`bitmask`, `any` and `all` ignore bits beyond the lane count.
+`bit_and`, `bit_or` and `bit_xor` combine two masks of the same shape
+lane by lane. `bit_not` inverts each lane. These operations return a
+`Mask(V)` with unused bits cleared. `count` returns the number of true
+lanes as a `usize`. All mask operations, including `bitmask`, `any`
+and `all`, ignore input bits beyond the lane count.
 `select(mask, a, b)` copies each lane from `a` when its bit is set and from
 `b` otherwise. Both inputs must have shape `V` and both are evaluated.
+
+[`core:simd_float`](docs/reference/simd-float.md) supplies `add`, `sub`,
+`mul`, `div`, `square_root`, `abs`, `min`, `max` and `select_less` for four `f32`
+or two `f64` lanes. The operations preserve lane precision. `min` and
+`max` propagate NaN and order negative zero below positive zero.
+`select_less(a, b)` takes `b` only where `b < a`. The reductions
+`reduce_min` and `reduce_max` follow the same extrema rules.
+`reduce_add` sums adjacent pairs before adding their sums.
 
 Default builds use scalar lane operations on all backends. Hardware SIMD
 emission remains experimental pending target coverage and review of

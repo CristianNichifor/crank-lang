@@ -8,7 +8,8 @@ counts on the all-opcode loop, alternating division branches and hosted Crank
 checksum builds. Checksum rows include per-opcode executions and the SIMD
 share of raw and weighted counts. --include-narrow adds the isolated Clang
 vector experiment.
-Only compiler inventories contribute to coverage.json.
+Only compiler inventories contribute to coverage.json. Use --require-complete
+to reject candidate rows unseen on the current toolchain.
 """
 import argparse
 import csv
@@ -139,8 +140,47 @@ def llvm_counts(disassembly, *, by_index=False):
     return functions, mnemonics
 
 
-def direct_inventory(path, enabled, prices):
-    """Add signed narrow and float extraction to the native probe's integer fixture."""
+def _lane_case(lane):
+    bits = int(lane[1:])
+    count = 128 // bits
+    carrier = f'u{bits}'
+    floating = lane.startswith('f')
+    first = f'{lane}_from_bits(x)' if floating else 'x'
+    last = f'{lane}_from_bits(y)' if floating else 'y'
+    extracted = f'simd.extract(b, {count - 1})'
+    if floating:
+        extracted = f'{lane}_to_bits({extracted})'
+    return f"""
+export extern "C" fn compare_{lane}(x: {carrier}, y: {carrier}) -> i32 {{
+    let a = simd.splat({lane}, {count}, {first})
+    let b = simd.replace(a, {count - 1}, {last})
+    if {extracted} != y {{ return 2 }}
+    if a == b {{ return 1 }}
+    return 0
+}}
+"""
+
+
+def check_direct_inventory(report):
+    """Check instructions per source operation independently of the emitter tables."""
+    # Eight integer shapes, each with two from_array, one to_array and one
+    # wrapping_add. Four signed/float splat and extract pairs. Six comparison
+    # functions each have one splat, replacement, extract and whole equality.
+    expected = Counter({0x00: 8 * 5 + 4 + 6 * 4, 0x0b: 8 * 4 + 4 + 6 * 2,
+                        0x53: 6, 0x6e: 2, 0x8e: 2, 0xae: 2, 0xce: 2})
+    expected.update((0x0f, 0x15, 0x10, 0x18, 0x13, 0x1f, 0x14, 0x21))
+    expected.update(range(0x0f, 0x15))  # splats
+    expected.update((0x17, 0x1a, 0x1c, 0x1e, 0x20, 0x22))  # replacements
+    expected.update((0x16, 0x19, 0x1b, 0x1d, 0x1f, 0x21))  # extracts
+    expected.update((0x24, 0x2e, 0x38, 0xd7, 0x42, 0x48))  # mismatch masks
+    actual = Counter({int(key.split()[0], 16): row['explicit']
+                      for key, row in report['opcodes'].items()})
+    if actual != expected:
+        raise ValueError(f'Direct SIMD inventory changed: missing {expected - actual}, extra {actual - expected}')
+
+
+def direct_inventory(path, enabled, prices, *, debug=False):
+    """Build and disassemble the Direct Wasm integer and float operation matrix."""
     from crank_lang.backends.direct_wasm.direct_wasm import build
     from crank_lang.frontend.modules import compile_path
 
@@ -163,13 +203,17 @@ export extern "C" fn extract_f32(x: u32) -> u32 {
 export extern "C" fn extract_f64(x: u64) -> u64 {
     return f64_to_bits(simd.extract(simd.splat(f64, 2, f64_from_bits(x)), 1))
 }
-""")
+""" + ''.join(_lane_case(lane) for lane in ('u8', 'u16', 'u32', 'u64', 'f32', 'f64')))
         _, checker, diagnostics, _ = compile_path(source)
         if diagnostics:
             raise RuntimeError(diagnostics)
-        build(checker, folder, experimental_simd=enabled, experimental_float_v128=enabled)
+        build(checker, folder, experimental_simd=enabled, experimental_float_v128=enabled,
+              line_table=debug, trap_reports=debug)
         path.write_bytes((Path(folder) / 'module.wasm').read_bytes())
-    return inventory(path, enabled, prices, by_index=True)
+    report = inventory(path, enabled, prices, by_index=True)
+    if enabled:
+        check_direct_inventory(report)
+    return report
 
 
 def inventory(path, enabled, prices, *, by_index=False):
@@ -273,6 +317,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--include-narrow', action='store_true',
                         help='also run the Linux narrow checksum and include its Wasm inventories')
+    parser.add_argument('--require-complete', action='store_true',
+                        help='fail if any candidate lacks compiler emission evidence')
     args = parser.parse_args()
     output = ROOT / 'outputs' / 'simd-pricing-probe'
     output.mkdir(parents=True, exist_ok=True)
@@ -300,10 +346,12 @@ def main():
         reports[name] = inventory(path, enabled, prices)
         binaries.append(str(path))
     direct = []
-    for name, enabled in [('direct-off', False), ('direct-on', True)]:
-        path = output / f'{name}.wasm'
-        reports[name] = direct_inventory(path, enabled, prices)
-        direct.append(str(path))
+    for debug in (False, True):
+        for enabled in (False, True):
+            name = ('direct-debug-' if debug else 'direct-') + ('on' if enabled else 'off')
+            path = output / f'{name}.wasm'
+            reports[name] = direct_inventory(path, enabled, prices, debug=debug)
+            direct.append(str(path))
     smoke = run('node', str(HERE / 'smoke.mjs'), *binaries)
     smoke += run('node', str(HERE / 'direct-smoke.mjs'), *direct)
     review = dynamic.candidate_profiler(prices)
@@ -329,13 +377,22 @@ def main():
     (output / 'smoke.log').write_text(smoke)
     (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
     missing, unobserved = coverage(reports, prices)
+    # A C intrinsics probe can otherwise mask missing Crank lowering. Keep
+    # every observed build visible alongside the aggregate coverage result.
+    evidence = {f'{op:#04x} {name}': [build for build, report in reports.items()
+                                     if f'{op:#04x} {name}' in report['opcodes']]
+                for op, (name, _, _) in sorted(prices.items())}
     (output / 'coverage.json').write_text(json.dumps({
         'candidate_rows': len(prices), 'missing': missing, 'unobserved': unobserved,
+        'observed_in': evidence,
     }, indent=2) + '\n')
     if missing:
         raise SystemExit('Emitted opcodes missing candidate prices: ' + ', '.join(missing))
     if unobserved:
-        print('Candidate rows unobserved with these tools: ' + ', '.join(unobserved))
+        message = 'Candidate rows unobserved with these tools: ' + ', '.join(unobserved)
+        if args.require_complete:
+            raise SystemExit(message)
+        print(message)
     print(f'Probe passed. Reports: {output}')
 
 

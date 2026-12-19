@@ -18,6 +18,23 @@ for (const path of process.argv.slice(2)) {
     for (const x of [0n, 0x8000000000000000n, 0x7ff0000000000001n, 0x7ff8000000000001n]) {
         assert.equal(BigInt.asUintN(64, guest.extract_f64(x)), x, `${path} extract_f64`);
     }
+    for (const bits of [8, 16, 32, 64]) {
+        const compare = guest[`compare_u${bits}`];
+        const max = (1n << BigInt(bits)) - 1n;
+        const lane = value => bits === 64 ? value : Number(value);
+        for (const [x, y] of [[0n, 0n], [0n, max], [max, max], [max, max - 1n]]) {
+            assert.equal(compare(lane(x), lane(y)), Number(x === y), `${path} compare_u${bits}`);
+        }
+    }
+    for (const [bits, zero, sign, nan] of [
+        [32, 0, 0x80000000, 0x7fc00001],
+        [64, 0n, 0x8000000000000000n, 0x7ff8000000000001n],
+    ]) {
+        const compare = guest[`compare_f${bits}`];
+        assert.equal(compare(zero, sign), 1, `${path} f${bits} signed zero`);
+        assert.equal(compare(zero, nan), 0, `${path} f${bits} NaN in last lane`);
+        assert.equal(compare(nan, nan), 0, `${path} f${bits} NaN self-comparison`);
+    }
     const at = guest.crank_alloc(48);
     assert.notEqual(at, 0);
     for (const [View, bits] of [[Uint8Array, 8], [Uint16Array, 16],

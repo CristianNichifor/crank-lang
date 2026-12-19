@@ -1,0 +1,93 @@
+import "base:simd"
+import "core:simd_float" as vf
+
+fn main() {
+    let a = simd.from_array([4]f32 { 4.0, -3.0, 0.5, 0.0 })
+    let b = simd.splat(f32, 4, 2.0)
+    assert_equal(simd.to_array(vf.add(a, b)), [4]f32 { 6.0, -1.0, 2.5, 2.0 })
+    assert_equal(simd.to_array(vf.sub(a, b)), [4]f32 { 2.0, -5.0, -1.5, -2.0 })
+    assert_equal(simd.to_array(vf.mul(a, b)), [4]f32 { 8.0, -6.0, 1.0, 0.0 })
+    assert_equal(simd.to_array(vf.div(a, b)), [4]f32 { 2.0, -1.5, 0.25, 0.0 })
+    assert_equal(simd.to_array(vf.min(a, b)), [4]f32 { 2.0, -3.0, 0.5, 0.0 })
+    assert_equal(simd.to_array(vf.max(a, b)), [4]f32 { 4.0, 2.0, 2.0, 2.0 })
+    assert_equal(vf.reduce_min(a), -3.0)
+    assert_equal(vf.reduce_max(a), 4.0)
+    assert_equal(vf.reduce_add(a), 1.5)
+    assert_equal(simd.extract(a, 0), 4.0)
+}
+
+test "lane arithmetic and reduction use the original precision" {
+    main()
+    let a = simd.from_array([2]f64 { 1.5, -1.25 })
+    let b = simd.splat(f64, 2, 2.0)
+    assert_equal(simd.to_array(vf.add(a, b)), [2]f64 { 3.5, 0.75 })
+    assert_equal(simd.to_array(vf.sub(a, b)), [2]f64 { -0.5, -3.25 })
+    assert_equal(simd.to_array(vf.mul(a, b)), [2]f64 { 3.0, -2.5 })
+    assert_equal(simd.to_array(vf.div(a, b)), [2]f64 { 0.75, -0.625 })
+    assert_equal(vf.reduce_add(a), 0.25)
+    assert_equal(vf.reduce_min(a), -1.25)
+    assert_equal(vf.reduce_max(a), 1.5)
+    let cancel = simd.from_array([4]f32 { 1e30, 1.0, -1e30, 1.0 })
+    assert_equal(vf.reduce_add(cancel), 0.0)
+    assert_equal(live_allocations(), 0)
+}
+
+test "IEEE division, absolute values and nontrapping roots" {
+    let minus = f32_from_bits(0x80000000)
+    let a = simd.from_array([4]f32 { -1.0, 0.0, minus, 6.25 })
+    let roots = simd.to_array(vf.square_root(a))
+    assert(roots[0] != roots[0])
+    assert_equal(f32_to_bits(roots[1]), 0)
+    assert_equal(f32_to_bits(roots[2]), 0x80000000)
+    assert_equal(roots[3], 2.5)
+    let quotients = simd.to_array(vf.div(a, simd.splat(f32, 4, minus)))
+    assert_equal(f32_to_bits(quotients[0]), 0x7f800000)
+    assert(quotients[1] != quotients[1])
+    assert_equal(f32_to_bits(quotients[3]), 0xff800000)
+    let abs = simd.to_array(vf.abs(simd.replace(a, 0, f32_from_bits(0xff800001))))
+    assert_equal(f32_to_bits(abs[0]), 0x7f800001)
+    assert_equal(f32_to_bits(abs[2]), 0)
+    let wide = simd.from_array([2]f64 { -4.0, 2.25 })
+    let w = simd.to_array(vf.square_root(vf.abs(wide)))
+    assert_equal(w, [2]f64 { 2.0, 1.5 })
+}
+
+test "min and max propagate NaNs and order signed zeros while select_less keeps ties" {
+    let nan = f32_from_bits(0x7fc0002a)
+    let minus = f32_from_bits(0x80000000)
+    let a = simd.from_array([4]f32 { nan, 7.0, minus, 0.0 })
+    let b = simd.from_array([4]f32 { 1.0, nan, 0.0, minus })
+    let low = simd.to_array(vf.min(a, b))
+    let high = simd.to_array(vf.max(a, b))
+    let selected = simd.to_array(vf.select_less(a, b))
+    for i in 0..2 {
+        assert(low[i] != low[i])
+        assert(high[i] != high[i])
+    }
+    for i in 2..4 {
+        assert_equal(f32_to_bits(low[i]), 0x80000000)
+        assert_equal(f32_to_bits(high[i]), 0)
+    }
+    assert_equal(f32_to_bits(selected[0]), 0x7fc0002a)
+    assert_equal(selected[1], 7.0)
+    assert_equal(f32_to_bits(selected[2]), 0x80000000)
+    assert_equal(f32_to_bits(selected[3]), 0)
+    let n = vf.reduce_min(a)
+    assert(n != n)
+    let z = simd.splat(f64, 2, f64_from_bits(0x8000000000000000))
+    let p = simd.splat(f64, 2, 0.0)
+    assert_equal(f64_to_bits(vf.reduce_add(z)), 0x8000000000000000)
+    assert_equal(f64_to_bits(vf.reduce_min(vf.min(p, z))), 0x8000000000000000)
+    assert_equal(f64_to_bits(vf.reduce_max(vf.max(z, p))), 0)
+    assert_equal(f64_to_bits(simd.extract(vf.select_less(p, z), 0)), 0)
+}
+
+fn twice_root(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> simd.Vector(T, N) where T: vf.Lane {
+    let magnitude = vf.square_root(vf.abs(a))
+    return vf.add(magnitude, magnitude)
+}
+
+test "generic callers retain the float lane bound" {
+    assert(twice_root(simd.splat(f32, 4, -4.0)) == simd.splat(f32, 4, 4.0))
+    assert(twice_root(simd.splat(f64, 2, -9.0)) == simd.splat(f64, 2, 6.0))
+}

@@ -16,6 +16,25 @@ export extern "C" fn verify(rounds: u64) -> u64 {
     return total
 }
 
+// Count ASCII digits and uppercase hexadecimal letters in the same blocks.
+export extern "C" fn verify_hex(rounds: u64) -> u64 {
+    mut block = simd.from_array([16]u8 { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 })
+    let step = simd.splat(u8, 16, 16)
+    let zero = simd.splat(u8, 16, '0')
+    let nine = simd.splat(u8, 16, '9')
+    let first = simd.splat(u8, 16, 'A')
+    let last = simd.splat(u8, 16, 'F')
+    mut total: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        let digits = simd_mask.bit_and(simd_mask.less_equal(zero, block), simd_mask.less_equal(block, nine))
+        let outside = simd_mask.bit_or(simd_mask.less(block, first), simd_mask.less(last, block))
+        let matches = simd_mask.bit_or(digits, simd_mask.bit_not(outside))
+        total += simd_mask.count(matches) as u64
+        block = simd.wrapping_add(block, step)
+    }
+    return total
+}
+
 fn main() { print(verify(64)) }
 
 test "one newline per 256 bytes" {
@@ -24,4 +43,13 @@ test "one newline per 256 bytes" {
     assert_equal(verify(16), 1)
     assert_equal(verify(17), 2)
     assert_equal(verify(64), 4)
+}
+
+test "hex digit count includes boundary lanes and wraps" {
+    assert_equal(verify_hex(0), 0)
+    assert_equal(verify_hex(3), 0)
+    assert_equal(verify_hex(4), 10)
+    assert_equal(verify_hex(5), 16)
+    assert_equal(verify_hex(20), 26)
+    assert_equal(verify_hex(64), 64)
 }
