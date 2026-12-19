@@ -261,6 +261,8 @@ def check_creation(checker, n):
             checker.fail("E232", f"An escaping closure cannot capture with {mode}", capture,
                          "Escaping closures own their environment: capture with copy or move.")
         ty = checker.lookup(capture.value, capture).ty
+        if ty.name in checker.dyn_views:
+            checker.fail("E171", "A borrowed trait view cannot be captured", capture)
         held = ty
         while held.name == "array": held = held.elem
         if held.name == "error":

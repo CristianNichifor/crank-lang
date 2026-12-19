@@ -1,11 +1,61 @@
 # Borrowed dispatch
 
+## A shared trait parameter
+
+A function can accept different concrete records through one `ref dyn`
+parameter. The caller chooses the receiver and lends it for the call.
+This works on all four backends without build options.
+
+```crk test
+trait Scale { fn apply(self: ref Self, amount: i32) -> i32 }
+
+type Product { factor: i32 }
+type Offset { base: i32 }
+
+impl Scale for Product {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.factor * amount }
+}
+impl Scale for Offset {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.base + amount }
+}
+
+fn evaluate(value: ref dyn Scale, n: i32) -> i32 {
+    return Scale.apply(value, n)
+}
+
+test "one function, two receivers" {
+    let x = Product { factor: 7 }
+    let y = Offset { base: 22 }
+    assert_equal(evaluate(dyn(Scale, ref x), 3), 21)
+    assert_equal(evaluate(dyn(Scale, ref y), 3), 25)
+}
+```
+
+[Runtime selection](../../tests/pass/dyn-view.crk) also works when input
+determines which record reaches the same function body. A view can be
+forwarded to another parameter of the same type. The receiver must be a
+named plain record. Bind other argument expressions first so each sibling
+of a `dyn(...)` argument is a literal or name.
+
+This first slice accepts one shared, object-safe method with scalar arguments,
+a scalar or void result and no capability requirement. It requires a concrete
+implementation and an ordinary non-generic receiving function. Default and
+generic implementations, mutable views, storing or returning a view,
+capturing one and passing it to a task are outside this slice.
+
+Each view contains the borrowed address and a typed code reference. The
+single slot travels directly in the second word. Calling through it needs
+no allocation or type test. This representation is internal. The general
+multi-method table ABI remains unimplemented.
+
+## Selecting ordinary trait calls at build time
+
 Use `crank build --borrowed-dispatch TRAIT=RECORD[,RECORD...]` to lower
 selected trait calls through typed function values. Omit the option for
 ordinary static calls. Repeat the flag for another trait. List all selected
 plain records for a trait together. The source still uses ordinary trait calls.
 
-## Command line
+### Command line
 
 Build the [example](../../tests/fixtures/borrowed-dispatch-errors.crk)
 for native and Clang Wasm, then build it again for Direct Wasm.
@@ -39,7 +89,7 @@ With `--build-facts`, `build.json` records a single selection in
 `borrowed_dispatch` as an object with `trait` and `records` fields.
 Multiple selections produce an array of those objects in command-line order.
 
-## Python API
+### Python API
 
 The Python compiler API can lower ordinary trait calls through typed function
 values. Pass a `BorrowedDispatch` selection or a nonempty tuple of selections
@@ -89,7 +139,7 @@ write, and `-2 -3 5` for an inner failure, an outer failure and a nested
 success. After `Write.Full`, the three zeroes show the state left by both
 clear operations.
 
-## Selection and limits
+### Selection and limits
 
 - Supply the checked trait name and a nonempty tuple of distinct plain
   record names. Each record must implement the trait. Calls for other

@@ -831,6 +831,8 @@ class _Rewriter:
         callee = self.functions.get(call.children[0].value) if call.kind == "call" and call.children[0].kind == "name" else None
         if callee is None:
             raise Fault("E301", "spawn takes a direct call to a named function", call.token)
+        if callee.attrs.get("dyn_params"):
+            raise Fault("E171", "A borrowed trait view cannot be sent to a task", call.token)
         if any(p.attrs["comptime"] for p in callee.attrs["params"]):
             raise Fault("E309", "This slice spawns only functions without comptime parameters", call.token)
         if len(call.children) - 1 != len(callee.attrs["params"]):
