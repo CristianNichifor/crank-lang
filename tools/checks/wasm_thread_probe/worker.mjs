@@ -17,10 +17,16 @@ if (mode === 'stall') {
     if (mode === 'persistent') {
         // Report only after returning from Wasm. A matching report tells
         // the owner that this instance has stopped touching that job.
-        parentPort.on('message', ({token, pauseAfter, cancel}) => {
+        parentPort.on('message', function handle({token, pauseAfter, cancel, shutdown}) {
+            if (shutdown) {
+                // Earlier requests on this FIFO have returned from Wasm.
+                parentPort.off('message', handle);
+                parentPort.close();
+                return;
+            }
             const result = cancel ? guest.cancel_peer(argument, token)
                                   : guest.worker_entry(argument, token, pauseAfter);
-            parentPort.postMessage({threadId, token, result, cancel});
+            parentPort.postMessage({threadId, token, result, cancel, stack: guest.__stack_pointer.value, slot});
         });
     } else {
         if (mode === 'startup-failure') {
