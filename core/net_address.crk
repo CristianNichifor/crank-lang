@@ -11,6 +11,7 @@ pub error Error {
     InvalidPort = "invalid port",
     InvalidEncoding = "invalid endpoint encoding",
     NoRoom = "endpoint buffer full",
+    InvalidPrefix = "invalid numeric network prefix",
 }
 
 pub type IPv4Address { octets: [4]u8 }
@@ -202,9 +203,9 @@ pub fn write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize
 fn ipv6_body(buf: mut []u8, octets: []u8) -> Error!usize {
     // Only mapped IPv4 tails stay dotted.
     if octets[0..12] == view([12]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255 }) {
-        let prefix = view("::ffff:")
-        for i in 0..prefix.len { buf[i] = prefix[i] }
-        return dotted(mut buf, prefix.len, octets[12..16])
+        let marker = view("::ffff:")
+        for i in 0..marker.len { buf[i] = marker[i] }
+        return dotted(mut buf, marker.len, octets[12..16])
     }
 
     // Compress only the first longest run of at least two zero groups.
@@ -335,4 +336,56 @@ pub fn with_port(address: Address, port: u16) -> Endpoint {
         Address.IPv4(value) { return Endpoint.IPv4(IPv4Endpoint { address: value, port }) }
         Address.IPv6(value) { return Endpoint.IPv6(IPv6Endpoint { address: value, port }) }
     }
+}
+
+/// Network address with host bits cleared, and a count of leading bits.
+pub type Prefix { network: Address, length: u8 }
+
+impl Equal for Prefix from fields
+
+fn clear_host_bits(octets: mut []u8, length: u8) -> Error!void {
+    if length as usize > octets.len * 8 { fail Error.InvalidPrefix }
+    mut at = (length / 8) as usize
+    let bits = length % 8
+    if bits != 0 {
+        // Only shift by 1..7. Full-width prefixes never index past the end.
+        octets[at] = octets[at] & (255 - (255 >> bits))
+        at += 1
+    }
+    for i in at..octets.len { octets[i] = 0 }
+}
+
+/// Normalize a numeric address and prefix length without changing family.
+pub fn prefix(address: Address, length: u8) -> Error!Prefix {
+    match address {
+        Address.IPv4(value) {
+            mut network = value
+            try clear_host_bits(mut network.octets, length)
+            return Prefix { network: Address.IPv4(network), length }
+        }
+        Address.IPv6(value) {
+            mut network = value
+            try clear_host_bits(mut network.octets, length)
+            return Prefix { network: Address.IPv6(network), length }
+        }
+    }
+}
+
+/// Parse a bare address and decimal bit count separated by a slash.
+pub fn parse_prefix(data: []u8) -> Error!Prefix {
+    if data.len > 49 { fail Error.InvalidPrefix }
+    match bytes.split_once(data, '/') {
+        option.Option.Some(parts) {
+            let address = parse_address(parts.left) catch |why| { fail Error.InvalidPrefix }
+            let length = try decimal(parts.right, 128, Error.InvalidPrefix)
+            return prefix(address, length as u8)
+        }
+        option.Option.None { fail Error.InvalidPrefix }
+    }
+}
+
+/// Mixed families and malformed manually constructed prefixes never match.
+pub fn contains(range: Prefix, address: Address) -> bool {
+    let candidate = prefix(address, range.length) catch |why| { return false }
+    return candidate.network == range.network
 }

@@ -345,3 +345,42 @@ test "bare address parsing rejects endpoints, zones and names" {
         reject_bare(view(input))
     }
 }
+
+fn check_prefix(input: []u8, network: []u8, member: []u8, outside: []u8) -> net_address.Error!void {
+    let range = try net_address.parse_prefix(input)
+    assert(range.network == try net_address.parse_address(network))
+    let address = try net_address.parse_address(member)
+    assert(net_address.contains(range, address))
+    assert(range == try net_address.prefix(address, range.length))
+    assert(!net_address.contains(range, try net_address.parse_address(outside)))
+}
+
+test "network prefixes normalize host bits and preserve the address family" {
+    try check_prefix("192.0.2.129/25", "192.0.2.128", "192.0.2.255", "192.0.2.127")
+    try check_prefix("192.0.2.1/32", "192.0.2.1", "192.0.2.1", "192.0.2.0")
+    try check_prefix("192.0.2.1/0", "0.0.0.0", "255.255.255.255", "::ffff:192.0.2.1")
+    try check_prefix("2001:db8::1/0", "::", "ffff::1", "0.0.0.0")
+    try check_prefix("2001:db8:0:0:ffff::/65", "2001:db8:0:0:8000::", "2001:db8:0:0:8000::1", "2001:db8::1")
+    try check_prefix("::1/128", "::1", "::1", "::")
+    try check_prefix("::ffff:192.0.2.77/120", "::ffff:192.0.2.0", "::ffff:192.0.2.1", "192.0.2.1")
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_prefix(input: []u8) {
+    let unused = net_address.parse_prefix(input) catch |why| {
+        assert(why == net_address.Error.InvalidPrefix)
+        return
+    }
+    assert(false)
+}
+
+test "invalid network prefixes" {
+    for input in [16]str { "", "/", "/0", "127.0.0.1", "192.0.2.1/", "192.0.2.1/33", "192.0.2.1/24/0",
+        "192.0.2.1/01", "192.0.2.1/255.255.255.0", "::1/-1", "::1/+1", "::1/129", "::1/64 ",
+        "[::1]/128", "fe80::1%1/64", "localhost/0" } {
+        reject_prefix(view(input))
+    }
+    let network = try net_address.parse_address("192.0.2.1")
+    assert(!net_address.contains(net_address.Prefix { network, length: 24 }, network))
+    assert(!net_address.contains(net_address.Prefix { network, length: 255 }, network))
+}

@@ -598,6 +598,25 @@ append no terminator. If the result would exceed `out.len`, they fail with
 - `with_port(address: Address, port: u16) -> Endpoint` combines the address
   and port without changing the address family. Port zero is valid.
 
+`Prefix` is a copyable record with fields `network: Address` and
+`length: u8`. Equality compares both fields. A network prefix describes
+a set of addresses and grants no network access.
+
+- `prefix(address: Address, length: u8) -> Error!Prefix` keeps the first
+  `length` bits in network byte order and clears all remaining bits.
+  IPv4 allows 0 through 32 bits and IPv6 allows 0 through 128 bits.
+  Larger lengths fail with `Error.InvalidPrefix`.
+- `parse_prefix(data: []u8) -> Error!Prefix` accepts a bare numeric address,
+  a slash and an ASCII decimal length without signs, whitespace or leading
+  zeroes except the single digit zero. It normalizes host bits as `prefix`
+  does. For example, `192.0.2.129/25` has network address `192.0.2.128`.
+  Malformed input fails with `Error.InvalidPrefix`.
+- `contains(range: Prefix, address: Address) -> bool` compares the family
+  and the specified leading bits. A zero-length prefix matches every
+  address of its own family. Full-width prefixes match one address.
+  IPv4-mapped addresses remain IPv6. A manually constructed prefix with
+  an invalid length or nonzero host bits matches nothing.
+
 `Endpoint` is a copyable enum with variants `IPv4(IPv4Endpoint)` and
 `IPv6(IPv6Endpoint)`. All address and endpoint types implement `Equal`.
 Equality compares the family, address octets and, for endpoints, the port.
