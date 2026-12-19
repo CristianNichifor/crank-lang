@@ -76,7 +76,7 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(dst.read_bytes(), data.upper())
 
     @contextmanager
-    def controlled_provider(self, reads, credits, *, cancel_at=None):
+    def controlled_provider(self, reads, credits, *, cancel_at=None, read_some=False):
         import wasmtime
         from wasmtime import component
 
@@ -147,7 +147,7 @@ class HeldStreamTests(unittest.TestCase):
                 interface.add_func('subscribe-duration', timer)
 
         with wasmtime.Store(engine) as store:
-            binary = build_filter(FILTER, cancellable=cancel_at is not None)
+            binary = build_filter(FILTER, cancellable=cancel_at is not None, read_some=read_some)
             adapter = HeldFilter(engine, linker, store, binary)
             reader = component.ResourceHost.own(1, input_type).to_any(store)
             writer = component.ResourceHost.own(2, output_type).to_any(store)
@@ -201,6 +201,43 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(list(steps), [Progress(4, 4, 'cancelled')])
             self.assertEqual(operations, [('read', 4), ('write', b'ABCD'), 'flush'])
             self.assertEqual(drops, [5, 3, 5, 4, 5, 4])
+
+    def test_read_some_bounds_each_request_and_flushes_before_the_next_read(self):
+        data = bytes(range(256)) * 16
+        with self.controlled_provider([b'', data, b'ab', None], [4096, 1, 2, 1], read_some=True) as provider:
+            adapter, reader, writer, _, operations, drops, _ = provider
+            steps = adapter.steps(reader, writer, 4096, 5000, frames=3)
+            self.assertEqual(list(steps), [Progress(0, 0, 'would-block'), Progress(4098, 4098, 'eof')])
+            self.assertEqual(operations, [('read', 4096), ('read', 4096), ('write', data.upper()), 'flush',
+                                          ('read', 4096), ('write', b'AB'), 'flush', ('read', 4096)])
+            self.assertEqual(drops, [5, 3, 5, 3, 5, 4, 5, 3, 5, 4, 5, 3])
+
+    def test_read_some_preserves_cancellation_between_short_frames(self):
+        with self.controlled_provider([b'a'], [1, 1], cancel_at=4, read_some=True) as provider:
+            adapter, reader, writer, cancel, operations, _, _ = provider
+            result = adapter.transfer(reader, writer, 4096, 5000, frames=2, cancel=cancel)
+            self.assertEqual(result, Progress(1, 1, 'cancelled'))
+            self.assertEqual(operations, [('read', 4096), ('write', b'A'), 'flush'])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses a socket as both stdin and stdout')
+    def test_read_some_cli_replies_while_the_sender_stays_open(self):
+        for backend in ('direct', 'clang'):
+            if backend == 'clang' and not shutil.which('clang'):
+                continue
+            peer, held = socket.socketpair()
+            with self.subTest(backend=backend), peer, held:
+                peer.settimeout(15)
+                command = [sys.executable, '-m', 'tools.checks.wasm_held_streams', str(FILTER),
+                           '--limit', '4096', '--frames', '2', '--read-some', '--timeout-ms', '10000',
+                           '--backend', backend]
+                with subprocess.Popen(command, cwd=ROOT, stdin=held, stdout=held, stderr=subprocess.PIPE) as child:
+                    # Each reply is required before the peer sends another byte.
+                    for request in (b'a', b'b'):
+                        peer.sendall(request)
+                        self.assertEqual(peer.recv(1), request.upper())
+                    _, report = child.communicate(timeout=15)
+                    self.assertEqual(child.returncode, 0, report)
+                    self.assertEqual(json.loads(report), {'consumed': 2, 'accepted': 2, 'status': 'complete'})
 
     def test_deadline_is_not_reset_between_frames(self):
         import wasmtime

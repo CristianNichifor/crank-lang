@@ -33,11 +33,19 @@ The host confirms each flush before reading the next frame. The standard
 input provider can buffer unread data, so keep the same host alive until the
 last frame.
 
+For interactive filters, use `--read-some` to flush after each nonempty
+read. For example, `--read-some --limit 4096 --frames 2` replies twice even
+when a peer sends one byte and waits for each reply. The limit caps the
+requested bytes per read. The provider can split or combine the sender's
+writes. An empty read that signals backpressure does not use up a frame.
+Use the default fixed-size mode when the protocol requires exact framing.
+
 For an embedding, pass the bytes from `build_filter(source)` to
 `HeldFilter(engine, linker, store, binary)` with a configured WASI 0.2
 linker. Call `transfer(source, destination, limit, timeout_ms, frames=N)` with live
 input and output resources from the same store. The caller retains both
-owners and must keep them exclusively available for the call. The API
+owners and must keep them exclusively available for the call. To select the
+same interactive behavior, use `build_filter(source, read_some=True)`. The API
 assumes a trusted host and adapter. The CLI sets a 20-million-unit Wasmtime
 fuel budget for the entire session. An embedding supplies its own execution limits.
 
@@ -70,7 +78,9 @@ transfer with `deadline`.
 
 - The per-frame limit is 1 through 4096 bytes. The frame count must be
   positive and defaults to one. EOF ends the session after any short final
-  frame. Other input failures suppress the incomplete reply.
+  frame. In interactive mode, each nonempty read counts as a complete
+  frame and observing EOF needs a subsequent read. Other input failures
+  suppress the incomplete reply.
 - One timeout covers all frames and backpressure waits. It is 1 through
   60000 ms and defaults to 5000. It governs polling and cannot interrupt
   a running host call or Crank function.

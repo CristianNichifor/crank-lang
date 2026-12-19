@@ -34,7 +34,7 @@ _STDIO = """(component
   (func (export "output") (result (own $output)) (canon lift (core func $out))))"""
 
 
-def build_filter(source, *, backend='direct', cancellable=False):
+def build_filter(source, *, backend='direct', cancellable=False, read_some=False):
     """Compile and wrap a Crank export without exposing any host import to it."""
     if backend not in ('direct', 'clang'):
         raise ValueError('expected direct or clang')
@@ -49,7 +49,7 @@ def build_filter(source, *, backend='direct', cancellable=False):
         entry = json.loads((output / 'module.json').read_text(encoding='utf-8')).get('transform', {})
         if not (entry.get('c_export') and entry.get('params') == ['u8'] and entry.get('return') == 'u8'):
             raise ValueError('expected export extern "C" fn transform(byte: u8) -> u8')
-        return encode_filter((output / 'module.wasm').read_bytes(), cancel=cancellable)
+        return encode_filter((output / 'module.wasm').read_bytes(), cancel=cancellable, read_some=read_some)
 
 
 @dataclass(frozen=True)
@@ -160,6 +160,8 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('--limit', type=int, required=True)
     parser.add_argument('--frames', type=int, default=1, help='maximum number of frames to transfer')
+    parser.add_argument('--read-some', action='store_true',
+                        help='flush each nonempty read without waiting for a full frame')
     parser.add_argument('--timeout-ms', type=int, default=5000)
     parser.add_argument('--backend', choices=['direct', 'clang'], default='direct')
     args = parser.parse_args()
@@ -170,7 +172,7 @@ def main():
     if not 1 <= args.timeout_ms <= 60_000:
         parser.error('--timeout-ms must be 1..60000')
     try:
-        binary = build_filter(args.source, backend=args.backend)
+        binary = build_filter(args.source, backend=args.backend, read_some=args.read_some)
     except (ValueError, subprocess.TimeoutExpired) as error:
         parser.error(str(error))
     options = wasmtime.Config()

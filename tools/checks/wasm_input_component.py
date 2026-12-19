@@ -215,11 +215,11 @@ def encode_fill_reader():
     return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True)
 
 
-def encode_filter(core, *, cancel=False):
+def encode_filter(core, *, cancel=False, read_some=False):
     """Wrap an import-free Crank transform(u8) -> u8 and borrow a held input stream."""
     if _imports(core):
         raise ValueError('the stream filter cannot import host functions')
-    guest = _guest(chunks=True, fill=True, transform=True, cancel=cancel)
+    guest = _guest(chunks=True, fill=True, transform=True, cancel=cancel, read_some=read_some)
     return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True, transform=core, cancel=cancel)
 
 
@@ -259,7 +259,7 @@ def _poll_mask(poll, load, handles, descriptor, payload, count, index, mask):
     ])
 
 
-def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transform=False):
+def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transform=False, read_some=False):
     payload = _CHUNK_PAYLOAD if chunks else _SCALAR_PAYLOAD
     module = Module()
 
@@ -324,20 +324,25 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
                  + release_borrow + (local_get(2) + close if transform else b'')
                  + _i32(44) + _i32(_FILL_STATUS.labels.index('invalid-length')) + store
                  + _i32(36) + OP['return'] + OP['end'])
+        # For a live stream, one positive read completes the frame. The
+        # default instead fills it with bounded requests under one timer.
+        request = local_get(length)
+        advance = local_set(total)
+        if not read_some:
+            request += (_i32(_READ_STEP) + local_get(length) + _i32(_READ_STEP)
+                        + OP['i32.lt_u'] + OP['select'])
+            advance = local_tee(total) + local_get(1) + OP['i32.lt_u'] + OP['br_if'] + b'\0'
+
         consume = b''.join([
             OP['block'] + b'\x40' + OP['loop'] + b'\x40',
             poll_once,
-            # Clamp the next request to the unfilled suffix and one step.
             local_get(1) + local_get(total) + OP['i32.sub'] + local_set(length),
-            local_get(stream) + local_get(mask),
-            local_get(length) + _i32(_READ_STEP),
-            local_get(length) + _i32(_READ_STEP) + OP['i32.lt_u'] + OP['select'],
+            local_get(stream) + local_get(mask) + request,
             call(read_status) + local_tee(mask) + OP['br_if'] + b'\x01',
             # A successful read is strictly positive and bounded above by
             # the request. Copy now, before the next poll reuses the bytes.
             local_get(total) + _i32(32) + load + local_tee(length) + append,
-            local_get(total) + local_get(length) + OP['i32.add'] + local_tee(total),
-            local_get(1) + OP['i32.lt_u'] + OP['br_if'] + b'\0',
+            local_get(total) + local_get(length) + OP['i32.add'] + advance,
             _i32(256 + _FILL_STATUS.labels.index('complete')) + local_set(mask),
             OP['end'] + OP['end'],
         ])
