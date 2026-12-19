@@ -225,14 +225,15 @@ fn earlier(a: Origin, b: Origin) -> Origin {
 
 // Competing paths at one boundary have identical futures. Keeping only
 // the earliest start at each state preserves the leftmost-longest match.
-fn locate(pattern: ref Pattern, input: []u8, first: usize, stop: usize, best: mut Match, found: mut bool) {
+fn locate(pattern: ref Pattern, input: []u8, offset: usize, first: usize, stop: usize, best: mut Match, found: mut bool) {
+    if offset != 0 and pattern.atoms[first].start_anchor { return }
     let dead = Origin { live: false, start: 0 }
     mut states = [65]Origin { repeat dead }
-    states[first] = Origin { live: true, start: 0 }
+    states[first] = Origin { live: true, start: offset }
     for i in first..stop {
         if pattern.atoms[i].optional { states[i + 1] = states[i] }
     }
-    mut at: usize = 0
+    mut at = offset
     while true {
         let last = states[stop]
         if last.live and (at == input.len or !pattern.atoms[first].end_anchor) {
@@ -261,9 +262,14 @@ fn locate(pattern: ref Pattern, input: []u8, first: usize, stop: usize, best: mu
 /// Return half-open byte offsets for the earliest match, preferring the
 /// longest match at that position regardless of alternative order.
 export fn find(pattern: ref Pattern, input: []u8) -> option.Option(Match) {
-    mut best = Match { start: 0, end: 0 }
+    return find_from(ref pattern, input, 0)
+}
+
+fn find_from(pattern: ref Pattern, input: []u8, offset: usize) -> option.Option(Match) {
+    if offset > input.len { return option.Option(Match).None }
+    mut best = Match { start: offset, end: offset }
     if pattern.len == 0 {
-        if pattern.empty_start and pattern.empty_end and input.len != 0 { return option.Option(Match).None }
+        if pattern.empty_start and (offset != 0 or (pattern.empty_end and input.len != 0)) { return option.Option(Match).None }
         if pattern.empty_end { best = Match { start: input.len, end: input.len } }
         return option.Option(Match).Some(best)
     }
@@ -271,9 +277,34 @@ export fn find(pattern: ref Pattern, input: []u8) -> option.Option(Match) {
     mut first: usize = 0
     while first < pattern.len {
         let stop = pattern.atoms[first].stop as usize
-        locate(ref pattern, input, first, stop, mut best, mut found)
+        locate(ref pattern, input, offset, first, stop, mut best, mut found)
         first = stop
     }
     if !found { return option.Option(Match).None }
     return option.Option(Match).Some(best)
+}
+
+/// Position in a non-overlapping search. Holds no references to the input.
+pub type Cursor { private offset: usize, private done: bool }
+
+pub fn cursor() -> Cursor {
+    return Cursor { offset: 0, done: false }
+}
+
+/// Use the same pattern and input on each call. Empty matches advance one
+/// byte unless already at the end, where the cursor becomes exhausted.
+pub fn next_match(pattern: ref Pattern, input: []u8, position: mut Cursor) -> option.Option(Match) {
+    if position.done { return option.Option(Match).None }
+    let result = find_from(ref pattern, input, position.offset)
+    match result {
+        option.Option.None { position.done = true }
+        option.Option.Some(hit) {
+            position.offset = hit.end
+            if hit.start == hit.end {
+                if hit.end == input.len { position.done = true }
+                else { position.offset += 1 }
+            }
+        }
+    }
+    return result
 }

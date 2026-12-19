@@ -47,13 +47,13 @@ def literal(data):
     return f'[{len(data)}]u8 {{ ' + ', '.join(map(str, data)) + ' }'
 
 
-def leftmost_longest(oracle, data):
+def leftmost_longest(oracle, data, offset=0):
     # Force each candidate end with a lookahead on the original input. Slicing
     # would move strict anchors and Python's search prefers earlier branches.
     candidates = []
     for end in range(len(data) + 1):
         suffix = rb'(?=[\s\S]{%d}\Z)' % (len(data) - end)
-        hit = re.search(b'(?:' + oracle.pattern + b')' + suffix, data)
+        hit = re.compile(b'(?:' + oracle.pattern + b')' + suffix).search(data, offset)
         if hit:
             candidates.append((hit.start(), -hit.end()))
     if not candidates:
@@ -61,6 +61,14 @@ def leftmost_longest(oracle, data):
     start, negative_end = min(candidates)
     assert len(data) < 15
     return 16 * start - negative_end
+
+
+def next_offset(oracle, data, previous):
+    if previous == 255:
+        return 255
+    start, end = divmod(previous, 16)
+    offset = end + (start == end)
+    return 255 if offset > len(data) else leftmost_longest(oracle, data, offset)
 
 
 def fixture():
@@ -71,7 +79,7 @@ def fixture():
     samples = ', '.join(literal(data.ljust(width, b'\0')) for data in inputs)
     lengths = ', '.join(str(len(data)) for data in inputs)
     lines = ['import "core:regex"', 'import "core:option"',
-             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8, offsets: [{count}]u8) {{',
+             f'fn verify(pattern: ref regex.Pattern, expected: [{count}]u8, offsets: [{count}]u8, following: [{count}]u8) {{',
              f'    let samples = [{count}][{width}]u8 {{ {samples} }}',
              f'    let lengths = [{count}]usize {{ {lengths} }}',
              f'    for i in 0..{count} {{',
@@ -80,6 +88,13 @@ def fixture():
              '        match regex.find(ref pattern, input) {',
              '            option.Option.None { assert_equal(offsets[i], 255) }',
              '            option.Option.Some(hit) { assert_equal(hit.start * 16 + hit.end, offsets[i] as usize) }',
+             '        }',
+             '        mut position = regex.cursor()',
+             '        for expected_hit in [2]u8 { offsets[i], following[i] } {',
+             '            match regex.next_match(ref pattern, input, mut position) {',
+             '                option.Option.None { assert_equal(expected_hit, 255) }',
+             '                option.Option.Some(hit) { assert_equal(hit.start * 16 + hit.end, expected_hit as usize) }',
+             '            }',
              '        }',
              '        let search = regex.is_match(ref pattern, input)',
              '        let full = regex.full_match(ref pattern, input)',
@@ -93,7 +108,8 @@ def fixture():
         lines.append(f'test "pattern {index}: {raw.hex()}" {{')
         lines.append(f'    let pattern = try regex.compile({literal(raw)})')
         offsets = bytes(leftmost_longest(oracle, data) for data in inputs)
-        lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)})')
+        following = bytes(next_offset(oracle, data, prev) for data, prev in zip(inputs, offsets))
+        lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)}, {literal(following)})')
         lines.append('}')
     return '\n'.join(lines) + '\n'
 

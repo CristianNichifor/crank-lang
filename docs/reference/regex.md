@@ -10,19 +10,42 @@ allocator, host capability or mutable pattern.
 | `regex.compile(raw: []u8)` | `regex.Error!regex.Pattern` |
 | `regex.is_match(ref pattern, input)` | whether any contiguous substring matches |
 | `regex.find(ref pattern, input)` | `option.Option(regex.Match)` with half-open byte offsets |
+| `regex.cursor()` | a fresh `regex.Cursor` at byte zero |
+| `regex.next_match(ref pattern, input, mut position)` | the next non-overlapping `option.Option(regex.Match)` |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
 
 `find` chooses the smallest start offset, then the longest match beginning
 there. For example, `a|aa` on `xaa` returns the range `1..3`. Use
 `input[hit.start..hit.end]` to borrow the selected bytes. An empty match has
-equal offsets. When iterating, advance at least one byte after an empty
-match and stop at the input end.
+equal offsets.
+
+For repeated searches, pass the same pattern and complete input to
+`next_match` each time. The cursor holds only a position and an exhaustion
+flag. Offsets and anchors always refer to the original input. The next search
+starts at the previous end, advancing one extra byte after an empty match.
+A match may end at the final byte boundary and be followed by one empty
+match there. After that empty match or a failed search the cursor always
+returns `None`.
 
 A substring can be empty, including at the end of the input. The empty pattern
 matches every input in `is_match` and only an empty input in `full_match`.
 
 ```crk test
 import "core:regex"
+import "core:option"
+
+test "count digit runs" {
+    let digits = try regex.compile("[0-9]+")
+    mut position = regex.cursor()
+    mut count = 0
+    while true {
+        match regex.next_match(ref digits, "one2three45", mut position) {
+            option.Option.Some(_) { count += 1 }
+            option.Option.None { break }
+        }
+    }
+    assert_equal(count, 2)
+}
 
 test "validate an identifier" {
     let identifier = try regex.compile("[A-Za-z_][A-Za-z0-9_]*")
@@ -87,6 +110,8 @@ input for each alternative to select the leftmost-longest match.
 For `m` atoms and `n` input bytes, matching takes O((m + 1)(n + 1)) time and
 uses a fixed array of 65 boolean states for boolean queries. The offset
 query stores a live bit and the earliest start at each boundary instead.
+Each call to `next_match` can scan all remaining bytes. Iterating over
+every match may therefore take O((m + 1)(n + 1)²) time with fixed storage.
 Compilation takes linear time in the raw pattern length. Byte-range expansion
 is bounded by the 256-byte alphabet.
 Neither operation allocates or recurses. The compiled pattern's size is bounded
