@@ -1,6 +1,6 @@
 """Private host probe. Only exact numeric loopback addresses can reach a socket."""
 from concurrent.futures import CancelledError
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import selectors
 import socket
 from threading import Event, Lock
@@ -52,7 +52,10 @@ def _bound(policy: _NetworkPolicy, requested, kind):
         listener = policy.listener(requested, _wire(sock.getsockname()))
         if kind == socket.SOCK_STREAM:
             sock.listen(1)
-        yield sock, listener
+            with _TcpListener(sock, listener) as tcp:
+                yield sock, tcp
+        else:
+            yield sock, listener
 
 
 class _Connection:
@@ -132,10 +135,10 @@ class _CancellableTransfer:
     opening another socket. Scheduling delays can extend that interval.
     """
 
-    def __init__(self, connection, deadline_ns):
+    def __init__(self, owner, deadline_ns):
         if deadline_ns is not None and (type(deadline_ns) is not int or deadline_ns < 0):
             raise ValueError("expected a nonnegative monotonic deadline in nanoseconds")
-        self._connection = connection
+        self._owner = owner
         self._deadline_ns = deadline_ns
         self._cancelled = Event()
 
@@ -155,7 +158,7 @@ class _CancellableTransfer:
             raise TimeoutError("socket transfer timed out")
         return timeout_ns - now
 
-    def _transfer(self, stream, event, operation, data):
+    def _transfer(self, stream, event, operation, *args):
         timeout = stream.gettimeout()
         timeout_ns = monotonic_ns() + int(timeout * 1_000_000_000)
         # A stopped transfer needs no selector and leaves socket mode untouched.
@@ -171,7 +174,7 @@ class _CancellableTransfer:
                     self._remaining(timeout_ns)
                     try:
                         # A completed transfer wins a racing cancellation.
-                        return operation(data)
+                        return operation(*args)
                     except BlockingIOError:
                         # Readiness can go stale. Keep both absolute time limits.
                         continue
@@ -181,15 +184,15 @@ class _CancellableTransfer:
 
 class _CancellableReader(_CancellableTransfer):
     def read_into(self, buffer):
-        with self._connection._exclusive():
-            stream = self._connection._read_socket(buffer)
+        with self._owner._exclusive():
+            stream = self._owner._read_socket(buffer)
             return self._transfer(stream, selectors.EVENT_READ, stream.recv_into, buffer)
 
 
 class _CancellableWriter(_CancellableTransfer):
     def write(self, data):
-        with self._connection._exclusive():
-            stream = self._connection._write_socket(data)
+        with self._owner._exclusive():
+            stream = self._owner._write_socket(data)
             return self._transfer(stream, selectors.EVENT_WRITE, stream.send, data)
 
 
@@ -215,16 +218,67 @@ def _connect_resolved(policy, resolver, host, service):
         yield stream
 
 
-@contextmanager
+class _TcpListener:
+    """Bind all ordinary and cancellable accepts to the same checked socket."""
+
+    def __init__(self, server, policy):
+        self._server = server
+        self._policy = policy
+        self._busy = Lock()
+
+    @property
+    def local(self):
+        return self._policy.local
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        # A waiter must restore socket mode before its listener is closed.
+        with self._busy:
+            self._server.close()
+
+    def cancellable_accept(self, deadline_ns=None):
+        return _CancellableAccept(self, deadline_ns)
+
+    @contextmanager
+    def _accept(self, waiter=None):
+        with ExitStack() as resources:
+            def take_peer():
+                # Own the new descriptor even if restoring listener mode fails.
+                stream, peer = self._server.accept()
+                resources.enter_context(stream)
+                return stream, peer
+
+            if not self._busy.acquire(blocking=False):
+                raise RuntimeError("listener busy")
+            try:
+                if self._server.fileno() == -1:
+                    raise ValueError("listener closed")
+                if _wire(self._server.getsockname()) != self.local:
+                    raise PermissionError("listener endpoint differs")
+                if waiter is None:
+                    stream, peer = take_peer()
+                else:
+                    stream, peer = waiter._transfer(self._server, selectors.EVENT_READ, take_peer)
+            finally:
+                self._busy.release()
+            # A completed accept wins a racing cancel, subject to the peer grant.
+            self._policy.accept(_wire(peer))
+            stream.settimeout(_TIMEOUT)
+            with _Connection(stream) as connection:
+                yield connection
+
+
+class _CancellableAccept(_CancellableTransfer):
+    def accept(self):
+        return self._owner._accept(self)
+
+
 def _accept(server, listener):
-    if _wire(server.getsockname()) != listener.local:
-        raise PermissionError("listener endpoint differs")
-    stream, peer = server.accept()
-    with stream:
-        stream.settimeout(_TIMEOUT)
-        listener.accept(_wire(peer))
-        with _Connection(stream) as connection:
-            yield connection
+    if not isinstance(listener, _TcpListener) or server is not listener._server:
+        raise PermissionError("listener socket differs")
+    return listener._accept()
 
 
 def _require_datagram(sock):
