@@ -11,7 +11,9 @@ python3 tools/checks/wasm_thread_probe/run.py
 The script builds one plain and one shared-memory wasm32 module from the same
 C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
-There are no language, runtime, CLI or build-default changes.
+The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
+archive their outputs with the correctness evidence. Live Chromium and
+legacy WASI runs require separate executables and remain local checks.
 
 The fourteen Node handshake tests cover the following cases.
 
