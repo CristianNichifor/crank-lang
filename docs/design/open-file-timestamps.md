@@ -32,9 +32,12 @@ time records changes to metadata and needs its own meaning.
 - [Interpreter](../../crank_lang/interpreter/os_dirs.py) uses the integer
   `os.fstat(handle).st_mtime_ns` result. The private Node adapter in
   [wasm-node-files.mjs](../../runtime/js/wasm-node-files.mjs) uses
-  `fstatSync(handle, {bigint: true}).mtimeNs`. These avoid floating-point and
-  preserve negative values. Both require positive regular-file classification
-  and report an unavailable timestamp when metadata or range is unknown.
+  `fstatSync(handle, {bigint: true}).mtimeNs`. Both require regular-file
+  classification and report unavailable when metadata or range is unknown.
+  On Windows, Node 24.11.1 reported −123456800 ns as 4294967295876543200 ns.
+  The difference is exactly 2³² seconds. The adapter reports unavailable for
+  Windows values in [2³¹, 2³²) seconds, including genuine dates in that range,
+  because it cannot distinguish them from wrapped negative seconds.
 - Native Windows currently queries size using `_fstat64`, which does not
   preserve fractional seconds for modification time. Investigate
   `GetFileTime` on the held OS handle, conversion from 100-ns ticks since

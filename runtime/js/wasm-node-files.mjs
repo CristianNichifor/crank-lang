@@ -57,12 +57,16 @@ const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : 
 
 // Private timestamp adapter prototype, not mapped into Wasm imports yet.
 // A successful signed timestamp may itself be negative; the status is separate.
-export function fileModifiedNs(handle, stat = fstatSync) {
+export function fileModifiedNs(handle, stat = fstatSync, platform = process.platform) {
   if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
   try {
     const info = stat(handle, {bigint: true});
     const nanos = info.mtimeNs;
     if (!info.isFile() || typeof nanos !== 'bigint' || nanos < -(1n << 63n) || nanos >= 1n << 63n)
+      return {status: UNAVAILABLE};
+    // Windows Node can widen negative seconds as an unsigned 32-bit value.
+    // The upper half of that range also describes real dates in 2038–2106.
+    if (platform === 'win32' && nanos >= (1n << 31n) * 1000000000n && nanos < (1n << 32n) * 1000000000n)
       return {status: UNAVAILABLE};
     return {status: 0, nanos};
   } catch (error) {

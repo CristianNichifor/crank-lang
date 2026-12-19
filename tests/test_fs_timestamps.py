@@ -92,7 +92,7 @@ class FileTimestampTests(unittest.TestCase):
     def test_node_held_descriptor_and_status_mapping(self):
         script = """
 import assert from 'node:assert/strict';
-import {openSync, closeSync, readSync, writeFileSync, renameSync, constants} from 'node:fs';
+import {openSync, closeSync, readSync, writeFileSync, renameSync, constants, fstatSync} from 'node:fs';
 const {fileModifiedNs} = await import(process.argv[1]);
 const expected = BigInt(process.argv[2]);
 const fd = openSync('held', 'r');
@@ -100,8 +100,22 @@ const writeFd = openSync('held', constants.O_WRONLY);
 const byte = Buffer.alloc(1);
 assert.equal(readSync(fd, byte), 1);
 assert.equal(byte.toString(), 'a');
-assert.deepEqual(fileModifiedNs(fd), {status: 0, nanos: expected});
-assert.deepEqual(fileModifiedNs(writeFd), {status: 0, nanos: expected});
+for (const handle of [fd, writeFd]) {
+    const raw = fstatSync(handle, {bigint: true}).mtimeNs;
+    if (process.platform === 'win32' && expected < 0n && raw !== expected) {
+        assert.equal(raw, expected + (1n << 32n) * 1000000000n);
+        assert.deepEqual(fileModifiedNs(handle), {status: -2});
+    } else {
+        assert.deepEqual(fileModifiedNs(handle), {status: 0, nanos: expected});
+    }
+}
+const limit = (1n << 31n) * 1000000000n;
+for (const nanos of [limit - 1n, limit, 2n * limit - 1n, 2n * limit]) {
+    const stat = () => ({isFile: () => true, mtimeNs: nanos});
+    const ambiguous = nanos >= limit && nanos < 2n * limit;
+    assert.deepEqual(fileModifiedNs(3, stat, 'win32'), ambiguous ? {status: -2} : {status: 0, nanos});
+    assert.deepEqual(fileModifiedNs(3, stat, 'linux'), {status: 0, nanos});
+}
 if (process.platform !== 'win32') {
     renameSync('held', 'old');
     writeFileSync('held', 'replacement');
