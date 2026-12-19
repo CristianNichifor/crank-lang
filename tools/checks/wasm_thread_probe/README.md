@@ -96,7 +96,7 @@ from the peer after it returns from Wasm (or worker teardown). Only then
 can it call `release_slot(state, token)` to return a terminal slot to idle.
 A cancelled phase alone cannot prove that a participant has stopped writing.
 The persistent test uses a single ordered channel with one live submission.
-The browser endpoint still uses a fresh pair of workers for each call.
+The browser endpoint uses a fresh pair of workers per batch.
 
 The sum measures correctness and worker participation. No speed or scheduling
 claim follows from the test.
@@ -108,13 +108,16 @@ as byte arrays. Run `run.py` first. From a secure same-origin page served at
 the repository root, an example module invocation is
 
 ```js
-import {runBrowserProbe} from './tools/checks/wasm_thread_probe/browser.mjs';
+import {runBrowserBatch, runBrowserProbe} from './tools/checks/wasm_thread_probe/browser.mjs';
 const binary = async name => {
     const response = await fetch('./outputs/wave2/wasm-thread-probe/' + name + '.wasm');
     if (!response.ok) throw new Error('Missing probe binary');
     return response.arrayBuffer();
 };
-console.log(await runBrowserProbe(await binary('scalar'), await binary('threaded')));
+const scalar = await binary('scalar'), threaded = await binary('threaded');
+console.log(await runBrowserProbe(scalar, threaded));
+if (crossOriginIsolated)
+    console.log(await runBrowserBatch(scalar, threaded, ['run', 'cancel-peer', 'run']));
 ```
 
 For the threaded path, serve the page and module workers with cross-origin
@@ -124,22 +127,65 @@ and shared memory support before creating two dedicated module workers.
 Each worker independently checks isolation before instantiating the guest.
 Once both are ready, the caller worker enters Wasm and sends its peer the
 start request over a private message channel. Only the workers can block.
-The expected result is 1,001,000 in either mode.
+A normal job returns 1,001,000 in either mode.
 
-Setup refusal, including a synchronous failure to clone the run request,
-selects the scalar binary. After submission, timeout or worker
-failure rejects the operation without replay. The page requests termination
-of both workers and never reuses their memory. The guest waits at most five
-seconds and a separate ten-second host timer covers startup and reporting.
+`runBrowserProbe` submits one normal job. `runBrowserBatch` reuses both
+instances for an ordered sequence of jobs. The page snapshots the shared
+state only after receiving matching reports from both workers. It ignores
+older reports and rejects future generations. Each new submission
+acknowledges the preceding reports and lets the caller release the slot
+before the next entry. The final slot retires with its workers.
 
-`run.py` also runs twelve offline [browser adapter tests](browser.test.mjs)
+The `cancel-peer` case deliberately cancels a pending peer before forwarding
+its entry request. The caller still performs its own 1,000 additions and
+returns -1. The peer reports a rejected claim. The following submission must
+run with a fresh generation. This exercises cancellation at a fixed point.
+It does not provide asynchronous interruption of running jobs. A batch
+requesting cancellation requires workers and rejects before running any
+scalar jobs if setup fails.
+
+For normal jobs, setup refusal or a synchronous failure to clone the
+first request selects the scalar binary. After submission, timeout, worker
+failure or a later clone failure rejects the batch without replay. The page
+requests termination of both workers and discards their memory. Each guest
+wait lasts at most five seconds. A separate ten-second host timer covers
+worker startup and reporting for the whole batch.
+
+`run.py` also runs seventeen offline [browser adapter tests](browser.test.mjs)
 using Node workers, structured cloning and real message ports. The adapter
 simulates secure context and isolation flags. It cannot verify browser
 headers, browser worker loading or page responsiveness on an actual engine.
 
-### Browser verification
+### Live browser verification
 
-On 2026-12-19, Headless Chromium 158.0.8127.0 on Linux ran the local
+Run the optional [browser test](browser-live.mjs) after `run.py`. Supply a
+local Chromium executable and a Node installation that can resolve
+`puppeteer-core`. If it is installed separately, point `NODE_PATH` at that
+installation's `node_modules` directory. The test downloads nothing.
+Additional browser flags may follow the executable path.
+
+```sh
+node tools/checks/wasm_thread_probe/browser-live.mjs /path/to/chromium
+```
+
+The test serves only the two probe modules, two binaries and three test
+pages on an ephemeral loopback port. It verifies a single call and a
+32-job batch per page. The isolated page cancels every third peer starting
+with the second, checks each generation's counters and stack slots, and
+requires the page timer to advance. A separate batch deliberately sends
+the previous token on its second request and must fail without replay.
+The unisolated and policy-denied pages must run normal jobs on the caller
+and refuse a batch requiring cancellation. All pages must have zero live
+workers after teardown.
+
+This passed locally with Headless Chromium 158.0.8127.0 and Puppeteer Core
+26.3.0 on Linux x86-64 on 2026-12-19. The local headless shell required
+a process-specific sandbox exemption. The script leaves sandboxing at the
+browser default. This is one engine on one host.
+
+### Earlier single-call evidence
+
+Before the batch extension, on 2026-12-19, Headless Chromium 158.0.8127.0 on Linux ran the local
 probe five times in each of three configurations. For each configuration
 we served the same two Wasm binaries and module scripts from loopback.
 
@@ -173,7 +219,7 @@ not establish latency, cross-browser support or production pool safety.
 - Verify the design's separate `wasi.thread-spawn`/`wasi_thread_start`
   contract with a compatible Wasmtime. The worker probe exercises the `env` spelling
   under Node and Chromium.
-- W2 still needs automated browser coverage and validation on other engines.
+- W2 still needs browser verification in hosted CI and validation on other engines.
 - W3 still needs Direct Wasm shared-memory imports, atomic instructions,
   stack handling and a synchronized allocator. The probe compiles C with
   Clang and makes no Direct Wasm or Crank code generation claim.
