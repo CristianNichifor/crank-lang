@@ -87,7 +87,16 @@ def render(report, base=None):
         elif place["permission"] is None: reason = f"not allowed: {place['package']} has no line in [permissions]"
         else: reason = f"not allowed: {place['permission']}"
         what = place["kind"] + (f" {place['symbol']}" if "symbol" in place else "")
-        where = f"{os.path.relpath(place['file'], base)}:{place['line']}" if place["line"] else f"--{place['kind']} {place['file']}"
+        file = place["file"]
+        if place["line"]:
+            try:
+                file = os.path.relpath(file, base)
+            except ValueError:
+                # Windows cannot make a path relative to another drive.
+                pass
+            where = f"{file}:{place['line']}"
+        else:
+            where = f"--{place['kind']} {file}"
         lines.append(f"{place['package']}  {where}  {what if place['line'] else 'linked'}  {reason}")
     count = {kind: sum(NEEDS[place["kind"]] == kind for place in report["places"]) for kind in ("unsafe", "extern")}
     refused = sum(not place["allowed"] for place in report["places"])

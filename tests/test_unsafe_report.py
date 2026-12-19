@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import ntpath
 from pathlib import Path
 import tempfile
 import unittest
@@ -60,9 +61,20 @@ class UnsafeReportTests(unittest.TestCase):
         self.assertEqual(report['places'][0]['symbol'], 'c_work')
         self.assertEqual(report['permissions'], str(self.config))
         text = render(report, self.root).splitlines()
-        self.assertEqual(text[0], 'lib  lib/lib.crk:2  extern c_work  not allowed: lib = ["unsafe"]')
-        self.assertEqual(text[1], 'lib  lib/lib.crk:5  unsafe  allowed by lib = ["unsafe"]')
+        source = Path('lib', 'lib.crk')
+        self.assertEqual(text[0], f'lib  {source}:2  extern c_work  not allowed: lib = ["unsafe"]')
+        self.assertEqual(text[1], f'lib  {source}:5  unsafe  allowed by lib = ["unsafe"]')
         self.assertEqual(text[-1], f'2 unsafe, 1 extern, 0 export, 1 not allowed; [permissions]: {self.config}')
+
+    def test_report_lists_an_absolute_path_for_a_file_on_another_drive(self):
+        source = r'D:\lib\lib.crk'
+        report = {'permissions': None, 'places': [
+            {'package': 'lib', 'file': source, 'line': 2, 'kind': 'extern',
+             'symbol': 'c_work', 'allowed': True, 'permission': None},
+        ]}
+        with patch('crank_lang.tooling.unsafe_report.os.path.relpath', side_effect=ntpath.relpath):
+            text = render(report, r'C:\app')
+        self.assertEqual(text.splitlines()[0], f'lib  {source}:2  extern c_work  no [permissions] table limits it')
 
     def test_a_library_without_a_line_is_allowed_nothing(self):
         self.table('[permissions]\nproject = []\n')
@@ -95,7 +107,8 @@ class UnsafeReportTests(unittest.TestCase):
         with patch('crank_lang.frontend.modules.source_libraries', return_value=bundled): report = self.report()
         self.assertEqual(self.places(report), [('lib', 'lib.crk', line, kind, True, BUNDLED)
                                                for line, kind in ((2, 'extern'), (5, 'unsafe'), (8, 'unsafe'))])
-        self.assertIn('lib  lib/lib.crk:5  unsafe  allowed by ' + BUNDLED, render(report, self.root))
+        source = Path('lib', 'lib.crk')
+        self.assertIn(f'lib  {source}:5  unsafe  allowed by ' + BUNDLED, render(report, self.root))
 
     def test_check_fails_when_a_place_is_not_allowed(self):
         def status(**options):
@@ -120,7 +133,8 @@ class UnsafeReportTests(unittest.TestCase):
         self.assertEqual(found['link-library', 'c'], ('project', 0, False, 'project = []'))
         text = render(report, self.root)
         self.assertIn('project  --link-library c  linked  not allowed: project = []', text)
-        self.assertIn('project  app/main.crk:3  export twice  needs no permission', text)
+        source = Path('app', 'main.crk')
+        self.assertIn(f'project  {source}:3  export twice  needs no permission', text)
         self.assertTrue(text.endswith(f'2 unsafe, 4 extern, 1 export, 4 not allowed; [permissions]: {self.config}'))
 
 

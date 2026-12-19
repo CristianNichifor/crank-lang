@@ -105,7 +105,6 @@ PLATFORM_GAPS = {
         "tests/test_discovery_reuse.py": WINDOWS_RESOURCE,
         "tests/test_emitted_c_comparison.py": WINDOWS_RESOURCE,
         "tests/test_emitted_c_reuse.py": WINDOWS_RESOURCE + "; also not yet traced",
-        "tests/test_export_surface.py": WINDOWS_RESOURCE,
         "tests/test_function_reuse_benchmark.py": WINDOWS_RESOURCE,
         "tests/test_incremental_call_reuse.py": WINDOWS_RESOURCE,
         "tests/test_incremental_pass_skips.py": WINDOWS_RESOURCE,
@@ -185,11 +184,9 @@ PLATFORM_GAPS = {
         "tests/test_fs_metadata.py": WINDOWS_OTHER,
         "tests/test_parse.py": WINDOWS_OTHER,
         "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_unsafe_report.py": WINDOWS_OTHER + "; also backslash paths",
         "tests/test_wasi.py": WINDOWS_OTHER,
         # the resource module: 13 entries, 22 failing tests
         "tests/test_c_export_errors.py": WINDOWS_RESOURCE,
-        "tests/test_c_exports_wasm.py": WINDOWS_RESOURCE,
         "tests/test_generic_compact_parity.py": WINDOWS_RESOURCE,
         "tests/test_incremental_functions.py::IncrementalFunctionTests::test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering":
             WINDOWS_RESOURCE,
@@ -201,7 +198,6 @@ PLATFORM_GAPS = {
         "tests/test_semantic_session_profile.py": WINDOWS_RESOURCE,
         "tests/test_session_connected_fixture.py": WINDOWS_RESOURCE,
         "tests/test_session_native_evidence.py": WINDOWS_RESOURCE,
-        "tests/test_wasm_component.py": WINDOWS_RESOURCE,
         # backslash paths: 3 entries, 15 failing tests
         "tests/test_emitted_c_session_profile.py": WINDOWS_SEP + "; also the resource module",
         "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
