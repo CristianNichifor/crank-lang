@@ -619,8 +619,10 @@ class Module:
             if self._passive is not None:
                 segments.append(b'\x01' + _u32(len(self._passive)) + self._passive)
             data += _section(11, _vector(segments))
+        data += self._debug_sections(starts)
         if self.uses_simd128:
-            # LLVM target_features convention: one used (+) feature.
+            # LLVM expects target_features after the name section, including
+            # when debug builds carry source locations and function names.
             name = b'target_features'
             data += _section(0, _u32(len(name)) + name + _vector([b'+' + _u32(7) + b'simd128']))
-        return data + self._debug_sections(starts)
+        return data

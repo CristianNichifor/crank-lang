@@ -104,6 +104,39 @@ class PricingProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
             probe.profile.instrument(binary)
 
+    def test_direct_simd_debug_names_precede_llvm_target_features(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(probe.ROOT / 'benchmarks/simd-checksum/narrow.crk')
+        self.assertEqual(diagnostics, [])
+        with tempfile.TemporaryDirectory() as folder:
+            build(checker, folder, trap_reports=True, line_table=True, experimental_simd=True)
+            binary = (Path(folder) / 'module.wasm').read_bytes()
+        custom = [probe.profile.Reader(data).name() for section, data in probe.profile.sections(binary)
+                  if section == 0]
+        self.assertIn('crank.lines', custom)
+        self.assertLess(custom.index('name'), custom.index('target_features'))
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('clang', 'wasm-ld', 'llvm-objdump', 'node')),
+                         'requires Clang Wasm, LLVM and Node')
+    def test_hosted_checksum_inventories_include_debug_and_release(self):
+        prices = probe.candidate_prices()
+        with tempfile.TemporaryDirectory() as folder:
+            reports, counts = probe.hosted_checksums(Path(folder), prices, dynamic.candidate_profiler(prices))
+        for mode in ('debug', 'release'):
+            for variant in ('clang', 'direct', 'direct-vector'):
+                name = f'hosted-{mode}-{variant}'
+                with self.subTest(name=name):
+                    self.assertEqual([row['value'] for row in counts[name]],
+                                     [1179648, 946804, 1107572, 946804, 1179648])
+                    report = reports[name]
+                    if variant == 'direct-vector':
+                        self.assertIn('0x8e i16x8.add', report['opcodes'])
+                        self.assertIn('Unpriced SIMD instruction', report['enforcement'])
+                    else:
+                        self.assertEqual(report['static_occurrences'], 0)
+
     def test_llvm_counts_distinguish_unnamed_direct_functions(self):
         functions, names = probe.llvm_counts("""
 00000004 <CODE>:
