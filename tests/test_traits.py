@@ -366,6 +366,50 @@ fn main() {
                     self.assertEqual(self.fault(header + bad, library), "E103")
                 self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
 
+    def test_associated_types_inside_generic_constructor_arguments(self):
+        traits = """import "core:option"
+pub type Pair(comptime A: Type, comptime B: Type) { a: A, b: B }
+pub trait Sink {
+    type Item
+    fn put(self: ref Self, value: Pair(u8, option.Option(Item)))
+}
+pub trait Source {
+    type Item
+    fn get(self: ref Self) -> option.Option(Item)
+}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Sink for Cell(U) {
+    fn put(self: ref Self, value: Pair(u8, option.Option(U))) { print(option.unwrap_or(value.b, self.x)) }
+}
+type Number { x: i32 }
+impl Source for Number {
+    fn get(self: ref Self) -> option.Option(i32) { return option.Option(i32).Some(self.x) }
+}
+fn read(comptime T: Type, c: ref T) -> option.Option(T.Item) where T: Source {
+    return Source.get(c)
+}
+fn send(comptime T: Type, c: ref T, p: Pair(u8, option.Option(T.Item))) where T: Sink {
+    Sink.put(c, p)
+}
+fn main() {
+    let n = Number { x: 42 }
+    let v = Cell(i32) { x: 2 }
+    let p = Pair(u8, option.Option(i32)) { a: 1, b: read(n) }
+    send(v, p)
+    send(Cell(i32), v, p)
+}
+"""
+        imported = 'import "core:option"\nimport lib.{Pair,Sink,Source}\n'
+        for header, library in ((traits, None), (imported, {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["42", "42"])
+                wrong = source.replace("Cell(i32)", "Cell(u8)")
+                self.assertEqual(self.fault(header + wrong, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
+                wrong = source.replace("value: Pair(u8,", "value: Pair(i32,")
+                self.assertEqual(self.fault(header + wrong, library), "E221")
+
     def test_nested_associated_types_in_parameters_and_results(self):
         traits = """pub trait Sink {
     type Item

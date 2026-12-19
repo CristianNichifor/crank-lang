@@ -281,8 +281,8 @@ class Lowerer:
         found = associated_types(self.checker, original)
         if not found: return mapping
         mapping = dict(mapping)
-        for name, (param, trait, method, index, depth) in found.items():
-            actual, bindings = associated_binding(self.checker, mapping[param], trait, method, index, depth,
+        for name, (param, trait, method, index, path) in found.items():
+            actual, bindings = associated_binding(self.checker, mapping[param], trait, method, index, path,
                                                   site or original.token)
             mapping[name] = self.subst(actual, bindings)
         return mapping
