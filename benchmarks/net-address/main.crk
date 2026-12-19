@@ -96,3 +96,23 @@ test "partial-byte network prefix membership" {
     assert_equal(verify_prefix(2), 90)
     assert_equal(verify_prefix(16), 720)
 }
+
+export extern "C" fn verify_prefix_text(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut text = [43]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "192.0.2.129/25"
+        if i % 2 == 1 { input = "2001:DB8:0:0:ffff::/65" }
+        let range = net_address.parse_prefix(view(input)) catch |why| { return 0 }
+        let n = net_address.write_prefix(range, mut text) catch |why| { return 0 }
+        for at in 0..n { sum += text[at] as u64 }
+    }
+    return sum
+}
+
+test "normalized CIDR text byte sums" {
+    assert_equal(verify_prefix_text(0), 0)
+    assert_equal(verify_prefix_text(1), 697)
+    assert_equal(verify_prefix_text(2), 1944)
+    assert_equal(verify_prefix_text(16), 15552)
+}

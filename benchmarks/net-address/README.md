@@ -20,10 +20,15 @@ Sixteen rounds return 21,920.
 host bits set. Each round tests one member and one nonmember and adds
 the network length in bits. Sixteen rounds return 720.
 
+`verify_prefix_text` parses the same networks and sums the bytes of their
+canonical spellings. `192.0.2.128/25` contributes 697 and
+`2001:db8:0:0:8000::/65` contributes 1,247. Sixteen rounds return 15,552.
+
 ```sh
 ./crank test benchmarks/net-address/main.crk --backend all
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify --rounds 0 64 --engine direct
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify_mixed --rounds 0 64 --engine direct
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify_address --rounds 0 64 --engine direct
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify_prefix --rounds 0 64 --engine direct
+python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify_prefix_text --rounds 0 64 --engine direct
 ```

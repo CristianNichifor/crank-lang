@@ -619,6 +619,15 @@ a set of addresses and grants no network access.
   zeroes except the single digit zero. It normalizes host bits as `prefix`
   does. For example, `192.0.2.129/25` has network address `192.0.2.128`.
   Malformed input fails with `Error.InvalidPrefix`.
+- `write_prefix(range: Prefix, out: mut []u8) -> Error!usize` writes the
+  canonical bare network address, a slash and the decimal bit count with
+  no leading zeroes. It returns the number of ASCII bytes written. For
+  example, parsing `192.0.2.129/25` and writing it yields `192.0.2.128/25`.
+  IPv4 needs at most 18 bytes and IPv6 at most 43. No terminator is
+  appended and the remaining bytes stay unchanged. An invalid length or
+  nonzero host bits fail with `Error.InvalidPrefix` before the capacity
+  check. A short buffer fails with `Error.NoRoom`. Neither failure modifies
+  the buffer.
 - `contains(range: Prefix, address: Address) -> bool` compares the family
   and the specified leading bits. A zero-length prefix matches every
   address of its own family. Full-width prefixes match one address.
