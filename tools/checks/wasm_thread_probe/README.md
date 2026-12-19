@@ -11,9 +11,11 @@ python3 tools/checks/wasm_thread_probe/run.py
 The script builds one plain and one shared-memory wasm32 module from the same
 C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
-There are no language, runtime, CLI or build-default changes.
+The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
+archive their outputs with the correctness evidence. Live Chromium and
+legacy WASI runs require separate executables and remain local checks.
 
-The eight focused tests cover the following cases.
+The fourteen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -23,6 +25,15 @@ The eight focused tests cover the following cases.
   The caller checks that the stack slots lie in separate reserved regions.
 - A negative start result means startup was refused. The guest runs both jobs
   on the caller, with the same sum and no worker participation.
+- A host that claims the pending job and then reports refusal cannot trigger
+  duplicate work. The caller joins a claimed job. A real refusal closes the
+  pending slot before running the second job locally.
+- After accepting startup, a worker can report failure before job entry by
+  calling `cancel_peer`. The caller wakes without replay. A simultaneous host
+  refusal cannot reclaim an already cancelled job.
+- An explicit host cancellation after the first addition releases a paused
+  peer and preserves its first effect. The cancellation is visible even
+  when it arrives before the caller starts waiting.
 - An accepted worker deliberately stalls. The caller waits on the completion
   word for at most 200 ms and reports failure with only its own job in the
   shared counter. The host terminates the worker and verifies that it has
@@ -38,7 +49,14 @@ The eight focused tests cover the following cases.
   the cancelled state even though all additions have happened.
 - Duplicate entries cannot claim running or terminal jobs. A fresh worker
   reuses a cancelled slot in the same memory only after the previous worker
-  has exited. This relies on host teardown before resetting the slot.
+  has exited. Nested submission returns `-2` before writing job state.
+  Only the owning host restores the idle phase after teardown.
+- A persistent Node worker and instance process 32 submissions using the
+  same slot. Every third submission is cancelled after its first addition.
+  Delayed entry and cancellation messages from the previous submission
+  precede each new entry. Their reports cannot release the new job.
+- The last available generation succeeds once. Further submissions return
+  `-3` without modifying the retired slot.
 - Import checks verify rejection of unshared memory and a shared memory with
   an incompatible maximum. The scalar module has no imports, a plain memory
   and the same result. LLVM disassembly confirms that atomics are emitted only
@@ -48,7 +66,7 @@ The local run passed on Linux x86-64 with Clang/LLVM/LLD 22.1.8 and Node
 25.1.0. The evidence establishes the Node handshake and shared-memory
 compatibility of this fixture. It uses a fixed start selector, fixed memory
 and stack regions, a single worker, and bounded synchronous guest waits.
-The job protocol uses one-shot pending, running, completed and cancelled
+Each submission uses pending, running, completed and cancelled
 states, with atomic compare-exchange for ownership and terminal transitions.
 The caller and worker can independently observe completion, but the host
 retains shared memory and both stack regions until worker exit. A separate
@@ -58,8 +76,153 @@ cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
 
+## Reusing a peer slot
+
+The threaded fixture keeps a 29-bit generation and a 3-bit phase in one
+atomic word. An idle slot starts at generation zero. On submission,
+`run_jobs` advances the generation and enters initialization in one
+compare-exchange. The host reads `generation(state)` during `start_worker`
+and sends that token with the request. Delayed requests retain their
+original tokens. The peer calls `worker_entry(state, token, pause_after)`.
+Every claim compares phase and generation together, so even a queued
+request that arrives while a new job is pending cannot claim it.
+
+The threaded fixture exports `cancel_peer(state, token)` for the current peer job.
+Only the caller or a participating instance with its own stack can enter it.
+It returns 1 for the transition from pending or running to cancelled, and 0
+otherwise. The winning instance writes 2 to the completion word (1 means
+success), wakes the caller, and releases the test barrier. The caller still
+executes its own job and returns -1 on cancellation or timeout. The owner waits
+for the caller, any successful cancellation call, and a matching report
+from the peer after it returns from Wasm (or worker teardown). Only then
+can it call `release_slot(state, token)` to return a terminal slot to idle.
+A cancelled phase alone cannot prove that a participant has stopped writing.
+The persistent test uses a single ordered channel with one live submission.
+The browser endpoint uses a fresh pair of workers per batch.
+
 The sum measures correctness and worker participation. No speed or scheduling
 claim follows from the test.
+
+## Browser endpoint experiment
+
+[The page module](browser.mjs) accepts the scalar and threaded probe binaries
+as byte arrays. Run `run.py` first. From a secure same-origin page served at
+the repository root, an example module invocation is
+
+```js
+import {runBrowserBatch, runBrowserProbe} from './tools/checks/wasm_thread_probe/browser.mjs';
+const binary = async name => {
+    const response = await fetch('./outputs/wave2/wasm-thread-probe/' + name + '.wasm');
+    if (!response.ok) throw new Error('Missing probe binary');
+    return response.arrayBuffer();
+};
+const scalar = await binary('scalar'), threaded = await binary('threaded');
+console.log(await runBrowserProbe(scalar, threaded));
+if (crossOriginIsolated)
+    console.log(await runBrowserBatch(scalar, threaded, ['run', 'cancel-peer', 'run']));
+```
+
+For the threaded path, serve the page and module workers with cross-origin
+isolation enabled (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`). The page checks isolation
+and shared memory support before creating two dedicated module workers.
+Each worker independently checks isolation before instantiating the guest.
+Once both are ready, the caller worker enters Wasm and sends its peer the
+start request over a private message channel. Only the workers can block.
+A normal job returns 1,001,000 in either mode.
+
+`runBrowserProbe` submits one normal job. `runBrowserBatch` reuses both
+instances for an ordered sequence of jobs. The page snapshots the shared
+state only after receiving matching reports from both workers. It ignores
+older reports and rejects future generations. Each new submission
+acknowledges the preceding reports and lets the caller release the slot
+before the next entry. The final slot retires with its workers.
+
+The `cancel-peer` case deliberately cancels a pending peer before forwarding
+its entry request. The caller still performs its own 1,000 additions and
+returns -1. The peer reports a rejected claim. The following submission must
+run with a fresh generation. This exercises cancellation at a fixed point.
+It does not provide asynchronous interruption of running jobs. A batch
+requesting cancellation requires workers and rejects before running any
+scalar jobs if setup fails.
+
+For normal jobs, setup refusal or a synchronous failure to clone the
+first request selects the scalar binary. After submission, timeout, worker
+failure or a later clone failure rejects the batch without replay. The page
+requests termination of both workers and discards their memory. Each guest
+wait lasts at most five seconds. A separate ten-second host timer covers
+worker startup and reporting for the whole batch.
+
+`run.py` also runs seventeen offline [browser adapter tests](browser.test.mjs)
+using Node workers, structured cloning and real message ports. The adapter
+simulates secure context and isolation flags. It cannot verify browser
+headers, browser worker loading or page responsiveness on an actual engine.
+
+### Live browser verification
+
+Run the optional [browser test](browser-live.mjs) after `run.py`. Supply a
+local Chromium executable and a Node installation that can resolve
+`puppeteer-core`. If it is installed separately, point `NODE_PATH` at that
+installation's `node_modules` directory. The test downloads nothing.
+Additional browser flags may follow the executable path.
+
+```sh
+node tools/checks/wasm_thread_probe/browser-live.mjs /path/to/chromium
+```
+
+The test serves only the two probe modules, two binaries and three test
+pages on an ephemeral loopback port. It verifies a single call and a
+32-job batch per page. The isolated page cancels every third peer starting
+with the second, checks each generation's counters and stack slots, and
+requires the page timer to advance. A separate batch deliberately sends
+the previous token on its second request and must fail without replay.
+The unisolated and policy-denied pages must run normal jobs on the caller
+and refuse a batch requiring cancellation. All pages must have zero live
+workers after teardown.
+
+This passed locally with Headless Chromium 158.0.8127.0 and Puppeteer Core
+26.3.0 on Linux x86-64 on 2026-12-19. The local headless shell required
+a process-specific sandbox exemption. The script leaves sandboxing at the
+browser default. This is one engine on one host.
+
+### Earlier single-call evidence
+
+Before the batch extension, on 2026-12-19, Headless Chromium 158.0.8127.0 on Linux ran the local
+probe five times in each of three configurations. For each configuration
+we served the same two Wasm binaries and module scripts from loopback.
+
+| Page configuration | Observed behavior |
+| --- | --- |
+| No isolation headers | Scalar fallback before worker startup |
+| Both isolation headers above | Two dedicated workers with separate stack slots |
+| Both headers plus `Content-Security-Policy: worker-src 'none'` | Scalar fallback after policy refusal |
+
+Every call returned 1,001,000. During the isolated runs a 1 ms interval
+on the page continued firing. Each threaded run reported 1,000 operations
+per participant. After each group of five calls, the browser reported zero
+live workers. These checks cover one browser on a local machine. They do
+not establish latency, cross-browser support or production pool safety.
+
+## Legacy WASI worker
+
+Supply a local CLI with the preview 1 threads host. The default probe keeps
+its Node-only dependency. The optional run fails if the host refuses the flag
+or the guest traps.
+
+```sh
+python3 tools/checks/wasm_thread_probe/run.py --wasmtime /path/to/wasmtime
+```
+
+The [guest](wasi.c) imports `wasi.thread-spawn` and exports
+`wasi_thread_start`. It submits one shared slot and checks the returned
+thread ID against the worker's ID, the argument address, separate live
+stack slots, 1,000 operations on each side and a sum of 1,001,000.
+A caller-only replay fails these checks. Each invocation uses fresh memory.
+
+On 2026-12-19 the guest passed 50 consecutive invocations with Wasmtime
+36.0.6 on Linux x86-64. The 51.0.0 CLI rejected `-S threads=y`. Keep the
+project's pinned component runtime unchanged. This check covers a legacy
+host and one submission without a production allocator or pool.
 
 ## Remaining W1–W3 work
 
@@ -70,20 +233,15 @@ claim follows from the test.
   startup failure must preserve task effects and resource invariants. The
   real pool still needs cooperative shutdown and resource cleanup, including
   workers holding allocator locks. The probe has no such locks and uses a
-  one-shot job, so it does not establish safe production forced termination
-  or reusable job-slot lifetime.
+  single slot with host-managed release. This leaves safe production forced
+  termination and multi-worker slot ownership open.
 - Implement the opt-in threaded compiler/runtime path, atomic operations,
   allocator locking and per-instance reentry protection. Verify all four
   backends and unchanged non-threaded production artifacts. Run allocator
   stress and actual platform tests in CI.
-- Verify the design's separate `wasi.thread-spawn`/`wasi_thread_start`
-  contract with a compatible Wasmtime. The local probe only exercises Node
-  and the `env` spelling. No Wasmtime executable was available locally.
-- W2 proposes browser workers, cross-origin isolation and guest entry outside
-  the page main thread. This prototype does not exercise a browser or its host
-  requirements. Blocking the Node caller here is possible because completion
-  is signalled directly in shared memory, independent of host event-loop
-  callbacks. A production event-loop integration needs its own design.
+- Decide which hosts can support production worker startup given the
+  legacy WASI interface's limited availability.
+- W2 still needs browser verification in hosted CI and validation on other engines.
 - W3 still needs Direct Wasm shared-memory imports, atomic instructions,
   stack handling and a synchronized allocator. The probe compiles C with
   Clang and makes no Direct Wasm or Crank code generation claim.

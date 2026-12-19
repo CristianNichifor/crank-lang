@@ -8,10 +8,12 @@ from unittest.mock import patch
 
 from crank_lang.backends.c import backend
 from crank_lang.backends.c.native_build import host_target
+from crank_lang.semantics.task_report import report
 from tools.checks.conformance import checked
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/fixtures/task-file-read-parallel.crk'
+BRANCH_FIXTURE = ROOT / 'tests/fixtures/task-file-read-branches.crk'
 RIGHTS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-errors.crk'
 OPT_IN = ('import sys; sys.path.insert(0, ' + repr(str(ROOT)) + '); '
           'import crank; from crank_lang.backends.c import backend; '
@@ -105,7 +107,8 @@ static void trace_read(int file) {
 static void trace_end(void) {
     assert(trace_reads==2);
     trace_active=0;
-    if (trace_pair==7) fputs("all pairs traced\n",stderr);
+    assert(trace_pair<=TRACE_PAIRS);
+    if (trace_pair==TRACE_PAIRS) fputs("all pairs traced\n",stderr);
 }
 '''
 
@@ -124,15 +127,16 @@ class TaskFileLoweringTests(unittest.TestCase):
         if traced:
             self.assertIn('all pairs traced', result.stderr)
 
-    def generated(self, enabled):
+    def generated(self, enabled, fixture=FIXTURE):
         with patch.object(backend, 'TASK_FILE_PAIR_EXPERIMENT', enabled):
-            emitter = backend.CBackend(checked(FIXTURE))
+            emitter = backend.CBackend(checked(fixture))
             source, _ = emitter.generate()
         self.assertEqual('c_task_file_identity.h' in emitter.runtime_headers, enabled)
         self.assertEqual('uni_task_file_pair(' in source, enabled)
         return source
 
-    def instrument(self, source):
+    def instrument(self, source, pairs):
+        source = f"#define TRACE_PAIRS {pairs}\n" + source
         for marker, replacement in (
             ('static int uni_file_read_some(', TRACE + '\nstatic int uni_file_read_some('),
             ('uni_u64 capacity) {\n    int got=uni_file_input(file,',
@@ -147,23 +151,40 @@ class TaskFileLoweringTests(unittest.TestCase):
             source = source.replace(marker, replacement)
         return source
 
+    def run_generated(self, source, expected, threads, extra, trace_pairs):
+        target = host_target()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            code, binary = folder / 'program.c', folder / target.program_name
+            code.write_text(self.instrument(source, trace_pairs) if trace_pairs else source, encoding='utf-8')
+            result = subprocess.run(['clang', '-std=c11', *target.thread_options(threads),
+                                     *extra, str(code), '-o', str(binary), *target.link_options(),
+                                     *target.math_library()], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.run_program([str(binary)], folder, expected, traced=bool(trace_pairs))
+
     def test_experimental_generated_c(self):
         source = self.generated(True)
         self.generated(False)
         expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
-        target = host_target()
-        variants = [(0, (), False), (1, (), False), (2, ('-DUNI_MEMORY_LIMIT=1048576ULL',), False),
-                    (2, (), sys.platform in ('linux', 'darwin'))]
-        for threads, extra, trace in variants:
-            with self.subTest(threads=threads, extra=extra), tempfile.TemporaryDirectory() as temp:
-                folder = Path(temp).resolve()
-                code, binary = folder / 'program.c', folder / target.program_name
-                code.write_text(self.instrument(source) if trace else source, encoding='utf-8')
-                result = subprocess.run(['clang', '-std=c11', '-O0', *target.thread_options(threads),
-                                         *extra, str(code), '-o', str(binary), *target.link_options(),
-                                         *target.math_library()], capture_output=True, text=True, timeout=60)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.run_program([str(binary)], folder, expected, traced=trace)
+        variants = [(0, (), 0), (1, (), 0), (2, ('-DUNI_MEMORY_LIMIT=1048576ULL',), 0),
+                    (2, (), 7 if sys.platform in ('linux', 'darwin') else 0)]
+        for threads, extra, pairs in variants:
+            with self.subTest(threads=threads, extra=extra):
+                self.run_generated(source, expected, threads, ('-O0', *extra), pairs)
+
+    def test_guarded_reads_in_selected_branches(self):
+        ir = checked(BRANCH_FIXTURE)
+        preview = report(ir, experimental_file_pairs=True)
+        self.assertEqual([entry['conditional']['companion'] for entry in preview], ['second', 'first'] * 2)
+        self.assertEqual([entry['runs'] for entry in preview], ['caller'] * 4)
+        self.generated(False, BRANCH_FIXTURE)
+        source = self.generated(True, BRANCH_FIXTURE)
+        self.assertEqual(source.count('uni_task_file_pair('), 3)  # helper and one dispatch per arm
+        expected = '98 121\n99 120\n97 120\n'
+        if sys.platform == 'win32':
+            expected = 'Error.ReadFailed\n0 0\nError.ReadFailed\n0 0\n97 120\n'
+        self.run_generated(source, expected, 2, ('-O2',), 2 if sys.platform in ('linux', 'darwin') else 0)
 
     def test_native_build_modes(self):
         expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED

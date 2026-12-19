@@ -30,11 +30,13 @@ jobs:
     uses: ./.github/workflows/ci-tool-versions.yml
     with:
       arch: x64
+      extra-packages: llvm-22
   tools-arm64:
     name: tools (arm64)
     uses: ./.github/workflows/ci-tool-versions.yml
     with:
       arch: arm64
+      extra-packages: llvm-22
   # Each job group has a key: the files and tools it uses. This job uploads one
   # marker per run and skips a group when an earlier run of the same key passed
   # it, after checking that run. Read access to Actions data lives here alone.

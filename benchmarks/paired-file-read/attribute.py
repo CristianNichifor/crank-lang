@@ -9,8 +9,8 @@ import stat
 import sys
 import time
 
-from completion import publish_completion
-from run import ROOT, cachegrind_count, machine, run, summary
+from completion import publish_completion, single_handoff
+from run import ROOT, cachegrind_count, machine, run, summary, worker_observation
 
 GUARD = '    if (executor && !uni_task_files_independent(left,right)) executor=0;'
 DISPATCH = '    uni_task_group(pair,2,executor);'
@@ -47,7 +47,7 @@ def sources(folder):
     }
 
 
-def measure(folder, output, samples, completion=False, cachegrind=False, wall=False):
+def measure(folder, output, samples, completion=False, cachegrind=False, wall=False, handoff=False):
     sys.path.insert(0, str(ROOT))
     try:
         from crank_lang.tooling import native_instruction_profile as profile
@@ -59,6 +59,11 @@ def measure(folder, output, samples, completion=False, cachegrind=False, wall=Fa
     output.mkdir(parents=True, exist_ok=True)
     commands, binaries, hashes = {}, {}, {}
     variants = sources(folder)
+    if handoff:
+        guarded = variants['guarded']
+        if guarded.count('uni_task_group(') != 2 or guarded.count('uni_task_file_pair(') != 2:
+            raise AssertionError('Single handoff requires exactly one pair call site and no other task groups')
+        variants['handoff'] = single_handoff(guarded)
     if completion:
         variants['published'] = publish_completion(variants['guarded'])
         variants['published-fast-join'] = publish_completion(variants['guarded'], fast_join=True)
@@ -103,6 +108,8 @@ def measure(folder, output, samples, completion=False, cachegrind=False, wall=Fa
               'expected_stdout': expected, 'inputs': report['inputs'], 'commands': commands,
               'generated_source_sha256': hashes, 'orders': orders, 'counts': counts,
               'summary': {name: summary(values) for name, values in counts.items()}}
+    if handoff:
+        result['untimed_handoff'] = worker_observation(folder, expected, source=variants['handoff'], output=output)
     (output / 'attribution.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(result['summary'], indent=2))
 
@@ -113,15 +120,19 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/paired-file-read-attribution')
     parser.add_argument('--samples', type=int, default=9)
     parser.add_argument('--completion', action='store_true', help='include guarded completion experiments')
+    parser.add_argument('--handoff', action='store_true', help='include Linux single-worker handoff')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--wall', action='store_true', help='measure native process elapsed nanoseconds')
     mode.add_argument('--cachegrind', action='store_true', help='use Valgrind Cachegrind Ir instead of perf')
     args = parser.parse_args()
     if sys.platform != 'linux' and not (sys.platform == 'darwin' and args.wall):
         parser.error('requires Linux or macOS with --wall')
+    if args.handoff and sys.platform != 'linux':
+        parser.error('--handoff requires Linux')
     if args.samples < 2:
         parser.error('two or more samples are required')
-    measure(args.benchmark_output.resolve(), args.output.resolve(), args.samples, args.completion, args.cachegrind, args.wall)
+    measure(args.benchmark_output.resolve(), args.output.resolve(), args.samples,
+            args.completion, args.cachegrind, args.wall, args.handoff)
 
 
 if __name__ == '__main__':

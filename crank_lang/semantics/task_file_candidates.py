@@ -75,6 +75,42 @@ def file_read_pair(scope, ir):
     return executor, first, second
 
 
+def native_file_read_pairs(body, ir):
+    """Index guarded scopes in a function, without crossing a task scope or loop.
+
+    Each branch emits its own frames inside the selected arm, after evaluating
+    the condition. Never combine spawns from different control-flow paths.
+    """
+    pairs = {}
+    def visit(statements):
+        for node in statements:
+            if node.kind != "if" or node.attrs.get("latched") or node.attrs.get("task_wait"):
+                continue
+            if node.attrs.get("match_scope"):
+                pair = _native_file_read_pair(node, ir)
+                if pair is not None: pairs[id(node)] = pair
+            else:
+                visit(node.attrs.get("body", ()))
+                visit(node.attrs.get("else", ()))
+    visit(body)
+    return pairs
+
+
+def _native_file_read_pair(scope, ir):
+    pair = file_read_pair(scope, ir)
+    if pair is None: return None
+    # Validate the private FileAccess ABI before loading its held native
+    # descriptor. The query already verifies the record's bundled identity.
+    for spawn in pair[1:]:
+        target, _ = ir.call_parts(spawn.children[0])
+        record = ir.records[ir.functions[target].attrs["params"][0].attrs["type"].name]
+        if (not record.attrs.get("capability") or record.kind != "type"
+                or [(field.value, field.attrs.get("type"), field.attrs.get("private")) for field in record.children]
+                != [("handle", Ty("i32"), True), ("rights", Ty("u32"), True)]):
+            return None
+    return pair
+
+
 def _parallel_executor(node, ir):
     if (node.kind != "bind" or node.attrs.get("binding") is None
             or node.attrs.get("resolved") != TASK_EXECUTOR or node.attrs.get("task_wait")
@@ -127,7 +163,12 @@ def _read_spawn(node, join, ir):
             binding = argument.attrs.get("binding")
             info = ir.binding_info.get(binding)
             if info is None or info.get("type") != Ty("u64"): return None
-            position = {binding} | set(info.get("origins", ()))
+            # A borrowed offset reads through its alias. Without the backing
+            # roots we cannot move that read ahead of the first file effect.
+            roots = set(info.get("origins") or ())
+            if argument.attrs.get("borrowed_projection") and not roots: return None
+            if not roots <= ir.binding_info.keys(): return None
+            position = {binding} | roots
         elif argument.kind != "literal" or type(argument.value) is not int: return None
     return spawn[1], held, position
 

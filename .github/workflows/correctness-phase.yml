@@ -67,6 +67,11 @@ jobs:
         run: >-
           python scripts/ci_verify.py ${{ inputs.phase }}
           ${{ inputs.shards != '' && format('--shard-index {0} --shard-count {1}', inputs.shards, inputs['shard-count']) || '' }}
+      - name: Check Wasm worker startup, fallback and cancellation in Node
+        if: ${{ success() && !inputs.skip && inputs.phase == 'wasmtime' }}
+        run: |
+          sudo apt-get install --no-install-recommends -y llvm-22
+          PATH="/usr/lib/llvm-22/bin:$PATH" python tools/checks/wasm_thread_probe/run.py
       - name: Preserve correctness evidence
         if: ${{ !cancelled() && !inputs.skip }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -74,6 +79,7 @@ jobs:
           name: correctness-${{ inputs.phase }}${{ inputs.shards != '' && format('-job-{0}', inputs.job) || '' }}-${{ inputs.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             outputs/ci/
+            outputs/wave2/wasm-thread-probe/
             outputs/conformance/*/report.json
             outputs/conformance/*/unit.receipt.json
             outputs/conformance/*/unit.stdout.log

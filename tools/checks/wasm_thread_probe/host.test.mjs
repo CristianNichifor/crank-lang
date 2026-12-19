@@ -10,7 +10,13 @@ const workerStackTop = 3 * 65536;
 const iterations = 1000;
 const expected = iterations * (iterations + 1);
 const timeout = 5_000_000_000n;
-const phase = {pending: 0, running: 1, completed: 2, cancelled: 3};
+const phase = {idle: 0, pending: 2, running: 3, completed: 4, cancelled: 5, local: 6};
+const phaseWord = 5;
+function snapshot(words) {
+    const values = [...words];
+    values[phaseWord] &= 7;
+    return values;
+}
 const gate = 6;
 const partialReady = 7;
 
@@ -40,7 +46,7 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                 let worker;
                 try {
                     worker = new Worker(new URL('worker.mjs', import.meta.url), {
-                        workerData: {module: threaded, memory, argument, workerStackTop, mode},
+                        workerData: {module: threaded, memory, argument, workerStackTop, mode, token: guest.generation(argument)},
                     });
                 } catch {
                     return -1;
@@ -54,13 +60,18 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                         worker.once('exit', code => resolve({error: `Worker exited before report (${code})`}));
                     }));
                 }
-                if (mode === 'running' || mode === 'finishing') {
+                if (mode === 'running' || mode === 'finishing' || mode === 'cancel-running') {
                     // Ensure the worker has actually performed its chosen effects before
                     // timing out its accepted job. The barrier is test-only.
                     assert.notEqual(Atomics.wait(words, partialReady, 0, 5000), 'timed-out');
                     assert.equal(Atomics.load(words, partialReady), 1);
                     // A second entry cannot claim an in-progress job.
-                    assert.equal(guest.worker_entry(argument, 0), 0);
+                    assert.equal(guest.worker_entry(argument, guest.generation(argument), 0), 0);
+                    const busy = [...words];
+                    assert.equal(guest.run_jobs(argument, 9, 0n), -2);
+                    assert.deepEqual([...words], busy);
+                    if (mode === 'cancel-running')
+                        assert.equal(guest.cancel_peer(argument, guest.generation(argument)), 1);
                 }
                 return worker.threadId;
             },
@@ -74,7 +85,7 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     try {
         result = guest.run_jobs(stateAddress, iterations, wait);
         if (mode === 'late' || mode === 'running' || mode === 'finishing') {
-            beforeRelease = [...words];
+            beforeRelease = snapshot(words);
             // Let the delayed worker attempt entry or finish after cancellation.
             // Keep the memory and stack regions reserved until it exits.
             Atomics.store(words, gate, 1);
@@ -100,13 +111,15 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     }
     assert.deepEqual(errors, []);
     assert.ok(workers.every(worker => worker.threadId === -1));
-    if (workers.length) {
-        const terminal = [...words];
-        assert.equal(guest.worker_entry(stateAddress, 0), 0);
-        assert.deepEqual([...words], terminal);
-    }
+    const terminal = [...words];
+    assert.equal(guest.cancel_peer(stateAddress, guest.generation(stateAddress)), 0);
+    assert.equal(guest.worker_entry(stateAddress, guest.generation(stateAddress), 0), 0);
+    assert.equal(guest.run_jobs(stateAddress, 9, 0n), -2);
+    assert.deepEqual([...words], terminal);
+    // Only the owning host knows that worker termination has finished.
+    assert.equal(guest.release_slot(stateAddress, guest.generation(stateAddress)), 1);
     assert.equal(guest.__stack_pointer.value, callerStack);
-    return {result, state: [...words], beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
+    return {result, state: snapshot(terminal), beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
 }
 
 test('threaded module executes on a real worker and caller', async () => {
@@ -129,8 +142,52 @@ test('threaded module executes on a real worker and caller', async () => {
 test('refused worker startup replays both jobs on the caller', async () => {
     const run = await runThreaded('refused');
     assert.equal(run.result, expected);
-    assert.deepEqual(run.state, [expected, iterations, 0, 2 * iterations, 0, phase.pending, 0, 0]);
+    assert.deepEqual(run.state, [expected, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
     assert.equal(run.started, 0);
+});
+
+test('claimed work is joined even if the host reports refusal', () => {
+    const memory = sharedMemory();
+    let guest;
+    guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, argument) {
+            assert.equal(guest.worker_entry(argument, guest.generation(argument), 0), 1);
+            return -1;
+        },
+    }}).exports;
+    assert.equal(guest.worker_entry(stateAddress, guest.generation(stateAddress), 0), 0);
+    assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);
+    assert.deepEqual(snapshot(state(memory)), [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
+});
+
+test('cancellation wins over a simultaneous host refusal', () => {
+    const memory = sharedMemory();
+    const guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, argument) {
+            assert.equal(guest.cancel_peer(argument, guest.generation(argument)), 1);
+            assert.equal(guest.cancel_peer(argument, guest.generation(argument)), 0);
+            return -1;
+        },
+    }}).exports;
+    assert.equal(guest.cancel_peer(stateAddress, guest.generation(stateAddress)), 0);
+    assert.equal(guest.run_jobs(stateAddress, iterations, timeout), -1);
+    assert.deepEqual(snapshot(state(memory)), [expected / 2, iterations, 0, iterations, 2, phase.cancelled, 1, 0]);
+});
+
+test('accepted startup failure wakes the caller without replay', async () => {
+    const run = await runThreaded('startup-failure');
+    assert.equal(run.result, -1);
+    assert.deepEqual(run.state, [expected / 2, iterations, 0, iterations, 2, phase.cancelled, 1, 0]);
+    assert.equal(run.workerReports[0].completed, 0);
+});
+
+test('host cancellation wakes a running peer and survives early notification', async () => {
+    const run = await runThreaded('cancel-running');
+    assert.equal(run.result, -1);
+    assert.deepEqual(run.state, [expected / 2 + 1, iterations, 1, iterations, 2, phase.cancelled, 1, 1]);
+    assert.equal(run.workerReports[0].completed, 0);
 });
 
 test('accepted but stalled worker times out without replaying work', async () => {
@@ -196,8 +253,102 @@ test('shared memory compatibility and scalar fallback', () => {
         ...env, memory: sharedMemory(pages + 1),
     }}), WebAssembly.LinkError);
     assert.deepEqual(WebAssembly.Module.imports(scalar), []);
+    assert.ok(!WebAssembly.Module.exports(scalar).some(entry => entry.name === 'cancel_peer'));
     const guest = new WebAssembly.Instance(scalar).exports;
     assert.ok(guest.memory.buffer instanceof ArrayBuffer);
     assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);
-    assert.deepEqual([...state(guest.memory)], [expected, iterations, 0, 2 * iterations, 0, phase.pending, 0, 0]);
+    assert.deepEqual([...state(guest.memory)], [expected, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
+});
+
+test('one worker reuses a slot across cancellation and delayed messages', async () => {
+    const memory = sharedMemory();
+    const words = state(memory);
+    const worker = new Worker(new URL('worker.mjs', import.meta.url), {
+        workerData: {module: threaded, memory, argument: stateAddress, workerStackTop, mode: 'persistent'},
+    });
+    const id = worker.threadId;
+    const guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, address) {
+            const token = guest.generation(address);
+            const pauseAfter = token % 3 === 0 ? 1 : 0;
+            if (token > 1) {
+                // Both delayed messages precede the legitimate entry in the same queue.
+                worker.postMessage({token: token - 1, cancel: true});
+                worker.postMessage({token: token - 1, pauseAfter: 0});
+            }
+            worker.postMessage({token, pauseAfter});
+            if (pauseAfter) {
+                assert.notEqual(Atomics.wait(words, partialReady, 0, 5000), 'timed-out');
+                assert.equal(guest.cancel_peer(address, token - 1), 0);
+                assert.equal(guest.release_slot(address, token), 0);
+                assert.equal(guest.cancel_peer(address, token), 1);
+            }
+            return id;
+        },
+    }}).exports;
+    try {
+        for (let token = 1; token <= 32; ++token) {
+            const stale = [];
+            const cancelled = token % 3 === 0;
+            const count = 10 + token;
+            const sum = count * (count + 1);
+            let timer, onReport, onError;
+            const report = new Promise((resolve, reject) => {
+                onReport = message => {
+                    if (message.token === token && !message.cancel) resolve(message);
+                    else stale.push(message);
+                };
+                onError = reject;
+                worker.on('message', onReport);
+                worker.once('error', onError);
+                timer = setTimeout(() => reject(new Error('Missing matching report')), 5000);
+            });
+            try {
+                const result = guest.run_jobs(stateAddress, count, timeout);
+                const reply = await report;
+                assert.equal(result, cancelled ? -1 : sum);
+                assert.equal(reply.threadId, id);
+                assert.equal(reply.result, cancelled ? 0 : 1);
+                assert.deepEqual(stale.map(m => [m.token, !!m.cancel, m.result]), token === 1 ? [] :
+                    [[token - 1, true, 0], [token - 1, false, 0]]);
+                assert.equal(guest.generation(stateAddress), token);
+                assert.deepEqual(snapshot(words), cancelled
+                    ? [sum / 2 + 1, count, 1, count, 2, phase.cancelled, 1, 1]
+                    : [sum, count, count, count, 1, phase.completed, 0, 0]);
+                assert.equal(guest.release_slot(stateAddress, token - 1), 0);
+                assert.equal(guest.run_jobs(stateAddress, count, 0n), -2);
+                assert.equal(guest.release_slot(stateAddress, token), 1);
+                assert.equal(guest.release_slot(stateAddress, token), 0);
+            } finally {
+                clearTimeout(timer);
+                worker.off('message', onReport);
+                worker.off('error', onError);
+            }
+        }
+    } finally {
+        await worker.terminate();
+    }
+    assert.equal(worker.threadId, -1);
+});
+
+test('exhausted generations retire the slot instead of accepting an old token', () => {
+    const memory = sharedMemory();
+    const words = state(memory);
+    const last = 0x1fffffff;
+    Atomics.store(words, phaseWord, (last - 1) << 3);
+    const guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, address) {
+            assert.equal(guest.generation(address), last);
+            assert.equal(guest.cancel_peer(address, 0xffffffff), 0);
+            assert.equal(guest.worker_entry(address, last, 0), 1);
+            return 1;
+        },
+    }}).exports;
+    assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);
+    assert.equal(guest.release_slot(stateAddress, last), 1);
+    const retired = [...words];
+    assert.equal(guest.run_jobs(stateAddress, iterations, timeout), -3);
+    assert.deepEqual([...words], retired);
 });

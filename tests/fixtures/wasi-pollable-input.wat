@@ -1,0 +1,106 @@
+;; Poll a borrowed stdin subscription alongside a monotonic deadline.
+(component
+  (import "wasi:io/poll@0.2.3" (instance $poll
+    (export "pollable" (type $item (sub resource)))
+    (export "poll" (func (param "in" (list (borrow $item))) (result (list u32))))))
+  (alias export $poll "pollable" (type $pollable))
+  (import "wasi:io/error@0.2.3" (instance $errors
+    (export "error" (type (sub resource)))))
+  (alias export $errors "error" (type $error))
+  (import "wasi:io/streams@0.2.3" (instance $streams
+    (export "pollable" (type $item (eq $pollable)))
+    (export "input-stream" (type $stream (sub resource)))
+    (export "error" (type $failure (eq $error)))
+    (type $stream-error (variant
+      (case "last-operation-failed" (own $failure)) (case "closed")))
+    (export "stream-error" (type $reason (eq $stream-error)))
+    (export "[method]input-stream.read" (func (param "self" (borrow $stream)) (param "len" u64)
+      (result (result (list u8) (error $reason)))))
+    (export "[method]input-stream.subscribe" (func (param "self" (borrow $stream)) (result (own $item))))))
+  (alias export $streams "input-stream" (type $input))
+  (import "wasi:cli/stdin@0.2.3" (instance $stdin
+    (export "input-stream" (type $stream (eq $input)))
+    (export "get-stdin" (func (result (own $stream))))))
+  (import "wasi:clocks/monotonic-clock@0.2.3" (instance $clock
+    (export "pollable" (type $item (eq $pollable)))
+    (export "subscribe-duration" (func (param "when" u64) (result (own $item))))))
+
+  ;; Fixed scratch layout for one call with exactly two inputs. The result
+  ;; list has at most two indices. After consuming it, reuse bytes 16..23
+  ;; for one input byte. The read result occupies bytes 24..35.
+  (core module $scratch
+    (memory (export "memory") 1)
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (if (i32.or (local.get 0) (i32.gt_u (local.get 3) (i32.const 8))) (then unreachable))
+      i32.const 16))
+  (core instance $mem (instantiate $scratch))
+  (alias core export $mem "memory" (core memory $memory))
+  (alias core export $mem "realloc" (core func $alloc))
+  (alias export $poll "poll" (func $wait))
+  (alias export $clock "subscribe-duration" (func $timer))
+  (alias export $stdin "get-stdin" (func $open))
+  (alias export $streams "[method]input-stream.subscribe" (func $subscribe))
+  (alias export $streams "[method]input-stream.read" (func $read))
+  (core func $lower-read (canon lower (func $read) (memory $memory) (realloc $alloc)))
+  (core func $drop-error (canon resource.drop $error))
+  (core func $lower-wait (canon lower (func $wait) (memory $memory) (realloc $alloc)))
+  (core func $lower-timer (canon lower (func $timer)))
+  (core func $lower-open (canon lower (func $open)))
+  (core func $lower-subscribe (canon lower (func $subscribe)))
+  (core func $close (canon resource.drop $input))
+  (core func $drop (canon resource.drop $pollable))
+  (core module $guest
+    (import "host" "memory" (memory 1))
+    (import "host" "open" (func $open (result i32)))
+    (import "host" "subscribe" (func $subscribe (param i32) (result i32)))
+    (import "host" "timer" (func $timer (param i64) (result i32)))
+    (import "host" "poll" (func $poll (param i32 i32 i32)))
+    (import "host" "drop" (func $drop (param i32)))
+    (import "host" "close" (func $close (param i32)))
+    (import "host" "read" (func $read (param i32 i64 i32)))
+    (import "host" "drop-error" (func $drop-error (param i32)))
+    ;; Return a byte, 256 for deadline, 257 for EOF, 258 for would-block
+    ;; or 259 for an I/O failure. Deadline wins simultaneous readiness.
+    (func $read-one (param $stream i32) (param $mask i32) (result i32)
+      (if (i32.and (local.get $mask) (i32.const 2)) (then (return (i32.const 256))))
+      (call $read (local.get $stream) (i64.const 1) (i32.const 24))
+      (if (i32.load8_u (i32.const 24)) (then
+        (if (i32.load8_u (i32.const 28)) (then (return (i32.const 257))))
+        (call $drop-error (i32.load (i32.const 32)))
+        (return (i32.const 259))))
+      (if (i32.eqz (i32.load (i32.const 32))) (then (return (i32.const 258))))
+      (if (i32.ne (i32.load (i32.const 32)) (i32.const 1)) (then unreachable))
+      (i32.load8_u (i32.load (i32.const 28))))
+    (func (export "run") (param $delay i64) (param $consume i32) (result i32)
+      (local $stream i32) (local $count i32) (local $index i32) (local $mask i32)
+      (local.set $stream (call $open))
+      (i32.store (i32.const 0) (call $subscribe (local.get $stream)))
+      (i32.store (i32.const 4) (call $timer (local.get $delay)))
+      (call $poll (i32.const 0) (i32.const 2) (i32.const 8))
+      (if (i32.ne (i32.load (i32.const 8)) (i32.const 16)) (then unreachable))
+      (local.set $count (i32.load (i32.const 12)))
+      (if (i32.gt_u (i32.sub (local.get $count) (i32.const 1)) (i32.const 1)) (then unreachable))
+      (loop $indices
+        (local.set $count (i32.sub (local.get $count) (i32.const 1)))
+        (local.set $index (i32.load offset=16 (i32.mul (local.get $count) (i32.const 4))))
+        (if (i32.gt_u (local.get $index) (i32.const 1)) (then unreachable))
+        (local.set $mask (i32.or (local.get $mask) (i32.shl (i32.const 1) (local.get $index))))
+        (br_if $indices (local.get $count)))
+      (if (local.get $consume) (then
+        (local.set $mask (call $read-one (local.get $stream) (local.get $mask)))))
+      (call $drop (i32.load (i32.const 4)))
+      (call $drop (i32.load (i32.const 0)))
+      (call $close (local.get $stream))
+      local.get $mask))
+  (core instance $host
+    (export "memory" (memory $memory))
+    (export "open" (func $lower-open))
+    (export "subscribe" (func $lower-subscribe))
+    (export "timer" (func $lower-timer))
+    (export "poll" (func $lower-wait))
+    (export "drop" (func $drop))
+    (export "read" (func $lower-read))
+    (export "drop-error" (func $drop-error))
+    (export "close" (func $close)))
+  (core instance $app (instantiate $guest (with "host" (instance $host))))
+  (func (export "run") (param "delay" u64) (param "consume" bool) (result u32) (canon lift (core func $app "run"))))

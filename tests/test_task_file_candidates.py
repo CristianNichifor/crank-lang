@@ -7,6 +7,7 @@ import unittest
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.immutable_ir import freeze_function, thaw_function_with_context
 from crank_lang.semantics.task_file_candidates import file_read_pair
+from crank_lang.semantics.task_report import report
 from tools.checks.conformance import checked
 
 
@@ -52,6 +53,64 @@ fn main() {{}}
                 self.assertEqual(ir.dump(), before)
                 self.assertNotIn('task_parallel', first.attrs)
                 self.assertNotIn('task_parallel', second.attrs)
+
+    def test_conditional_report_preserves_defaults_and_distinguishes_scoped_handles(self):
+        ir, scope = self.program(FIRST + '\n' + SECOND, before='''if offset == 1 {
+            try task_scope other = task.scope(task.sequential(), task.Policy.join_all) {
+                let first = try spawn other, fs.read(mut left, mut a)
+                let second = try spawn other, fs.read(mut right, mut b)
+            }
+        }''')
+        before = ir.dump()
+        ordinary = report(ir)
+        self.assertEqual(len(ordinary), 4)
+        self.assertTrue(all(entry['runs'] == 'caller' and 'conditional' not in entry for entry in ordinary))
+        preview = report(ir, experimental_file_pairs=True)
+        for entry, companion in zip(preview[2:], ('second', 'first'), strict=True):
+            metadata = entry.pop('conditional')
+            self.assertEqual(metadata['kind'], 'guarded_file_read_pair')
+            self.assertEqual(metadata['companion'], companion)
+            self.assertIn('distinct regular held files', metadata['condition'])
+        self.assertEqual(preview, ordinary)
+        self.assertEqual(report(ir), ordinary)
+        self.assertEqual(ir.dump(), before)
+
+    def test_guarded_pair_does_not_cross_loop_task_or_wait_boundaries(self):
+        nested = """ {
+            try task_scope other = task.scope(task.parallel(host), task.Policy.join_all) {
+                let first = try spawn other, fs.read(mut left, mut a)
+                let second = try spawn other, fs.read(mut right, mut b)
+            }
+        }"""
+        for outer in ('while offset == 1', 'try task_scope parent = task.scope(task.parallel(host), task.Policy.join_all)',
+                      'if offset == 1'):
+            with self.subTest(outer=outer):
+                ir, _ = self.program(FIRST + '\n' + SECOND, before=outer + nested)
+                if outer.startswith('if'):
+                    ir.functions['work'].children[0].attrs['task_wait'] = ['outer']
+                preview = report(ir, experimental_file_pairs=True)
+                self.assertEqual(['conditional' in entry for entry in preview], [False, False, True, True])
+
+    def test_conditional_report_requires_native_eligibility(self):
+        for body in (FIRST.replace('fs.read', 'relay') + '\n' + SECOND,
+                     FIRST + '\nprint("inline")\n' + SECOND,
+                     FIRST + '\n' + SECOND.replace(', 0)', ', position())')):
+            with self.subTest(body=body):
+                ir, _ = self.program(body)
+                self.assertEqual(report(ir, experimental_file_pairs=True), report(ir))
+        ir, scope = self.program(FIRST + '\n' + SECOND)
+        ordinary = report(ir)
+        scope.attrs['latched'] = True
+        self.assertEqual(report(ir, experimental_file_pairs=True), ordinary)
+        del scope.attrs['latched']
+        call = scope.attrs['body'][1].children[0]
+        held = call.attrs.pop('task_holds')
+        self.assertEqual(report(ir, experimental_file_pairs=True), ordinary)
+        call.attrs['task_holds'] = held
+        target, _ = ir.call_parts(call)
+        record = ir.records[ir.functions[target].attrs['params'][0].attrs['type'].name]
+        record.attrs['capability'] = False
+        self.assertEqual(report(ir, experimental_file_pairs=True), ordinary)
 
     def test_other_scope_policies_and_undefined_executor_are_rejected(self):
         body = FIRST + '\n' + SECOND
@@ -110,6 +169,21 @@ fn main() {{}}
         second_call.attrs['task_holds'] = held
         scope.attrs['body'][-2:] = reversed(scope.attrs['body'][-2:])
         self.assertIsNone(file_read_pair(scope, ir))
+
+    def test_borrowed_position_requires_known_disjoint_origins(self):
+        ir, scope = self.program(FIRST + '\n' + SECOND.replace(', 0)', ', at)'),
+                                 before='mut value: u64 = 10 let at = mut value')
+        self.assertIsNotNone(file_read_pair(scope, ir))
+        first, second = scope.attrs['body'][1:3]
+        _, arguments = ir.call_parts(second.children[0])
+        position = ir.binding_info[arguments[2].attrs['binding']]
+        self.assertTrue(position.pop('origins'))
+        self.assertIsNone(file_read_pair(scope, ir))
+        for roots in (set(), {-1}, set(first.children[0].attrs['task_holds'])):
+            with self.subTest(roots=roots):
+                position['origins'] = roots
+                self.assertIsNone(file_read_pair(scope, ir))
+                self.assertEqual(report(ir, experimental_file_pairs=True), report(ir))
 
     def test_partial_backing_loan_is_rejected_even_with_both_argument_bindings(self):
         ir, scope = self.program(FIRST + '\n' + SECOND.replace('mut right,', 'mut alias,'),

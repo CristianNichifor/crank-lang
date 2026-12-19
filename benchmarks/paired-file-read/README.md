@@ -64,3 +64,55 @@ This runs the same whole-unit controls in shuffled order after a validation
 warmup. The `wall_ns` samples include process startup, worker initialization
 and exit. Compare distributions within one run. Scheduling and filesystem
 cache variation can exceed the difference between completion variants.
+
+## Single-worker handoff
+
+The Linux-only `--handoff` experiment replaces the generic pool in a copy
+of the guarded two-thread benchmark. It keeps both descriptor identity
+queries and all compiler eligibility checks. Run after `run.py`.
+
+```sh
+python3 benchmarks/paired-file-read/attribute.py --handoff --completion --wall \
+  --samples 25 --output outputs/handoff-wall
+python3 benchmarks/paired-file-read/attribute.py --handoff --completion --cachegrind \
+  --samples 5 --output outputs/handoff-ir
+```
+
+A single caller owns a slot for one pair. It offers the second task through
+a request semaphore and runs the first locally. The caller can take back
+the request if the worker has yet to claim it. Otherwise it waits for the
+worker to post a separate completion semaphore after its final frame access.
+Both semaphores live for the process lifetime. Setup failure, a busy slot
+or refusal of the worker preserves source-order caller execution.
+
+The report includes a separate untimed native observation of worker reads.
+It cannot establish worker participation during individual timed or
+Cachegrind runs. Compare elapsed times separately from user instruction
+counts, which omit kernel synchronization costs. The handoff assumes the
+benchmark's single pair call site and does not implement a general scheduler.
+
+## Cancellation and guarded reads
+
+[The private C harness](../../tests/support/cancel-file-pair.c) composes
+the cancellation-aware read with the regular-file identity guard and the
+existing native task group. Run it from the repository root with
+
+```sh
+python3 -m unittest discover -s tests -p test_cancel_file_read.py
+```
+
+[The pair helper](cancel.h) assumes two authorized held files and disjoint
+borrowed buffers. An already observed stop or expired deadline avoids the
+identity lookups. Each read checks the wake and deadline again, including
+the second read on the sequential path. Both result slots survive until the
+group joins. Errors are selected in source order without discarding a
+successful byte count from either read.
+
+The harness signals cancellation during the identity query, between
+sequential reads, while a worker is about to check its wake, and after the
+worker's syscall has returned bytes but before it publishes them. It also
+tests an interrupted read, deadline expiry, failed worker creation, aliasing
+after descriptor reuse and repeated frame reuse. A regular-file syscall
+already in progress can still block. Concurrent and sequential cancellation
+can produce different prefixes of completed work. This experiment supplies
+no new Crank scheduling rule and does not change compiler eligibility.

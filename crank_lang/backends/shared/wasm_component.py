@@ -154,7 +154,7 @@ def needs_memory(exports):
 # --- the binary
 
 PREAMBLE = b"\0asm\x0d\0\x01\0"
-SECTION = {"core module": 1, "core instance": 2, "alias": 6, "type": 7, "canon": 8, "export": 11}
+SECTION = {"core module": 1, "core instance": 2, "alias": 6, "type": 7, "canon": 8, "import": 10, "export": 11}
 _CORE_FUNC, _CORE_MEMORY, _FUNC, _TYPE = b"\0\0", b"\0\x02", b"\x01", b"\x03"
 
 

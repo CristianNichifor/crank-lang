@@ -1,0 +1,37 @@
+import "core:host" as core_host
+import "core:fs"
+
+error Error { include task.Error, include fs.Error }
+
+fn positioned(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8, offset: u64) -> Error!void {
+    if offset == 1 {
+        try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+            let first = try spawn tasks, fs.read_at(mut left, mut a, offset)
+            let second = try spawn tasks, fs.read_at(mut right, mut b, offset)
+        }
+    } else {
+        try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+            let first = try spawn tasks, fs.read_at(mut left, mut a, 2)
+            let second = try spawn tasks, fs.read_at(mut right, mut b, 0)
+        }
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let result1 = positioned(ref host, mut left, mut right, mut a, mut b, 1)
+    result1 catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+    let result0 = positioned(ref host, mut left, mut right, mut a, mut b, 0)
+    result0 catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+    try fs.read(mut left, mut a)
+    try fs.read(mut right, mut b)
+    print(a[0], b[0])
+}

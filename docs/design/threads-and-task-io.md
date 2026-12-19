@@ -173,8 +173,9 @@ ThreadSanitizer on every native threaded fixture (shared-atomics-design section 
   `memory.atomic.wait32`.
 - **Node** has shared memory, `Atomics` and `worker_threads`; `node:wasi` has no
   wasi-threads.
-- **Wasmtime** runs the threads proposal and wasi-threads behind options
-  (`-W threads=y -S threads=y`).
+- **Wasmtime 36.0.6** runs the [legacy guest](../../tools/checks/wasm_thread_probe/wasi.c)
+  with `-W threads=y -S threads=y`. Wasmtime 51.0.0 rejects `-S threads=y`.
+  Shared memory support alone does not provide the spawn import.
 - **wasi-threads** (one import, `wasi.thread-spawn`, and an export
   `wasi_thread_start`) is legacy for WASI preview 1. Its successor is the
   shared-everything-threads proposal for the component model, still early. **WASI 0.2**
@@ -186,8 +187,8 @@ Build Wasm threads, after the native slices, in a shape that does not bet on an 
 standard: the module asks its host to start a worker through one import, the same import
 in two spellings.
 
-- `--wasi` builds import `wasi.thread-spawn` and export `wasi_thread_start`, which
-  Wasmtime runs today.
+- `--wasi` builds import `wasi.thread-spawn` and export `wasi_thread_start`, on
+  hosts that provide the legacy interface.
 - Builds for the plain host contract (HOST-ABI.md, `env` imports) import
   `env.start_worker(start, argument) -> i32`, which the JavaScript glue in
   HOST-ABI.md "JavaScript integration" implements with a Web Worker or a Node worker.
@@ -458,8 +459,15 @@ joined. A regular-file syscall already in flight can still block.
 The isolated [clock fixture](../../tests/fixtures/wasi-pollable-clock.wat)
 subscribes to a one-millisecond duration through Wasmtime's WASI 0.2
 provider. It borrows the resulting pollable for block and ready, then drops
-the owner. A stale borrow traps. Waiting on both I/O and a deadline still
-requires a separate multi-pollable test. Neither probe changes scheduling.
+the owner. A stale borrow traps. The [input fixture](../../tests/fixtures/wasi-pollable-input.wat)
+polls an input subscription and timer together. Linux tests keep a pipe
+writer open and verify the returned list indices for an empty pipe and a
+readable one. An optional one-byte read uses the real `input-stream.read`
+method when only the input is ready. A reported deadline takes priority.
+Tests distinguish binary data (including zero and 255), an expired timer
+and EOF after the pipe writer closes. Each call drops both subscriptions
+before closing the input stream. Wasmtime rejects an attempt to close a
+stream with a live subscription. These probes are isolated from the scheduler.
 
 ### 3.5 Relation to WASI 0.2 (proposal)
 
