@@ -86,7 +86,10 @@ another branch reuses the handle names. Both entries keep `"runs": "caller"`
 and their ordinary `because` text. Normal builds run file reads on the caller,
 including with `--threads`.
 
-The `condition` describes a private native experiment. It requires two
+The `condition` describes `crank build --target native --threads 2 --parallel-file-reads`.
+Use this option on hosted Linux or macOS with stable files when access-time
+ordering may vary. See the [read pair rules](../design/threads-and-task-io.md#t3a-guarded-read-pairs).
+The compiler requires two
 adjacent direct reads in a `join_all` scope with `task.parallel(host)`,
 independent loans and implicit joins in spawn order. Runtime checks include
 read rights and distinct regular files identified through the held descriptors.

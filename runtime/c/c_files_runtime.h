@@ -61,7 +61,8 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_
 #include <sys/stat.h>
 #define UNI_OPEN_READ (_O_RDONLY|_O_BINARY)
 #define UNI_OPEN_DIRECTORY UNI_OPEN_READ
-/* Declare the kernel32 call without introducing windows.h macros. */
+/* Declare kernel32 calls without introducing windows.h macros. */
+__declspec(dllimport) unsigned long __stdcall GetFileAttributesW(const wchar_t *);
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int,unsigned long,const char *,int,wchar_t *,int);
 static int uni_sys_open(const wchar_t *name, int flags) {
     int handle;
@@ -147,6 +148,26 @@ static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
     do handle=uni_sys_open(name,directory ? UNI_OPEN_DIRECTORY : UNI_OPEN_READ); while (handle<0 && errno==EINTR);
     handle=uni_file_above(handle);
     int cause=errno;
+#ifdef _WIN32
+    /* The CRT refuses directories with EACCES. Refine the error only when
+       the name still identifies a directory. Never retry the open. */
+    if (handle<0 && !directory && (cause==EACCES || cause==EPERM)) {
+        unsigned long attributes=GetFileAttributesW(name);
+        if (attributes!=0xffffffffUL && (attributes&0x10UL)) cause=EISDIR;
+    }
+    /* ERROR_PATH_NOT_FOUND also covers a regular file in place of the
+       parent directory. Only inspect the parent after an unsuccessful open. */
+    if (handle<0 && cause==ENOENT) {
+        int i=count;
+        while (i && name[i-1]!=L'/' && name[i-1]!=L'\\') --i;
+        while (i && (name[i-1]==L'/' || name[i-1]==L'\\')) --i;
+        if (i && name[i-1]!=L':') {
+            name[i]=0;
+            unsigned long attributes=GetFileAttributesW(name);
+            if (attributes!=0xffffffffUL && !(attributes&0x10UL)) cause=ENOTDIR;
+        }
+    }
+#endif
     free(name);
     if (handle<0) return uni_file_failure(cause);
 #ifndef _WIN32

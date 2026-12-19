@@ -1,4 +1,5 @@
 """Review-only pricing checks, with no production weight changes."""
+import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -200,6 +201,25 @@ class PricingProbeTests(unittest.TestCase):
         # each use 2 splat, 3 replace, 2 extract and 4 equality instructions.
         self.assertEqual(on['candidate_simd_static_cost'], 8 * 10 + 4 * 4 + 6 * 11)
         self.assertEqual(on['distinct_opcodes'], 33)
+        review = dynamic.candidate_profiler(prices)
+        weights = review.OP_WEIGHTS.copy()
+        production = probe.profile.OP_WEIGHTS.copy()
+        for path, report, per_round in ((scalar, off, 0), (vector, on, 162)):
+            rows = dynamic.measure_matrix(review, path.read_bytes(), report, prices)
+            self.assertEqual(json.loads(json.dumps(rows)), rows)
+            self.assertEqual([row['value'] for row in rows], [0, 1, 17, 1, 0])
+            for row in rows:
+                self.assertEqual(row['simd_raw'], row['rounds'] * per_round)
+                self.assertEqual(row['simd_weighted'], row['simd_raw'])
+                self.assertEqual(set(row['simd_executions']), set(report['opcodes']))
+            if per_round:
+                self.assertEqual(rows[2]['simd_executions']['0x15 i8x16.extract_lane_s'], 17)
+                self.assertEqual(rows[2]['simd_executions']['0x21 f64x2.extract_lane'], 34)
+                self.assertEqual(rows[2]['simd_executions']['0x53 v128.any_true'], 102)
+        self.assertEqual(review.OP_WEIGHTS, weights)
+        self.assertEqual(probe.profile.OP_WEIGHTS, production)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(vector.read_bytes())
         for key in ('0x15 i8x16.extract_lane_s', '0x18 i16x8.extract_lane_s'):
             self.assertEqual(on['opcodes'][key]['explicit'], 1)
         for key in ('0x1f f32x4.extract_lane', '0x21 f64x2.extract_lane'):

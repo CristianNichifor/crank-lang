@@ -51,8 +51,8 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
-# Local evidence only. Keep the public scheduler unchanged until the read-pair
-# semantic boundary has been approved. Focused tests may patch this constant.
+# Internal test switches. Public read scheduling is selected per build
+# through parallel_file_threads and never installs a cancellation adapter.
 TASK_FILE_PAIR_EXPERIMENT = False
 TASK_FILE_CANCEL_EXPERIMENT = False
 
@@ -258,18 +258,11 @@ class CBackend(NativeBoundsFacts):
     _native_vector_compare_widths = ()
     _native_simd_int = False
     _native_simd = False
-    _windows_process = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, borrowed_dispatch=None, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
-                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False,
-                 experimental_windows_process=False):
-        if type(experimental_windows_process) is not bool:
-            raise ValueError("experimental_windows_process must be a bool")
-        if experimental_windows_process and profile != "hosted":
-            raise ValueError("experimental_windows_process requires hosted emission")
-        self._windows_process = experimental_windows_process
+                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
@@ -1390,7 +1383,11 @@ class CBackend(NativeBoundsFacts):
         runs = n.attrs.get("error_runs", ((1, 0),))
         added = f"{runs[0][1] % 2 ** 32}u"
         for first, offset in runs[1:]: added = f"({code} >= {first}u ? {offset % 2 ** 32}u : {added})"
-        return code + (f" + {added}" if added != "0u" else "")
+        mapped = code + (f" + {added}" if added != "0u" else "")
+        if self.task_file_cancel_experiment:
+            stop = self.env.get(("@read_stop", id(n)))
+            if stop: return f"({stop} ? {stop} : {mapped})"
+        return mapped
     def filled_array(self, n, ty):
         """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
         value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
@@ -1420,18 +1417,20 @@ class CBackend(NativeBoundsFacts):
         self.line(f"__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});")
         return x, y
 
-    def native_simd_int_body(self, fn):
-        """Specialize bundled integer operations, keeping the scalar body for Wasm."""
+    def native_simd_body(self, fn):
+        """Specialize bundled lane operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
             return False
-        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal)__ct_[0-9]+", fn.value)
+        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal|add|sub|mul|div)__ct_[0-9]+", fn.value)
         if not match:
             return False
         from crank_lang.frontend.frontend import core_module_path
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(match[1])
-        if comparison and not self._native_simd:
+        arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(match[1])
+        if (comparison or arithmetic) and not self._native_simd:
             return False
-        if core_module_path(fn.token) != ("simd_mask" if comparison else "simd_int"):
+        module = "simd_mask" if comparison else "simd_float" if arithmetic else "simd_int"
+        if core_module_path(fn.token) != module:
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
         if (len(params) != 2 or fn.attrs.get("using") or fn.value in self.external_functions
@@ -1442,7 +1441,13 @@ class CBackend(NativeBoundsFacts):
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
-        if not shape or shape.elem.name not in INTEGER_TYPES:
+        if not shape:
+            return False
+        floating = shape.elem.name in {"f32", "f64"}
+        if floating:
+            if module == "simd_int":
+                return False
+        elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
         a, b = (self.env[p.value] for p in params)
         self.line("#if defined(__clang__) && !defined(__wasm__)")
@@ -1456,10 +1461,16 @@ class CBackend(NativeBoundsFacts):
             bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
             self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
         else:
-            # Operate on unsigned bits even for signed lanes, then return the first copy.
-            width = INTEGER_TYPES[shape.elem.name].bits
-            x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
-            op = "-" if match[1] == "wrapping_sub" else "*"
+            if arithmetic:
+                # Clang applies the scalar IEEE operation at the original lane
+                # precision. Native builds disable contraction and fast math.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
+                op = arithmetic
+            else:
+                # Operate on unsigned bits even for signed integer lanes.
+                width = INTEGER_TYPES[shape.elem.name].bits
+                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
+                op = "-" if match[1] == "wrapping_sub" else "*"
             self.line(f"{x} {op}= {y};")
             self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
             self.line(f"return {a};")
@@ -1481,8 +1492,9 @@ class CBackend(NativeBoundsFacts):
                                       for lane in range(length))
             if operation == "not_equal":
                 comparison = f"!({comparison})"
-            if (element.name in INTEGER_TYPES
-                    and INTEGER_TYPES[element.name].bits in self._native_vector_compare_widths):
+            integer = INTEGER_TYPES.get(element.name)
+            if ((integer and integer.bits in self._native_vector_compare_widths)
+                    or (self._native_simd and element.name in {"f32", "f64"})):
                 result = self.temporary(ty, "0")
                 self.line("#if defined(__clang__) && !defined(__wasm__)")
                 self.line("#if __has_builtin(__builtin_reduce_and)")
@@ -1780,16 +1792,23 @@ class CBackend(NativeBoundsFacts):
                 # its 32-bit size type, as every byte lies in linear memory.
                 self.line(f"if ({out} && {length} != 0) {{")
                 self.line(f"    const uni_u8 *uni_p = ({a}).data, *uni_q = ({b}).data; __SIZE_TYPE__ uni_n = (__SIZE_TYPE__){length};")
-                self.line("    if (uni_n > 16) {")
-                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
-                # The leading and trailing loads cover every byte. For
-                # length 2 they coincide, for length 3 they overlap by one.
-                for width in (8, 4, 2):
-                    self.line(f"    }} else if (uni_n >= {width}) {{")
+                # Leading and trailing loads cover every byte and may overlap.
+                def compare_words(width):
                     self.line(f"        uni_u{width * 8} uni_a, uni_b, uni_c, uni_d;")
                     self.line(f"        __builtin_memcpy(&uni_a, uni_p, {width}); __builtin_memcpy(&uni_b, uni_q, {width});")
                     self.line(f"        __builtin_memcpy(&uni_c, uni_p + uni_n - {width}, {width}); __builtin_memcpy(&uni_d, uni_q + uni_n - {width}, {width});")
                     self.line(f"        {out} = ((uni_a ^ uni_b) | (uni_c ^ uni_d)) == 0;")
+                # Shorter keys can skip the long-key fallback check entirely.
+                self.line("    if (uni_n >= 8) {")
+                self.line("      if (uni_n > 16) {")
+                self.line(f"        {out} = memcmp(uni_p, uni_q, uni_n) == 0;")
+                self.line("      } else {")
+                compare_words(8)
+                self.line("      }")
+                self.line("    } else if (uni_n >= 4) {")
+                compare_words(4)
+                self.line("    } else if (uni_n >= 2) {")
+                compare_words(2)
                 self.line("    } else {")
                 self.line(f"        {out} = uni_p[0] == uni_q[0];")
                 self.line("    }")
@@ -2329,6 +2348,13 @@ class CBackend(NativeBoundsFacts):
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"(void *)({buffer}).data")
         if name == "closure_env_read":
+            if "dyn_table" in n.attrs:
+                # Static storage keeps the table alive when the view maker returns.
+                table = self.fresh("dyn_table")
+                entries = ", ".join(f".f_{field}={self.function_symbols[ref.value]}"
+                                    for field, ref in args[0].attrs["fields"].items())
+                self.line(f"static const {self.ctype(self.ty(args[0]))} {table} = {{{entries}}};")
+                return self.temporary(ty, f"(void *)&{table}")
             # void * converts to the environment record pointer implicitly.
             return self.temporary(ty, f"(void *)({self.expr(args[0])})")
         if name in {"buffer.reserve", "slab_reserve"}:
@@ -2933,11 +2959,18 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous = None
         pair_context = (file_pair, []) if file_pair is not None else None
+        single = None
+        if self.task_file_cancel_experiment and file_pair is None:
+            from crank_lang.backends.c.task_file_single import single_read, emit_single_read
+            single = single_read(body, self)
         for n in body:
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
             previous = key and key[:2]
-            self.stmt(n, file_pair=pair_context)
+            if single and n is single[0]:
+                emit_single_read(self, single)
+            else:
+                self.stmt(n, file_pair=pair_context)
             self.repeated_indexes = frozenset()
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
@@ -3603,7 +3636,7 @@ class CBackend(NativeBoundsFacts):
                 if self.task_file_pair_experiment and self.memory_limit is None:
                     from crank_lang.semantics.task_file_candidates import native_file_read_pairs
                     self.file_pairs = native_file_read_pairs(fn.children, self.ir)
-                vector_body = self._native_simd_int and self.native_simd_int_body(fn)
+                vector_body = self._native_simd_int and self.native_simd_body(fn)
                 self.block(fn.children)
                 if vector_body:
                     self.line("#endif")
@@ -3748,16 +3781,23 @@ class CBackend(NativeBoundsFacts):
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False): header = "#define UNI_FILE_AT 1\n" + header
             header += "\n" + self.runtime_text("c_files_runtime.h")
-        if self.task_file_pair_experiment and any(re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies):
-            # Keep the no-pair source unchanged, including on an emitted-body
+        has_pair = self.task_file_pair_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
+        has_single = self.task_file_cancel_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
+        if has_pair or has_single:
+            # Keep source without eligible reads unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
+            # A caller-only executor still needs the cancellation slots. The
+            # runtime skips the identity guard and pool with fewer than two threads.
+            minimum = 1 if self.task_file_cancel_experiment else 2
             header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
-                       " && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)\n"
+                       f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
                 header += "\n" + self.runtime_text("c_task_file_cancel.h")
-            header += self.runtime_text("c_task_file_identity.h")
+            if has_pair: header += self.runtime_text("c_task_file_identity.h")
             header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
@@ -3766,14 +3806,10 @@ class CBackend(NativeBoundsFacts):
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
-            if self._windows_process:
-                header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
-                for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
-                    header += self.runtime_text(runtime) + "\n"
-                header += "#else\n"
-            header += "\n" + self.runtime_text("c_process_runtime.h")
-            if self._windows_process:
-                header += "\n#endif\n"
+            header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
+            for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
+                header += self.runtime_text(runtime) + "\n"
+            header += "#else\n" + self.runtime_text("c_process_runtime.h") + "\n#endif\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
@@ -3995,10 +4031,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None,
+          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
-          experimental_windows_process=False):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -4007,10 +4042,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
-    if type(experimental_windows_process) is not bool:
-        raise ValueError("experimental_windows_process must be a bool")
-    if experimental_windows_process and (target != "native" or profile != "hosted"):
-        raise ValueError("experimental_windows_process requires a hosted native build")
+    if parallel_file_threads is not None:
+        if experimental_file_threads is not None:
+            raise ValueError("--parallel-file-reads conflicts with experimental_file_threads")
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("--parallel-file-reads requires hosted --target native without --emit c")
+        if type(parallel_file_threads) is not int or not 2 <= parallel_file_threads <= 0x7fffffff:
+            raise ValueError("--parallel-file-reads requires --threads N with 2 <= N <= 2147483647")
+        if memory_limit is not None:
+            raise ValueError("--parallel-file-reads cannot be combined with --memory-limit")
     # Private, build-local read-pair experiment. No change to CLI defaults or
     # to the thread budget of a later build in the same process.
     if experimental_file_threads is not None:
@@ -4139,8 +4179,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_wide_compare=native_simd or experimental_wide_compare,
                      experimental_add32=native_simd or experimental_add32,
                      experimental_add64=native_simd or experimental_add64,
-                     experimental_simd_int=native_simd or experimental_simd_int,
-                     experimental_windows_process=experimental_windows_process)
+                     experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
@@ -4153,9 +4192,17 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
-    if experimental_file_threads is not None:
-        emitter.experimental_file_threads = experimental_file_threads
-        emitter.task_file_pair_experiment = (experimental_file_threads >= 2 and memory_limit is None
+    if parallel_file_threads is not None:
+        # Lowering checks manifest permissions first, including on unsupported hosts.
+        if sys.platform not in ("linux", "darwin"):
+            raise ValueError("--parallel-file-reads requires Linux or macOS")
+        emitter.file_threads = parallel_file_threads
+        emitter.task_file_pair_experiment = True
+        emitter.task_file_cancel_experiment = False
+    elif experimental_file_threads is not None:
+        emitter.file_threads = experimental_file_threads
+        minimum = 1 if TASK_FILE_CANCEL_EXPERIMENT else 2
+        emitter.task_file_pair_experiment = (experimental_file_threads >= minimum and memory_limit is None
                                              and sys.platform in ("linux", "darwin"))
         emitter.task_file_cancel_experiment = emitter.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
     if target == "wasm": emitter.task_file_pair_experiment = False
@@ -4508,11 +4555,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
         if emitter._native_simd_int:
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
-    if emitter._windows_process and getattr(emitter, "uses_process", False):
-        native_common.append("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
-    threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
+    threads = getattr(emitter, "file_threads", NATIVE_THREADS)
     if threads: native_common += native.thread_options(threads)
     link_options = lto_link_options(native_lto)
     if native_lto != "none":

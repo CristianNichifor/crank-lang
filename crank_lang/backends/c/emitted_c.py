@@ -210,8 +210,7 @@ class CEmissionSession:
             self.close()
             raise
 
-    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False,
-              experimental_windows_process=False):
+    def _emit(self, entry, *, profile, snapshot_mode, _allow_parser_replay=False):
         from crank_lang.backends.c.backend import CBackend
         with self._guard_runtime():
             functions = self._functions
@@ -229,7 +228,6 @@ class CEmissionSession:
                 # replayed bodies. Staging reads it without publishing it, so
                 # this factory can initialize the emitter before it escapes.
                 backend = object.__new__(CBackend)
-                backend._windows_process = experimental_windows_process
                 with phase("C backend setup"):
                     backend._initialize(stage.ir, profile=profile,
                                         _function_emission_reuse=transaction,
@@ -330,20 +328,17 @@ class CEmissionSession:
                                      _allow_parser_replay=True)
 
     def build(self, entry, output, *, native_artifact, optimize=False,
-              native_lto="none", target_cpu=None, build_facts=None, experimental_windows_process=False):
+              native_lto="none", target_cpu=None, build_facts=None):
         """Build hosted native artifacts while keeping the emitter private.
 
         This entry is intended for repeated builds in one strict-bootstrap
         client. The supported transaction is native-only and requires an
         explicit executable/shared selection.
         """
-        if type(experimental_windows_process) is not bool:
-            raise ValueError("experimental_windows_process must be a bool")
         if native_artifact not in {"exe", "shared", "both"}:
             raise ValueError("native_artifact must be exe, shared, or both")
         stage, backend, source, manifest, transaction = self._emit(
-            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT,
-            experimental_windows_process=experimental_windows_process)
+            entry, profile="hosted", snapshot_mode=_SnapshotMode.OMIT)
         from crank_lang.backends.c.backend import _build_emitted_native
         with self._guard_runtime():
             artifacts, native_objects_reused = _build_emitted_native(

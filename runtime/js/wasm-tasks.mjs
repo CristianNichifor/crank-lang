@@ -1,4 +1,4 @@
-// One caller, one persistent Node worker and one fresh memory per invocation.
+// One caller and up to two persistent Node workers share fresh memory per invocation.
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -10,56 +10,95 @@ export function load(directory, mode) {
 
 export function checkLayout(guest) {
     if (guest.__stack_pointer.value >= 65536 || guest.__heap_base.value > 65536)
-        throw new Error('module overlaps the reserved join word');
+        throw new Error('module overlaps the reserved join words');
 }
 
-export async function execute(module, threaded = true) {
+// Tickets and terminal states share the high 16 bits. Use unsigned
+// generations even when Wasm passes a negative i32 to start_worker.
+function lastGroup(peer) {
+    return peer.tickets.length ? peer.tickets.at(-1) >>> 16 : 0;
+}
+
+async function drain(peer) {
+    const {worker, reports, tickets, threadId, workerStackTop} = peer;
+    const exit = once(worker, 'exit', {signal: AbortSignal.timeout(5000)});
+    worker.postMessage({shutdown: true});
+    const [code] = await exit;
+    if (code !== 0 || reports.length !== tickets.length ||
+        reports.some((r, i) => r.ticket !== tickets[i] || r.threadId !== threadId ||
+            r.completed !== 1 || r.stack !== workerStackTop))
+        throw new Error('worker report, claim or shutdown mismatch');
+}
+
+export async function execute(module, threaded = true, workers = 1) {
+    if (workers !== 1 && workers !== 2) throw new Error('expected one or two Wasm workers');
     const memory = new WebAssembly.Memory({initial: 4, maximum: 4, shared: true});
-    const word = new Uint32Array(memory.buffer, 65536, 1);
-    const tickets = [], reports = [];
-    let worker, threadId, workerError;
+    const words = new Uint32Array(memory.buffer, 65536, workers);
+    // Page zero holds owner frames, page one the join words. Each peer
+    // starts with its own downward-growing stack at the end of a new page.
+    const peers = Array.from({length: workers}, (_, slot) => ({
+        tickets: [], reports: [], workerStackTop: (3 + slot) * 65536,
+    }));
+    let workerError;
     const guest = new WebAssembly.Instance(module, {env: {
         memory,
         start_worker(selector, ticket) {
+            const slot = selector - 1;
+            const peer = peers[slot];
             const frame = ticket & 65535;
-            if (selector !== 1 || (ticket >>> 16) !== tickets.length + 1 ||
-                Atomics.load(word, 0) !== (ticket >>> 0) ||
-                frame < guest.__stack_pointer.value || frame >= top)
+            // Each group starts with selector one. Only wider groups send
+            // a second ticket, so its generation may skip but never repeat.
+            const group = peers[0].tickets.length + (selector === 1 ? 1 : 0);
+            if (!peer || !group || (ticket >>> 16) !== group ||
+                lastGroup(peer) >= group ||
+                (slot && peers[0].tickets.at(-1) === ticket) ||
+                Atomics.load(words, slot) !== (ticket >>> 0) ||
+                !frame || (frame & 3) || frame < guest.__stack_pointer.value || frame >= top)
                 throw new Error('invalid generated task ticket');
-            tickets.push(ticket);
+            peer.tickets.push(ticket);
             if (!threaded) return -1;
-            if (!worker) {
-                worker = new Worker(new URL('wasm-task-worker.mjs', import.meta.url), {
-                    workerData: {module, memory, workerStackTop: 3 * 65536},
+            if (!peer.worker) {
+                peer.worker = new Worker(new URL('wasm-task-worker.mjs', import.meta.url), {
+                    workerData: {module, memory, slot, workerStackTop: peer.workerStackTop},
                 });
-                threadId = worker.threadId;
-                worker.on('message', reply => reports.push(reply));
+                peer.threadId = peer.worker.threadId;
+                peer.worker.on('message', reply => peer.reports.push(reply));
                 // Keep failures observable even if the owner times out in Wasm.
-                worker.on('error', error => { workerError = error; });
+                peer.worker.on('error', error => { workerError = error; });
             }
-            worker.postMessage({ticket});
-            return threadId;
+            peer.worker.postMessage({ticket});
+            return peer.threadId;
         },
     }}).exports;
     checkLayout(guest);
     const top = guest.__stack_pointer.value;
+    const cancel = [guest.cancel_peer, guest.cancel_peer_second];
     try {
         const result = guest.uni_run();
-        if (!tickets.length) throw new Error('no parallel group executed');
-        if (guest.__stack_pointer.value !== top || Atomics.load(word, 0) !== tickets.length * 65536 + 2)
+        const submissions = peers[0].tickets.length;
+        if (!submissions) throw new Error('no parallel group executed');
+        if (guest.__stack_pointer.value !== top || peers.some((peer, slot) =>
+            peer.tickets.length && Atomics.load(words, slot) !== lastGroup(peer) * 65536 + 2))
             throw new Error('incomplete task join or stack restoration');
-        if (worker) {
-            const exit = once(worker, 'exit', {signal: AbortSignal.timeout(5000)});
-            worker.postMessage({shutdown: true});
-            const [code] = await exit;
-            if (code !== 0 || reports.length !== tickets.length ||
-                reports.some((r, i) => r.ticket !== tickets[i] || r.threadId !== threadId ||
-                    r.completed !== 1 || r.stack !== 3 * 65536))
-                throw new Error('worker report, claim or shutdown mismatch');
+        const active = peers.filter(peer => peer.worker);
+        await Promise.all(active.map(drain));
+        const report = {result, submissions, threadId: peers[0].threadId};
+        if (workers === 2) report.threadIds = active.map(peer => peer.threadId);
+        return report;
+    } catch (error) {
+        // Retire all pending frames before reporting any trap. A peer can
+        // still be active while the owner is handling the other peer's failure.
+        for (const [slot, peer] of peers.entries()) {
+            if (peer.tickets.length) cancel[slot](peer.tickets.at(-1));
         }
-        return {result, submissions: tickets.length, threadId};
+        for (const [slot, peer] of peers.entries()) {
+            const group = lastGroup(peer);
+            if (group && Atomics.load(words, slot) === group * 65536 + 5)
+                throw new Error(`Wasm worker trapped in task group ${group}`, {cause: error});
+        }
+        throw error;
     } finally {
-        await worker?.terminate();
+        await Promise.all(peers.map(peer => peer.worker?.terminate()));
         if (workerError) throw workerError;
     }
 }

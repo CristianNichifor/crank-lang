@@ -4,10 +4,11 @@
 Run from any directory with Python, Clang, LLD, llvm-objdump and Node available.
 The candidate table is review data only. Production pricing is never modified.
 In outputs/simd-pricing-probe, candidate-counts.json records exact dynamic
-counts on the all-opcode loop, alternating division branches and hosted Crank
-checksum builds. Checksum rows include per-opcode executions and the SIMD
-share of raw and weighted counts. --include-narrow adds the isolated Clang
-vector experiment.
+counts on the all-opcode loop, alternating division branches, Direct Wasm
+operation matrix and hosted Crank checksums. Matrix and checksum rows show
+per-opcode executions and the SIMD share of raw and weighted counts. Every
+matrix round must execute each emitted SIMD instruction once in both debug
+and release. --include-narrow adds the isolated Clang vector experiment.
 Only compiler inventories contribute to coverage.json. Use --require-complete
 to reject candidate rows unseen on the current toolchain.
 """
@@ -161,6 +162,35 @@ export extern "C" fn compare_{lane}(x: {carrier}, y: {carrier}) -> i32 {{
 """
 
 
+def _matrix_driver():
+    """Execute every operation in the inventory once per loop iteration."""
+    body = []
+    for bits in (8, 16, 32, 64):
+        count = 128 // bits
+        for lane in (f'i{bits}', f'u{bits}'):
+            body.append(f"""
+        let a_{lane} = [{count}]{lane} {{ repeat 3 }}
+        mut out_{lane} = [{count}]{lane} {{ repeat 0 }}
+        add_{lane}(view(a_{lane}), view(a_{lane}), mut out_{lane})
+        if out_{lane}[{count - 1}] != 6 {{ return 0 }}""")
+    for lane in ('u8', 'u16', 'u32', 'u64', 'f32', 'f64'):
+        body.append(f"""
+        if compare_{lane}(0, 1) != 0 {{ return 0 }}""")
+    return """
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut completed: u64 = 0
+    for i in 0 as u64..rounds {""" + ''.join(body) + """
+        if extract_i8(-128) != -128 { return 0 }
+        if extract_i16(-32768) != -32768 { return 0 }
+        if extract_f32(2147483648) != 2147483648 { return 0 }
+        if extract_f64(9223372036854775808) != 9223372036854775808 { return 0 }
+        completed += 1
+    }
+    return completed
+}
+"""
+
+
 def check_direct_inventory(report):
     """Check instructions per source operation independently of the emitter tables."""
     # Eight integer shapes, each with two from_array, one to_array and one
@@ -203,7 +233,7 @@ export extern "C" fn extract_f32(x: u32) -> u32 {
 export extern "C" fn extract_f64(x: u64) -> u64 {
     return f64_to_bits(simd.extract(simd.splat(f64, 2, f64_from_bits(x)), 1))
 }
-""" + ''.join(_lane_case(lane) for lane in ('u8', 'u16', 'u32', 'u64', 'f32', 'f64')))
+""" + ''.join(_lane_case(lane) for lane in ('u8', 'u16', 'u32', 'u64', 'f32', 'f64')) + _matrix_driver())
         _, checker, diagnostics, _ = compile_path(source)
         if diagnostics:
             raise RuntimeError(diagnostics)
@@ -345,19 +375,21 @@ def main():
         run('clang', *common, *optimization, *simd, str(HERE / 'probe.c'), '-o', str(path))
         reports[name] = inventory(path, enabled, prices)
         binaries.append(str(path))
+    review = dynamic.candidate_profiler(prices)
+    counts = {}
     direct = []
     for debug in (False, True):
         for enabled in (False, True):
             name = ('direct-debug-' if debug else 'direct-') + ('on' if enabled else 'off')
             path = output / f'{name}.wasm'
             reports[name] = direct_inventory(path, enabled, prices, debug=debug)
+            counts[name] = dynamic.measure_matrix(review, path.read_bytes(), reports[name], prices)
             direct.append(str(path))
     smoke = run('node', str(HERE / 'smoke.mjs'), *binaries)
     smoke += run('node', str(HERE / 'direct-smoke.mjs'), *direct)
-    review = dynamic.candidate_profiler(prices)
     loop = dynamic.loop_module()
     (output / 'candidate-loop.wasm').write_bytes(loop)
-    counts = {'candidate-loop': dynamic.measure(review, loop)}
+    counts['candidate-loop'] = dynamic.measure(review, loop)
     divisions = dynamic.division_module()
     (output / 'candidate-divisions.wasm').write_bytes(divisions)
     counts['candidate-divisions'] = dynamic.measure_divisions(review, divisions)

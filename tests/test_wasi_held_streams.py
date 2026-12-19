@@ -11,16 +11,41 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tools.checks.wasm_held_streams import HeldFilter, Progress, _STDIO, _call, build_filter
-from tools.checks.wasm_input_component import encode_filter, input_guest
-from tools.checks.wasm_output_component import encode_borrowed_writer
+from crank_lang.tooling.wasm_held_streams import HeldFilter, Progress, _STDIO, _call, build_filter
+from crank_lang.backends.shared.wasm_input_component import encode_filter, input_guest
+from crank_lang.backends.shared.wasm_output_component import encode_borrowed_writer
 
 
 FILTER = Path(__file__).parent / 'fixtures/wasi-stream-filter.crk'
 ROOT = FILTER.parents[2]
+CLI = [sys.executable, str(ROOT / 'crank'), 'run-wasi-filter']
+GRANTS = ['--allow-stdin', '--allow-stdout']
 
 
 class FilterContractTests(unittest.TestCase):
+    def test_cli_requires_explicit_stream_grants_before_compiling(self):
+        for grants in ([], ['--allow-stdin'], ['--allow-stdout'], ['--allow-stdi', '--allow-stdout']):
+            with self.subTest(grants=grants):
+                result = subprocess.run([*CLI, 'missing.crk', '--limit', '4', *grants],
+                                        input=b'abcd', capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b'')
+                self.assertIn(b'required', result.stderr)
+                self.assertNotIn(b'missing.crk', result.stderr)
+
+    def test_cli_validates_limits_before_loading_optional_wasmtime(self):
+        command = [sys.executable, '-I', '-S', *CLI[1:], str(FILTER), *GRANTS]
+        for options, message in [(['--limit', '4097'], b'--limit must'),
+                                 (['--limit', '4', '--frames', '0'], b'--frames must'),
+                                 (['--limit', '4', '--timeout-ms', '0'], b'--timeout-ms must'),
+                                 (['--limit', '4'], b'Wasmtime Python bindings')]:
+            with self.subTest(options=options):
+                result = subprocess.run([*command, *options], input=b'abcd', capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b'')
+                self.assertIn(message, result.stderr)
+                self.assertNotIn(b'Traceback', result.stderr)
+
     def test_refuse_imports_and_wrong_signatures(self):
         with self.assertRaisesRegex(ValueError, 'cannot import'):
             encode_filter(input_guest())
@@ -33,6 +58,41 @@ class FilterContractTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs Wasmtime Python bindings')
 class HeldStreamTests(unittest.TestCase):
+    def test_shipped_cli_builds_and_runs_without_development_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('crank', 'crank.py'):
+                shutil.copy2(ROOT / name, root / name)
+            for name in ('base', 'core', 'crank_lang', 'runtime'):
+                shutil.copytree(ROOT / name, root / name, ignore=shutil.ignore_patterns('__pycache__'))
+            shutil.copy2(FILTER, root / 'filter.crk')
+            data = bytes(range(256)) + b'abc'
+            for backend in ('direct', 'clang'):
+                if backend == 'clang' and not shutil.which('clang'):
+                    continue
+                with self.subTest(backend=backend):
+                    command = [sys.executable, '-I', str(root / 'crank'), 'run-wasi-filter',
+                               'filter.crk', *GRANTS, '--limit', '256', '--frames', '2', '--wasm-backend', backend]
+                    result = subprocess.run(command, cwd=root, input=data, capture_output=True, timeout=90)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, data.upper())
+                    self.assertEqual(json.loads(result.stderr), {'consumed': 259, 'accepted': 259, 'status': 'eof'})
+
+    def test_cli_preserves_guest_trap_and_refuses_wrong_signature(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'filter.crk'
+            for body, message in [('fn transform(byte: u32) -> u32 { return byte }', b'expected export'),
+                                  ('fn transform(byte: u8) -> u8 { return 1 / byte }', b'wasm trap')]:
+                with self.subTest(body=body):
+                    source.write_text('export extern "C" ' + body + '\n')
+                    result = subprocess.run([*CLI, str(source), *GRANTS, '--limit', '1'],
+                                            input=b'\0', capture_output=True, timeout=90)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b'')
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn(b'Traceback', result.stderr)
+                    self.assertNotIn(b'cannot remove owned resource', result.stderr)
+
     def test_filter_borrows_and_reuses_streams(self):
         import wasmtime
         from wasmtime import component
@@ -76,7 +136,7 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(dst.read_bytes(), data.upper())
 
     @contextmanager
-    def controlled_provider(self, reads, credits, *, cancel_at=None):
+    def controlled_provider(self, reads, credits, *, cancel_at=None, read_some=False):
         import wasmtime
         from wasmtime import component
 
@@ -147,7 +207,7 @@ class HeldStreamTests(unittest.TestCase):
                 interface.add_func('subscribe-duration', timer)
 
         with wasmtime.Store(engine) as store:
-            binary = build_filter(FILTER, cancellable=cancel_at is not None)
+            binary = build_filter(FILTER, cancellable=cancel_at is not None, read_some=read_some)
             adapter = HeldFilter(engine, linker, store, binary)
             reader = component.ResourceHost.own(1, input_type).to_any(store)
             writer = component.ResourceHost.own(2, output_type).to_any(store)
@@ -202,6 +262,43 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(operations, [('read', 4), ('write', b'ABCD'), 'flush'])
             self.assertEqual(drops, [5, 3, 5, 4, 5, 4])
 
+    def test_read_some_bounds_each_request_and_flushes_before_the_next_read(self):
+        data = bytes(range(256)) * 16
+        with self.controlled_provider([b'', data, b'ab', None], [4096, 1, 2, 1], read_some=True) as provider:
+            adapter, reader, writer, _, operations, drops, _ = provider
+            steps = adapter.steps(reader, writer, 4096, 5000, frames=3)
+            self.assertEqual(list(steps), [Progress(0, 0, 'would-block'), Progress(4098, 4098, 'eof')])
+            self.assertEqual(operations, [('read', 4096), ('read', 4096), ('write', data.upper()), 'flush',
+                                          ('read', 4096), ('write', b'AB'), 'flush', ('read', 4096)])
+            self.assertEqual(drops, [5, 3, 5, 3, 5, 4, 5, 3, 5, 4, 5, 3])
+
+    def test_read_some_preserves_cancellation_between_short_frames(self):
+        with self.controlled_provider([b'a'], [1, 1], cancel_at=4, read_some=True) as provider:
+            adapter, reader, writer, cancel, operations, _, _ = provider
+            result = adapter.transfer(reader, writer, 4096, 5000, frames=2, cancel=cancel)
+            self.assertEqual(result, Progress(1, 1, 'cancelled'))
+            self.assertEqual(operations, [('read', 4096), ('write', b'A'), 'flush'])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses a socket as both stdin and stdout')
+    def test_read_some_cli_replies_while_the_sender_stays_open(self):
+        for backend in ('direct', 'clang'):
+            if backend == 'clang' and not shutil.which('clang'):
+                continue
+            peer, held = socket.socketpair()
+            with self.subTest(backend=backend), peer, held:
+                peer.settimeout(15)
+                command = [*CLI, str(FILTER), *GRANTS,
+                           '--limit', '4096', '--frames', '2', '--read-some', '--timeout-ms', '10000',
+                           '--wasm-backend', backend]
+                with subprocess.Popen(command, cwd=ROOT, stdin=held, stdout=held, stderr=subprocess.PIPE) as child:
+                    # Each reply is required before the peer sends another byte.
+                    for request in (b'a', b'b'):
+                        peer.sendall(request)
+                        self.assertEqual(peer.recv(1), request.upper())
+                    _, report = child.communicate(timeout=15)
+                    self.assertEqual(child.returncode, 0, report)
+                    self.assertEqual(json.loads(report), {'consumed': 2, 'accepted': 2, 'status': 'complete'})
+
     def test_deadline_is_not_reset_between_frames(self):
         import wasmtime
         from wasmtime import component
@@ -224,7 +321,7 @@ class HeldStreamTests(unittest.TestCase):
                 # The first frame has flushed when the session deadline
                 # expires. Its successor must still be in the same stream.
                 clock = [0, 0, 0, 5_000_000_000]
-                with patch('tools.checks.wasm_held_streams.monotonic_ns', side_effect=clock):
+                with patch('crank_lang.tooling.wasm_held_streams.monotonic_ns', side_effect=clock):
                     progress = adapter.transfer(reader, writer, 3, 5000, frames=2)
                 self.assertEqual(progress, Progress(3, 3, 'deadline'))
                 self.assertEqual(adapter.transfer(reader, writer, 3, 5000), Progress(3, 3, 'complete'))
@@ -243,7 +340,7 @@ class HeldStreamTests(unittest.TestCase):
             with socket.create_connection(listener.getsockname(), timeout=10) as client:
                 with listener.accept()[0] as held:
                     held.setblocking(True)
-                    command = [sys.executable, '-m', 'tools.checks.wasm_held_streams', str(FILTER),
+                    command = [*CLI, str(FILTER), *GRANTS,
                                '--limit', '3', '--frames', '4', '--timeout-ms', '10000']
                     with subprocess.Popen(command, cwd=ROOT, stdin=held, stdout=held,
                                           stderr=subprocess.PIPE) as child, client.makefile('rb') as reply:
@@ -264,7 +361,7 @@ class HeldStreamTests(unittest.TestCase):
         rd, wr = os.pipe()
         with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
             writer.write(b'abc')
-            command = [sys.executable, '-m', 'tools.checks.wasm_held_streams', str(FILTER),
+            command = [*CLI, str(FILTER), *GRANTS,
                        '--limit', '4', '--timeout-ms', '500']
             result = subprocess.run(command, cwd=ROOT, stdin=reader, capture_output=True, timeout=60)
             self.assertEqual(result.returncode, 1, result.stderr)
@@ -285,8 +382,8 @@ class HeldStreamTests(unittest.TestCase):
                     with listener.accept()[0] as held:
                         held.setblocking(True)
                         client.sendall(data)
-                        command = [sys.executable, '-m', 'tools.checks.wasm_held_streams', str(FILTER),
-                                   '--limit', str(len(data)), '--backend', backend]
+                        command = [*CLI, str(FILTER), *GRANTS,
+                                   '--limit', str(len(data)), '--wasm-backend', backend]
                         result = subprocess.run(command, cwd=ROOT, stdin=held, stdout=held,
                                                 stderr=subprocess.PIPE, timeout=60)
                         self.assertEqual(result.returncode, 0, result.stderr)

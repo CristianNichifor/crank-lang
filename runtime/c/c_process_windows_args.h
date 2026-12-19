@@ -1,4 +1,4 @@
-/* Private Windows process probe. No shell, executable lookup or spawning.
+/* Windows process argument encoding. No shell, executable lookup or spawning.
    words is the process command converted as one strict UTF-8 span to UTF-16,
    including its embedded and final zeroes. The caller owns both disjoint
    buffers. A successful result includes the terminator in its unit count. */

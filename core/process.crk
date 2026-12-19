@@ -51,10 +51,24 @@ export fn add(program: mut Command, argument: []u8) -> Error!void {
     }
 }
 
+// Both flags refer only to this run, regardless of earlier builder contents.
+pub type Capture {
+    status: i32,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+}
+
 // Run the command to its end. What it writes to stdout is appended to output and
 // what it writes to stderr to errors. The result is its exit status, or 128 and the
 // number of the signal that ended it.
 export fn run(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder) -> Error!i32 {
+    let result = try run_limited(access, program, mut output, mut errors, 18446744073709551615)
+    return result.status
+}
+
+// Append at most limit bytes from each stream. The host still captures the
+// complete streams in temporary files while the child runs.
+export fn run_limited(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize) -> Error!Capture {
     if !host.process_can_run(access) { fail Error.PermissionDenied }
     mut handles = [8]u8 { repeat 0 }
     let status = host_process_run(program.words, mut handles)
@@ -63,14 +77,14 @@ export fn run(access: ref host.ProcessAccess, program: ref Command, output: mut 
     if status < 0 { fail Error.Failed }
     let out = word(handles, 0)
     let err = word(handles, 4)
-    let read_out = drain(out, mut output)
-    let read_err = drain(err, mut errors)
+    let read_out = drain(out, mut output, limit)
+    let read_err = drain(err, mut errors, limit)
     let closed_out = host_process_close(out)
     let closed_err = host_process_close(err)
-    try read_out
-    try read_err
+    let stdout_truncated = try read_out
+    let stderr_truncated = try read_err
     if closed_out != 0 or closed_err != 0 { fail Error.Failed }
-    return status
+    return Capture { status, stdout_truncated, stderr_truncated }
 }
 
 fn word(bytes: []u8, at: usize) -> i32 {
@@ -78,13 +92,20 @@ fn word(bytes: []u8, at: usize) -> i32 {
     return value as i32
 }
 
-// Append the rest of a captured output to into.
-fn drain(handle: i32, into: mut ByteBuilder) -> Error!void {
+// At an exact boundary, one more read distinguishes truncation from EOF.
+fn drain(handle: i32, into: mut ByteBuilder, limit: usize) -> Error!bool {
+    mut remaining = limit
     mut chunk = [4096]u8 { repeat 0 }
     while true {
         let count = host_process_read(handle, mut chunk)
         if count < 0 { fail Error.Failed }
-        if count == 0 { return }
-        try byte_builder.append_slice(mut into, chunk[0..count as usize])
+        if count == 0 { return false }
+        let size = count as usize
+        if size > remaining {
+            if remaining > 0 { try byte_builder.append_slice(mut into, chunk[0..remaining]) }
+            return true
+        }
+        try byte_builder.append_slice(mut into, chunk[0..size])
+        remaining -= size
     }
 }

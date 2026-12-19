@@ -1,7 +1,7 @@
 # Experimental Wasm workers
 
 Use `crank run-wasm-workers` to run a trusted, compute-only Crank program
-once on Clang Wasm with a Node worker. Ordinary `crank run` and
+once on Clang Wasm with one or two Node workers. Ordinary `crank run` and
 `crank build` keep their existing defaults. Wasm I/O stays sequential.
 
 Save this example as `sum.crk`. It computes the sums of two consecutive
@@ -42,12 +42,34 @@ and worker threads on your PATH, run the following command.
 
 A successful invocation prints one JSON object, for example
 `{"result":0,"submissions":1,"threadId":1}`. The worker ID may vary.
+
+Use `--workers 2` to let a group of three or more tasks use two workers
+alongside the caller. The default is `--workers 1`. A pair always uses just
+one worker. For a program with four groups of three tasks, run
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_three.crk --workers 2
+```
+
+With `--workers 2`, the result also includes `threadIds`, the IDs of workers
+actually started. `threadId` identifies the first worker, and `submissions`
+counts groups. Both workers persist across groups in the same invocation.
+
 The exit status is zero for a successful invocation even when the signed
 Crank result is nonzero. A compilation error, unavailable worker, trap,
 timeout or missing completion report fails the command. On a join timeout the
-caller cancels any still-pending ticket before trapping. A worker that
+caller cancels all still-pending tickets before trapping. A worker that
 already claimed the task can continue until the host stops it. The runner
 discards the memory and never retries a failed invocation on the caller.
+If a worker traps, it wakes the waiting caller and the command reports the
+failed group number, starting at one. A caller trap cancels pending peers
+before teardown.
+
+Use `./crank run-wasm-workers sum.crk --timeout-ms 2000` to limit the entire
+Node invocation to two seconds, including startup, execution and shutdown.
+The compiler accepts 1 through 30000 milliseconds. The default is 30000.
+This deadline excludes compilation. It stops all participants even when
+the caller is busy inside Wasm. A timeout produces no JSON result.
 
 ## Which programs can run
 
@@ -59,8 +81,9 @@ discards the memory and never retries a failed invocation on the caller.
   groups and host effects other than thread selection, including output.
   It accepts a limited set of lowered instructions and checks task counts
   against the generated C.
-- One worker runs each group's last task while the caller runs the other
-  tasks in source order. The group joins before the next submission. After
+- The first worker runs the last task. When used, the second worker runs
+  the next-to-last task. The caller runs the remaining tasks in source
+  order. The group joins before the next submission. After
   65,535 submissions, remaining tasks run on the caller so an old ticket
   can never claim a new frame.
 - Shared memory is fixed at four Wasm pages (256 KiB). The compiler checks

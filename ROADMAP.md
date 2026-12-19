@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #251 (2026-12-19)
+## Status through #254 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -47,20 +47,40 @@ The latest merged changes on `dev` include the following.
   wrapping integer vector subtraction and multiplication, mask operations
   and floating-point arithmetic. Native integer vector products and
   differences remain opt-in.
+- [#252](https://github.com/CristianNichifor/crank-lang/pull/252) strengthened
+  generic trait checks, task safety and freestanding compilation.
+- [#253](https://github.com/CristianNichifor/crank-lang/pull/253) integrated
+  the compute-only Wasm worker command, file stream operations, a TCP host
+  with explicit grants and the borrowed dispatch compiler API.
+- [#254](https://github.com/CristianNichifor/crank-lang/pull/254) added
+  checked borrowed dispatch to `crank build`, native integer mask comparisons,
+  bounded frame forwarding, TCP idle timeouts and explicit macOS LTO.
+  See [production readiness checks](docs/status/production-readiness.md)
+  for runnable checks and remaining limits.
 
 ## Available in the integration tree
 
-- [Native integer SIMD](docs/reference/simd-int.md) is opt-in. The default
-  remains scalar. Wasm instruction prices still require review.
-- The [borrowed dispatch API](docs/reference/borrowed-dispatch.md) selects
-  indirect calls for checked trait implementations from Python. Crank source
-  still uses static trait syntax.
-- [Wasm workers](docs/reference/wasm-workers.md) run eligible compute groups
-  with one Node worker. The scheduler still runs host effects on the caller.
-  [Function effects](docs/reference/function-effects.md) show which file
-  reads could be paired and why others stay sequential.
-- [TCP streams](tools/connected_stream/README.md) require explicit grants
-  from a POSIX host. File timestamps and locking remain experimental.
+- [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
+  floating-point arithmetic and comparisons. Scalar execution remains the
+  default. Wasm instruction prices still require review.
+- [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
+  `ref dyn Trait` parameters on all four backends. A shared view lasts for
+  one call and supports multiple methods, including inherited methods,
+  with scalar arguments and scalar or void results.
+- [Clang Wasm workers](docs/reference/wasm-workers.md) run compute groups
+  with one or two Node workers alongside the caller. Wasm I/O stays sequential.
+  Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
+  for eligible pairs of stable regular files. Writes stay sequential.
+- [TCP streams](tools/connected_stream/README.md) require explicit grants.
+  Windows and POSIX support outbound connections, inherited connections and
+  listeners. `io.read_exact` reports progress on short input and errors.
+- [Process capture](docs/reference/process.md) supports Windows and POSIX
+  on native and interpreter targets. `process.run_limited` bounds retained
+  output per stream. Temporary disk usage and runtime remain unbounded.
+- [WASI filters](docs/guides/wasi-held-streams.md) transform bounded byte
+  streams with explicit stdin and stdout grants on both Wasm backends.
+- Direct Wasm emits DWARF lexical scopes for nested blocks and tracks
+  changes to outer locals across those blocks.
 
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.

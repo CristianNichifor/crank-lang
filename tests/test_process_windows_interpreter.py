@@ -92,6 +92,20 @@ class ProcessInterpreterTests(unittest.TestCase):
             spawn.assert_not_called()
             self.assertEqual(handles, b"?" * 8)
 
+    def test_windows_utf16_limit_includes_quotes_and_terminator_before_lookup(self):
+        handles = bytearray(b"?" * 8)
+        with (patch.object(os_process, "_WINDOWS", True),
+              patch.object(os_process, "_windows_executable", side_effect=FileNotFoundError) as lookup,
+              patch.object(subprocess, "run") as spawn):
+            # One program unit, a space, two surrounding quotes, a space
+            # inside, and a terminator. Each supplementary scalar adds two.
+            exact = "a\0 " + "🦊" * 16380 + "x"
+            self.assertEqual(os_process.run((exact + "\0").encode(), handles), os_process.NOT_FOUND)
+            self.assertEqual(os_process.run((exact + "x\0").encode(), handles), os_process.FAILED)
+            lookup.assert_called_once()
+            spawn.assert_not_called()
+            self.assertEqual(handles, b"?" * 8)
+
     def test_windows_large_exit_status_does_not_transfer_captures(self):
         with (patch.object(os_process, "_WINDOWS", True),
               patch.object(os_process, "_windows_file", return_value=True),

@@ -1,5 +1,4 @@
-"""Private host adapter for a Crank byte filter over two borrowed WASI 0.2 streams."""
-import argparse
+"""Host adapter for a Crank byte filter over two borrowed WASI 0.2 streams."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -8,8 +7,8 @@ import sys
 import tempfile
 from time import monotonic_ns, sleep
 
-from tools.checks.wasm_input_component import MAX_CHUNK, encode_filter
-from tools.checks.wasm_output_component import encode_borrowed_writer
+from crank_lang.backends.shared.wasm_input_component import MAX_CHUNK, encode_filter
+from crank_lang.backends.shared.wasm_output_component import encode_borrowed_writer
 
 
 # Only the CLI host obtains standard streams. The two transfer components
@@ -34,7 +33,7 @@ _STDIO = """(component
   (func (export "output") (result (own $output)) (canon lift (core func $out))))"""
 
 
-def build_filter(source, *, backend='direct', cancellable=False):
+def build_filter(source, *, backend='direct', cancellable=False, read_some=False):
     """Compile and wrap a Crank export without exposing any host import to it."""
     if backend not in ('direct', 'clang'):
         raise ValueError('expected direct or clang')
@@ -49,7 +48,7 @@ def build_filter(source, *, backend='direct', cancellable=False):
         entry = json.loads((output / 'module.json').read_text(encoding='utf-8')).get('transform', {})
         if not (entry.get('c_export') and entry.get('params') == ['u8'] and entry.get('return') == 'u8'):
             raise ValueError('expected export extern "C" fn transform(byte: u8) -> u8')
-        return encode_filter((output / 'module.wasm').read_bytes(), cancel=cancellable)
+        return encode_filter((output / 'module.wasm').read_bytes(), cancel=cancellable, read_some=read_some)
 
 
 @dataclass(frozen=True)
@@ -152,27 +151,33 @@ class HeldFilter:
             sleep(0.001)
 
 
-def main():
-    import wasmtime
-    from wasmtime import component
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('source', type=Path)
-    parser.add_argument('--limit', type=int, required=True)
-    parser.add_argument('--frames', type=int, default=1, help='maximum number of frames to transfer')
-    parser.add_argument('--timeout-ms', type=int, default=5000)
-    parser.add_argument('--backend', choices=['direct', 'clang'], default='direct')
-    args = parser.parse_args()
+def run_filter(args):
+    """Compile first, then lend inherited streams to a bounded WASI session."""
+    if not args.allow_stdin or not args.allow_stdout:
+        raise ValueError('run-wasi-filter requires --allow-stdin and --allow-stdout')
     if args.frames < 1:
-        parser.error('--frames must be a positive integer')
+        raise ValueError('--frames must be a positive integer')
     if not 1 <= args.limit <= MAX_CHUNK:
-        parser.error(f'--limit must be 1..{MAX_CHUNK}')
+        raise ValueError(f'--limit must be 1..{MAX_CHUNK}')
     if not 1 <= args.timeout_ms <= 60_000:
-        parser.error('--timeout-ms must be 1..60000')
+        raise ValueError('--timeout-ms must be 1..60000')
     try:
-        binary = build_filter(args.source, backend=args.backend)
-    except (ValueError, subprocess.TimeoutExpired) as error:
-        parser.error(str(error))
+        import wasmtime
+        from wasmtime import component
+    except ImportError as error:
+        raise ValueError('run-wasi-filter requires the Wasmtime Python bindings (python3 -m pip install wasmtime==51.0.0)') from error
+    if not hasattr(component.Linker, 'add_wasip2'):
+        raise ValueError('run-wasi-filter requires WASI 0.2 support in Wasmtime (tested with wasmtime==51.0.0)')
+    binary = build_filter(args.file, backend=args.wasm_backend, read_some=args.read_some)
+    try:
+        progress = _transfer_stdio(wasmtime, component, binary, args)
+    except (wasmtime.WasmtimeError, wasmtime.Trap) as error:
+        raise ValueError(f'WASI filter failed: {error}') from error
+    print(json.dumps(vars(progress)), file=sys.stderr)
+    return 0 if progress.status in ('complete', 'eof') and progress.consumed == progress.accepted else 1
+
+
+def _transfer_stdio(wasmtime, component, binary, args):
     options = wasmtime.Config()
     options.consume_fuel = True
     engine = wasmtime.Engine(options)
@@ -187,17 +192,11 @@ def main():
         adapter = HeldFilter(engine, linker, store, binary)
         streams = linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(_STDIO)))
         source = _call(store, streams, 'input')
-        try:
-            destination = _call(store, streams, 'output')
-            try:
-                progress = adapter.transfer(source, destination, args.limit, args.timeout_ms, frames=args.frames)
-            finally:
-                destination.drop(store)
-        finally:
-            source.drop(store)
-    print(json.dumps(vars(progress)), file=sys.stderr)
-    return 0 if progress.status in ('complete', 'eof') and progress.consumed == progress.accepted else 1
-
-
-if __name__ == '__main__':
-    sys.exit(main())
+        destination = _call(store, streams, 'output')
+        # A trap can leave an outstanding borrow in the component instance.
+        # Let the enclosing Store close everything on that path. An explicit
+        # resource drop would fail and obscure the original trap.
+        progress = adapter.transfer(source, destination, args.limit, args.timeout_ms, frames=args.frames)
+        destination.drop(store)
+        source.drop(store)
+        return progress

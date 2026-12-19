@@ -85,21 +85,39 @@ class CommandLineTests(PlatformCase):
             accepted = crank("check", path, *arguments)
             self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
 
-    def test_process_is_refused_before_emitting_posix_spawn_for_windows(self):
-        path = self.source('import "core:process"\n\nfn main() {\n}\n')
+    def test_windows_process_uses_the_hosted_launcher_and_requires_permission(self):
+        path = self.source('''import "core:process"
+import "core:byte_builder"
+
+fn main(host: Host) -> process.Error!i32 {
+    mut heap = system_allocator()
+    let program = try process.command(mut heap, "child.exe")
+    mut out = try byte_builder.new(mut heap)
+    mut err = try byte_builder.new(mut heap)
+    return try process.run(host.process, program, mut out, mut err)
+}
+''')
         output = self.root / "out"
+        manifest = self.root / "crank.toml"
+        manifest.write_text('[permissions]\nproject = ["process"]\n')
         for command in (("check", path), ("build", path, "--emit", "c", "-o", output)):
             with self.subTest(command=command):
                 run = crank(*command, "--target", "windows-msvc")
-                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
-                self.assertIn("E208", run.stdout + run.stderr)
-                self.assertIn("core:process is not available for target windows-msvc", run.stdout + run.stderr)
-                self.assertFalse((output / "module.c").exists())
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        source = (output / "module.c").read_text()
+        self.assertIn("CreateProcessW(", source)
+        self.assertIn("PROC_THREAD_ATTRIBUTE_HANDLE_LIST", source)
+        manifest.write_text('[permissions]\nproject = ["output"]\n')
+        refused = crank("build", path, "--emit", "c", "-o", self.root / "blocked", "--target", "windows-msvc")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("E410", refused.stdout + refused.stderr)
+        self.assertFalse((self.root / "blocked/module.c").exists())
 
-    def test_process_entry_is_refused_before_compiling_unsupported_host_code(self):
+    def test_process_entry_accepts_windows_and_refuses_wasm(self):
         path = BUNDLED_CORE / "process.crk"
-        for command, code in ((("check", path, "--target", "windows-msvc"), "E208"),
-                              (("test", path, "--backend", "wasm"), "E209"),
+        accepted = crank("check", path, "--target", "windows-msvc")
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        for command, code in ((("test", path, "--backend", "wasm"), "E209"),
                               (("test", path, "--backend", "direct-wasm"), "E209")):
             with self.subTest(command=command):
                 run = crank(*command)

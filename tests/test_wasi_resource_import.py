@@ -10,10 +10,10 @@ import unittest
 
 from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
-from tools.checks.wasm_input_component import (
+from crank_lang.backends.shared.wasm_input_component import (
     encode_cancellable_reader, encode_chunk_reader, encode_fill_reader, encode_input, input_guest,
 )
-from tools.checks.wasm_pollable_component import encode_clock, encode_consumer
+from crank_lang.backends.shared.wasm_pollable_component import encode_clock, encode_consumer
 
 
 FIXTURE = Path(__file__).parent / 'fixtures' / 'wasi-pollable-import.wat'

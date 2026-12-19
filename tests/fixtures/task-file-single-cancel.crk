@@ -1,0 +1,27 @@
+import "core:host" as core_host
+import "core:fs"
+import "core:dir"
+import "core:path"
+
+error Error { include fs.Error, include task.Error, include path.Error }
+
+fn single(host: ref Host, file: mut core_host.FileAccess, into: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut file, mut into)
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    mut file = try fs.open_path(host.anywhere, "held")
+    defer fs.discard(move file)
+    mut a = [1]u8 { 33 }
+    mut heap = system_allocator()
+    let name = try path.parse(mut heap, "denied")
+    mut denied = try dir.create(host.files, name)
+    defer fs.discard(move denied)
+    single(ref host, mut denied, mut a) catch |why| { print(error_name(why)) }
+    single(ref host, mut file, mut a) catch |why| { print(error_name(why)) }
+    print(a[0])
+    try fs.read(mut file, mut a)
+    print(a[0])
+}

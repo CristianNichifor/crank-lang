@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Crank command line (run it as ./crank). No third-party Python dependencies."""
+"""The Crank command line (run it as ./crank). The optional WASI filter command requires Wasmtime."""
 from contextlib import ExitStack
 from pathlib import Path
 import argparse
@@ -455,12 +455,28 @@ def run_command(folders):
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
+    s = sub.add_parser("run-wasi-filter", help="Build and run a byte filter on explicitly granted WASI 0.2 streams",
+                       description="Compile transform(u8) -> u8 and stream its output to stdout. Requires the Wasmtime "
+                                   "Python bindings. Progress goes to stderr. See docs/guides/wasi-held-streams.md.",
+                       allow_abbrev=False, formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file", help="Crank library exporting transform with the C ABI")
+    s.add_argument("--allow-stdin", action="store_true", required=True, help="Grant input from inherited stdin")
+    s.add_argument("--allow-stdout", action="store_true", required=True, help="Grant output to inherited stdout")
+    s.add_argument("--wasm-backend", choices=["direct", "clang"], default="direct")
+    s.add_argument("--limit", type=int, required=True, help="Maximum bytes in a frame (1 to 4096)")
+    s.add_argument("--frames", type=int, default=1, help="Maximum frames to transfer (default 1)")
+    s.add_argument("--read-some", action="store_true", help="Flush after each nonempty read")
+    s.add_argument("--timeout-ms", type=int, default=5000, help="Polling deadline for all frames (1 to 60000 ms, default 5000)")
     s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
-                       description="Run once with Clang Wasm and one Node worker. Requires task.parallel(host), groups of "
+                       description="Run once with Clang Wasm and up to two Node workers. Requires task.parallel(host), groups of "
                                    "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
+    s.add_argument("--workers", type=int, choices=(1, 2), default=1,
+                   help="Maximum Node workers besides the caller (default 1). Groups of three or more can use two")
+    s.add_argument("--timeout-ms", type=int, default=30000,
+                   help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
@@ -499,9 +515,11 @@ def run_command(folders):
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
-                   help="Use indirect borrowed trait calls for the selected plain records (one trait per build)")
+                   help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
+    s.add_argument("--parallel-file-reads", action="store_true",
+                   help="Allow independent regular-file read pairs on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
-                   help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
+                   help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
                         "(hosted --target native on x86-64 or AArch64)")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
@@ -621,6 +639,9 @@ def run_command(folders):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "run-wasi-filter":
+            from crank_lang.tooling.wasm_held_streams import run_filter
+            return run_filter(args)
         if args.command == "bindgen":
             from crank_lang.tooling.bindgen import main as bindgen
             return bindgen(args)
@@ -673,13 +694,17 @@ def run_command(folders):
             selection = None
             if args.borrowed_dispatch:
                 from crank_lang.ir.ir import BorrowedDispatch
-                if len(args.borrowed_dispatch) != 1:
-                    raise ValueError("--borrowed-dispatch selects one trait per build")
-                trait, _, names = args.borrowed_dispatch[0].partition("=")
-                records = tuple(names.split(","))
-                if not all(name.isidentifier() for name in (trait, *records)):
-                    raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
-                selection = BorrowedDispatch(trait, records)
+                selections = []
+                for item in args.borrowed_dispatch:
+                    trait, _, names = item.partition("=")
+                    records = tuple(names.split(","))
+                    if not all(name.isidentifier() for name in (trait, *records)):
+                        raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
+                    selections.append(BorrowedDispatch(trait, records))
+                selection = tuple(selections)
+            if args.parallel_file_reads and (args.target != "native" or args.wasm_backend == "direct" or platform
+                                             or args.emit or args.profile != "hosted"):
+                raise ValueError("--parallel-file-reads requires hosted --target native without --emit c")
             if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
                 raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
@@ -725,7 +750,7 @@ def run_command(folders):
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            print(run_wasm_workers(checker), end="")
+            print(run_wasm_workers(checker, timeout_ms=args.timeout_ms, workers=args.workers), end="")
             return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api
@@ -805,9 +830,11 @@ def run_command(folders):
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build
                 if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
-                backend.NATIVE_THREADS = args.threads
+                if not args.parallel_file_reads:
+                    backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
+                                     parallel_file_threads=args.threads if args.parallel_file_reads else None,
                                      native_simd=args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,

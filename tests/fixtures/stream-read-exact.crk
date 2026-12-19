@@ -1,0 +1,39 @@
+import "core:host"
+import "core:io"
+
+fn denied(output: ref host.Stream, into: mut []u8) {
+    mut received: usize = 99
+    io.read_exact(output, mut into, mut received) catch |why| {
+        assert_equal(error_name(why), "ExactReadError.NoInputRight")
+        assert_equal(received, 0)
+        return
+    }
+    assert(false)
+}
+
+fn main(system: host.Host) -> io.ExactReadError!void {
+    mut bytes = [6]u8 { repeat 91 }
+    mut received: usize = 99
+    let before = live_allocations()
+    denied(system.stdout, mut bytes)
+    denied(system.stdout, mut bytes[0..0])
+    try io.read_exact(system.stdin, mut bytes[0..0], mut received)
+    assert_equal(received, 0)
+    try io.write_stream(system.stdout, "ready\n")
+    while true {
+        received = 99
+        io.read_exact(system.stdin, mut bytes[1..5], mut received) catch |why| {
+            assert_equal(bytes[0], 91)
+            assert_equal(bytes[5], 91)
+            assert_equal(live_allocations(), before)
+            print(error_name(why), received)
+            try io.write_stream(system.stdout, bytes[1..1 + received])
+            return
+        }
+        assert_equal(received, 4)
+        assert_equal(bytes[0], 91)
+        assert_equal(bytes[5], 91)
+        assert_equal(live_allocations(), before)
+        try io.write_stream(system.stdout, bytes[1..5])
+    }
+}

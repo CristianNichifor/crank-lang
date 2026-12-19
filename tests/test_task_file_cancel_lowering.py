@@ -21,18 +21,20 @@ HOST = r'''
 int main(int argc, char **argv) {
     assert(argc==2);
     char mode=argv[1][0];
-    trace_race=mode=='w';
+    trace_race=mode=='w' || mode=='p';
+    trace_worker_first=mode=='p';
+    trace_between=mode=='b';
     trace_guard=mode;
     uni_cancel_read_wake wake;
     assert(uni_cancel_read_open(&wake)==0);
     struct timespec deadline={0,0};
-    if (mode=='e' || mode=='t') {
+    if (mode=='e' || mode=='t' || mode=='h') {
         assert(clock_gettime(CLOCK_MONOTONIC,&deadline)==0);
         deadline.tv_sec+=60;
     }
     trace_deadline=&deadline;
     trace_wake=&wake;
-    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || mode=='e' || mode=='t') ? &deadline : NULL};
+    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || mode=='e' || mode=='t' || mode=='h') ? &deadline : NULL};
     if (mode=='c' || mode=='r') assert(uni_cancel_read_signal(&wake)==0);
     if (mode!='n') uni_task_file_requested=&control;
     int result=uni_run();
@@ -50,6 +52,11 @@ int main(int argc, char **argv) {
         assert(trace_guards==2);
         assert(control.results[0]==stopped && control.results[1]==stopped);
     }
+    if (mode=='h') {
+        assert(trace_guards==3 && trace_sent);
+        assert(control.results[0]==UNI_CANCEL_READ_DEADLINE);
+        assert(control.results[1]==UNI_CANCEL_READ_DEADLINE);
+    }
     if (mode=='a') assert(trace_guards==2 && control.results[0]==1 && control.results[1]==1);
     if (mode=='u') {
         assert(!trace_guards && !uni_pool.started);
@@ -58,6 +65,11 @@ int main(int argc, char **argv) {
     if (mode=='v') {
         assert(!trace_guards && !uni_pool.started);
         assert(control.results[0]==1 && control.results[1]==INT_MIN);
+    }
+    if (mode=='b') {
+        assert(trace_guards==0 && !uni_pool.started);
+        assert(trace_sent && control.results[0]==UNI_CANCEL_READ_CANCELLED);
+        assert(control.results[1]==UNI_CANCEL_READ_CANCELLED);
     }
     if (trace_race) {
         assert(trace_peer && trace_sent);
@@ -74,27 +86,28 @@ int main(int argc, char **argv) {
 GUARD = r'''
 #include <assert.h>
 #include <time.h>
-UNI_RUNTIME_STORAGE int trace_guard, trace_guards;
 UNI_RUNTIME_STORAGE struct timespec *trace_deadline;
 UNI_RUNTIME_STORAGE uni_cancel_read_wake *trace_wake;
 '''
 AFTER_GUARD = r'''
     ++trace_guards;
     if (trace_guard=='s' || (trace_guard=='l' && trace_guards==2)) assert(uni_cancel_read_signal(trace_wake)==0);
-    if (trace_guard=='e' || (trace_guard=='t' && trace_guards==2)) *trace_deadline=(struct timespec){0,0};
+    if (trace_guard=='e' || (trace_guard=='t' && trace_guards==2)
+            || (trace_guard=='h' && trace_guards==3)) *trace_deadline=(struct timespec){0,0};
 '''
 
 
-# Hold the second thunk before the wake check until the first has read a
-# byte. This also proves a real worker saw the caller's control across units.
+# Hold either thunk before its wake check until its peer has read a byte.
+# This also proves a real worker saw the caller's control across units.
 TRACE = r'''
 #include <assert.h>
-UNI_RUNTIME_STORAGE int trace_race, trace_peer, trace_sent;
+UNI_RUNTIME_STORAGE int trace_guard, trace_guards;
+UNI_RUNTIME_STORAGE int trace_race, trace_worker_first, trace_between, trace_peer, trace_sent;
 '''
 BEFORE = r'''
     if (trace_race && !slot.control->stopped) {
         assert(uni_running && uni_running->index==slot.index);
-        if (slot.index==1) {
+        if (slot.index!=trace_worker_first) {
             __atomic_store_n(&trace_peer,1,__ATOMIC_RELEASE);
             while (!__atomic_load_n(&trace_sent,__ATOMIC_ACQUIRE)) UNI_POOL_YIELD();
         } else {
@@ -103,8 +116,27 @@ BEFORE = r'''
     }
 '''
 AFTER = r'''
+    /* The third guard sees a hard link. The deadline elapsed during
+       identity lookup. A later wake must not change the second outcome. */
+    if (trace_guard=='h' && trace_guards==3) {
+        assert(!uni_running && count==UNI_CANCEL_READ_DEADLINE);
+        if (!slot.index) {
+            assert(!trace_sent && uni_cancel_read_signal(slot.control->wake)==0);
+            trace_sent=1;
+        } else assert(trace_sent);
+    }
+    /* With one thread there is no queue. Signal after the first actual
+       read and require the second call to observe the stop in source order. */
+    if (trace_between && !slot.control->stopped) {
+        assert(!uni_running && !uni_pool.started);
+        if (!slot.index) {
+            assert(!trace_sent && count==1);
+            assert(uni_cancel_read_signal(slot.control->wake)==0);
+            trace_sent=1;
+        } else assert(trace_sent && count==UNI_CANCEL_READ_CANCELLED);
+    }
     if (trace_race && !slot.control->stopped) {
-        if (slot.index==0) {
+        if (slot.index==trace_worker_first) {
             assert(count==1 && uni_cancel_read_signal(slot.control->wake)==0);
             __atomic_store_n(&trace_sent,1,__ATOMIC_RELEASE);
         } else assert(count==UNI_CANCEL_READ_CANCELLED);
@@ -134,19 +166,25 @@ class TaskFileCancelLoweringTests(unittest.TestCase):
         normal = '98 121\n99 120\n97 120\n'
         stopped = 'Error.ReadFailed\n0 0\n' * 2 + '97 120\n'
         race = 'Error.ReadFailed\n98 0\n' * 2 + '97 120\n'
+        worker_first = 'Error.ReadFailed\n0 121\n' * 2 + '97 120\n'
         # Stop just the second iteration, after fresh descriptor queries.
         # Neither an old successful result nor a third guard may survive.
         interrupted = '97 122\n120\nError.ReadFailed\n'
-        for fixture, cases in (
-            (OFFSETS, {'l': interrupted, 't': interrupted}),
-            (BRANCHES, {'n': normal, 'a': normal, 'c': stopped, 'd': stopped, 'w': race, 's': stopped, 'e': stopped}),
-            (RIGHTS, {'r': 'Error.NoReadRight\n0 0\n' * 2, 'u': 'Error.NoReadRight\n0 120\n' * 2}),
-            (RIGHTS, {'v': 'Error.NoReadRight\n120 0\nError.NoReadRight\n121 0\n'}),
+        for fixture, threads, cases in (
+            (OFFSETS, 2, {'l': interrupted, 't': interrupted,
+                          'h': '97 122\n120\n98 120\n120\nError.ReadFailed\n'}),
+            (BRANCHES, 1, {'n': normal, 'c': stopped, 'd': stopped, 'b': race}),
+            (BRANCHES, 2, {'n': normal, 'a': normal, 'c': stopped, 'd': stopped, 'w': race,
+                           'p': worker_first, 's': stopped, 'e': stopped}),
+            (RIGHTS, 2, {'r': 'Error.NoReadRight\n0 0\n' * 2, 'u': 'Error.NoReadRight\n0 120\n' * 2}),
+            (RIGHTS, 2, {'v': 'Error.NoReadRight\n120 0\nError.NoReadRight\n121 0\n'}),
         ):
-            with self.subTest(fixture=fixture.name), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(fixture=fixture.name, threads=threads), tempfile.TemporaryDirectory() as temp:
                 folder = Path(temp)
                 (folder / 'left').write_bytes(b'abc')
                 (folder / 'right').write_bytes(b'xyz')
+                if 'h' in cases:
+                    (folder / 'alias').hardlink_to(folder / 'left')
                 if 'v' in cases:
                     # Put the denied capability second. Its invalid offset must
                     # still lose to NoReadRight, after the first cursor advanced.
@@ -164,7 +202,7 @@ class TaskFileCancelLoweringTests(unittest.TestCase):
                     emitter.native_header = emitter.native_header.replace(marker, code + marker)
                 emitter.native_entry = emitter.native_entry.replace('int main(void)', 'int original(void)') + HOST
                 target = native_build.host_target()
-                flags = [shutil.which('clang'), '-std=c11', '-O2', *target.thread_options(2)]
+                flags = [shutil.which('clang'), '-std=c11', '-O2', *target.thread_options(threads)]
                 objects = native_build.build_objects(emitter, folder, flags)
                 binary = folder / target.program_name
                 subprocess.run([*flags, *objects, '-o', binary, *target.link_options(), *target.math_library()],

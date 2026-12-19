@@ -312,10 +312,9 @@ _USIZE = Ty("usize")
 _TYPE_TYPE = Ty("Type")
 NUMBERS = LANGUAGE_INTEGERS | {"f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuilder", "Arena", "NativeAllocator", "Allocator", "SystemAllocator", "EnvPtr"}
-# EnvPtr: the environment word of an own fn value, an untyped address of the
-# closure's captures inside the arena that charged them. It has no length or
-# capacity and owns nothing; only the closure lowering produces or reads it
-# (closure_env_address, closure_env_read).
+# EnvPtr is a compiler-only, non-owning address. It points into a closure
+# arena for own fn, or at a shared receiver for a call-scoped trait view.
+# The paired code word determines the exact type when reading the address.
 ENV_POINTER = "EnvPtr"
 CLOSURE_ENV_INTRINSICS = frozenset({"closure_env_address", "closure_env_read"})
 BUFFER_TYPE_OPERANDS = {"buffer", "buffer.reserve", "slab_reserve"}
@@ -1749,6 +1748,7 @@ class Parser:
             name = self.ident().text
             self.expect("(")
             params = []
+            dyn_params = False
             while self.t.text != ")":
                 if foreign and self.t.text == "..":
                     raise Fault("E210", f"C function {name} takes variable arguments, which Crank cannot pass", self.t,
@@ -1757,8 +1757,17 @@ class Parser:
                 p = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
                 readonly = not mutable and bool(self.accept("ref"))
-                attrs = {"type": self.typ(), "mutable": mutable, "comptime": ct}
-                if readonly: attrs["readonly"] = True
+                if self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id":
+                    from crank_lang.frontend.traits import trait_path
+                    if not readonly or ct or foreign or getattr(self, "in_trait", False):
+                        raise Fault("E228", "A borrowed trait parameter needs ref dyn Trait on an ordinary function", self.t)
+                    self.take()
+                    dyn_params = True
+                    trait = trait_path(self)
+                    attrs = {"type": Ty("dyn$" + trait), "mutable": False, "comptime": False, "dyn_trait": trait}
+                else:
+                    attrs = {"type": self.typ(), "mutable": mutable, "comptime": ct}
+                    if readonly: attrs["readonly"] = True
                 params.append(Node("param", p, p.text, attrs=attrs))
                 if not self.accept(","): break
             self.expect(")")
@@ -1778,6 +1787,7 @@ class Parser:
                     else: constraints.append(self.expr(record=False))
                     if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
+            if dyn_params: attrs["dyn_params"] = True
             if bounds: attrs["bounds"] = bounds
             if mut_return: attrs["mut_return"] = True
             if self.mut_result_parsed: attrs["mut_result"] = True
@@ -2438,6 +2448,7 @@ class Checker(ViewTypes):
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
         # For names that do not depend on the order of modules (ir/stable_names.py).
@@ -3293,6 +3304,12 @@ class Checker(ViewTypes):
             distinct_types.index(self)
         from crank_lang.frontend.traits import index
         index(self)
+        if any(fn.attrs.get("dyn_params") for fn in self.functions.values()):
+            from crank_lang.frontend.dyn_views import declare
+            try: declare(self)
+            except Fault as error:
+                self.diagnostics.append(error.diagnostic)
+                return self.diagnostics
         for fn in self.functions.values():
             tag = fn.attrs.get("trait_impl")
             dispatcher = self.trait_dispatch.get((tag[0], tag[1])) if tag else None
@@ -4294,6 +4311,8 @@ class Checker(ViewTypes):
             if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
                 return self.function_value(n)
             binding = self.lookup(n.value, n)
+            if self.dyn_views and binding.ty.name in self.dyn_views and not n.attrs.get("dyn_argument"):
+                self.fail("E171", "A borrowed trait view can only be forwarded or used as a trait receiver", n)
             if self.index_sink is not None:
                 # A fallback names its caught error by a hidden binding; report the spelling.
                 name = n.value if not n.value.startswith("@caught_") else n.token.text
@@ -5311,6 +5330,14 @@ class Checker(ViewTypes):
             if ty.name != "buffer" or is_slab(ty): self.fail("E108", "closure_env_address requires a Buffer", args[0])
             return Ty(ENV_POINTER)
         if name == "closure_env_read":
+            if "dyn_table" in n.attrs:
+                # The generated record contains typed adapter references only.
+                self.expr(args[0])
+                return Ty(ENV_POINTER)
+            if "dyn_receiver" in n.attrs:
+                # The generated view maker erases a checked shared place.
+                self.expect_type(Ty("ref", n.attrs["dyn_receiver"]), self.expr(args[0]), args[0])
+                return Ty(ENV_POINTER)
             # A read-only view of the environment record at an EnvPtr; the
             # lowering names the record type, which it alone knows.
             if len(args) != 2 or args[1].kind != "name" or args[1].value not in self.records:
@@ -5486,6 +5513,8 @@ class Checker(ViewTypes):
             self.fail("E108", f"Invalid arguments to {name}", n)
         fn = self.functions.get(name)
         if not fn:
+            if name == "dyn":
+                self.fail("E171", "Create a borrowed trait view only at a ref dyn parameter", n)
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             if name in {"wrapping_add", "wrapping_mul"}: self.fail("E384", f"{name} is spelled int.{name}", n)
@@ -5517,6 +5546,9 @@ class Checker(ViewTypes):
             else: self.check_atomic_orders(fn, [p for p, _ in pairs], [a for _, a in pairs])
         mapping, accesses = {}, []
         for p, arg in pairs:
+            if self.dyn_views and "dyn_trait" in p.attrs:
+                from crank_lang.frontend.dyn_views import argument
+                argument(self, p, arg, args)
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)

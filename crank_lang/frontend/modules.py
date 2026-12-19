@@ -533,6 +533,10 @@ class ModuleLoader:
                         self.trait_table[ids[tag[0]]][tag[1]] = n
                         # Cleanup traits are known by the module that declares them, never by spelling.
                         if builtin_module: n.attrs["trait_module"] = builtin_module
+            if n.attrs.get("dyn_params"):
+                for p in n.attrs["params"]:
+                    if "dyn_trait" in p.attrs:
+                        p.attrs["dyn_trait"] = resolve(p.attrs["dyn_trait"], p.token)
             if "trait_supers" in n.attrs:
                 n.attrs["trait_supers"] = [resolve(trait, n.token) for trait in n.attrs["trait_supers"]]
             if n.attrs.get("bounds"):
@@ -838,6 +842,8 @@ class ModuleLoader:
                         qualified(*symbol.split(".", 1), context.token)
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
+            if context.attrs.get("dyn_trait"):
+                return Ty("dyn$" + context.attrs["dyn_trait"])
             if t.name == "@simd.Vector":
                 return Ty(t.name, ty(t.elem, context, parameters, strict, argument=True),
                           ty(t.size, context, parameters, strict))
@@ -914,7 +920,7 @@ class ModuleLoader:
         def check_function_operands(callee, arguments, parameters, strict, name=None):
             if name is None: name = mapping.get(callee.value)
             if (strict and name is None and callee.value not in RESERVED_DECLARATIONS and callee.value not in callables
-                    and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods):
+                    and callee.value not in NUMERIC_INTRINSICS and callee.value not in trait_methods and callee.value != "dyn"):
                 self.error("E101", f"Unknown function {callee.value} in this module", callee.token)
             operands = self.type_operands.get(name, ())
             # A call that omits its whole comptime block has no type operands to resolve.

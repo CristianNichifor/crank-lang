@@ -269,8 +269,10 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 
 Default builds use scalar lane operations on all backends. Hosted native
 builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
-for integer vector wrapping addition, subtraction, multiplication,
-whole-vector equality and inequality, and the per-lane comparisons
+for integer vector wrapping addition, subtraction and multiplication,
+and for floating-point vector addition, subtraction, multiplication
+and division. Both integer and floating-point vectors support native
+whole-vector equality and inequality and the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.
 The option preserves the value representation and scalar lane semantics.
 Wasm SIMD emission remains experimental pending target coverage and
@@ -1673,6 +1675,16 @@ descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
+
+`core.io.read_exact(ref Stream, into: mut []u8, received: mut usize) -> io.ExactReadError!void`
+fills exactly the given slice without allocating or reading ahead. Each call
+sets `received` to zero before checking the input right and handle, then adds
+the count from each successful read. An empty slice requires the same authority
+but makes no host read. Early EOF gives `UnexpectedEof`, a host failure gives
+`InputFailed`, and a denied stream gives `NoInputRight`. On failure the
+stream remains advanced by `received` bytes, available in `into[0..received]`.
+Success means `received == into.len`.
+
 `Host.files` is a `DirectoryAccess`: the working directory of the process, with the rights to
 read (1) and write (2), which only shrink (`core.dir.read_only`). It opens
 nothing and needs no `close`; `core.host.take_files(move host)` takes it out of the
@@ -1682,8 +1694,10 @@ nothing and needs no `close`; `core.host.take_files(move host)` takes it out of 
 `Host.process` is a `ProcessAccess`: the right to start another program of the host
 and wait for it, through `core:process` (docs/reference/process.md). It needs the
 permission `process` ("Permissions"); `core.host.take_process(move host)` takes it
-out of the `Host`. Only native builds have it: a Wasm build of a program that
-imports `core:process`, on either Wasm backend, is **E209** at that import.
+out of the `Host`. Hosted native builds and the interpreter support POSIX and
+Windows. On Windows, `core:process` accepts UTF-8 words and starts a
+`.exe` using Microsoft CRT argument quoting. A Wasm build of a program
+that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
@@ -1695,7 +1709,13 @@ around it, is proved to stay beneath its working directory. `core.host.take_anyw
 - `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
   refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
-  fs.Error!Buffer(u8)` reads it whole. Native POSIX paths are raw bytes.
+  fs.Error!Buffer(u8)` reads it whole. `fs.read_path_into(ref AnywhereAccess,
+  into: mut []u8, name: []u8) -> fs.Error!usize` reads the whole file into
+  caller storage and returns the number of bytes used. The remainder is
+  untouched. If the slice fills, one more byte is requested to detect EOF,
+  which can block on a pipe. Excess input leaves the prefix in the slice and
+  fails with `ReadTooLarge`. Both helpers close the file on every exit.
+  Native POSIX paths are raw bytes.
   On Windows the native, interpreter and Node hosts decode the name as UTF-8,
   preserving an initial U+FEFF. Malformed UTF-8 fails with `InvalidPath`.
 - `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with
@@ -2340,9 +2360,9 @@ compilation inside a file.
 - `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
-  `core:` modules, the message names them in order. Today
-  these modules are `core:dir` and `core:process`. If the bundled module itself is the
-  entry file, E208 and E209 point to its module declaration. Without a platform
+  `core:` modules, the message names them in order. Today this affects
+  `core:dir`. If the bundled module itself is the entry file, E208 and E209
+  point to its module declaration. Without a platform
   target, `--emit c` leaves platform checks to the C compiler.
 
 Source identifiers beginning with `m` followed by digits and `__` are
@@ -3862,6 +3882,21 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
+- With `crank build --target native --threads N --parallel-file-reads`,
+  hosted Linux and macOS builds may run two independent reads together.
+  The flag requires at least two threads and excludes `--memory-limit` and
+  `--emit c`. It grants no permissions. The entire `join_all` scope must
+  use `task.parallel(host)` and consist of two direct spawns of bundled
+  `fs.read` or `fs.read_at` followed by implicit joins. The compiler must
+  prove independent loans and safe argument capture. Both held descriptors
+  must be readable, regular and distinct by device and inode. Uncertain
+  identity, aliases or an unavailable worker keep the reads on the caller
+  in spawn order. Both reads finish before the first error is propagated,
+  in spawn order. Writes remain sequential.
+  The caller must keep both files stable through the pair, including against
+  external modification, and allow changes in access-time ordering. Omit
+  the flag if those conditions cannot be met. See the
+  [read pair rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
@@ -4076,11 +4111,10 @@ implements the trait only when the impl's own bounds hold for its arguments.
 A receiver of type `ref T`, such as the parameter of a closure, calls the method
 of `T`.
 
-Dispatch is static. Each impl method is an ordinary function named
-`Trait__Type__method`, and every trait call is rewritten to a direct call to
-it before IR emission (bounded calls when the generic function is specialised),
-so the interpreter and the three compiled backends see only functions and
-direct calls.
+Dispatch on a concrete receiver or bounded parameter is static. Each impl
+method is an ordinary function named `Trait__Type__method`. The compiler
+rewrites a static call to a direct call before IR emission, specialising
+bounded calls with their generic function.
 
 Traits are module symbols: `pub trait` makes one importable, and a trait is
 identified by its declaration, not its spelling, so two modules may each declare
@@ -4169,4 +4203,33 @@ an `Equal` impl is E237, naming the field. The generated impl is an ordinary
 impl: E226 and E227 apply.
 
 Not provided yet: trait parameters, associated types of a concrete type,
-`from fields` for `Hash`, `Order` and `Describe`, bounds on data declarations and `dyn`. See docs/TRAITS-DESIGN.md.
+`from fields` for `Hash`, `Order` and `Describe`, and bounds on data declarations.
+
+## Borrowed trait parameters
+
+A non-generic ordinary function may take a shared `ref dyn Shape` parameter.
+Pass `dyn(Shape, ref c)` directly at the call site, where `c` names a plain
+record with concrete implementations of all methods (E223 for a missing
+implementation). Other arguments of a call creating a loan must be names
+or literals. Bind more complex expressions before the call. A callee may
+forward the view to the same trait parameter or call a method by qualifying
+it with the trait that declares it, as in `Shape.area(s)`. An inherited
+method keeps its declaring trait, even when two parents use the same name.
+
+The trait must have at least one method. Each method, including inherited
+methods, must have a `ref Self` receiver. Additional arguments must be by-value integers,
+floats or booleans. The result must be one of those scalars or `void`.
+A method needing a capability, another occurrence of `Self`, an associated
+type, a compile-time argument or a mutable receiver cannot be called through
+this view (E228). A concrete override is required for a default method.
+
+The view lasts only for the synchronous call. It cannot be stored, returned,
+captured or sent to a task (E171). The caller can change a mutable record
+after the call ends. A view contains two words. The first is the borrowed
+address. For a single method the second word is its typed function reference.
+For multiple methods it points to a shared read-only table of typed function
+references for the trait and concrete record. A table lists supertraits
+recursively in source order before the trait's own methods in declaration
+order. A common ancestor contributes its methods only on its first visit.
+Constructing the view needs no allocator. See
+[borrowed dispatch](docs/reference/borrowed-dispatch.md).

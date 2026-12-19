@@ -70,3 +70,32 @@ static inline int uni_task_file_input_at(uni_i32 file, uni_u8 *data, uni_u64 cap
 }
 #define uni_file_read_at uni_task_file_input_at
 #endif
+
+/* A separate host opt-in for one caller-thread read. The host owns the
+   control, wake and optional deadline until the read returns, and must
+   exclude competing readers of the descriptor (including other aliases).
+   No worker is started. Restore the slot before the implicit join, so
+   ordinary reads in defers or after a caught error have normal semantics. */
+UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_single_requested UNI_RUNTIME_INIT(= 0);
+
+static inline uni_task_file_slot uni_task_file_single_enter(void) {
+    uni_task_file_slot previous = uni_task_file_active;
+    uni_task_file_control *control = uni_task_file_single_requested;
+    if (control) {
+        control->results[0] = INT_MIN; /* fs may deny the read without a syscall */
+        control->stopped = !control->wake ? UNI_CANCEL_READ_FAILED : 0;
+    }
+    uni_task_file_active = (uni_task_file_slot){control, 0};
+    return previous;
+}
+
+static inline uni_u32 uni_task_file_single_leave(uni_task_file_slot previous,
+                                                  uni_u32 cancelled, uni_u32 deadline) {
+    uni_task_file_control *control = uni_task_file_active.control;
+    uni_task_file_active = previous;
+    if (!control) return 0;
+    int result = control->results[0];
+    if (result == UNI_CANCEL_READ_CANCELLED) return cancelled;
+    if (result == UNI_CANCEL_READ_DEADLINE) return deadline;
+    return 0;
+}

@@ -32,7 +32,7 @@ def mask_program():
                 for name, compare in (("equal", operator.eq), ("less", operator.lt), ("less_equal", operator.le)):
                     lines.append(f"    print(simd_mask.{name}({a}, {b}).bits)")
                     expected.append(sum(compare(x, y) << i for i, (x, y) in enumerate(lanes)))
-    # Floating-point comparisons stay on the scalar path.
+    # Every comparison with NaN is unordered, even against the same input.
     lines.extend(["    let f = simd.splat(f32, 4, f32_from_bits(0x7fc0002a))",
                   "    print(simd_mask.less_equal(f, f).bits)", "}"])
     return "\n".join(lines) + "\n", [*expected, 0]
@@ -55,6 +55,8 @@ class NativeMaskTests(unittest.TestCase):
                     build(checker, output, target="native", native_artifact="exe", optimize=optimize,
                           native_simd=enabled)
                     emitted = (output / "module.c").read_text()
-                    self.assertEqual(emitted.count("vector_size(16)"), 24 if enabled else 0)
+                    # 24 integer specializations and one floating-point comparison.
+                    self.assertEqual(emitted.count("vector_size(16)"), 25 if enabled else 0)
+                    self.assertEqual(emitted.count("typedef float u_vector_"), int(enabled))
                     result = subprocess.check_output([output / host_target().program_name], timeout=30, text=True)
                     self.assertEqual(list(map(int, result.splitlines())), expected)

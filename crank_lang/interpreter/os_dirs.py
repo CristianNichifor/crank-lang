@@ -126,6 +126,14 @@ def open_path(path, directory):
         handle = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
                          | (getattr(os, "O_DIRECTORY", 0) if directory else 0))
     except OSError as error:
+        # Windows can refuse a directory before we have a descriptor. Probe
+        # only to refine the error, never to authorize or retry an open.
+        if os.name == "nt" and not directory and error.errno in (errno.EACCES, errno.EPERM):
+            if os.path.isdir(path):
+                return DIRECTORY
+        if os.name == "nt" and error.errno == errno.ENOENT:
+            if os.path.isfile(os.path.dirname(path)):
+                return NOT_DIRECTORY
         return status(error)
     # open(2) takes a directory for reading.
     if not directory and stat.S_ISDIR(os.fstat(handle).st_mode):

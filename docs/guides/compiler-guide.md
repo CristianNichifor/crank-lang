@@ -766,7 +766,10 @@ scalar adapter around richer internal functions when needed.
 `main` takes no parameters and returns `void`, `i32`, `E!void`, or `E!i32`. Its value
 is an exit status, not printed output. The message of an unhandled error is printed
 and the exit status is 1. Wasm uses the generated `uni_run` entry and explicit host
-imports for output/input. This is not WASI or a Component Model component.
+imports for output/input. For WASI 0.2 stream processing, use
+[`crank run-wasi-filter`](wasi-held-streams.md) with an exported byte
+transform and explicit `--allow-stdin` and `--allow-stdout` grants.
+This command supports Direct Wasm and Clang Wasm through Wasmtime.
 
 ## Boundaries and next steps
 

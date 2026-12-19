@@ -845,6 +845,9 @@ def resolve_call(checker, n):
     receiver = operands[0]
     value = receiver.children[0] if receiver.kind == "prefix" and receiver.value == "mut" else receiver
     # Only its type matters here: the direct call checks how the parameter takes it.
+    if checker.dyn_views and value.kind == "name":
+        from crank_lang.frontend.dyn_views import receiver_call
+        if receiver_call(checker, n, value, (owner.value, method)): return
     actual = checker.expr(value, projection_base=True)
     # A ref T value calls the methods of T, as it passes to a ref T parameter.
     if actual.name == "ref" and value is receiver: actual = actual.elem

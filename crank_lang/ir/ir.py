@@ -688,8 +688,8 @@ def _readable_faults(checker):
 def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_reuse=None, _observe=None):
     """Lower a checked program for the interpreter and compiled backends.
 
-    borrowed_dispatch selects indirect calls for one trait on the named
-    records. The default keeps ordinary static calls. An invalid selection
+    borrowed_dispatch takes a BorrowedDispatch or a nonempty tuple of them,
+    one per trait. The default keeps ordinary static calls. An invalid selection
     raises ValueError after the normal program checks.
 
     _observe is called once the bodies are analysed, before drops are inserted: with the program, its
@@ -698,8 +698,12 @@ def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_r
     if getattr(checker, "__dict__", {}).get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
     if borrowed_dispatch is not None:
-        if not isinstance(borrowed_dispatch, BorrowedDispatch):
-            raise TypeError("borrowed_dispatch must be a BorrowedDispatch selection")
+        if isinstance(borrowed_dispatch, BorrowedDispatch):
+            borrowed_dispatch = (borrowed_dispatch,)
+        if not isinstance(borrowed_dispatch, tuple) or not all(isinstance(s, BorrowedDispatch) for s in borrowed_dispatch):
+            raise TypeError("expected a BorrowedDispatch selection or tuple of selections")
+        if not borrowed_dispatch or len({s.trait for s in borrowed_dispatch}) != len(borrowed_dispatch):
+            raise ValueError("expected one selection per distinct trait")
         if _function_reuse is not None:
             raise ValueError("borrowed dispatch cannot rewrite cached function bodies")
     with phase("lower"), _readable_faults(checker):

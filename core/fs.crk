@@ -149,6 +149,32 @@ export fn read_path(anywhere: ref host.AnywhereAccess, space: mut Allocator, nam
     return move bytes
 }
 
+/// Read the entire named file into caller storage. Return the number of bytes
+/// used, leaving the rest untouched. An oversized file leaves the prefix in
+/// the slice and fails with ReadTooLarge. A full slice needs a one-byte EOF
+/// probe, which may block on a pipe. The handle is closed on every exit.
+///
+/// ```crk test no-run
+/// import "core:fs"
+/// import "core:host"
+///
+/// fn main(system: host.Host) -> fs.Error!void {
+///     mut bytes = [256]u8 { repeat 0 }
+///     let used = try fs.read_path_into(system.anywhere, mut bytes, "settings.txt")
+///     print(used)
+/// }
+/// ```
+export fn read_path_into(anywhere: ref host.AnywhereAccess, into: mut []u8, name: []u8) -> Error!usize {
+    mut file = try open_path(anywhere, name)
+    defer discard(move file)
+    let used = try read_up_to(mut file, mut into)
+    if used == into.len {
+        mut extra = [1]u8 { 0 }
+        if try read(mut file, mut extra) != 0 { fail Error.ReadTooLarge }
+    }
+    return used
+}
+
 // Write every byte or fail.
 export fn write(file: mut host.FileAccess, data: []u8) -> Error!void {
     if !host.file_can_write(file) { fail Error.NoWriteRight }

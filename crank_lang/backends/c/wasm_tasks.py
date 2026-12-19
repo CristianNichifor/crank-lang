@@ -1,4 +1,4 @@
-"""Opt-in Clang Wasm execution of nonnested task groups on a Node worker."""
+"""Opt-in Clang Wasm execution of nonnested task groups on Node workers."""
 from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -52,7 +52,7 @@ def validate(ir):
     tasks = [entry for entry in report(ir) if entry['function'] in live]
     if not tasks or len(spawned) != len(tasks):
         raise ValueError('expected groups of direct task calls reachable from main')
-    # The single join word can be reused only after the previous group
+    # The join words can be reused only after the previous group
     # returns. No generated thunk may reach a group, even via helpers.
     nested = uses.reachable(spawned) & {entry['function'] for entry in tasks}
     if nested:
@@ -101,15 +101,17 @@ def validate(ir):
     return {width: total // width for width, total in counts.items()}
 
 
-def command(*args):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+def command(*args, timeout=30):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise ValueError(result.stderr.strip() or f'{args[0]} exited with {result.returncode}')
     return result.stdout
 
 
-def build(checker, output, *, worker_only=True):
+def build(checker, output, *, worker_only=True, workers=1):
     """Emit the shared module and optionally a matching scalar reference."""
+    if workers not in (1, 2):
+        raise ValueError('--workers must be 1 or 2')
     checker.include_tests = False
     backend = WasmTaskBackend(checker)
     sites = validate(backend.ir)
@@ -125,7 +127,7 @@ def build(checker, output, *, worker_only=True):
         obj = output / f'spawn-{mode}.o'
         binary = obj.with_suffix('.wasm')
         threaded = mode == 'threaded'
-        flags = ['-DUNI_WASM_TASKS', '-matomics', '-mbulk-memory'] if threaded else []
+        flags = ['-DUNI_WASM_TASKS', f'-DUNI_WASM_WORKERS={workers}', '-matomics', '-mbulk-memory'] if threaded else []
         # Match the hosted backend warning options for unused runtime functions and executor locals.
         command('clang', '--target=wasm32', '-std=c11', '-O2', '-ffreestanding', '-fstack-usage',
                 '-Wall', '-Werror', '-Wno-unused-variable', '-Wno-unused-function',
@@ -142,8 +144,16 @@ def build(checker, output, *, worker_only=True):
                 '-Wl,--export=__heap_base', '-Wl,--export=uni_run', *memory, str(obj), '-o', str(binary))
 
 
-def run(checker):
+def run(checker, *, timeout_ms=30000, workers=1):
     """Compile and run the shared module once. A failed launch is terminal."""
+    if not 1 <= timeout_ms <= 30000:
+        raise ValueError('--timeout-ms must be between 1 and 30000')
     with tempfile.TemporaryDirectory() as directory:
-        build(checker, Path(directory))
-        return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory)
+        build(checker, Path(directory), workers=workers)
+        # A timer in Node cannot interrupt a caller stuck inside synchronous
+        # Wasm. Supervise the process and its workers together from Python.
+        try:
+            return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, str(workers),
+                           timeout=timeout_ms / 1000)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f'Wasm worker invocation exceeded {timeout_ms} ms') from error

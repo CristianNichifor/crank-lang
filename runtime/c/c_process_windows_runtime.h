@@ -1,4 +1,4 @@
-/* Private Windows lowering of host_process_run after the process right check.
+/* Windows lowering of host_process_run after the process right check.
    Use seekable binary captures, preserving the ordinary two-descriptor ABI. */
 #include <wchar.h>
 
@@ -67,6 +67,28 @@ static int uni_process_resolve(uni_process_workspace *work) {
     return -4;
 }
 
+/* Transfer ownership to a binary descriptor outside the three standard
+   slots. A host may have closed any of them. Keep low slots occupied until
+   the CRT gives us a higher one, then restore them to the closed state. */
+static int uni_process_descriptor(HANDLE file) {
+    int reserved[3], used=0, fd;
+    HANDLE self=GetCurrentProcess();
+    for (;;) {
+        fd=_open_osfhandle((intptr_t)file,_O_BINARY|_O_RDONLY);
+        if (fd<0) { CloseHandle(file); break; }
+        if (fd>2) break;
+        reserved[used++]=fd;
+        HANDLE copy;
+        if (!DuplicateHandle(self,file,self,&copy,0,FALSE,DUPLICATE_SAME_ACCESS)) {
+            fd=-1;
+            break;
+        }
+        file=copy;
+    }
+    while (used) _close(reserved[--used]);
+    return fd;
+}
+
 static int uni_process_capture(uni_process_workspace *work, unsigned stream) {
     DWORD n=GetEnvironmentVariableW(L"TMPDIR",work->path,32768);
     if (!n) n=GetTempPathW(32768,work->path);
@@ -77,11 +99,7 @@ static int uni_process_capture(uni_process_workspace *work, unsigned stream) {
             return -1;
         HANDLE file=CreateFileW(work->path,GENERIC_READ|GENERIC_WRITE,0,NULL,CREATE_NEW,
                                 FILE_ATTRIBUTE_TEMPORARY|FILE_FLAG_DELETE_ON_CLOSE,NULL);
-        if (file!=INVALID_HANDLE_VALUE) {
-            int fd=_open_osfhandle((intptr_t)file,_O_BINARY|_O_RDONLY);
-            if (fd<0) CloseHandle(file);
-            return fd;
-        }
+        if (file!=INVALID_HANDLE_VALUE) return uni_process_descriptor(file);
         if (GetLastError()!=ERROR_FILE_EXISTS) break;
     }
     return -1;
@@ -93,22 +111,27 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     uni_process_workspace *work=malloc(sizeof *work);
     if (!work) return -1;
     int out=-1, err=-1, status=-1;
+    HANDLE empty=NULL, input=GetStdHandle(STD_INPUT_HANDLE);
     if (!uni_process_windows_command(words,(size_t)length,work->words,UNI_PROCESS_LINE_UNITS,
                                      work->line,UNI_PROCESS_LINE_UNITS)) goto done;
     status=uni_process_resolve(work);
     if (status) goto done;
     status=-1;
+    if (!input || input==INVALID_HANDLE_VALUE) {
+        input=CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL);
+        if (input==INVALID_HANDLE_VALUE) goto done;
+        empty=input;
+    }
     out=uni_process_capture(work,1);
     if (out<0) goto done;
     err=uni_process_capture(work,2);
     if (err<0) goto done;
-    HANDLE streams[3]={GetStdHandle(STD_INPUT_HANDLE),(HANDLE)_get_osfhandle(out),(HANDLE)_get_osfhandle(err)};
+    HANDLE streams[3]={input,(HANDLE)_get_osfhandle(out),(HANDLE)_get_osfhandle(err)};
     HANDLE child=uni_process_windows_spawn(work->absolute,(WCHAR *)work->line,streams);
     if (!child) { status=uni_process_windows_error(GetLastError()); goto done; }
     DWORD code;
     BOOL finished=WaitForSingleObject(child,INFINITE)==WAIT_OBJECT_0 && GetExitCodeProcess(child,&code);
-    CloseHandle(child);
-    if (!finished || code>0x7fffffff || _lseeki64(out,0,SEEK_SET)<0 || _lseeki64(err,0,SEEK_SET)<0) goto done;
+    if (!CloseHandle(child) || !finished || code>0x7fffffff || _lseeki64(out,0,SEEK_SET)<0 || _lseeki64(err,0,SEEK_SET)<0) goto done;
     for (int i=0; i<4; ++i) {
         handles[i]=(uni_u8)((unsigned)out>>(8*i));
         handles[4+i]=(uni_u8)((unsigned)err>>(8*i));
@@ -116,6 +139,7 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     out=err=-1;
     status=(int)code;
 done:
+    if (empty) CloseHandle(empty);
     if (out>=0) _close(out);
     if (err>=0) _close(err);
     free(work);

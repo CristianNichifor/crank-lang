@@ -1,4 +1,4 @@
-"""Private Windows native lowering for the existing core:process interface."""
+"""Hosted Windows native lowering for core:process."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from tools.checks.conformance import checked
 
@@ -74,50 +75,49 @@ class NativeProcessTests(unittest.TestCase):
         self.source = self.folder / "main.crk"
         self.source.write_text(PROGRAM)
 
-    def test_only_opted_in_hosted_programs_emit_windows_process_runtime(self):
-        ir = checked(self.source)
-        ordinary, manifest = CBackend(ir).generate()
-        emitter = CBackend(ir, experimental_windows_process=True)
-        enabled, windows_manifest = emitter.generate()
-        self.assertEqual(manifest, windows_manifest)
-        self.assertNotIn("CreateProcessW(", ordinary)
-        self.assertIn("CreateProcessW(", enabled)
-        self.assertIn("posix_spawnp(", enabled)
+    def test_hosted_process_emits_both_platforms_without_pipe_experiment(self):
+        emitter = CBackend(checked(self.source))
+        source, _ = emitter.generate()
+        self.assertIn("CreateProcessW(", source)
+        self.assertIn("posix_spawnp(", source)
         self.assertIn("c_process_windows_runtime.h", emitter.runtime_headers)
         self.assertNotIn("c_process_windows_capture.h", emitter.runtime_headers)
-        with self.assertRaises(ValueError):
-            CBackend(ir, experimental_windows_process=1)
-        with self.assertRaises(ValueError):
-            CBackend(ir, profile="freestanding", experimental_windows_process=True)
+        self.assertIn("PROC_THREAD_ATTRIBUTE_HANDLE_LIST", source)
+        self.assertNotIn("ShellExecute", source)
         self.source.write_text("fn main() {}\n")
-        plain = checked(self.source)
-        self.assertEqual(CBackend(plain).generate(), CBackend(plain, experimental_windows_process=True).generate())
+        plain = CBackend(checked(self.source))
+        self.assertNotIn("CreateProcessW(", plain.generate()[0])
+        self.assertNotIn("c_process_windows_runtime.h", plain.runtime_headers)
 
-    def test_native_build_validates_switch_and_preserves_unused_cache_key(self):
+    def test_process_still_requires_a_hosted_native_target(self):
+        for options in ({"target": "wasm"}, {"target": "both"},
+                        {"target": "native", "profile": "freestanding"}):
+            with self.subTest(options=options):
+                _, checker, diagnostics, _ = compile_path(self.source)
+                self.assertEqual(diagnostics, [])
+                with self.assertRaises(Fault) as caught:
+                    build(checker, self.folder / "out", **options)
+                if options["target"] == "native":
+                    self.assertIn("Freestanding profile", str(caught.exception))
+                else:
+                    self.assertEqual(caught.exception.diagnostic.code, "E209")
+                self.assertFalse((self.folder / "out/module.c").exists())
+
+    def test_unused_process_runtime_stays_out_of_native_cache(self):
         self.source.write_text('fn main() { print("uni_process_run(") }\n')
         _, checker, diagnostics, _ = compile_path(self.source)
         self.assertEqual(diagnostics, [])
         out = self.folder / "out"
-        for options in ({"target": "wasm"}, {"target": "both"},
-                        {"target": "native", "profile": "freestanding"}):
-            with self.assertRaisesRegex(ValueError, "hosted native"):
-                build(checker, out, experimental_windows_process=True, **options)
-        with self.assertRaisesRegex(ValueError, "must be a bool"):
-            build(checker, out, target="native", experimental_windows_process=1)
-        self.assertFalse(out.exists())
-        for enabled in (False, True):
-            build(checker, out, target="native", native_artifact="exe", optimize=True,
-                  experimental_windows_process=enabled)
+        for repeated in (False, True):
+            build(checker, out, target="native", native_artifact="exe", optimize=True)
             receipt = json.loads((out / "build.json").read_text())
-            self.assertNotIn("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1", receipt["compile"])
+            self.assertNotIn("runtime:c_process_windows_runtime.h", receipt["inputs"])
             self.assertNotIn("CreateProcessW(", (out / "module.c").read_text())
             units = json.loads((out / ".native-cache/build.json").read_text())["units"]
             self.assertTrue(units)
-            self.assertTrue(all(unit["reused"] == enabled for unit in units))
+            self.assertTrue(all(unit["reused"] == repeated for unit in units))
 
     def test_session_keeps_hosted_process_objects_separate(self):
-        # The default Windows build remains unavailable. Exercise both
-        # variants in the same output on POSIX and repeat the opt-in on Windows.
         client = self.folder / "client.py"
         client.write_text(r'''from pathlib import Path
 import json
@@ -128,13 +128,14 @@ root = Path(__file__).parent
 session = CEmissionSession()
 out = root / "cached"
 seen = {}
-modes = (True, True) if sys.platform == "win32" else (False, True, True, False)
-for enabled in modes:
-    result = session.build(root / "main.crk", out, native_artifact="exe",
-                           experimental_windows_process=enabled, build_facts=True)
+entry = root / "main.crk"
+original = entry.read_text()
+for enabled in (False, True, True, False):
+    entry.write_text(original if enabled else 'fn main() { print("uni_process_run(") }\n')
+    result = session.build(entry, out, native_artifact="exe", build_facts=True)
     receipt = json.loads((out / "build.json").read_text())
-    assert ("runtime:c_process_windows_runtime.h" in receipt["inputs"]) == enabled
-    assert ("-DUNI_EXPERIMENTAL_WINDOWS_PROCESS=1" in receipt["compile"]) == enabled
+    for name in ("args", "spawn", "prelude", "runtime"):
+        assert (f"runtime:c_process_windows_{name}.h" in receipt["inputs"]) == enabled
     assert ("CreateProcessW(" in (out / "module.c").read_text()) == enabled
     units = json.loads((out / ".native-cache/build.json").read_text())["units"]
     keys = {unit["key"] for unit in units}
@@ -155,7 +156,7 @@ session.close()
         _, checker, diagnostics, _ = compile_path(self.source)
         self.assertEqual(diagnostics, [])
         build(checker, self.folder / "out", target="native", native_artifact="exe",
-              experimental_windows_process=True, experimental_file_threads=2)
+              experimental_file_threads=2)
         tools = self.folder / "bin space"
         captures = self.folder / "captures"
         tools.mkdir()

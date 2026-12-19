@@ -1,7 +1,8 @@
 // Node adapter for the core.fs and core.dir host imports (HOST-ABI.md): paths
 // are raw bytes, handles are file descriptors, every failure is a negative status
 // that names its cause.
-import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSync, lstatSync, ftruncateSync, readdirSync, existsSync,
+import {win32} from 'node:path';
+import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSync, lstatSync, statSync, ftruncateSync, readdirSync, existsSync,
   mkdirSync, rmdirSync, unlinkSync, renameSync, constants} from 'node:fs';
 
 // Node has no openat. On Linux /proc/self/fd/N names an open directory itself,
@@ -107,7 +108,17 @@ export const nodeFiles = {
       catch { return INVALID_PATH; }
     }
     let opened;
-    try { opened = openSync(name, directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) { return failure(error); }
+    try { opened = openSync(name, directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) {
+      // Windows can refuse directories before fstat. Preserve the open error
+      // unless the metadata positively identifies a directory.
+      if (process.platform === 'win32' && !directory && (error.code === 'EACCES' || error.code === 'EPERM')) {
+        try { if (statSync(name).isDirectory()) return DIRECTORY; } catch { /* use the open error */ }
+      }
+      if (process.platform === 'win32' && error.code === 'ENOENT') {
+        try { if (statSync(win32.dirname(name)).isFile()) return CAUSES.ENOTDIR; } catch { /* use the open error */ }
+      }
+      return failure(error);
+    }
     // open(2) takes a directory for reading.
     return checked(opened, found => !directory && found.isDirectory() ? DIRECTORY : 0);
   },

@@ -1,11 +1,91 @@
 # Borrowed dispatch
 
+## A shared trait parameter
+
+A function can accept different concrete records through one `ref dyn`
+parameter. The caller chooses the receiver and lends it for the call.
+This works on all four backends without build options.
+
+```crk test
+trait Scale { fn apply(self: ref Self, amount: i32) -> i32 }
+
+type Product { factor: i32 }
+type Offset { base: i32 }
+
+impl Scale for Product {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.factor * amount }
+}
+impl Scale for Offset {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.base + amount }
+}
+
+fn evaluate(value: ref dyn Scale, n: i32) -> i32 {
+    return Scale.apply(value, n)
+}
+
+test "one function, two receivers" {
+    let x = Product { factor: 7 }
+    let y = Offset { base: 22 }
+    assert_equal(evaluate(dyn(Scale, ref x), 3), 21)
+    assert_equal(evaluate(dyn(Scale, ref y), 3), 25)
+}
+```
+
+[Runtime selection](../../tests/pass/dyn-view.crk) also works when input
+determines which record reaches the same function body. A view can be
+forwarded to another parameter of the same type. The receiver must be a
+named plain record. Bind other argument expressions first so each sibling
+of a `dyn(...)` argument is a literal or name.
+
+## Multiple methods and supertraits
+
+Qualify each method with its declaring trait. A single shared receiver can
+serve methods with different arguments and results.
+
+```crk test
+trait Count { fn get(self: ref Self) -> i32 }
+trait Range: Count { fn contains(self: ref Self, n: i32) -> bool }
+
+type Span { length: i32 }
+impl Count for Span { fn get(self: ref Self) -> i32 { return self.length } }
+impl Range for Span {
+    fn contains(self: ref Self, n: i32) -> bool { return n >= 0 and n < self.length }
+}
+
+fn last_is_valid(s: ref dyn Range) -> bool {
+    return Range.contains(s, Count.get(s) - 1)
+}
+
+test "shared receiver for both methods" {
+    let span = Span { length: 5 }
+    assert(last_is_valid(dyn(Range, ref span)))
+}
+```
+
+The [diamond inheritance example](../../tests/pass/dyn-methods.crk)
+calls `Shift.apply` and `Check.apply` on the same view. Each has a separate
+typed entry. Their common parent contributes just one `Count.get` entry.
+
+A view holds two words. The first borrows the receiver. The second holds
+the code reference directly for a single method, or points to a static table
+shared by every view of the same trait and record type. Parent methods come
+first, followed by local methods in declaration order. Calling through the
+view needs no allocation or type test.
+
+Every method must be object-safe, take a shared receiver and by-value scalar
+arguments, return a scalar or void and require no capability. Each needs a
+concrete implementation, including overrides of defaults. The function
+receiving the view must be ordinary and non-generic. Mutable views, storing
+or returning a view, capturing one and passing it to a task are unsupported.
+
+## Selecting ordinary trait calls at build time
+
 Use `crank build --borrowed-dispatch TRAIT=RECORD[,RECORD...]` to lower
 selected trait calls through typed function values. Omit the option for
-ordinary static calls. Each build accepts one trait and a list of distinct
-plain record names. The source still uses ordinary trait calls.
+ordinary static calls. Repeat the flag for another trait. List all selected
+plain records for a trait together. The source still uses ordinary trait calls.
 
-## Command line
+### Command line
 
 Build the [example](../../tests/fixtures/borrowed-dispatch-errors.crk)
 for native and Clang Wasm, then build it again for Direct Wasm.
@@ -20,15 +100,31 @@ node runtime/js/wasm-call.mjs outputs/track
 node runtime/js/wasm-call.mjs outputs/track-direct
 ```
 
-With `--build-facts`, the `borrowed_dispatch` field of `build.json` records
-the trait and records selected for this build. Selecting only `Track=Counter`
-leaves calls on `Ledger` static. The option applies only to `build`.
+Selecting only `Track=Counter` leaves calls on `Ledger` static. The option
+applies only to `build`. To select [two traits with a common parent](../../tests/fixtures/borrowed-dispatch-traits.crk),
+pass each trait once.
 
-## Python API
+```sh
+./crank build tests/fixtures/borrowed-dispatch-traits.crk --target wasm \
+  --wasm-backend direct --borrowed-dispatch Increase=Meter,Counter \
+  --borrowed-dispatch Check=Meter --build-facts -o outputs/multi
+node runtime/js/wasm-call.mjs outputs/multi
+```
+
+This prints `31`. Both selections inherit `Read.get` and share one indirect
+caller for it. Each trait declares its own `apply` method. Those methods
+have separate callers, preserving their different receiver modes and results.
+
+With `--build-facts`, `build.json` records a single selection in
+`borrowed_dispatch` as an object with `trait` and `records` fields.
+Multiple selections produce an array of those objects in command-line order.
+
+### Python API
 
 The Python compiler API can lower ordinary trait calls through typed function
-values. Pass a `BorrowedDispatch` selection to `crank_lang.ir.ir.lower` or
-`lower_with_native_evidence`. Omitting the option keeps static dispatch. The
+values. Pass a `BorrowedDispatch` selection or a nonempty tuple of selections
+to `crank_lang.ir.ir.lower` or `lower_with_native_evidence`. Each trait may
+appear once. Omitting the option keeps static dispatch. The
 selection applies to one lowering of a checked program. It leaves the checker
 available for another lowering.
 
@@ -73,7 +169,7 @@ write, and `-2 -3 5` for an inner failure, an outer failure and a nested
 success. After `Write.Full`, the three zeroes show the state left by both
 clear operations.
 
-## Selection and limits
+### Selection and limits
 
 - Supply the checked trait name and a nonempty tuple of distinct plain
   record names. Each record must implement the trait. Calls for other

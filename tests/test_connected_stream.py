@@ -42,11 +42,87 @@ def receive(sock, size):
 
 def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None):
     fd = stream.fileno()
-    cmd = [HOST, source, '--fd', str(fd), '--peer', peer,
-           '--backend', backend, '--timeout', str(timeout)]
+    cmd = [sys.executable, HOST, source, '--peer', peer, '--backend', backend, '--timeout', str(timeout)]
     if accept_local is not None:
         cmd.extend(['--accept-local', accept_local])
-    return subprocess.Popen(cmd, pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if os.name == 'nt':
+        mode = 'blocking' if stream.gettimeout() is None else 'nonblocking'
+        child = subprocess.Popen([*cmd, '--shared-socket', mode], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            child.stdin.write(stream.share(child.pid))
+            child.stdin.close()
+            child.stdin = None
+            return child
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+    return subprocess.Popen([*cmd, '--fd', str(fd)], pass_fds=(fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+class SharedSocketTests(unittest.TestCase):
+    def test_fragmented_and_invalid_handoffs(self):
+        chunks = iter([b'abc', b'def'])
+        available = Mock(side_effect=[0, 3, 3, BrokenPipeError()])
+        self.assertEqual(run.read_share(available, lambda n: next(chunks), run.time.monotonic() + 5), b'abcdef')
+        for counts, message in (([4097], 'oversized'), ([3, 4094], 'oversized'), ([BrokenPipeError()], 'empty')):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                run.read_share(Mock(side_effect=counts), lambda n: b'a' * n, run.time.monotonic() + 5)
+        with self.assertRaisesRegex(TimeoutError, 'handoff timed out'):
+            run.read_share(lambda: 0, Mock(), run.time.monotonic() + 0.02)
+
+    def test_shared_listener_closes_only_its_copy(self):
+        with listening() as (server, client, local, peer):
+            client.connect(server.getsockname())
+            duplicate = server.dup()
+            with patch.object(run, 'shared_socket', return_value=duplicate):
+                with run.granted_stream(None, peer, local, 2, 'blocking') as accepted:
+                    self.assertEqual(duplicate.fileno(), -1)
+                    self.assertEqual(accepted.getpeername(), client.getsockname())
+                self.assertEqual(accepted.fileno(), -1)
+            self.assertGreaterEqual(server.fileno(), 0)
+
+    def test_shared_listener_restores_mode_after_timeout(self):
+        for mode in ('blocking', 'nonblocking'):
+            with self.subTest(mode=mode), listening() as (server, client, local, peer):
+                duplicate = server.dup()
+                with patch.object(run, 'shared_socket', return_value=duplicate):
+                    with self.assertRaises(TimeoutError), run.granted_stream(None, peer, local, 0.05, mode):
+                        self.fail('unexpected accept')
+                self.assertEqual(duplicate.fileno(), -1)
+                self.assertEqual(duplicate.getblocking(), mode == 'blocking')
+                if os.name == 'posix':
+                    self.assertEqual(os.get_blocking(server.fileno()), mode == 'blocking')
+
+    def test_shared_stream_restores_mode_on_guest_failure(self):
+        with pair() as (stream, peer, name):
+            stream.setblocking(True)
+            duplicate = stream.dup()
+            with patch.object(run, 'shared_socket', return_value=duplicate):
+                with self.assertRaisesRegex(RuntimeError, 'failed guest'):
+                    with run.granted_stream(None, name, None, 2, 'blocking') as owned:
+                        owned.settimeout(0.2)
+                        raise RuntimeError('failed guest')
+            self.assertEqual(duplicate.fileno(), -1)
+            if os.name == 'posix':
+                self.assertTrue(os.get_blocking(stream.fileno()))
+            peer.sendall(b'x')
+            self.assertEqual(stream.recv(1), b'x')
+
+    @unittest.skipUnless(os.name == 'nt', 'Winsock socket sharing')
+    def test_bad_share_and_stalled_pipe_fail_before_guest(self):
+        argv = [sys.executable, HOST, 'absent.crk', '--shared-socket', 'blocking', '--peer',
+                '127.0.0.1:8080', '--timeout', '0.2']
+        for data in (b'', b'bad', b'x' * 4097):
+            result = subprocess.run(argv, input=data, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b'connected stream:', result.stderr)
+            self.assertNotIn(b'absent.crk', result.stderr)
+            self.assertNotIn(b'Traceback', result.stderr)
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            self.assertEqual(child.wait(timeout=10), 1)
+            self.assertIn(b'handoff timed out', child.stderr.read())
 
 
 class ConnectedStreamTests(unittest.TestCase):
@@ -63,7 +139,6 @@ class ConnectedStreamTests(unittest.TestCase):
                 with self.assertRaises((ValueError, OSError)):
                     run.check_peer(stream, grant)
 
-    @unittest.skipUnless(os.name == 'posix', 'uses POSIX pass_fds')
     def test_peer_mismatch_rejected_before_compilation_or_read(self):
         with pair() as (stream, peer, name):
             peer.sendall(b'unread')
@@ -74,7 +149,6 @@ class ConnectedStreamTests(unittest.TestCase):
                 self.assertEqual(out, b'')
             self.assertEqual(receive(stream, 6), b'unread')
 
-    @unittest.skipUnless(os.name == 'posix', 'uses POSIX pass_fds')
     def test_host_effect_rejection(self):
         with pair() as (stream, peer, name):
             with launch(stream, name, 'interpreter', run.ROOT / 'tests/pass/time-wall-sleep.crk') as child:
@@ -83,7 +157,6 @@ class ConnectedStreamTests(unittest.TestCase):
                 self.assertIn(b'clock', err)
                 self.assertEqual(out, b'')
 
-    @unittest.skipUnless(os.name == 'posix', 'uses POSIX pass_fds')
     def test_session_timeout_terminates_guest(self):
         with pair() as (stream, peer, name):
             with launch(stream, name, 'interpreter', timeout=0.1) as child:
@@ -94,8 +167,7 @@ class ConnectedStreamTests(unittest.TestCase):
             peer.sendall(b'x')
             self.assertEqual(stream.recv(1), b'x')
 
-    @unittest.skipUnless(os.name == 'posix' and shutil.which('node') and shutil.which('clang'),
-                         'requires POSIX pass_fds, Node and Clang')
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'requires Node and Clang')
     def test_duplex_before_eof_and_final_output_after_half_close(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             for host in ('127.0.0.1', '::1'):
@@ -129,8 +201,8 @@ def listening(host='127.0.0.1'):
         yield server, client, f'{name}:{server.getsockname()[1]}', f'{name}:{client.getsockname()[1]}'
 
 
-@unittest.skipUnless(os.name == 'posix', 'uses POSIX pass_fds')
 class InheritedListenerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'checks POSIX descriptor duplication and listener fallback')
     def test_unavailable_listener_option_still_requires_accept_and_both_grants(self):
         actual = socket.socket.getsockopt
 
@@ -186,7 +258,8 @@ class InheritedListenerTests(unittest.TestCase):
                     _, err = child.communicate(timeout=10)
                     self.assertNotEqual(child.returncode, 0)
                     self.assertIn(b'timed out', err)
-                self.assertEqual(os.get_blocking(server.fileno()), blocking)
+                if os.name == 'posix':
+                    self.assertEqual(os.get_blocking(server.fileno()), blocking)
                 client.connect(server.getsockname())
                 server.settimeout(1)
                 with server.accept()[0] as queued:
@@ -209,7 +282,8 @@ class InheritedListenerTests(unittest.TestCase):
                         try:
                             client.connect(server.getsockname())
                             self.assertEqual(receive(client, 6), b'ready\n')
-                            self.assertTrue(os.get_blocking(server.fileno()))
+                            if os.name == 'posix':
+                                self.assertTrue(os.get_blocking(server.fileno()))
                             client.sendall(b'\xff\x00OK')
                             self.assertEqual(receive(client, 4), b'\xff\x00OK')
                             client.shutdown(socket.SHUT_WR)
@@ -223,8 +297,41 @@ class InheritedListenerTests(unittest.TestCase):
 
 
 def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
-    return [HOST, source, '--connect', target, '--peer', grant,
+    return [sys.executable, HOST, source, '--connect', target, '--peer', grant,
             '--backend', backend, '--timeout', '20']
+
+
+class ThreadedRelayTests(unittest.TestCase):
+    def test_binary_half_close_and_guest_status(self):
+        # Exercise the Windows pipe relay on every host, including Linux CI.
+        program = ('import sys; data = sys.stdin.buffer.read(); '
+                   'sys.stdout.buffer.write(data + b"!"); sys.exit(7)')
+        with pair() as (stream, peer, _):
+            data = bytes(range(256)) * 8
+            peer.sendall(data)
+            peer.shutdown(socket.SHUT_WR)
+            with subprocess.Popen([sys.executable, '-c', program], bufsize=0,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                self.assertEqual(run.threaded_relay(stream, guest, 10, 5), 7)
+            self.assertEqual(receive(peer, len(data) + 1), data + b'!')
+
+    def test_deadlines_release_blocked_pumps(self):
+        for timeout, idle, message in ((0.15, None, 'stream session'), (10, 0.15, 'idle stream')):
+            with self.subTest(message=message), pair() as (stream, peer, _):
+                peer.sendall(b'x' * 32768)
+                with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'],
+                                      bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                    with self.assertRaisesRegex(TimeoutError, message):
+                        run.threaded_relay(stream, guest, timeout, idle)
+                    self.assertNotEqual(guest.wait(timeout=2), 0)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows-specific CLI restriction')
+    def test_windows_refuses_inherited_descriptors(self):
+        for flags in ([], ['--accept-local', '127.0.0.1:8000']):
+            result = subprocess.run([sys.executable, HOST, 'absent.crk', '--fd', '3',
+                                     '--peer', '127.0.0.1:8080', *flags], timeout=10, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(b'Windows requires --shared-socket', result.stderr)
 
 
 class OutboundStreamTests(unittest.TestCase):
@@ -280,7 +387,6 @@ class OutboundStreamTests(unittest.TestCase):
                 remote.settimeout(3)
                 self.assertEqual(remote.recv(1), b'')
 
-    @unittest.skipUnless(os.name == 'posix', 'requires POSIX poll')
     def test_invalid_cli_or_program_does_not_connect(self):
         with listening() as (server, _, local, other):
             valid = outbound_command(local, local)
@@ -297,8 +403,7 @@ class OutboundStreamTests(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 server.accept()
 
-    @unittest.skipUnless(os.name == 'posix' and shutil.which('node') and shutil.which('clang'),
-                         'requires POSIX poll, Node and Clang')
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'requires Node and Clang')
     def test_outbound_duplex_and_half_close(self):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             for host in ('127.0.0.1', '::1'):
@@ -311,7 +416,7 @@ class OutboundStreamTests(unittest.TestCase):
                             with server.accept()[0] as peer:
                                 peer.settimeout(15)
                                 self.assertEqual(receive(peer, 6), b'ready\n')
-                                for data in (b'a', b'\x00\xffz'):
+                                for data in (b'a', b'\x00\xffz', bytes(range(256)) * 300):
                                     peer.sendall(data)
                                     self.assertEqual(receive(peer, len(data)), data)
                                 peer.shutdown(socket.SHUT_WR)
@@ -330,6 +435,7 @@ class StreamCommandTests(unittest.TestCase):
         for args, code, message in (
                 (['--help'], 0, b'usage: crank-stream'),
                 (['absent.crk', '--fd', '3'], 2, b'--peer'),
+                (['absent.crk', '--shared-socket', 'blocking', '--peer', '127.0.0.1:42'], 2, b'requires Windows'),
                 (['absent.crk', '--fd', str(2**32 + 3), '--peer', '127.0.0.1:42'], 2, b'fd between'),
                 (['absent.crk', '--connect', '127.0.0.1:42', '--peer', '127.0.0.1:43'], 1,
                  b'endpoint not granted')):

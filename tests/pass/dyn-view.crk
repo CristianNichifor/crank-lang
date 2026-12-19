@@ -1,0 +1,43 @@
+import "core:host" as core_host
+import "core:io"
+
+trait Scale { fn apply(self: ref Self, amount: i32) -> i32 }
+
+type Product { factor: i32 }
+type Offset { base: i32, shift: i32 }
+
+impl Scale for Product {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.factor * amount }
+}
+
+impl Scale for Offset {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.base + self.shift + amount }
+}
+
+fn evaluate(value: ref dyn Scale, n: i32) -> i32 {
+    return Scale.apply(value, n)
+}
+
+fn forward(value: ref dyn Scale, n: i32) -> i32 {
+    return evaluate(value, n)
+}
+
+fn choose(product: bool, n: i32) -> i32 {
+    if product {
+        let x = Product { factor: 7 }
+        return forward(dyn(Scale, ref x), n)
+    }
+    let y = Offset { base: 20, shift: 2 }
+    return forward(dyn(Scale, ref y), n)
+}
+
+fn main(host: core_host.Host) {
+    mut data = [1]u8 { 0 }
+    let count = io.read(host.stdin, mut data) catch 0
+    if count > 0 { print(choose(data[0] == 'p', 3), live_allocations()) }
+}
+
+test "shared trait calls select the receiver at runtime" {
+    assert_equal(choose(true, 3), 21)
+    assert_equal(choose(false, 3), 25)
+}
