@@ -1,6 +1,7 @@
 // Node adapter for the core.fs and core.dir host imports (HOST-ABI.md): paths
 // are raw bytes, handles are file descriptors, every failure is a negative status
 // that names its cause.
+import {win32} from 'node:path';
 import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSync, lstatSync, statSync, ftruncateSync, readdirSync, existsSync,
   mkdirSync, rmdirSync, unlinkSync, renameSync, constants} from 'node:fs';
 
@@ -112,6 +113,9 @@ export const nodeFiles = {
       // unless the metadata positively identifies a directory.
       if (process.platform === 'win32' && !directory && (error.code === 'EACCES' || error.code === 'EPERM')) {
         try { if (statSync(name).isDirectory()) return DIRECTORY; } catch { /* use the open error */ }
+      }
+      if (process.platform === 'win32' && error.code === 'ENOENT') {
+        try { if (statSync(win32.dirname(name)).isFile()) return CAUSES.ENOTDIR; } catch { /* use the open error */ }
       }
       return failure(error);
     }

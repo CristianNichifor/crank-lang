@@ -131,6 +131,9 @@ def open_path(path, directory):
         if os.name == "nt" and not directory and error.errno in (errno.EACCES, errno.EPERM):
             if os.path.isdir(path):
                 return DIRECTORY
+        if os.name == "nt" and error.errno == errno.ENOENT:
+            if os.path.isfile(os.path.dirname(path)):
+                return NOT_DIRECTORY
         return status(error)
     # open(2) takes a directory for reading.
     if not directory and stat.S_ISDIR(os.fstat(handle).st_mode):

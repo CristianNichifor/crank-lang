@@ -1707,7 +1707,13 @@ around it, is proved to stay beneath its working directory. `core.host.take_anyw
 - `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
   refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
-  fs.Error!Buffer(u8)` reads it whole. Native POSIX paths are raw bytes.
+  fs.Error!Buffer(u8)` reads it whole. `fs.read_path_into(ref AnywhereAccess,
+  into: mut []u8, name: []u8) -> fs.Error!usize` reads the whole file into
+  caller storage and returns the number of bytes used. The remainder is
+  untouched. If the slice fills, one more byte is requested to detect EOF,
+  which can block on a pipe. Excess input leaves the prefix in the slice and
+  fails with `ReadTooLarge`. Both helpers close the file on every exit.
+  Native POSIX paths are raw bytes.
   On Windows the native, interpreter and Node hosts decode the name as UTF-8,
   preserving an initial U+FEFF. Malformed UTF-8 fails with `InvalidPath`.
 - `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with

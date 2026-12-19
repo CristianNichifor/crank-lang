@@ -26,6 +26,20 @@ class FileOpenPathTests(unittest.TestCase):
         else:
             self.assertEqual(result.stdout, expected)
 
+    def test_bounded_whole_file_read_and_path_errors(self):
+        program = ROOT / 'tests/fixtures/fs-read-path-into.crk'
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                files = {'empty': b'', 'café': b'abc', 'short': b'z', 'large': b'defg'}
+                for name, content in files.items():
+                    (Path(folder) / name).write_bytes(content)
+                result = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, program],
+                                        cwd=folder, capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, 0, (result.stderr, result.stdout))
+                self.assertEqual(result.stdout.splitlines(), [b'ok'])
+                for name, content in files.items():
+                    self.assertEqual((Path(folder) / name).read_bytes(), content)
+
     def test_utf8_name_round_trips_on_every_backend(self):
         with tempfile.TemporaryDirectory() as folder:
             name = '\ufeffcafé-雪-🦀.bin'
@@ -48,7 +62,7 @@ class FileOpenPathTests(unittest.TestCase):
                 with self.subTest(backend=backend):
                     self.read(folder, backend, name.encode(), b'path is a directory\n', 1)
 
-    def test_windows_access_denied_requires_positive_directory_evidence(self):
+    def test_windows_open_errors_require_positive_metadata_evidence(self):
         # The Windows CRT can refuse directories before fstat can classify them.
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'dir').mkdir()
@@ -60,6 +74,12 @@ class FileOpenPathTests(unittest.TestCase):
                     path = os.path.join(folder, name).encode()
                     self.assertEqual(os_dirs.open_path(path, False), expected)
                     self.assertEqual(os_dirs.open_path(path, True), os_dirs.DENIED)
+            with patch.object(os_dirs.os, 'name', 'nt'), patch.object(
+                    os_dirs.os, 'open', side_effect=FileNotFoundError(errno.ENOENT, 'missing')):
+                for name, expected in [('dir', os_dirs.NOT_FOUND), ('file', os_dirs.NOT_DIRECTORY),
+                                       ('gone', os_dirs.NOT_FOUND)]:
+                    path = os.path.join(folder, name, 'child').encode()
+                    self.assertEqual(os_dirs.open_path(path, False), expected)
             script = """
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -73,6 +93,11 @@ for (const code of ['EPERM', 'EACCES']) {
         assert.equal(nodeFiles.openPath(Buffer.from(name), false), expected);
         assert.equal(nodeFiles.openPath(Buffer.from(name), true), -5);
     }
+}
+fs.openSync = () => { throw Object.assign(new Error(), {code: 'ENOENT'}); };
+syncBuiltinESMExports();
+for (const [name, expected] of [['dir/child', -4], ['file/child', -8], ['gone/child', -4]]) {
+    assert.equal(nodeFiles.openPath(Buffer.from(name), false), expected);
 }
 """
             subprocess.run(['node', '--input-type=module', '-e', script,

@@ -155,6 +155,18 @@ static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
         unsigned long attributes=GetFileAttributesW(name);
         if (attributes!=0xffffffffUL && (attributes&0x10UL)) cause=EISDIR;
     }
+    /* ERROR_PATH_NOT_FOUND also covers a regular file in place of the
+       parent directory. Only inspect the parent after an unsuccessful open. */
+    if (handle<0 && cause==ENOENT) {
+        int i=count;
+        while (i && name[i-1]!=L'/' && name[i-1]!=L'\\') --i;
+        while (i && (name[i-1]==L'/' || name[i-1]==L'\\')) --i;
+        if (i && name[i-1]!=L':') {
+            name[i]=0;
+            unsigned long attributes=GetFileAttributesW(name);
+            if (attributes!=0xffffffffUL && !(attributes&0x10UL)) cause=ENOTDIR;
+        }
+    }
 #endif
     free(name);
     if (handle<0) return uni_file_failure(cause);
