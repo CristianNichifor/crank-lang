@@ -542,6 +542,20 @@ class Origins:
         while node.kind in {"slice", "member", "index", "enum_borrow", "deref"}: node = node.children[0]
         return node.kind != "static_table"
 
+    def move_writes(self, identity, ty, roots):
+        # Moving an owner with read-only views invalidates its own storage.
+        # The referents are still read (and lent to the new owner). Keep the
+        # whole-root check when either side can write through a shared view.
+        if (identity not in self.view_records or not self.view_record(ty)
+                or not owns(ty, self.ir.records) or self.writes_through(ty)):
+            return roots
+        for other in self.live & self.active - {identity}:
+            if other in self.redirects and roots & self.redirects[other][0]: return roots
+            if (other in self.view_records and roots & self.views[other]
+                    and (other in self.mut_results or self.writes_through(self.info[other]["type"]))):
+                return roots
+        return {identity}
+
     def origins_of(self, node, borrowed, exclusive):
         kind = node.kind
         if kind == "static_table": return {STATIC}
@@ -573,18 +587,19 @@ class Origins:
             roots = self.expression(node.children[0], borrowed, exclusive)
             if "task_join" in node.attrs: join_task(self, node.attrs["task_join"])
             if node.value == "move":
-                if node.children[0].attrs["resolved"].name == "slice" or borrowed_type(node.children[0].attrs["resolved"]): return roots
+                ty = node.children[0].attrs["resolved"]
+                if ty.name == "slice" or borrowed_type(ty): return roots
                 held = set(borrowed)
                 for identity in self.live & self.active:
                     if identity in self.redirects:
                         held.update(self.redirects[identity][0])
-                self.check_write(roots, held, exclusive, node.children[0])
                 given = node.children[0].attrs.get("binding")
+                self.check_write(self.move_writes(given, ty, roots), held, exclusive, node.children[0])
                 if given in self.guards:  # its new owner destroys it
                     self.pinned = self.pinned - {given}
                     self.given.add(given)
                 # The views of a moved record still borrow what they borrowed.
-                return roots if self.view_value(node.children[0].attrs["resolved"]) else {TEMPORARY}
+                return roots if self.view_value(ty) else {TEMPORARY}
             if node.value == "ref":
                 # A reference into a view-carrying value points at the value, not at what it borrows.
                 place = node.children[0]
@@ -679,10 +694,14 @@ class Origins:
                       f"Give each field a range of its own, as in {shared[0]}[0..n] and {shared[0]}[n..], with let n. "
                       "Or keep one view in a local, or copy what it shows.")
 
-    def lends_itself(self, function, index):
-        # A view-carrying ref argument may lend a view of its own storage, not only
-        # the views it carries: an inline or owned field, or a reference to any field.
+    def lends_itself(self, function, index, owner):
+        # A reference returned through a ref or mut parameter can point at a
+        # scalar field of a view record, whose read alone names only its views.
         parameter = function.attrs["params"][index]
+        if (owner in self.view_records and borrowed_type(function.attrs["return"])
+                and (parameter.attrs.get("readonly") or parameter.attrs["mutable"])):
+            return True
+        # A view-carrying ref argument may also lend a view of its own storage.
         return (bool(parameter.attrs.get("readonly")) and self.view_value(parameter.attrs["type"])
                 and (borrowed_type(function.attrs["return"]) or not self.only_views(parameter.attrs["type"])))
 
@@ -782,7 +801,8 @@ class Origins:
                     result.add(TEMPORARY)
                 else:
                     result.update(actual_origins[index] - (self.beside_view(arguments[index]) if self.rebinding else set()))
-                    if self.lends_itself(function, index): result |= {self.place_identity(arguments[index])} - {None}
+                    owner = self.place_identity(arguments[index])
+                    if owner is not None and self.lends_itself(function, index, owner): result.add(owner)
             return result
         return {TEMPORARY} if node.attrs["resolved"].name in {"array", "buffer"} else set()
 
