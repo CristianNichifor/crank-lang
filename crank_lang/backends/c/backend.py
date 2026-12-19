@@ -257,11 +257,18 @@ class CBackend(NativeBoundsFacts):
     _native_vector_add_widths = ()
     _native_vector_compare_widths = ()
     _native_simd_int = False
+    _windows_process = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
-                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
+                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False,
+                 experimental_windows_process=False):
+        if type(experimental_windows_process) is not bool:
+            raise ValueError("experimental_windows_process must be a bool")
+        if experimental_windows_process and (profile != "hosted" or _function_emission_reuse is not None):
+            raise ValueError("experimental_windows_process requires uncached hosted emission")
+        self._windows_process = experimental_windows_process
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
@@ -3734,7 +3741,14 @@ class CBackend(NativeBoundsFacts):
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
+            if self._windows_process:
+                header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
+                for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
+                    header += self.runtime_text(runtime) + "\n"
+                header += "#else\n"
             header += "\n" + self.runtime_text("c_process_runtime.h")
+            if self._windows_process:
+                header += "\n#endif\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
