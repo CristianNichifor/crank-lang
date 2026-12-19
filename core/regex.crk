@@ -24,6 +24,7 @@ type Atom {
 pub type Pattern {
     private atoms: [64]Atom,
     private len: usize,
+    private branches: u64,
     private empty_start: bool,
     private empty_end: bool,
 }
@@ -120,6 +121,7 @@ fn finish_branch(pattern: mut Pattern, first: usize, start: bool, end: bool) -> 
     pattern.atoms[first].stop = pattern.len as u8
     pattern.atoms[first].start_anchor = start
     pattern.atoms[first].end_anchor = end
+    pattern.branches = pattern.branches | ((1 as u64) << (first as u64))
 }
 
 /// Compile at most 1024 pattern bytes and 64 consuming atoms. Supports literals,
@@ -128,7 +130,7 @@ fn finish_branch(pattern: mut Pattern, first: usize, start: bool, end: bool) -> 
 export fn compile(raw: []u8) -> Error!Pattern {
     if raw.len > 1024 { fail Error.TooLarge }
     let empty = Atom { members: [4]u64 { repeat 0 }, optional: false, repeatable: false, stop: 0, start_anchor: false, end_anchor: false }
-    mut result = Pattern { atoms: [64]Atom { repeat empty }, len: 0, empty_start: false, empty_end: false }
+    mut result = Pattern { atoms: [64]Atom { repeat empty }, len: 0, branches: 0, empty_start: false, empty_end: false }
     mut at: usize = 0
     mut first: usize = 0
     mut start = false
@@ -247,10 +249,11 @@ pub type Match { start: usize, end: usize }
 /// Return half-open byte offsets for the earliest match, preferring the
 /// longest match at that position regardless of alternative order.
 export fn find(pattern: ref Pattern, input: []u8) -> option.Option(Match) {
-    return find_from(ref pattern, input, 0)
+    mut branches = pattern.branches
+    return find_from(ref pattern, input, 0, mut branches)
 }
 
-fn find_from(pattern: ref Pattern, input: []u8, offset: usize) -> option.Option(Match) {
+fn find_from(pattern: ref Pattern, input: []u8, offset: usize, branches: mut u64) -> option.Option(Match) {
     if offset > input.len { return option.Option(Match).None }
     mut best = Match { start: offset, end: offset }
     if pattern.len == 0 {
@@ -260,72 +263,78 @@ fn find_from(pattern: ref Pattern, input: []u8, offset: usize) -> option.Option(
     }
     // Each state holds the earliest start that can consume the next byte
     // at this atom. Later starts there have exactly the same future.
-    mut live = [64]bool { repeat false }
-    mut starts = [64]usize { repeat 0 }
+    // A real start can only equal the sentinel at the final boundary,
+    // where no state will consume another byte.
+    let dead: usize = ~0
+    mut starts = [64]usize { repeat dead }
+    let active = pattern.branches & branches
+    mut accepted: u64 = 0
     mut found = false
     mut at = offset
     // No state can consume a byte at the initial boundary. Only optional
     // transitions and new starts are possible on the first pass.
     mut byte: u8 = 0
     while true {
-        mut pending = false
-        mut earliest = at
-        mut first: usize = 0
-        while first < pattern.len {
+        mut earliest = dead
+        mut remaining = active
+        while remaining != 0 {
+            let first = int.trailing_zeros(remaining) as usize
+            let rest = remaining & (remaining - 1)
             let stop = pattern.atoms[first].stop as usize
             mut path = at == 0 or !pattern.atoms[first].start_anchor
             mut start = at
             for i in first..stop {
                 // Consume from the old row and skip from the new row. Only
                 // a repeatable atom can consume again after a match.
-                let consumed = live[i] and includes(ref pattern.atoms[i], byte)
                 let old = starts[i]
+                let consumed = old != dead and includes(ref pattern.atoms[i], byte)
                 let keep = consumed and (!path or old < start)
                 // Keep the old start for another repetition only when it
                 // beats the incoming path. Otherwise advance the new row.
-                if !keep or !pattern.atoms[i].repeatable {
-                    live[i] = path
-                    starts[i] = start
-                }
-                if live[i] {
-                    pending = true
-                    if starts[i] < earliest { earliest = starts[i] }
-                }
+                mut next = dead
+                if keep and pattern.atoms[i].repeatable { next = old }
+                else if path { next = start }
+                starts[i] = next
+                if next < earliest { earliest = next }
                 if keep or !pattern.atoms[i].optional {
                     path = consumed
                     start = old
                 }
             }
             if path and (at == input.len or !pattern.atoms[first].end_anchor) {
+                accepted = accepted | (remaining ^ rest)
                 if !found or start <= best.start {
                     best = Match { start: start, end: at }
                     found = true
                 }
             }
-            first = stop
+            remaining = rest
         }
         // Every branch has reached this boundary. Only paths starting at
         // or before the best start could still improve the match.
-        if at == input.len or !pending or (found and earliest > best.start) { break }
+        if at == input.len or earliest == dead or (found and earliest > best.start) { break }
         byte = input[at]
         at += 1
     }
+    // A scan through the final boundary considered every start from offset.
+    // A branch that never accepted cannot match on a later cursor search.
+    if at == input.len { branches = accepted }
     if !found { return option.Option(Match).None }
     return option.Option(Match).Some(best)
 }
 
 /// Position in a non-overlapping search. Holds no references to the input.
-pub type Cursor { private offset: usize, private done: bool }
+pub type Cursor { private offset: usize, private branches: u64, private done: bool }
 
 pub fn cursor() -> Cursor {
-    return Cursor { offset: 0, done: false }
+    return Cursor { offset: 0, branches: 0xFFFFFFFFFFFFFFFF, done: false }
 }
 
 /// Use the same pattern and input on each call. Empty matches advance one
 /// byte unless already at the end, where the cursor becomes exhausted.
 pub fn next_match(pattern: ref Pattern, input: []u8, position: mut Cursor) -> option.Option(Match) {
     if position.done { return option.Option(Match).None }
-    let result = find_from(ref pattern, input, position.offset)
+    let result = find_from(ref pattern, input, position.offset, mut position.branches)
     match result {
         option.Option.None { position.done = true }
         option.Option.Some(hit) {

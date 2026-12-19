@@ -34,7 +34,7 @@ def cases():
                    b'$\\', b']--]', b'c9', b'?', b'@', b'\x7f', b'\x80', b'\xbf', b'\xc0',
                    'éa🙂ba'.encode(), b'b' * 16 + b'aa\n'))
     for raw in (b'a|b', b'^a|b$', b'^a$|^b$', b'a*|b+c?', b'a|b|ab',
-                b'a|a*b', b'b|a+b+', b'a?|^b*a$', b'ba*|a?b?|^a+b$',
+                b'a|a*b', b'a?|a*b', b'a|a*b?$', b'a?|b', b'b|a+b+', b'a?|^b*a$', b'ba*|a?b?|^a+b$',
                 b'^a?|b?$', b'^a*|^b?|b*$', b'a+$|b?', b'\xff*|.$', b'[|]|a', b'a\\|b|c'):
         yield raw, re.compile(raw.replace(b'$', b'\\Z')), inputs
     for body, start, end in patterns:
@@ -156,47 +156,48 @@ def fixture():
                 f'    verify(ref pattern, {literal(expected[first:last])}, {literal(offsets, "u16")}, {first})',
                 '}',
             ])
-        lines.append(f'test "pattern {index}: {raw.hex()} split and replace" {{')
-        lines.append(f'    let pattern = try regex.compile({literal(raw)})')
-        data, replacement = b'abab\xff\n', b'$1\x00'
-        fields = split_fields(oracle, data)
-        limit = 2 + index % 3
-        limited = split_fields(oracle, data, limit)
-        result = replacement.join(fields)
-        lengths = bytes(map(len, fields))
-        lines.extend([
-            f'    let expected = {literal(result)}',
-            '    mut out = [32]u8 { repeat 42 }',
-            f'    let count = try regex.replace_all(ref pattern, {literal(data)}, {literal(replacement)}, mut out)',
-            '    assert_equal(count, expected.len)',
-            '    for i in 0..count { assert_equal(out[i], expected[i]) }',
-            '    assert_equal(out[count], 42)',
-            f'    let lengths = {literal(lengths)}',
-            f'    let input = {literal(data)}',
-            '    let fields = regex.split(ref pattern, input)',
-            '    mut field_index: usize = 0',
-            '    mut offset: usize = 0',
-            '    for field in fields {',
-            '        assert_equal(field.len, lengths[field_index] as usize)',
-            '        assert(field == expected[offset..offset + field.len])',
-            f'        offset += field.len + {len(replacement)}',
-            '        field_index += 1',
-            '    }',
-            '    assert_equal(field_index, lengths.len)',
-            f'    let limited = regex.split_limit(ref pattern, input, {limit})',
-            f'    let sizes = {literal(bytes(map(len, limited)))}',
-            f'    let contents = {literal(b"".join(limited))}',
-            '    field_index = 0',
-            '    offset = 0',
-            '    for field in limited {',
-            '        assert_equal(field.len, sizes[field_index] as usize)',
-            '        assert(field == contents[offset..offset + field.len])',
-            '        offset += field.len',
-            '        field_index += 1',
-            '    }',
-            '    assert_equal(field_index, sizes.len)',
-            '}',
-        ])
+        for sample, data in enumerate((b'abab\xff\n', 'éa🙂ba'.encode())):
+            lines.append(f'test "pattern {index}: {raw.hex()} split and replace {sample}" {{')
+            lines.append(f'    let pattern = try regex.compile({literal(raw)})')
+            replacement = b'$1\x00'
+            fields = split_fields(oracle, data)
+            limit = 2 + index % 3
+            limited = split_fields(oracle, data, limit)
+            result = replacement.join(fields)
+            lengths = bytes(map(len, fields))
+            lines.extend([
+                f'    let expected = {literal(result)}',
+                f'    mut out = [{len(result) + 1}]u8 {{ repeat 42 }}',
+                f'    let count = try regex.replace_all(ref pattern, {literal(data)}, {literal(replacement)}, mut out)',
+                '    assert_equal(count, expected.len)',
+                '    for i in 0..count { assert_equal(out[i], expected[i]) }',
+                '    assert_equal(out[count], 42)',
+                f'    let lengths = {literal(lengths)}',
+                f'    let input = {literal(data)}',
+                '    let fields = regex.split(ref pattern, input)',
+                '    mut field_index: usize = 0',
+                '    mut offset: usize = 0',
+                '    for field in fields {',
+                '        assert_equal(field.len, lengths[field_index] as usize)',
+                '        assert(field == expected[offset..offset + field.len])',
+                f'        offset += field.len + {len(replacement)}',
+                '        field_index += 1',
+                '    }',
+                '    assert_equal(field_index, lengths.len)',
+                f'    let limited = regex.split_limit(ref pattern, input, {limit})',
+                f'    let sizes = {literal(bytes(map(len, limited)))}',
+                f'    let contents = {literal(b"".join(limited))}',
+                '    field_index = 0',
+                '    offset = 0',
+                '    for field in limited {',
+                '        assert_equal(field.len, sizes[field_index] as usize)',
+                '        assert(field == contents[offset..offset + field.len])',
+                '        offset += field.len',
+                '        field_index += 1',
+                '    }',
+                '    assert_equal(field_index, sizes.len)',
+                '}',
+            ])
     for data, expected in literal_cases():
         lines.extend([
             f'test "literal bytes starting at {data[0]}" {{',
@@ -222,7 +223,7 @@ class RegexDifferentialTests(unittest.TestCase):
                                      '--backend', backend], cwd=ROOT, capture_output=True,
                                     text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        count = 3 * len(list(cases())) + len(list(literal_cases()))
+        count = 4 * len(list(cases())) + len(list(literal_cases()))
         self.assertIn(f'{count}/{count} tests passed', result.stdout)
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang required')
@@ -231,7 +232,7 @@ class RegexDifferentialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'regex-differential.crk'
             path.write_text(fixture(), encoding='utf-8')
-            run_passing_tests(path, 3 * len(list(cases())) + len(list(literal_cases())))
+            run_passing_tests(path, 4 * len(list(cases())) + len(list(literal_cases())))
 
     def test_interpreter(self):
         self.run_backend('interpreter')
