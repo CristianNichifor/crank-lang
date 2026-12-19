@@ -1,0 +1,47 @@
+fn advance(part: mut []u32, step: u32) -> u32 {
+    mut scratch = [16]u32 { repeat 0 }
+    for i in 0..scratch.len { scratch[i] = part[0] + step + i as u32 }
+    part[0] = scratch[step as usize]
+    return part[0]
+}
+
+fn wide(executor: task.Executor,
+    p1: mut []u32, p2: mut []u32, p3: mut []u32,
+    p4: mut []u32, p5: mut []u32, p6: mut []u32,
+    p7: mut []u32, p8: mut []u32, p9: mut []u32) -> task.Error!u32 {
+    mut total: u32 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, advance(mut p1, 1)
+        let b = try spawn group, advance(mut p2, 2)
+        let c = try spawn group, advance(mut p3, 3)
+        let d = try spawn group, advance(mut p4, 4)
+        let e = try spawn group, advance(mut p5, 5)
+        let f = try spawn group, advance(mut p6, 6)
+        let g = try spawn group, advance(mut p7, 7)
+        let h = try spawn group, advance(mut p8, 8)
+        let j = try spawn group, advance(mut p9, 9)
+        total = try task.join(move a) + try task.join(move b) + try task.join(move c)
+        total += try task.join(move d) + try task.join(move e) + try task.join(move f)
+        total += try task.join(move g) + try task.join(move h) + try task.join(move j)
+    }
+    return total
+}
+
+fn check(executor: task.Executor) -> i32 {
+    mut values = [11]u32 { 99, 0, 0, 0, 0, 0, 0, 0, 0, 0, 99 }
+    mut expected: u32 = 0
+    for i in 0..32 {
+        let total = wide(executor,
+            mut values[1..2], mut values[2..3], mut values[3..4],
+            mut values[4..5], mut values[5..6], mut values[6..7],
+            mut values[7..8], mut values[8..9], mut values[9..10]) catch return 1
+        expected += 90
+        if total != expected { return 2 }
+    }
+    if values != [11]u32 { 99, 64, 128, 192, 256, 320, 384, 448, 512, 576, 99 } { return 3 }
+    return 0
+}
+
+fn main(host: Host) -> i32 { return check(task.parallel(host)) }
+
+test "join nine disjoint borrowed slices" { assert_equal(check(task.sequential()), 0) }

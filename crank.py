@@ -468,13 +468,13 @@ def run_command(folders):
     s.add_argument("--read-some", action="store_true", help="Flush after each nonempty read")
     s.add_argument("--timeout-ms", type=int, default=5000, help="Polling deadline for all frames (1 to 60000 ms, default 5000)")
     s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
-                       description="Run once with Clang Wasm and up to two Node workers. Requires task.parallel(host), groups of "
+                       description="Run once with Clang Wasm and up to eight Node workers. Requires task.parallel(host), groups of "
                                    "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
-    s.add_argument("--workers", type=int, choices=(1, 2), default=1,
-                   help="Maximum Node workers besides the caller (default 1). Groups of three or more can use two")
+    s.add_argument("--workers", type=int, choices=range(1, 9), default=1,
+                   help="Maximum Node workers besides the caller (default 1). Each group keeps at least one task on the caller")
     s.add_argument("--timeout-ms", type=int, default=30000,
                    help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     collection_arguments(s)

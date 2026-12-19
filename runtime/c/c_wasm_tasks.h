@@ -1,6 +1,6 @@
 /* Experimental Wasm host for compiler-emitted groups of spawn frames.
  * Included after the scalar C runtime, before the generated task thunks.
- * One owner submits consecutive groups, with up to two peers. */
+ * One owner submits consecutive groups, with up to eight peers. */
 #ifdef UNI_WASM_TASKS
 #if !defined(__wasm32__) || !defined(__wasm_atomics__)
 #error "Wasm task groups require wasm32 with atomics enabled"
@@ -8,8 +8,8 @@
 #ifndef UNI_WASM_WORKERS
 #define UNI_WASM_WORKERS 1
 #endif
-#if UNI_WASM_WORKERS != 1 && UNI_WASM_WORKERS != 2
-#error "Wasm task groups support one or two peers"
+#if UNI_WASM_WORKERS < 1 || UNI_WASM_WORKERS > 8
+#error "Wasm task groups support one to eight peers"
 #endif
 #undef UNI_THREADS
 #define UNI_THREADS (1 + UNI_WASM_WORKERS)
@@ -29,7 +29,12 @@ extern int start_worker(int selector, unsigned ticket);
 #define JOIN_WORD ((unsigned *)65536)
 #define FRAME_MASK 65535u
 #define GENERATION_STEP 65536u
-static int uni_claim_peer(unsigned index, unsigned ticket) {
+__attribute__((export_name("worker_count")))
+unsigned worker_count(void) { return UNI_WASM_WORKERS; }
+
+__attribute__((export_name("run_peer_at")))
+int uni_claim_peer(unsigned index, unsigned ticket) {
+    if (index >= UNI_WASM_WORKERS) return 0;
     unsigned frame = ticket & FRAME_MASK;
     unsigned generation = ticket & ~FRAME_MASK;
     if (!generation || !frame || (frame & 3))
@@ -48,7 +53,9 @@ static int uni_claim_peer(unsigned index, unsigned ticket) {
 
 /* Cancel only a still-pending ticket. A running job keeps its claim.
  * Cancellation aborts the invocation and retires its memory without replay. */
-static int uni_cancel_peer(unsigned index, unsigned ticket) {
+__attribute__((export_name("cancel_peer_at")))
+int uni_cancel_peer(unsigned index, unsigned ticket) {
+    if (index >= UNI_WASM_WORKERS) return 0;
     unsigned generation = ticket & ~FRAME_MASK;
     if (!generation || !(ticket & FRAME_MASK) || (ticket & 3))
         return 0;
@@ -64,7 +71,7 @@ __attribute__((export_name("run_peer")))
 int run_peer(unsigned ticket) { return uni_claim_peer(0, ticket); }
 __attribute__((export_name("cancel_peer")))
 int cancel_peer(unsigned ticket) { return uni_cancel_peer(0, ticket); }
-#if UNI_WASM_WORKERS == 2
+#if UNI_WASM_WORKERS >= 2
 __attribute__((export_name("run_peer_second")))
 int run_peer_second(unsigned ticket) { return uni_claim_peer(1, ticket); }
 __attribute__((export_name("cancel_peer_second")))
@@ -73,7 +80,7 @@ int cancel_peer_second(unsigned ticket) { return uni_cancel_peer(1, ticket); }
 
 static void uni_abort_group(const unsigned *tickets, unsigned peers) {
     /* Retire all pending tickets before trapping. Already claimed tasks
-       keep their frames until the host stops both workers and discards memory. */
+       keep their frames until the host stops all workers and discards memory. */
     for (unsigned i = 0; i < peers; ++i) uni_cancel_peer(i, tickets[i]);
     __builtin_trap();
 }
@@ -91,12 +98,12 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
     unsigned previous[UNI_WASM_WORKERS] = {0};
     /* Every earlier peer must have joined, even when this group needs
        only one worker or the generation counter has been exhausted.
-       Slot zero participates in every parallel group. Slot one may lag. */
+       Slot zero participates in every parallel group. Each later slot may lag its predecessor. */
     if (executor) {
         for (unsigned i = 0; i < UNI_WASM_WORKERS; ++i) {
             unsigned word = __atomic_load_n(JOIN_WORD + i, __ATOMIC_SEQ_CST);
             if (word && (!(word & ~FRAME_MASK) || (word & FRAME_MASK) != 2)) __builtin_trap();
-            if (i && word > previous[0]) __builtin_trap();
+            if (i && word > previous[i - 1]) __builtin_trap();
             previous[i] = word;
         }
     }
@@ -131,7 +138,7 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
     }
     for (unsigned i = 0; i < peers; ++i) {
         /* A delayed notify from the preceding group may arrive after
-           publication. Recheck both slots on each wake. */
+           publication. Recheck all slots on each wake. */
         for (int attempt = 0; attempt < 3; ++attempt) {
             unsigned observed = __atomic_load_n(JOIN_WORD + i, __ATOMIC_SEQ_CST);
             if (observed == (generation | 2)) break;

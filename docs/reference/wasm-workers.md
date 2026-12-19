@@ -1,7 +1,7 @@
 # Experimental Wasm workers
 
 Use `crank run-wasm-workers` to run a trusted, compute-only Crank program
-once on Clang Wasm with one or two Node workers. Ordinary `crank run` and
+once on Clang Wasm with up to eight Node workers. Ordinary `crank run` and
 `crank build` keep their existing defaults. Wasm I/O stays sequential.
 
 Save this example as `sum.crk`. It computes the sums of two consecutive
@@ -43,17 +43,18 @@ and worker threads on your PATH, run the following command.
 A successful invocation prints one JSON object, for example
 `{"result":0,"submissions":1,"threadId":1}`. The worker ID may vary.
 
-Use `--workers 2` to let a group of three or more tasks use two workers
-alongside the caller. The default is `--workers 1`. A pair always uses just
-one worker. For a program with four groups of three tasks, run
+Use `--workers N` to set the maximum number of workers alongside the caller.
+The range is 1 through 8 and the default is 1. Each group keeps at least
+one task on the caller, so a pair uses just one worker regardless of the
+limit. To run 32 groups of nine tasks on eight workers and the caller, use
 
 ```sh
-./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_three.crk --workers 2
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_nine.crk --workers 8
 ```
 
-With `--workers 2`, the result also includes `threadIds`, the IDs of workers
+With a limit above one, the result also includes `threadIds`, the IDs of workers
 actually started. `threadId` identifies the first worker, and `submissions`
-counts groups. Both workers persist across groups in the same invocation.
+counts groups. Workers persist across groups in the same invocation.
 
 The exit status is zero for a successful invocation even when the signed
 Crank result is nonzero. A compilation error, unavailable worker, trap,
@@ -81,13 +82,14 @@ the caller is busy inside Wasm. A timeout produces no JSON result.
   groups and host effects other than thread selection, including output.
   It accepts a limited set of lowered instructions and checks task counts
   against the generated C.
-- The first worker runs the last task. When used, the second worker runs
-  the next-to-last task. The caller runs the remaining tasks in source
-  order. The group joins before the next submission. After
+- Workers take tasks from the end of the group, starting with the last
+  task. The caller runs the remaining tasks in source order. The group
+  joins before the next submission. After
   65,535 submissions, remaining tasks run on the caller so an old ticket
   can never claim a new frame.
-- Shared memory is fixed at four Wasm pages (256 KiB). The compiler checks
-  static stack usage against a 16 KiB budget per participant. Each atomic
+- Shared memory is fixed at four Wasm pages (256 KiB). The last two pages
+  contain eight separate 16 KiB worker stacks. The compiler checks static
+  stack usage against a 16 KiB budget per participant. Each atomic
   wait and worker shutdown has a five-second timeout. Each external tool,
   including the Node process, has a 30-second timeout.
 
