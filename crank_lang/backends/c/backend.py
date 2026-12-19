@@ -1407,37 +1407,48 @@ class CBackend(NativeBoundsFacts):
         return self.sequence(steps, operands,
                              construct=lambda values: self.temporary(ty, build(values)))[0]
 
-    def native_vector_inputs(self, ctype, a, b):
+    def native_vector_inputs(self, ctype, *inputs, select_lanes=None):
         # Keep the aggregate ABI. Never alias lane storage through a vector pointer.
         vector = self.fresh("vector")
-        x, y = self.fresh("left"), self.fresh("right")
-        self.line(f"typedef {ctype} {vector} __attribute__((vector_size(16)));")
-        self.line(f"{vector} {x}, {y};")
-        self.line(f"__builtin_memcpy(&{x}, &{a}.f_lanes, sizeof {x});")
-        self.line(f"__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});")
-        return x, y
+        # Clang's per-lane conditional operator requires an extended vector.
+        layout = f"ext_vector_type({select_lanes})" if select_lanes else "vector_size(16)"
+        self.line(f"typedef {ctype} {vector} __attribute__(({layout}));")
+        values = [self.fresh(label) for label in ("left", "right")[:len(inputs)]]
+        self.line(f"{vector} {', '.join(values)};")
+        for value, source in zip(values, inputs, strict=True):
+            self.line(f"__builtin_memcpy(&{value}, &{source}.f_lanes, sizeof {value});")
+        return values
 
     def native_simd_body(self, fn):
         """Specialize bundled lane operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
             return False
-        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal|add|sub|mul|div)__ct_[0-9]+", fn.value)
+        match = re.fullmatch(r"m[0-9]+__([a-z_]+)__ct_[0-9]+", fn.value)
         if not match:
             return False
         from crank_lang.frontend.frontend import core_module_path
-        comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(match[1])
-        arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(match[1])
-        if (comparison or arithmetic) and not self._native_simd:
+        name = match[1]
+        comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
+        arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
+        unary = name in {"abs", "square_root"}
+        if name in {"wrapping_sub", "wrapping_mul"}:
+            module = "simd_int"
+        elif not self._native_simd:
             return False
-        module = "simd_mask" if comparison else "simd_float" if arithmetic else "simd_int"
+        elif comparison:
+            module = "simd_mask"
+        elif arithmetic or unary or name == "select_less":
+            module = "simd_float"
+        else:
+            return False
         if core_module_path(fn.token) != module:
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
-        if (len(params) != 2 or fn.attrs.get("using") or fn.value in self.external_functions
+        if (len(params) != (1 if unary else 2) or fn.attrs.get("using") or fn.value in self.external_functions
                 or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
         vector = params[0].attrs["type"]
-        if params[1].attrs["type"] != vector or (not comparison and result != vector):
+        if (not unary and params[1].attrs["type"] != vector) or (not comparison and result != vector):
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
@@ -1449,31 +1460,50 @@ class CBackend(NativeBoundsFacts):
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
-        a, b = (self.env[p.value] for p in params)
+        inputs = [self.env[p.value] for p in params]
         self.line("#if defined(__clang__) && !defined(__wasm__)")
+        if name == "square_root":
+            self.line("#if __has_builtin(__builtin_elementwise_sqrt)")
+            self.line("#define UNI_USE_VECTOR_SQRT 1")
+            self.line("#endif")
+            self.line("#endif")
+            self.line("#ifdef UNI_USE_VECTOR_SQRT")
+            self.line("#undef UNI_USE_VECTOR_SQRT")
         self.line("{")
         if comparison:
-            # Compare at the declared signedness. Pack the low bit of each
-            # all-ones or zero lane in index order, independent of byte order.
-            x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
+            # Pack the low bit of each all-ones or zero lane in index order.
+            x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
             lanes = self.fresh("mask")
             self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
             bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
             self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
         else:
-            if arithmetic:
+            if name == "abs":
+                # Clear just the sign bit, including for signaling NaNs.
+                width = 32 if shape.elem.name == "f32" else 64
+                unsigned = self.ctype(Ty(f"u{width}"))
+                x, = self.native_vector_inputs(unsigned, *inputs)
+                self.line(f"{x} &= ({unsigned}){(1 << (width - 1)) - 1}ULL;")
+            elif name == "square_root":
+                x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+                self.line(f"{x} = __builtin_elementwise_sqrt({x});")
+            elif name == "select_less":
+                # Preserve the left operand bits for unordered lanes and ties.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
+                self.line(f"{x} = {y} < {x} ? {y} : {x};")
+            elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.
-                x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
-                op = arithmetic
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+                self.line(f"{x} {arithmetic}= {y};")
             else:
                 # Operate on unsigned bits even for signed integer lanes.
                 width = INTEGER_TYPES[shape.elem.name].bits
-                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
-                op = "-" if match[1] == "wrapping_sub" else "*"
-            self.line(f"{x} {op}= {y};")
-            self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
-            self.line(f"return {a};")
+                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), *inputs)
+                op = "-" if name == "wrapping_sub" else "*"
+                self.line(f"{x} {op}= {y};")
+            self.line(f"__builtin_memcpy(&{inputs[0]}.f_lanes, &{x}, sizeof {x});")
+            self.line(f"return {inputs[0]};")
         self.line("}")
         self.line("#else")
         return True

@@ -51,6 +51,9 @@ class NativeSimdCliTests(unittest.TestCase):
                          {"amd64", "x86_64", "aarch64", "arm64"}, "requires x86-64 or AArch64 Clang")
     def test_float_vectors_keep_ieee_semantics(self):
         source = ROOT / "tests/pass/simd-float.crk"
+        sqrt_check = b"__has_builtin(__builtin_elementwise_sqrt)"
+        has_sqrt = subprocess.check_output(["clang", "-E", "-P", "-x", "c", "-"], input=sqrt_check + b"\n",
+                                           timeout=30).strip() == b"1"
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
             for options in ([], ["--native-simd"], ["--native-simd", "--release"]):
@@ -61,12 +64,24 @@ class NativeSimdCliTests(unittest.TestCase):
                     subprocess.run([output / host_target().program_name], check=True, timeout=30)
                     # Inspect unoptimized IR, where scalar loops have not yet
                     # been auto-vectorized and constant inputs have not folded.
-                    ir = subprocess.check_output(["clang", "-S", "-emit-llvm", "-O0", "-std=c11",
-                                                  "-ffp-contract=off", "-fno-fast-math",
-                                                  output / "module.c", "-o", "-"], timeout=30)
+                    emit_ir = ["clang", "-S", "-emit-llvm", "-O0", "-std=c11", "-ffp-contract=off",
+                               "-fno-fast-math", "-o", "-"]
+                    ir = subprocess.check_output([*emit_ir, output / "module.c"], timeout=30)
+                    enabled = "--native-simd" in options
                     for shape in (b"<4 x float>", b"<2 x double>"):
                         for op in (b"fadd", b"fsub", b"fmul", b"fdiv", b"fcmp oeq", b"fcmp olt", b"fcmp ole"):
-                            self.assertEqual(op + b" " + shape in ir, "--native-simd" in options, (op, shape))
+                            self.assertEqual(op + b" " + shape in ir, enabled, (op, shape))
+                    for lanes, width in ((4, 32), (2, 64)):
+                        self.assertEqual(f"select <{lanes} x i1>".encode() in ir, enabled)
+                        self.assertEqual(f"and <{lanes} x i{width}>".encode() in ir, enabled)
+                        self.assertEqual(f"@llvm.sqrt.v{lanes}f{width}".encode() in ir, enabled and has_sqrt)
+                    if options == ["--native-simd"]:
+                        # Exercise the fallback even on a compiler with the vector builtin.
+                        generated = (output / "module.c").read_bytes()
+                        self.assertIn(sqrt_check, generated)
+                        fallback = subprocess.check_output([*emit_ir, "-x", "c", "-"],
+                                                           input=generated.replace(sqrt_check, b"0"), timeout=30)
+                        self.assertNotIn(b"@llvm.sqrt.v", fallback)
 
     @unittest.skipUnless(shutil.which("clang") and platform.machine().lower() in
                          {"amd64", "x86_64", "aarch64", "arm64"}, "requires x86-64 or AArch64 Clang")
