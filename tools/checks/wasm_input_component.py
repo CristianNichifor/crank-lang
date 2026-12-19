@@ -220,6 +220,23 @@ def input_guest(*, leak_subscription=False):
     return _guest(chunks=False, leak_subscription=leak_subscription)
 
 
+def _poll_mask(poll, load, handles, descriptor, payload, count, index, mask):
+    """Poll handles stored at address zero and fold validated indices into a local bit mask."""
+    return b''.join([
+        _i32(0) + local_set(mask),
+        _i32(0) + _i32(handles) + _i32(descriptor) + poll,
+        _trap_if(_i32(descriptor) + load + _i32(payload) + OP['i32.ne']),
+        _i32(descriptor + 4) + load + local_set(count),
+        _trap_if(local_get(count) + _i32(1) + OP['i32.sub'] + _i32(handles) + OP['i32.ge_u']),
+        OP['loop'] + b'\x40',
+        local_get(count) + _i32(1) + OP['i32.sub'] + local_tee(count),
+        _i32(4) + OP['i32.mul'] + _i32(payload) + OP['i32.add'] + load + local_set(index),
+        _trap_if(local_get(index) + _i32(handles) + OP['i32.ge_u']),
+        local_get(mask) + _i32(1) + local_get(index) + OP['i32.shl'] + OP['i32.or'] + local_set(mask),
+        local_get(count) + OP['br_if'] + b'\0' + OP['end'],
+    ])
+
+
 def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False):
     payload = _CHUNK_PAYLOAD if chunks else _SCALAR_PAYLOAD
     module = Module()
@@ -271,19 +288,7 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False):
     # resource.drop removes the guest borrow, leaving the host's owner alive.
     release_borrow = local_get(2) + drop if cancel else b''
     invalid_limit = local_get(1) + _i32(1) + OP['i32.sub'] + _i32(MAX_CHUNK) + OP['i32.ge_u']
-    poll_once = b''.join([
-        _i32(0) + local_set(mask) if fill else b'',
-        _i32(0) + _i32(handles) + _i32(descriptor) + poll,
-        _trap_if(_i32(descriptor) + load + _i32(payload) + OP['i32.ne']),
-        _i32(descriptor + 4) + load + local_set(count),
-        _trap_if(local_get(count) + _i32(1) + OP['i32.sub'] + _i32(handles) + OP['i32.ge_u']),
-        OP['loop'] + b'\x40',
-        local_get(count) + _i32(1) + OP['i32.sub'] + local_tee(count),
-        _i32(4) + OP['i32.mul'] + _i32(payload) + OP['i32.add'] + load + local_set(index),
-        _trap_if(local_get(index) + _i32(handles) + OP['i32.ge_u']),
-        local_get(mask) + _i32(1) + local_get(index) + OP['i32.shl'] + OP['i32.or'] + local_set(mask),
-        local_get(count) + OP['br_if'] + b'\0' + OP['end'],
-    ])
+    poll_once = _poll_mask(poll, load, handles, descriptor, payload, count, index, mask)
     if fill:
         # Record at 36: list pointer, length and terminal status. Errors
         # describe why the loop stopped, retaining every byte already read.

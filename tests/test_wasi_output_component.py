@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.checks.wasm_output_component import encode_writer
+from tools.checks.wasm_output_component import encode_cancellable_writer, encode_writer
 
 
 @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
@@ -18,8 +18,8 @@ class WasiOutputTests(unittest.TestCase):
         self.store = wasmtime.Store(self.engine)
         self.linker = component.Linker(self.engine)
 
-    def invoke(self, payload):
-        result = self.run_guest(self.store, 5_000_000_000, payload)
+    def invoke(self, payload, *extra):
+        result = self.run_guest(self.store, 5_000_000_000, payload, *extra)
         self.run_guest.post_return(self.store)
         return result.accepted, result.status
 
@@ -50,12 +50,46 @@ class WasiOutputTests(unittest.TestCase):
                 self.store.close()
             self.assertEqual(output.read_bytes(), data + b'abc')
 
-    def controlled_host(self):
+    def test_real_stdout_borrows_independent_signal(self):
+        import wasmtime
+        from wasmtime import component
+
+        writer = component.Component(self.engine, encode_cancellable_writer())
+        self.assertEqual(set(writer.type.imports(self.engine)), set(self.loaded.type.imports(self.engine)))
+        fixture = Path(__file__).parent / 'fixtures/wasi-pollable-source.wat'
+        source = component.Component(self.engine, wasmtime.wat2wasm(fixture.read_text(encoding='utf-8')))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'stdout.bin'
+            config = wasmtime.WasiConfig()
+            config.stdout_file = str(output)
+            self.store.set_wasi(config)
+            self.linker.add_wasip2()
+            try:
+                signals = self.linker.instantiate(self.store, source)
+                self.run_guest = self.linker.instantiate(self.store, writer).get_func(self.store, 'run')
+                for name, args in [('signalled', ()), ('start', (60_000_000_000,))]:
+                    start = signals.get_func(self.store, name)
+                    owner = start(self.store, *args)
+                    start.post_return(self.store)
+                    try:
+                        self.assertEqual(self.invoke(b'', owner), (0, 'complete'))
+                        self.assertEqual(self.invoke(bytes(4097), owner), (0, 'invalid-length'))
+                        for data in (b'abc', bytes(range(256))):
+                            expected = (0, 'cancelled') if name == 'signalled' else (len(data), 'complete')
+                            self.assertEqual(self.invoke(data, owner), expected)
+                    finally:
+                        owner.drop(self.store)
+            finally:
+                self.store.close()
+            self.assertEqual(output.read_bytes(), b'abc' + bytes(range(256)))
+
+    def controlled_host(self, *, cancel=False):
         from wasmtime import component
 
         stream, pollable, error = 77, 78, 79
         self.events = []
         self.error_type = error
+        self.pollable_type = pollable
 
         def drop(store, rep):
             self.events.append(('drop', rep))
@@ -69,7 +103,7 @@ class WasiOutputTests(unittest.TestCase):
             return component.ResourceHost.own(3, pollable)
 
         def poll(store, items):
-            self.assertEqual([x.to_host(store).rep for x in items], [2, 3])
+            self.assertEqual([x.to_host(store).rep for x in items], [2, 3, 5] if cancel else [2, 3])
             self.events.append('poll')
             return next(self.ready)
 
@@ -104,7 +138,60 @@ class WasiOutputTests(unittest.TestCase):
                 interface.add_func('get-stdout', lambda store: component.ResourceHost.own(1, stream))
             with root.add_instance('wasi:clocks/monotonic-clock@0.2.3') as interface:
                 interface.add_func('subscribe-duration', timer)
-        self.run_guest = self.linker.instantiate(self.store, self.loaded).get_func(self.store, 'run')
+        writer = component.Component(self.engine, encode_cancellable_writer()) if cancel else self.loaded
+        self.run_guest = self.linker.instantiate(self.store, writer).get_func(self.store, 'run')
+
+    def test_cancel_during_output(self):
+        from wasmtime.component import ResourceHost, Variant
+
+        self.controlled_host(cancel=True)
+        owner = ResourceHost.own(5, self.pollable_type).to_any(self.store)
+        ok = Variant('ok')
+        # All three indices can be ready in any order. Never retry a prefix
+        # accepted by write, even if cancellation wins during flush.
+        cases = [
+            ([[0, 1, 2]], [], [], 0, 'cancelled'),
+            ([[0], [2]], [0], [], 0, 'cancelled'),
+            ([[0], [2, 0, 1]], [2], [ok], 2, 'cancelled'),
+            ([[0], [0, 1]], [2], [ok], 2, 'deadline'),
+            ([[0], [0, 2]], [5], [ok], 5, 'cancelled'),
+        ]
+        try:
+            self.assertEqual(self.invoke(b'', owner), (0, 'complete'))
+            self.assertEqual(self.invoke(bytes(4097), owner), (0, 'invalid-length'))
+            self.assertEqual(self.events, [])
+            for ready, credits, writes, accepted, status in cases:
+                with self.subTest(ready=ready, credits=credits):
+                    self.events.clear()
+                    self.ready = iter(ready)
+                    self.credits = iter(credits)
+                    self.writes = iter(writes)
+                    self.flush_result = ok
+                    self.assertEqual(self.invoke(b'abcde', owner), (accepted, status))
+                    expected = [('timer', 5_000_000_000), 'poll']
+                    if credits:
+                        expected.append('check')
+                        if accepted:
+                            expected.append(('write', b'abcde'[:accepted]))
+                        if accepted == 5:
+                            expected.append('flush')
+                        expected.append('poll')
+                    self.assertEqual(self.events, expected + [('drop', 3), ('drop', 2), ('drop', 1)])
+            # A failed write is final. A later cancellation must not mask
+            # its error or cause the accepted prefix to be sent again.
+            self.events.clear()
+            self.ready = iter([[0], [0], [2]])
+            self.credits = iter([2, 3])
+            failure = ResourceHost.own(4, self.error_type)
+            self.writes = iter([ok, Variant('err', failure)])
+            self.assertEqual(self.invoke(b'abcde', owner), (2, 'last-operation-failed'))
+            self.assertEqual(self.events, [
+                ('timer', 5_000_000_000), 'poll', 'check', ('write', b'ab'),
+                'poll', 'check', ('write', b'cde'), ('drop', 4),
+                ('drop', 3), ('drop', 2), ('drop', 1),
+            ])
+        finally:
+            owner.drop(self.store)
 
     def test_partial_writes_and_backpressure(self):
         from wasmtime.component import Variant

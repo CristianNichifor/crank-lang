@@ -4,13 +4,15 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
 )
 from crank_lang.backends.shared.wasm_component import Enum, List, Record
 from tools.checks.wasm_input_component import (
-    MAX_CHUNK, _StreamComponent, _i32, _return_if, _scratch, _trap_if,
+    MAX_CHUNK, _StreamComponent, _i32, _poll_mask, _return_if, _scratch,
 )
 
 
 _STATUS = Enum('write-status', ('complete', 'deadline', 'closed', 'would-block',
                                 'last-operation-failed', 'invalid-length'))
 _RESULT = Record('write-result', (('accepted', 'u32'), ('status', _STATUS)))
+_CANCEL_STATUS = Enum('write-status', _STATUS.labels + ('cancelled',))
+_CANCEL_RESULT = Record('write-result', (('accepted', 'u32'), ('status', _CANCEL_STATUS)))
 
 
 class _OutputComponent(_StreamComponent):
@@ -23,7 +25,7 @@ class _OutputComponent(_StreamComponent):
         streams.function('[method]output-stream.write', params + [('contents', sleb(data, 33))], sleb(unit, 33))
         streams.function('[method]output-stream.flush', params, sleb(unit, 33))
 
-    def encode_writer(self):
+    def encode_writer(self, *, cancel=False):
         streams = self.streams('output-stream')
         self.bind(self.stdio('stdout', 'output-stream'), 'get-stdout', 'open')
         self.bind(self.clock(), 'subscribe-duration', 'timer')
@@ -31,11 +33,15 @@ class _OutputComponent(_StreamComponent):
         for method, name in [('subscribe', 'subscribe'), ('check-write', 'check'), ('write', 'write'),
                              ('flush', 'flush')]:
             self.bind(streams, '[method]output-stream.' + method, name)
-        # 0..7 handles, 8..15 poll list descriptor, 16..23 result,
-        # 24..39 stream results, 48..55 poll indices, 64 onward guest data.
-        names = self._lower(_scratch(8, 48, incoming=True), incoming=True)
+        # 0..11 handles, 16..23 result, 24..39 stream results,
+        # 40..47 poll list, 48..59 poll indices, 64 onward guest data.
+        names = self._lower(_scratch(12 if cancel else 8, 48, incoming=True), incoming=True)
         params = [('delay', self.valtype('u64')), ('data', self.valtype(List('u8')))]
-        return self._lift(_guest(), 'host', 'run', params, _RESULT, names, prior_modules=1,
+        if cancel:
+            borrow = self.define(b'\x68' + uleb(self.pollable))
+            params.append(('cancel', sleb(borrow, 33)))
+        result = _CANCEL_RESULT if cancel else _RESULT
+        return self._lift(_guest(cancel), 'host', 'run', params, result, names, prior_modules=1,
                           options=[b'\x03\0', b'\x04' + uleb(self.incoming_allocator)])
 
 
@@ -44,7 +50,16 @@ def encode_writer():
     return _OutputComponent(blocking=False).encode_writer()
 
 
-def _guest():
+def encode_cancellable_writer():
+    """Borrow a caller-owned cancellation pollable through the final flush check.
+
+    Reported cancellation takes priority over a deadline and stream readiness.
+    An accepted prefix remains counted even if the flush is unconfirmed.
+    """
+    return _OutputComponent(blocking=False).encode_writer(cancel=True)
+
+
+def _guest(cancel):
     module = Module()
 
     def host(name, params, result=None):
@@ -63,7 +78,7 @@ def _guest():
     drop = host('drop', ('i32',))
     close = host('close', ('i32',))
     drop_error = host('drop-error', ('i32',))
-    status = _STATUS.labels.index
+    status = (_CANCEL_STATUS if cancel else _STATUS).labels.index
 
     def error(offset):
         # The u64 permit aligns its variant payload to eight bytes.
@@ -78,15 +93,13 @@ def _guest():
     # to write, including a prefix whose later flush fails or times out.
     transfer = module.declare_function(('i32',) * 3, 'i32')
     accepted, remaining, permit, stalled = 3, 4, 5, 6
-    module.define_function(transfer, ('i32',) * 4, b''.join([
+    count, index, mask = 7, 8, 9
+    module.define_function(transfer, ('i32',) * 7, b''.join([
         OP['loop'] + b'\x40',
-        _i32(0) + _i32(2) + _i32(8) + poll,
-        _trap_if(_i32(8) + load + _i32(48) + OP['i32.ne']),
-        _trap_if(_i32(12) + load + _i32(1) + OP['i32.sub'] + _i32(1) + OP['i32.gt_u']),
-        _trap_if(_i32(48) + load + _i32(1) + OP['i32.gt_u']),
-        # A two-element result necessarily includes the timer.
-        _return_if(_i32(12) + load + _i32(2) + OP['i32.eq'] + _i32(48) + load + OP['i32.or'],
-                   status('deadline')),
+        _poll_mask(poll, load, 3 if cancel else 2, 40, 48, count, index, mask),
+        # A stop wins over readiness, including on the final flush poll.
+        _return_if(local_get(mask) + _i32(4) + OP['i32.and'], status('cancelled')) if cancel else b'',
+        _return_if(local_get(mask) + _i32(2) + OP['i32.and'], status('deadline')),
         local_get(0) + _i32(24) + check,
         error(32),
         # A nonzero high word authorizes the entire bounded suffix.
@@ -111,19 +124,25 @@ def _guest():
         OP['end'] + OP['br'] + b'\0' + OP['end'] + OP['unreachable'],
     ]))
 
-    run = module.declare_function(('i64', 'i32', 'i32'), 'i32', 'run')
-    stream = 3
+    params = ('i64', 'i32', 'i32') + (('i32',) if cancel else ())
+    run = module.declare_function(params, 'i32', 'run')
+    stream = len(params)
     module.define_function(run, ('i32',), b''.join([
         _i32(16) + _i32(0) + store,
+        OP['block'] + b'\x40',
         _i32(20) + _i32(status('invalid-length')) + store,
-        _return_if(local_get(2) + _i32(MAX_CHUNK) + OP['i32.gt_u'], 16),
+        local_get(2) + _i32(MAX_CHUNK) + OP['i32.gt_u'] + OP['br_if'] + b'\0',
         _i32(20) + _i32(status('complete')) + store,
-        _return_if(local_get(2) + OP['i32.eqz'], 16),
+        local_get(2) + OP['i32.eqz'] + OP['br_if'] + b'\0',
+        _i32(8) + local_get(3) + store if cancel else b'',
         _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(4) + local_get(0) + timer + store,
         _i32(20) + local_get(stream) + local_get(1) + local_get(2) + call(transfer) + store,
         _i32(4) + load + drop,
         _i32(0) + load + drop,
-        local_get(stream) + close + _i32(16),
+        local_get(stream) + close + OP['end'],
+        # End the guest borrow on every exit. The caller retains the owner.
+        local_get(3) + drop if cancel else b'',
+        _i32(16),
     ]))
     return module.encode()
