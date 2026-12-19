@@ -34,3 +34,12 @@ the stream. Keep one writer for each stream for the whole message.
 carries no additional network or file authority. In the interpreter,
 ordinary `crank run` sends bytes immediately. The 64 KiB output budget
 still applies and `--json` captures the transcript until exit.
+
+Use `framing.skip(input, mut scratch, limit)` to discard one message without
+storing the whole payload. For example, a seven-byte scratch buffer can
+skip a 1,024-byte payload with a limit of 1,024. The call returns the
+number of payload bytes skipped in `Some`, or `None` at clean EOF. It leaves
+the next header untouched. The limit applies to the declared payload size.
+An oversized message gives `TooLarge`. A nonempty message within the limit
+needs at least one byte of scratch space or the call gives `EmptyScratch`.
+Both errors consume just the header. End the exchange on either error.

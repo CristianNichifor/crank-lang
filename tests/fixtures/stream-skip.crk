@@ -1,0 +1,21 @@
+import "core:framing"
+import "core:host"
+import "core:option"
+
+fn filter(system: ref host.Host) -> framing.Error!void {
+    mut space = [7]u8 { repeat 0 }
+    while true {
+        match try framing.skip(system.stdin, mut space, 1024) {
+            option.Option.None { break }
+            option.Option.Some(n) { print(n) }
+        }
+        match try framing.read(system.stdin, mut space) {
+            option.Option.None { break }
+            option.Option.Some(n) { try framing.write(system.stdout, space[0..n]) }
+        }
+    }
+}
+
+fn main(system: host.Host) {
+    filter(system) catch |why| { print(error_name(why)) }
+}

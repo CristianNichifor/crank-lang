@@ -8,6 +8,7 @@ import "core:option"
 pub error Error {
     include io.Error,
     Truncated = "stream ended inside a frame",
+    EmptyScratch = "skipping a nonempty frame needs scratch space",
     TooLarge = "frame exceeds the size limit",
 }
 
@@ -34,15 +35,45 @@ fn fill(input: ref host.Stream, into: mut []u8) -> io.Error!usize {
     return at
 }
 
-/// Read one message without reading ahead. None is clean EOF between
-/// messages. Some(0) is an empty message. TooLarge consumes just the
-/// header. Truncated can leave a partial payload in the caller's storage.
-pub fn read(input: ref host.Stream, into: mut []u8) -> Error!option.Option(usize) {
+fn read_size(input: ref host.Stream) -> Error!option.Option(usize) {
     mut prefix = [4]u8 { repeat 0 }
     let got = try fill(input, mut prefix)
     if got == 0 { return option.Option(usize).None }
     if got != 4 { fail Error.Truncated }
-    let size = length(prefix) as usize
+    return option.Option(usize).Some(length(prefix) as usize)
+}
+
+/// Consume one message in bounded chunks and return its payload length.
+/// TooLarge and EmptyScratch consume only the header. Clean EOF gives None.
+pub fn skip(input: ref host.Stream, scratch: mut []u8, limit: u32) -> Error!option.Option(usize) {
+    let size = try read_size(input)
+    match size {
+        option.Option.None { return option.Option(usize).None }
+        option.Option.Some(n) {
+            if n > limit as usize { fail Error.TooLarge }
+            if n != 0 and scratch.len == 0 { fail Error.EmptyScratch }
+            mut left = n
+            while left != 0 {
+                mut chunk = scratch.len
+                if chunk > left { chunk = left }
+                let used = try io.read(input, mut scratch[0..chunk])
+                if used == 0 { fail Error.Truncated }
+                left -= used
+            }
+            return option.Option(usize).Some(n)
+        }
+    }
+}
+
+/// Read one message without reading ahead. None is clean EOF between
+/// messages. Some(0) is an empty message. TooLarge consumes just the
+/// header. Truncated can leave a partial payload in the caller's storage.
+pub fn read(input: ref host.Stream, into: mut []u8) -> Error!option.Option(usize) {
+    mut size: usize = 0
+    match try read_size(input) {
+        option.Option.None { return option.Option(usize).None }
+        option.Option.Some(n) { size = n }
+    }
     if size > into.len { fail Error.TooLarge }
     let used = try fill(input, mut into[0..size])
     if used != size { fail Error.Truncated }
