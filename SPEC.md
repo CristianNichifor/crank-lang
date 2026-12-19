@@ -1601,7 +1601,9 @@ around it, is proved to stay beneath its working directory. `core.host.take_anyw
 - `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
   refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
-  fs.Error!Buffer(u8)` reads it whole.
+  fs.Error!Buffer(u8)` reads it whole. Native POSIX paths are raw bytes.
+  On Windows the native, interpreter and Node hosts decode the name as UTF-8,
+  preserving an initial U+FEFF. Malformed UTF-8 fails with `InvalidPath`.
 - `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with
   the rights of the token. From there on no link is followed and nothing leads out.
 
@@ -1624,9 +1626,20 @@ right, and `core:fs` streams through it:
   of file. `read_all(mut FileAccess, space: mut Allocator) -> fs.Error!Buffer(u8)`
   reads the rest of the file into `space`, as below. Both fail with
   `NoReadRight` without the read right, then `ReadFailed`.
+- `read_exact(mut FileAccess, into: mut []u8) -> fs.Error!void` fills the caller's
+  slice without allocating. Each short read advances the position and the next
+  call reads into the remaining space. Early EOF or a host read error fails with
+  `ReadFailed`. Bytes already read remain in the slice and the position stays
+  advanced. The read right is required even for an empty slice, which otherwise
+  succeeds without a host read.
 - `read_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
   byte of the file on; 0 means that the file ends there or before. It does not move the
   place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
+- `read_exact_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!void`
+  fills the slice by continuing short positioned reads. It leaves the sequential
+  read position unchanged even on failure. Early EOF, a failed read or overflow
+  of the next offset yields `ReadFailed` and preserves the prefix already read.
+  An empty slice checks the read right and performs no host call.
 - `write(mut FileAccess, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
 - `sync(mut FileAccess) -> fs.Error!void` waits until the bytes are on the disk, or fails
@@ -1666,7 +1679,7 @@ the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
 `tests/fixtures/host-file-scope.crk`, `tests/fixtures/fs-metadata.crk`,
-`tests/fixtures/fs-kind.crk`, `tests/reject/host-file-*.crk`.
+`tests/fixtures/fs-kind.crk`, `tests/fixtures/fs-read-exact.crk`, `tests/reject/host-file-*.crk`.
 
 Why a file call failed. `core:fs` and `core:dir` fail with `fs.Error`, and the
 same cause gives the same variant on all four backends:
@@ -2234,8 +2247,9 @@ compilation inside a file.
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
   `core:` modules, the message names them in order. Today
-  that is `core:dir`. Without it the C of `--emit c` is not checked for any platform,
-  and such a module stops the C compiler there instead.
+  these modules are `core:dir` and `core:process`. If the bundled module itself is the
+  entry file, E208 and E209 point to its module declaration. Without a platform
+  target, `--emit c` leaves platform checks to the C compiler.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol

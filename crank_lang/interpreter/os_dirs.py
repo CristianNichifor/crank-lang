@@ -45,17 +45,21 @@ def kind(handle):
 
 def modified_ns(handle):
     """Private timestamp prototype: status and signed Unix nanoseconds."""
-    if handle < 0:
+    if type(handle) is not int or not 0 <= handle < 1 << 31:
         return FAILED, None
-    try:
-        info = os.fstat(handle)
-    except OSError as error:
-        if error.errno in {errno.ENOSYS, getattr(errno, "ENOTSUP", errno.ENOSYS),
-                           getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
-            return UNAVAILABLE, None
-        return (DENIED if status(error) == DENIED else FAILED), None
-    except OverflowError:
-        return FAILED, None
+    while True:
+        try:
+            info = os.fstat(handle)
+            break
+        except InterruptedError:
+            continue
+        except OSError as error:
+            if error.errno in {errno.ENOSYS, errno.EOVERFLOW, getattr(errno, "ENOTSUP", errno.ENOSYS),
+                               getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
+                return UNAVAILABLE, None
+            return (DENIED if status(error) == DENIED else FAILED), None
+        except OverflowError:
+            return FAILED, None
     nanos = getattr(info, "st_mtime_ns", None)
     if not stat.S_ISREG(info.st_mode) or type(nanos) is not int or not -(1 << 63) <= nanos < 1 << 63:
         return UNAVAILABLE, None
@@ -113,6 +117,11 @@ def open_path(path, directory):
     """Open what a path of the host names for reading, links followed."""
     if 0 in path:
         return INVALID_PATH
+    if os.name == "nt":
+        try:
+            path = path.decode("utf-8")
+        except UnicodeDecodeError:
+            return INVALID_PATH
     try:
         handle = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
                          | (getattr(os, "O_DIRECTORY", 0) if directory else 0))

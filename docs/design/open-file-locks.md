@@ -44,10 +44,14 @@ Linux and macOS use `flock(LOCK_EX | LOCK_NB)` and retry interruption.
 Contention (`EAGAIN` or `EWOULDBLOCK`) is distinct from other failures.
 Providers without this operation, including Windows in this prototype, return
 `Unavailable` for a nonnegative descriptor. A negative descriptor is always
-invalid. Neither adapter fabricates success. Node/private Wasm and WASI have
-no integrated lock route in this slice. A future provider callback must return
-`Unavailable` when missing or unsupported and must establish its own lock
-lifetime and interoperability guarantees before advertising support.
+invalid. Neither adapter fabricates success. The private [Node adapter](../../runtime/js/wasm-node-locks.mjs)
+requires an explicit synchronous callback operating on the held descriptor.
+The adapter retries interrupted descriptor checks and lock callbacks on the
+same handle. A provider must report `EINTR` only when the operation can be
+retried. Contention returns immediately. A missing provider returns
+`Unavailable`. Tests use a native helper inheriting
+the same open description, then verify contention and final-close release.
+This subprocess is a test provider only. No Wasm or WASI import is installed.
 
 The adapters are intentionally not emitted by the compiler or exposed in
 `core:fs`. This permits testing the descriptor contract and cross-process
@@ -60,3 +64,103 @@ imports. It returns failure for negative handles and unavailable otherwise.
 The POSIX test passes a locked descriptor to a child, closes the parent's
 copy and removes the original name. A separate native process opening a
 hard link observes contention until the child exits.
+
+## Windows compatibility
+
+Microsoft's [LockFileEx documentation](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex)
+describes three differences that affect this contract. Exclusive ranges
+cannot overlap, even on repeated acquisition. A separate open cannot read
+the locked bytes, even if the reader never attempts to take a lock. A child
+that inherits the handle also lacks access to the locked region. Choosing
+a range beyond the end of the file would still leave the repeated
+acquisition and inheritance rules unresolved.
+
+The [native comparison probe](../../tests/support/file-lock-contract.c)
+checks repeated acquisition and a read through a second open on the local
+filesystem. On Windows it calls `LockFileEx` directly for one byte with
+immediate refusal, then explicitly unlocks and checks that the reader
+regains access. The Windows adapter continues to return `Unavailable`.
+A byte-range API would need separate ownership and release rules.
+
+## Existing-file update experiment
+
+The private interpreter helper `_open_locked_update` and
+[native helper](../../runtime/c/c_file_update_runtime.h) model a trusted host
+holding a directory descriptor and both directory rights (read and write).
+The interpreter checks for integer rights and nonnegative signed 32-bit
+descriptors before making host calls. Missing rights fail before lookup.
+Neither helper accepts the implicit working directory. Both reuse the directory walk that rejects links and
+parent traversal, then open the final name for reading and writing without
+creation, truncation or append. They inspect and lock that same descriptor.
+
+Only success transfers an owned descriptor at offset zero. Open failures
+use the existing file statuses. A failed lock attempt, including contention,
+closes the newly opened candidate and leaves the borrowed directory open.
+After a lock or truncation refusal, cleanup attempts one close and preserves
+the original refusal even if close reports an error. The descriptor number
+may have been reused by then, so retrying close could affect another file.
+This differs from attempting a lock on a descriptor the caller already owns.
+The caller can explicitly write or truncate after acquisition and must close
+the file. The lock still follows the held object after a rename. It cannot
+protect a replacement at the old name, prevent uncooperative writes or
+guarantee crash recovery.
+
+The [tests](../../tests/test_file_locks.py) exercise cross-process contention,
+byte preservation, in-place updates, close, denial and unsupported Wasm
+behavior. Directory rights are supplied by the test harness. A public API
+would need to derive them from an actual capability and enforce consumption.
+
+## Emptying an existing file under lock
+
+The private `_open_locked_empty` and `uni_open_locked_empty` helpers acquire
+the same read/write descriptor as the update experiment. Only after the
+lock succeeds do they truncate that descriptor to zero bytes. A missing
+file stays missing. A denied or contended open leaves the contents intact.
+On truncation failure the helper closes the candidate, releasing its lock,
+and returns the error without transferring a handle.
+
+Success transfers the locked, empty file at offset zero. A rename between
+acquisition and truncation leaves the operation attached to the original
+file, including any hard links. A new file at the old name stays untouched.
+The caller must close the descriptor after writing. Truncation is visible
+immediately and a later write failure cannot restore the original contents.
+Use this experiment only with cooperating writers that can tolerate an
+empty or partially written file after interruption.
+
+## Node locked updates
+
+The private Node adapter offers `openLockedUpdate` and `openLockedEmpty`
+with a borrowed directory, read/write rights, a byte path and a synchronous
+lock provider. The provider borrows the candidate descriptor and must leave
+its position and ownership unchanged. Only a successful result contains a
+`handle`. Failure or contention closes the candidate, including when
+truncation fails after acquisition.
+
+The adapter uses the existing Linux directory walk through `/proc/self/fd`.
+Missing directory support or a missing provider returns unavailable. If
+opening the candidate fills a vacant standard stream, Node cannot relocate
+the descriptor with `F_DUPFD_CLOEXEC`, so the adapter closes it and returns
+unavailable. The experiment adds no host imports or `nodeFiles` methods.
+
+The [Node test](../../tests/support/file-lock-node.mjs) uses a native
+provider on an inherited descriptor. It exercises contention through a
+hard link, failures after locking, and replacement of both file and
+directory names while the original descriptors are held.
+
+## Appending under lock
+
+The private `_open_locked_append`, `uni_open_locked_append` and
+`openLockedAppend` helpers open an existing regular file for write-only
+append. They retain the update experiment's requirement for both directory
+rights. A missing file stays missing, so a failed lock attempt cannot leave
+a newly created file behind.
+
+The kernel applies `O_APPEND` on each write. Seeking to the start or having
+another writer extend the file before a write leaves existing bytes intact.
+The lock contends with separate appends, updates and truncations through
+the same locking mechanism. Cooperating writers must keep the descriptor
+open for the whole record, including any retries after short writes.
+
+The returned descriptor cannot read data. It still permits explicit
+truncation where the host allows it, so this experiment does not grant an
+append-only capability. It adds no guest API or import.

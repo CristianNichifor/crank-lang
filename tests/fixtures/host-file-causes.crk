@@ -76,6 +76,14 @@ fn read_written(root: ref core_host.DirectoryAccess, name: []u8) -> Failure!usiz
     return try fs.read(mut file, mut chunk)
 }
 
+fn read_exact_written(root: ref core_host.DirectoryAccess, name: []u8) -> Failure!void {
+    let at = try path_of(name)
+    mut file = try dir.create(root, at)
+    defer fs.discard(move file)
+    mut chunk = [1]u8 { 0 }
+    try fs.read_exact(mut file, mut chunk[0..0])
+}
+
 fn write_opened(anywhere: ref core_host.AnywhereAccess, at: []u8) -> Failure!void {
     mut file = try fs.open_path(anywhere, at)
     defer fs.discard(move file)
@@ -149,6 +157,7 @@ fn main(host: core_host.Host) -> ProgramError!void {
     show("create new again", created_new(files, view("new")))
     show("create new over link", created_new(files, view("loop")))
     show_count("read written", read_written(files, view("new")))
+    show("empty exact read written", read_exact_written(files, view("new")))
     show("write opened", write_opened(anywhere, view("new")))
     show_count("read failure", read_some(anywhere, view("/proc/self/mem")))
     show_count("load failure", loaded(anywhere, view("/proc/self/mem")))

@@ -629,6 +629,12 @@ class ModuleLoader:
             public[name] = f"@constant_{index}_{name}"
         self.exported_constants[path] = exported_constants
         in_core = bundled_core(path)
+        # A bundled host module can itself be the entry (e.g. crank test).
+        # There is no import token then, so report at its module declaration.
+        if entry and path.parent == BUNDLED_CORE:
+            require_platform_module(f"core:{path.stem}", self.platform, program.token)
+            if path.stem in NATIVE_ONLY_MODULES:
+                self.native_only_imports[NATIVE_ONLY_MODULES[path.stem]] = program.token
         if in_core and Path(path).stem == "host":
             # Host tokens are affine without owning storage (ownership.affine).
             for n in decls.values():

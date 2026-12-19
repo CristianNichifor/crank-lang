@@ -17,13 +17,22 @@ def run(words, handles):
     if not argv[0]: return NOT_FOUND
     captured = []
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # Match the native capture directory even when tempfile has cached
+        # an earlier choice or would silently fall back to another directory.
+        folder = os.environ.get("TMPDIR") or "/tmp"
+        with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             try: done = subprocess.run(argv, stdout=out, stderr=err, check=False)
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
             for stream in (out, err):
                 stream.seek(0)
-                captured.append(os.dup(stream.fileno()))
+                # If all three standard streams were closed, the temporary
+                # files can occupy 0 and 1, leaving 2 as the next free slot.
+                if os.name == "posix" and stream.fileno() <= 2:
+                    import fcntl
+                    captured.append(fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD_CLOEXEC, 3))
+                else:
+                    captured.append(os.dup(stream.fileno()))
         for at, handle in zip((0, 4), captured):
             for index, byte in enumerate(handle.to_bytes(4, "little", signed=True)):
                 handles[at + index] = byte

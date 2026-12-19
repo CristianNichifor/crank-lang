@@ -28,6 +28,7 @@ create new ok
 create new again AlreadyExists
 create new over link AlreadyExists
 read written NoReadRight
+empty exact read written NoReadRight
 write opened NoWriteRight
 read failure ReadFailed
 load failure ReadFailed
@@ -71,6 +72,64 @@ def causes(output):
         before, named, after = line.partition(' Failure.')
         lines.append(before + ' ' + after.split(' ')[0] if named and not line.startswith('number') else line)
     return lines
+
+
+class ExactReadTests(unittest.TestCase):
+    fixture = FIXTURE.with_name('fs-read-exact.crk')
+
+    def test_partial_eof_preserves_prefix_and_slice_bounds(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'held'
+                path.write_bytes(b'abcde')
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, self.fixture],
+                                     cwd=folder, capture_output=True, timeout=300)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout.splitlines(), [b'Error.ReadFailed'])
+                self.assertEqual(path.read_bytes(), b'abcde')
+
+    def test_short_reads_stop_at_eof_or_error(self):
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const {instantiate} = await import(process.argv[1]);
+const module = readFileSync(process.argv[2]);
+for (const terminal of [0, -1]) {
+    const sizes = [], positions = [];
+    let closed = 0, output = '';
+    const files = {
+        openPath() { return 73; },
+        readAt(handle, into, at) {
+            assert.equal(handle, 73);
+            positions.push([Number(at), into.length]);
+            if (at >= 5n) return terminal;
+            into[0] = 97 + Number(at);
+            return 1;
+        },
+        read(handle, into) {
+            assert.equal(handle, 73);
+            assert.ok(sizes.length < 6);
+            sizes.push(into.length);
+            if (sizes.length === 6) return terminal;
+            into[0] = 96 + sizes.length;
+            return 1;
+        },
+        close(handle) { assert.equal(handle, 73); closed++; return 0; },
+    };
+    const instance = await instantiate(module, text => { output += text; }, {files});
+    assert.equal(instance.exports.uni_run(), 0);
+    assert.deepEqual(positions, [[2,3], [3,2], [4,1], [4,3], [5,2]]);
+    assert.deepEqual(sizes, [3, 2, 1, 3, 2, 1]);
+    assert.equal(output.trim(), 'Error.ReadFailed');
+    assert.equal(closed, 1);
+}
+"""
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'wasm', '--wasm-backend', backend,
+                                '-o', folder, self.fixture], check=True, capture_output=True, timeout=300)
+                subprocess.run(['node', '--input-type=module', '-e', script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
+                                Path(folder) / 'module.wasm'], check=True, timeout=30)
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'needs /dev/full and /proc/self/mem')

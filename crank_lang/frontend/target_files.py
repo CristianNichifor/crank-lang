@@ -16,7 +16,7 @@ PLATFORMS = {"windows-msvc": "native"}
 # The core: modules that need more of the host than every platform's runtime has, each
 # with the platforms that have it. posix is every native build of this compiler. A
 # module that is not listed runs on every platform.
-HOST_MODULE_PLATFORMS = {"core:dir": ("posix",)}
+HOST_MODULE_PLATFORMS = {"core:dir": ("posix",), "core:process": ("posix",)}
 
 
 def require_platform_module(module_name, platform, token, through=()):

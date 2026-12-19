@@ -1,5 +1,6 @@
 """core:process: run a child, capture its output, and E209 on both Wasm backends."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -110,6 +111,44 @@ fn main(host: Host) -> Error!void {
                 done = self.crank("run", "--backend", backend, str(self.source))
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_failed_close_reports_failed_after_releasing_both_captures(self):
+        from crank_lang.interpreter.runtime import Interpreter
+        from tools.checks.conformance import checked
+
+        self.source.write_text('''import "core:byte_builder"
+import "core:process"
+
+error Error { include process.Error }
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let program = try process.command(mut heap, "true")
+    mut output = try byte_builder.new(mut heap)
+    mut errors = try byte_builder.new(mut heap)
+    let status = process.run(host.process, program, mut output, mut errors) catch |why| {
+        print(why == process.Error.Failed)
+        return
+    }
+    print(status)
+}
+''')
+        ir = checked(self.source)
+
+        def capture(words, handles):
+            handles[:] = (41).to_bytes(4, "little") + (42).to_bytes(4, "little")
+            return 0
+
+        for failures in ([OSError(), None], [None, OSError()], [OSError(), OSError()]):
+            with self.subTest(failures=failures):
+                lines = []
+                vm = Interpreter(ir, lines.append)
+                with (patch.object(os_process, "run", capture),
+                      patch.object(os, "read", return_value=b""),
+                      patch.object(os, "close", side_effect=failures) as close):
+                    vm.run()
+                self.assertEqual([call.args for call in close.call_args_list], [(41,), (42,)])
+                self.assertEqual(lines, ["true"])
+
     def test_capture_setup_failure_releases_handles(self):
         handles = bytearray(b"?" * 8)
         with patch.object(os_process.tempfile, "TemporaryFile", side_effect=OSError):
@@ -120,6 +159,103 @@ fn main(host: Host) -> Error!void {
             self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
             close.assert_called_once_with(123)
         self.assertEqual(handles, b"?" * 8)
+
+    def test_capture_honors_unusable_tmpdir(self):
+        handles = bytearray(b"?" * 8)
+        with patch.dict(os.environ, {"TMPDIR": str(self.folder / "missing")}):
+            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+        self.assertEqual(handles, b"?" * 8)
+
+    def test_interpreter_capture_with_closed_standard_streams(self):
+        subprocess.run([sys.executable, "-c", r"""
+import os
+from crank_lang.interpreter import os_process
+for fd in (0, 1, 2):
+    os.close(fd)
+handles = bytearray(8)
+assert os_process.run(b"sh\0-c\0printf out; printf err >&2\0", handles) == 0
+for offset, expected in ((0, b"out"), (4, b"err")):
+    fd = int.from_bytes(handles[offset:offset+4], "little")
+    assert os.read(fd, 10) == expected
+    assert fd > 2 and not os.get_inheritable(fd)
+    os.close(fd)
+"""], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
+
+    def test_native_capture_setup_failure_prevents_spawn(self):
+        # Fail either safety step on the second file. Both descriptors must
+        # close, and a child must never write to a still-named output file.
+        source = self.folder / "capture.c"
+        source.write_text(r"""
+#define _DEFAULT_SOURCE 1
+#define _DARWIN_C_SOURCE 1
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "c_runtime.h"
+#include "c_files_runtime.h"
+#pragma clang diagnostic pop
+static int files[2], count, refuse_unlink;
+static int capture(char *name) {
+    assert(count < 2);
+    return files[count++] = mkstemp(name);
+}
+static int remove_name(const char *name) {
+    if (count == 2 && refuse_unlink == 1) { errno = EACCES; return -1; }
+    return unlink(name);
+}
+static int set_flags(int fd, int op, int flags) {
+    if (count == 2 && refuse_unlink == 0) { errno = EIO; return -1; }
+    return fcntl(fd, op, flags);
+}
+#define mkstemp capture
+#define unlink remove_name
+#define fcntl set_flags
+#include "c_process_runtime.h"
+#undef fcntl
+int main(void) {
+    const uni_u8 words[] = "sh\0-c\0echo started > marker";
+    uni_u8 handles[8];
+    for (refuse_unlink = 0; refuse_unlink <= 1; ++refuse_unlink) {
+        count = 0;
+        memset(handles, '?', sizeof handles);
+        assert(uni_process_run(words, sizeof words, handles, sizeof handles) == -1);
+        assert(!memcmp(handles, "????????", 8));
+        assert(count == 2 && access("marker", F_OK) == -1);
+        for (int i = 0; i < count; ++i)
+            assert(files[i] >= 0 && fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+    }
+
+    /* The two captures must stay separate even if mkstemp can take fd 0
+       and fd 1, and the parent must not acquire new standard streams. */
+    count = 0;
+    refuse_unlink = -1;
+    assert(close(0) == 0 && close(1) == 0);
+    const uni_u8 emit[] = "sh\0-c\0printf out; printf err >&2";
+    assert(uni_process_run(emit, sizeof emit, handles, sizeof handles) == 0);
+    for (int i = 0; i < 2; ++i) {
+        unsigned fd = 0;
+        for (int k = 3; k >= 0; --k) fd = (fd << 8) | handles[4*i+k];
+        char text[8];
+        assert(read(fd, text, sizeof text) == 3);
+        assert(!memcmp(text, i ? "err" : "out", 3));
+        assert(fd > 2 && (fcntl(fd, F_GETFD) & FD_CLOEXEC));
+        assert(close(fd) == 0);
+        assert(fcntl(i, F_GETFD) == -1 && errno == EBADF);
+    }
+}
+""")
+        binary = self.folder / "capture"
+        subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-I", ROOT / "runtime/c",
+                        source, "-o", binary], check=True, timeout=30)
+        subprocess.run([binary], cwd=self.folder, env={**os.environ, "TMPDIR": str(self.folder)},
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, check=True, timeout=10)
 
     def test_wasm_backends_refuse_the_import(self):
         for backend in ("wasm", "direct-wasm"):

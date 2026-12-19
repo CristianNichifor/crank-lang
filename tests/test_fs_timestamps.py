@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from crank_lang.interpreter import os_dirs
 from scripts.check_wasi import wasi_command
@@ -61,9 +61,45 @@ class FileTimestampTests(unittest.TestCase):
                 self.assertEqual(os_dirs.modified_ns(fd), (-1, None))
         self.assertEqual(os_dirs.modified_ns(-1), (-1, None))
 
+    def test_interpreter_retries_only_interrupted_metadata_queries(self):
+        with patch('os.fstat') as query:
+            for handle in (True, None, 1.5, '3', 1 << 31):
+                with self.subTest(handle=handle):
+                    self.assertEqual(os_dirs.modified_ns(handle), (-1, None))
+            query.assert_not_called()
+        info = SimpleNamespace(st_mode=stat.S_IFREG, st_mtime_ns=-1)
+        for outcome, expected in ((info, (0, -1)), (PermissionError(errno.EACCES, 'denied'), (-5, None)),
+                                  (OSError(errno.EBADF, 'closed'), (-1, None))):
+            with self.subTest(expected=expected), patch('os.fstat', side_effect=[
+                    InterruptedError(), InterruptedError(), outcome]) as query:
+                self.assertEqual(os_dirs.modified_ns(3), expected)
+                self.assertEqual(query.call_args_list, [call(3)] * 3)
+
+    def test_interpreter_descriptor_reuse_and_surviving_duplicate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path, expected = held_file(folder, TIMES[0])
+            other = folder / 'other'
+            other.write_bytes(b'xyz')
+            os.utime(other, ns=(60_000_000_000, 60_000_000_000))
+            replacement = other.stat().st_mtime_ns
+            self.assertNotEqual(expected, replacement)
+            with path.open('rb', buffering=0) as original, other.open('rb', buffering=0) as source:
+                slot = original.fileno()
+                self.assertEqual(original.read(1), b'a')
+                self.assertEqual(os_dirs.modified_ns(slot), (0, expected))
+                with os.fdopen(os.dup(slot), 'rb', buffering=0) as retained:
+                    os.dup2(source.fileno(), slot, inheritable=False)
+                    self.assertEqual(os_dirs.modified_ns(slot), (0, replacement))
+                    self.assertEqual(original.read(1), b'x')
+                    self.assertEqual(source.read(1), b'y')
+                    self.assertEqual(os_dirs.modified_ns(retained.fileno()), (0, expected))
+                    self.assertEqual(retained.read(1), b'b')
+
     def test_interpreter_unsupported_and_failed_queries(self):
         for code, expected in ((errno.EACCES, -5), (errno.EPERM, -5), (errno.EROFS, -5),
-                               (errno.ENOSYS, -2), (errno.ENOTSUP, -2), (errno.EIO, -1)):
+                               (errno.ENOSYS, -2), (errno.ENOTSUP, -2), (errno.EOVERFLOW, -2),
+                               (errno.EIO, -1)):
             with self.subTest(errno=code), patch('os.fstat', side_effect=OSError(code, 'probe')):
                 self.assertEqual(os_dirs.modified_ns(3), (expected, None))
         for value in (None, 1 << 63, -(1 << 63) - 1):
@@ -75,19 +111,57 @@ class FileTimestampTests(unittest.TestCase):
             with self.subTest(value=value), patch('os.fstat', return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_mtime_ns=value)):
                 self.assertEqual(os_dirs.modified_ns(3), (0, value))
 
+    def test_windows_descriptor_adapter_with_mock_crt_and_handles(self):
+        mock = PROBE.parent / 'win-time-mock'
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            exe = folder / 'check.exe'
+            self.run_ok(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                         '-I', mock, '-I', ROOT / 'runtime/c', mock / 'check.c', '-o', exe], folder)
+            self.run_ok([exe], folder)
+
     def test_native_conversion_and_held_file(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             probe = self.compile_probe(folder)
-            self.assertEqual(self.run_ok([probe], folder).strip(), b'ok')
-            if os.name != 'nt':  # Native Windows handle adapter is a separate unresolved route.
-                for requested in TIMES:
-                    with self.subTest(requested=requested), tempfile.TemporaryDirectory() as files:
-                        root = Path(files)
-                        path, expected = held_file(root, requested)
-                        self.assertEqual(self.run_ok([probe, str(expected)], root).strip(), b'ok')
+            result = self.run_ok([probe], folder).strip()
+            if os.name == 'nt' and result == b'conversion-only':
+                self.skipTest('Windows descriptor checks require the Microsoft CRT')
+            self.assertEqual(result, b'ok')
+            for requested in TIMES:
+                with self.subTest(requested=requested), tempfile.TemporaryDirectory() as files:
+                    root = Path(files)
+                    path, expected = held_file(root, requested)
+                    self.assertEqual(self.run_ok([probe, str(expected)], root).strip(), b'ok')
+                    if os.name == 'nt':
+                        self.assertEqual(path.read_bytes(), b'abc')
+                    else:
                         self.assertEqual(path.read_bytes(), b'replacement')
                         self.assertEqual((root / 'old').read_bytes(), b'abc')
+
+    def test_node_retries_only_interrupted_metadata_queries(self):
+        script = """
+import assert from 'node:assert/strict';
+const {fileModifiedNs} = await import(process.argv[1]);
+for (const handle of [true, null, 1.5, '3', 0x80000000]) {
+    let calls = 0;
+    assert.deepEqual(fileModifiedNs(handle, () => { ++calls; }), {status: -1});
+    assert.equal(calls, 0);
+}
+assert.deepEqual(fileModifiedNs(3, () => { throw null; }), {status: -1});
+for (const [code, expected] of [[null, {status: 0, nanos: -1n}], ['EACCES', {status: -5}], ['EBADF', {status: -1}]]) {
+    const attempts = [];
+    const result = fileModifiedNs(3, (held, options) => {
+        attempts.push([held, options.bigint]);
+        if (attempts.length <= 2) throw {code: 'EINTR'};
+        if (code) throw {code};
+        return {isFile: () => true, mtimeNs: -1n};
+    });
+    assert.deepEqual(result, expected);
+    assert.deepEqual(attempts, [[3, true], [3, true], [3, true]]);
+}
+"""
+        self.run_ok(['node', '--input-type=module', '-e', script, NODE_FILES.as_uri()], ROOT)
 
     def test_node_held_descriptor_and_status_mapping(self):
         script = """
@@ -128,7 +202,7 @@ closeSync(fd);
 assert.deepEqual(fileModifiedNs(fd), {status: -1});
 assert.deepEqual(fileModifiedNs(-1), {status: -1});
 for (const [code, status] of [['EACCES', -5], ['EPERM', -5], ['EROFS', -5],
-                              ['ENOSYS', -2], ['ENOTSUP', -2], ['EIO', -1]]) {
+                              ['ENOSYS', -2], ['ENOTSUP', -2], ['EOVERFLOW', -2], ['EIO', -1]]) {
     assert.deepEqual(fileModifiedNs(3, () => { throw Object.assign(new Error(), {code}); }), {status});
 }
 for (const nanos of [undefined, 1n << 63n, -(1n << 63n) - 1n]) {
