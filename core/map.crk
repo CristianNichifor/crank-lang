@@ -231,7 +231,7 @@ fn compact(comptime V: Type, map: mut Map(V)) {
             write += size
         }
     }
-    while map.keys.len > write { let cut = buffer.pop(mut map.keys) catch 0 }
+    buffer.truncate(mut map.keys, write)
     map.dead = 0
     rebuild_index(mut map, map.slots.len) catch assert(false)
 }
@@ -359,11 +359,8 @@ fn lookup_after(comptime V: Type, map: ref Map(V), first: u64, tag: u64, key: []
 
 // Empties a slot of the index and returns its entry. Later slots of the run move back,
 // so no marker stays behind; the last entry takes the removed one's place.
-fn delete(comptime V: Type, map: mut Map(V), slot: u64) -> Entry(V) {
-    let mask = map.slots.len - 1
-    let gone = position(slot)
-    mut hole = (slot >> 32) as usize & mask
-    while map.slots[hole] != slot { hole = (hole + 1) & mask }
+fn delete(comptime V: Type, map: mut Map(V), hole: usize, gone: usize) -> Entry(V) {
+    let mask = int.wrapping_sub(map.slots.len, 1)
     let last = map.entries.len as u64
     if gone as u64 + 1 != last {
         let tag = map.entries[map.entries.len - 1].tag
@@ -375,8 +372,8 @@ fn delete(comptime V: Type, map: mut Map(V), slot: u64) -> Entry(V) {
     mut at = (hole + 1) & mask
     while map.slots[at] != 0 {
         let home = (map.slots[at] >> 32) as usize & mask
-        // Move back unless that would put the slot before its home.
-        if ((at + map.slots.len - home) & mask) >= ((at + map.slots.len - empty) & mask) {
+        // The power-of-two mask reduces both wrapping distances modulo the index size.
+        if (int.wrapping_sub(at, home) & mask) >= (int.wrapping_sub(at, empty) & mask) {
             map.slots[empty] = map.slots[at]
             empty = at
         }
@@ -391,9 +388,10 @@ fn delete(comptime V: Type, map: mut Map(V), slot: u64) -> Entry(V) {
 
 // Remove and transfer the value; no capacity changes.
 export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
-    let slot = lookup(map, tag_of(key), key)
+    let hole = probe(map, tag_of(key), key)
+    let slot = map.slots[hole]
     if slot == 0 { fail Error.KeyNotFound }
-    let Entry(V) { start: _start, len: _len, tag: _tag, value: taken } = delete(mut map, slot)
+    let Entry(V) { start: _start, len: _len, tag: _tag, value: taken } = delete(mut map, hole, position(slot))
     return move taken
 }
 
@@ -413,9 +411,10 @@ export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Erro
 
 // Remove and drop the key and value, or return false when absent.
 export fn remove(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
-    let slot = lookup(map, tag_of(key), key)
+    let hole = probe(map, tag_of(key), key)
+    let slot = map.slots[hole]
     if slot == 0 { return false }
-    delete(mut map, slot)
+    delete(mut map, hole, position(slot))
     return true
 }
 

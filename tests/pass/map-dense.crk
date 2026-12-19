@@ -135,3 +135,20 @@ fn main() {
     print(bounded() catch false)
     assert(empty_key() catch false)
 }
+
+// With the current hash these four keys start at slot 7 of 8. Removing
+// the second must preserve both the rest of the run and its swapped entry.
+test "take and remove in a collision chain across the end of the index" {
+    mut heap = system_allocator()
+    mut m = try map.new(i32, mut heap, 4)
+    try map.add(mut m, "B", 1)
+    try map.add(mut m, "K", 2)
+    try map.add(mut m, "S", 3)
+    try map.add(mut m, "U", 4)
+    assert_equal(try map.take(mut m, "K"), 2)
+    assert(!map.remove(mut m, "K"))
+    assert(map.remove(mut m, "B"))
+    assert_equal(try map.take(mut m, "U"), 4)
+    assert_equal(try map.take(mut m, "S"), 3)
+    assert_equal(map.len(m), 0)
+}
