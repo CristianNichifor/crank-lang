@@ -1,0 +1,23 @@
+// expect: 8 R032
+import "base:ptr"
+import "base:mem"
+
+type Row { values: [2]i32 }
+
+fn escape() -> mem.Error!Ptr(i32) {
+    mut heap = system_allocator()
+    mut rows = try buffer.reserve(Row, mut heap, 1)
+    try buffer.push(mut rows, Row { values: [2]i32 { 4, 8 } })
+    let view_rows = view(rows)
+    unsafe {
+        let p = ptr.offset(ptr.of(ref view_rows[0].values), 1)
+        print(ptr.read(p))
+        assert_equal(rows[0].values[1], 8)
+        return p
+    }
+}
+
+fn main() -> mem.Error!void {
+    let expired = try escape()
+    unsafe { print(ptr.read(expired)) }
+}

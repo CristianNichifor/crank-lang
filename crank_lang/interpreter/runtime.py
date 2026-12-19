@@ -1042,9 +1042,10 @@ class Interpreter:
                 # The slice descriptor can die before the backing array.
                 root, backing = None, storage.storage
             elif type(place) is Ref:
-                container, _ = self.raw_element_position(place)
-                if root is None or isinstance(container, Buffer):
-                    root, backing = None, container
+                backing, _ = self.raw_element_position(place)
+            if isinstance(backing, (dict, list)):
+                backing = self.raw_projection_backing(backing)
+            if isinstance(backing, Buffer): root = None
             allocation = RawAllocation(base, size, places, root,
                                        align=n.attrs.get("raw_element_align", size), backing=backing,
                                        slab=backing.data if isinstance(backing, Buffer) else None)
@@ -1054,6 +1055,18 @@ class Interpreter:
         # an older pointer with identical bits. Each new loan frame gets a
         # greater generation, including siblings at the same stack depth.
         return RawAddress(base, self._raw_generation, n.attrs["raw_source"] == "of_mut")
+    def raw_projection_backing(self, container):
+        # A reborrow can name only the innermost dict or list. Growth moves
+        # those objects into a fresh slab without changing their Python ids.
+        # Resolve the current slab once, when a raw allocation is created.
+        for scope in reversed(self.resource_scopes):
+            for buffer in scope:
+                if not isinstance(buffer, Buffer) or buffer.owner is not scope or buffer.released: continue
+                if buffer.prefix_length is not None: continue
+                if buffer.element_type is not None and buffer.element_type.name in NUMBERS | {"bool"}: continue
+                if any(self.raw_contains_container(item, container) for item in buffer):
+                    return buffer
+        return container
     def raw_field_alignment(self, place):
         """align(N) of the record field a place names: the compiled backends place it at a multiple of N."""
         if place.kind != "member": return 1
