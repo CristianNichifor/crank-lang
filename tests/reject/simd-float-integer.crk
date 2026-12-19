@@ -1,0 +1,8 @@
+// expect: E223
+import "base:simd"
+import "core:simd_float"
+
+fn main() {
+    let v = simd.splat(u32, 4, 1)
+    let invalid = simd_float.add(v, v)
+}

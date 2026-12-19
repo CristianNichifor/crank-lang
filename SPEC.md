@@ -259,6 +259,14 @@ and `all`, ignore input bits beyond the lane count.
 `select(mask, a, b)` copies each lane from `a` when its bit is set and from
 `b` otherwise. Both inputs must have shape `V` and both are evaluated.
 
+[`core:simd_float`](docs/reference/simd-float.md) supplies `add`, `sub`,
+`mul`, `div`, `sqrt`, `abs`, `min`, `max` and `select_less` for four `f32`
+or two `f64` lanes. The operations preserve lane precision. `min` and
+`max` propagate NaN and order negative zero below positive zero.
+`select_less(a, b)` takes `b` only where `b < a`. The reductions
+`reduce_min` and `reduce_max` follow the same extrema rules.
+`reduce_add` sums adjacent pairs before adding their sums.
+
 Default builds use scalar lane operations on all backends. Hardware SIMD
 emission remains experimental pending target coverage and review of
 Wasm instruction costs.

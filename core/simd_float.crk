@@ -1,0 +1,147 @@
+module core.simd_float
+
+import "base:simd"
+import "core:float" as floats
+
+// The public bound limits instantiation to f32 and f64. Arithmetic is
+// checked in the private helpers after specialization, as in core:float.
+export fn add(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return add_lanes(a, b)
+}
+
+fn add_lanes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = lanes[i] + right[i] }
+    return simd.from_array(lanes)
+}
+
+export fn sub(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return sub_lanes(a, b)
+}
+
+fn sub_lanes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = lanes[i] - right[i] }
+    return simd.from_array(lanes)
+}
+
+export fn mul(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return mul_lanes(a, b)
+}
+
+fn mul_lanes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = lanes[i] * right[i] }
+    return simd.from_array(lanes)
+}
+
+export fn div(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return div_lanes(a, b)
+}
+
+fn div_lanes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = lanes[i] / right[i] }
+    return simd.from_array(lanes)
+}
+
+export fn sqrt(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> simd.Vector(T, N) where T: Lane {
+    mut lanes = simd.to_array(a)
+    for i in 0..N { lanes[i] = Lane.root(lanes[i]) }
+    return simd.from_array(lanes)
+}
+
+pub trait Lane: floats.Float {
+    fn root(self: ref Self) -> Self
+    fn magnitude(self: ref Self) -> Self
+}
+
+impl Lane for f32 {
+    fn root(self: ref f32) -> f32 { return float.sqrt(self) }
+    fn magnitude(self: ref f32) -> f32 { return f32_from_bits(f32_to_bits(self) & 0x7fffffff) }
+}
+
+impl Lane for f64 {
+    fn root(self: ref f64) -> f64 { return float.sqrt(self) }
+    fn magnitude(self: ref f64) -> f64 { return f64_from_bits(f64_to_bits(self) & 0x7fffffffffffffff) }
+}
+
+export fn abs(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> simd.Vector(T, N) where T: Lane {
+    mut lanes = simd.to_array(a)
+    for i in 0..N { lanes[i] = Lane.magnitude(lanes[i]) }
+    return simd.from_array(lanes)
+}
+
+// Return a quiet NaN on either unordered input. When two zeros compare
+// equal, the sign bit decides which operand to keep.
+fn extreme(comptime T: Type, a: T, b: T, minimum: bool) -> T {
+    if a != a or b != b { return a + b }
+    if a == b {
+        let negative = (f64_to_bits(a as f64) >> 63) != 0
+        if negative == minimum { return a }
+        return b
+    }
+    if (a < b) == minimum { return a }
+    return b
+}
+
+fn extremes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N), minimum: bool) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = extreme(lanes[i], right[i], minimum) }
+    return simd.from_array(lanes)
+}
+
+export fn min(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return extremes(a, b, true)
+}
+
+export fn max(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return extremes(a, b, false)
+}
+
+export fn select_less(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) where T: floats.Float {
+    return select_lanes(a, b)
+}
+
+fn select_lanes(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N {
+        if right[i] < lanes[i] { lanes[i] = right[i] }
+    }
+    return simd.from_array(lanes)
+}
+
+export fn reduce_add(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T where T: floats.Float {
+    return pairwise(a)
+}
+
+fn pairwise(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T {
+    mut lanes = simd.to_array(a)
+    mut width = N
+    while width > 1 {
+        width = width / 2
+        for i in 0..width { lanes[i] = lanes[2 * i] + lanes[2 * i + 1] }
+    }
+    return lanes[0]
+}
+
+export fn reduce_min(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T where T: floats.Float {
+    return reduce_extreme(a, true)
+}
+
+export fn reduce_max(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T where T: floats.Float {
+    return reduce_extreme(a, false)
+}
+
+fn reduce_extreme(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), minimum: bool) -> T {
+    let lanes = simd.to_array(a)
+    mut result = lanes[0]
+    for i in 1..N { result = extreme(result, lanes[i], minimum) }
+    return result
+}

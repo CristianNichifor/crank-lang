@@ -1,0 +1,25 @@
+import "base:simd"
+import "core:simd_float" as vf
+
+// Round i (one-based) computes the dot product (2i, i) . (1/4, 1/2).
+// The cross-round sum uses u64 so it remains exact for every u32 count.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    mut state = simd.splat(f64, 2, 0.0)
+    let step = simd.from_array([2]f64 { 2.0, 1.0 })
+    let weight = simd.from_array([2]f64 { 0.25, 0.5 })
+    mut total: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        state = vf.add(state, step)
+        total += vf.reduce_add(vf.mul(state, weight)) as u64
+    }
+    return total
+}
+
+fn main() { print(verify(64)) }
+
+test "sum of two-lane dot products" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 1)
+    assert_equal(verify(3), 6)
+    assert_equal(verify(64), 2080)
+}
