@@ -60,7 +60,7 @@ class ResolverFreshnessTests(unittest.TestCase):
         self.assertEqual(record.imports[1].symbols, ('two', 'one'))
         edge = record.imports[0]
         self.assertEqual((edge.token_file, edge.start, edge.end, edge.line, edge.column),
-                         (str(entry), 8, 14, 2, 1))
+                         (str(entry.resolve()), 8, 14, 2, 1))
         self.assertEqual(record.revalidate(), record)
 
     def test_selected_import_symlink_retarget_with_identical_bytes(self):

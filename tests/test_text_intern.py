@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 from tools.bench import benchmark_programs as bench
-from crank_lang.backends.c.backend import build, native_call
+from native_exports import native_calls
+from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Interpreter, Result
@@ -36,7 +37,7 @@ class TextInternTests(unittest.TestCase):
             self.assertEqual(vm.live, 0)
         with tempfile.TemporaryDirectory() as directory:
             build(ir, directory, target='both', optimize=True)
-            self.assertEqual(native_call(directory, 'probe', []), expected)
+            self.assertEqual(native_calls(directory, [('probe', [])] * 2), [expected] * 2)
             self.assertEqual(self.execute(Path(directory), [('probe', [])] * 2), [{'value': str(expected)}] * 2)
         with tempfile.TemporaryDirectory() as directory:
             build_direct(ir, directory)

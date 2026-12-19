@@ -89,7 +89,7 @@ class BoundedMemoryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.directory = Path(temp.name)
+        self.directory = Path(temp.name).resolve()
 
     def checked(self, source):
         _, _, checker, errors = compile_source(source)

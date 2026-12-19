@@ -178,7 +178,7 @@ class NumericIntrinsicTests(unittest.TestCase):
 
     def test_direct_and_clang_wasm_match_the_interpreter(self):
         cases = [(name, [repr(a) for a in args]) for name, args in CASES]
-        # Chunked so the node harness's argument list stays under the OS limit.
+        # Keep each differential run bounded even for the full input set.
         got = [item for start in range(0, len(cases), 2000) for item in self.differential(self.checker, cases[start:start + 2000])]
         for (name, args), item, want in zip(CASES, got, self.wanted, strict=True):
             if want == 'trap':

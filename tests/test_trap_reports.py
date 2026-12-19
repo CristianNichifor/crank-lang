@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked, command
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
@@ -29,6 +30,7 @@ fn main() {
     print(deep(a, 20))
 }
 """
+TRAP_CODES = (0xC000001D, 0x80000003) if sys.platform == "win32" else (-signal.SIGILL, -signal.SIGTRAP)
 WASM_CALL = ["node", ROOT / "runtime/js/wasm-call.mjs"]
 REPORT = re.compile(r"^(.*:\d+:\d+): error\[(R\d+)\]: (.*)$", re.M)
 
@@ -91,7 +93,7 @@ class TrapReportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
+        self.directory = Path(temporary.name).resolve()
 
     def program(self, text, **options):
         source = self.directory / "main.crk"
@@ -120,8 +122,8 @@ class TrapReportTests(unittest.TestCase):
         for source in sorted((ROOT / "tests" / "trap").glob("*.crk")):
             expected = [self.interpreted(source)]
             with self.subTest(source=source.name, backend="native"):
-                run = command([self.build(source) / "program"])
-                self.assertLess(run.returncode, 0)
+                run = command([self.build(source) / host_target().program_name])
+                self.assertIn(run.returncode, TRAP_CODES)
                 reports = REPORT.findall(run.stderr.decode())
                 self.assertEqual([report[:2] for report in reports], expected, run.stderr)
             if not shutil.which("node"): continue
@@ -407,7 +409,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         output = self.program("fn main() {\n    let values = [3]i32 { 1, 2, 3 }\n    print(\"before\")\n"
                               "    mut index = 0\n    while index < 8 {\n"
                               "        print(values[index])\n        index = index + 1\n    }\n}\n")
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         self.assertEqual(run.stdout, b"before\n1\n2\n3\n")
         self.assertEqual(run.stderr.decode(),
                          f"{self.directory / 'main.crk'}:6:21: error[R004]: Index 3 is outside 0..2\n")
@@ -416,14 +418,14 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         cases = {"R010": "    let one = 1\n    assert(one == 2)", "R005": "    let zero = 0\n    print(4 / zero)"}
         for code, body in cases.items():
             with self.subTest(code=code):
-                run = command([self.program("fn main() {\n" + body + "\n}\n") / "program"])
+                run = command([self.program("fn main() {\n" + body + "\n}\n") / host_target().program_name])
                 self.assertIn("main.crk:3:", run.stderr.decode())
                 self.assertIn(f"error[{code}]", run.stderr.decode())
 
     @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
     def test_stack_overflow_is_r011(self):
         output = self.program(RECURSION.replace("DEPTH", "100000000"))
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         # A debug build names the function that overflowed.
         self.assertEqual((run.stdout, run.stderr),
                          (b"start\n", f"{self.directory / 'main.crk'}:1:1: error[R011]: Stack overflow\n".encode()))
@@ -434,16 +436,16 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
     def test_other_faults_keep_their_signal(self):
         output = self.program("import \"base:ptr\"\nfn main() {\n    unsafe {\n"
                               "        let p = ptr.from_address(i32, 4096)\n        print(ptr.read(p))\n    }\n}\n")
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         self.assertEqual((run.returncode, run.stderr), (-signal.SIGSEGV, b""))
 
     @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
     def test_release_stack_overflow_is_r011_without_a_place(self):
         output = self.program(RECURSION.replace("DEPTH", "100000000"), optimize=True)
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
         self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
-        self.assertNotIn(b"main.crk", (output / "program").read_bytes())
+        self.assertNotIn(b"main.crk", (output / host_target().program_name).read_bytes())
 
     @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
     def test_release_stack_overflow_of_a_huge_frame_is_r011(self):
@@ -454,7 +456,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         text = ("fn down(n: i32) -> i32 {\n    if n == 0 { return 0 }\n" + body + "    mut total: i32 = down(n - 1) + 1\n"
                 + reads + "    return total\n}\n\nfn main() {\n    print(\"start\")\n    print(down(100000000))\n}\n")
         output = self.program(text, optimize=True)
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         self.assertEqual((run.stdout, run.stderr), (b"start\n", b"error[R011]: Stack overflow\n"))
         self.assertIn(-run.returncode, (signal.SIGILL, signal.SIGTRAP))
 
@@ -472,7 +474,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         for optimize in (False, True):
             with self.subTest(optimize=optimize):
                 run = command([self.program(text.replace("DEPTH", "100000000"), optimize=optimize,
-                                            foreign_objects=objects) / "program"])
+                                            foreign_objects=objects) / host_target().program_name])
                 self.assertEqual(run.stdout, b"start\n")
                 self.assertTrue(run.stderr.endswith(b"error[R011]: Stack overflow\n"), run.stderr)
 
@@ -486,7 +488,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         output = self.program('extern "C" fn foreign_value(x: i32) -> i32;\nfn main() {\n'
                               '    unsafe {\n        print(foreign_value(0))\n        print(foreign_value(1))\n    }\n}\n',
                               foreign_objects=objects)
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         # The handler ends the process with _exit, so buffered output is lost.
         self.assertEqual((run.returncode, run.stderr), (7, b"own\n"))
 
@@ -498,7 +500,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         output = self.directory / "threaded"
         subprocess.run([sys.executable, ROOT / "crank.py", "build", source, "-o", output, "--target", "native", "--threads", "4"],
                        check=True, capture_output=True)
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         self.assertEqual((run.stdout, run.stderr), (b"start\n", f"{source}:4:1: error[R011]: Stack overflow\n".encode()))
 
     @unittest.skipUnless(sys.platform == "linux", "The stack watch is Linux only")
@@ -506,7 +508,7 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         output = self.program("import \"base:ptr\"\nfn main() {\n    unsafe {\n"
                               "        let p = ptr.from_address(i32, 4096)\n        print(ptr.read(p))\n    }\n}\n",
                               optimize=True)
-        run = command([output / "program"])
+        run = command([output / host_target().program_name])
         self.assertEqual((run.returncode, run.stderr), (-signal.SIGSEGV, b""))
 
     def test_release_text_has_no_report(self):
@@ -514,8 +516,8 @@ console.log(JSON.stringify([lines, exports.at(1), exports.trap_report(), plain.a
         text = "".join(path.read_text() for path in output.rglob("*.[ch]"))
         self.assertNotIn("uni_trap_at", text)
         self.assertNotIn("bounds.crk", text)
-        run = command([output / "program"])
-        self.assertLess(run.returncode, 0)
+        run = command([output / host_target().program_name])
+        self.assertIn(run.returncode, TRAP_CODES)
         self.assertEqual(run.stderr, b"")
 
 

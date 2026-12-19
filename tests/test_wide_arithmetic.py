@@ -1,14 +1,14 @@
 """int.add_carry and int.mul_wide agree bit for bit across every backend at each type's limits."""
-import ctypes
 import tempfile
 import unittest
 from pathlib import Path
 
+from native_exports import native_calls
 from crank_lang.backends.c.backend import build
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-from test_numeric_intrinsics import CTYPE, bounds
+from test_numeric_intrinsics import bounds
 
 TYPES = ('u32', 'u64')
 SOURCE = ''
@@ -61,14 +61,9 @@ class WideArithmeticTests(unittest.TestCase):
 
     def test_native_matches_the_interpreter(self):
         with tempfile.TemporaryDirectory() as temp:
-            _, manifest = build(self.ir, Path(temp), target='native')
-            native = ctypes.CDLL(str(Path(temp) / 'module.so'))
-            for (name, args), want in zip(CASES, self.wanted, strict=True):
-                ty = name.split('_')[1]
-                f = getattr(native, manifest[name]['symbol'])
-                f.restype = ctypes.c_int32 if name.startswith('carry') else CTYPE[ty]
-                f.argtypes = [CTYPE[ty]] * 2 + [ctypes.c_int32] * (len(args) - 2)
-                self.assertEqual(f(*args), want, (name, args))
+            build(self.ir, Path(temp), target='native')
+            for case, got, want in zip(CASES, native_calls(temp, CASES), self.wanted, strict=True):
+                self.assertEqual(got, want, case)
 
 
 class WideRecordTests(unittest.TestCase):

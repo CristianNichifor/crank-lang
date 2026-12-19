@@ -1,7 +1,6 @@
 """Staged core.map (new/len/contains/get/add/set, rehash) and the unstable Text
 hash (docs/reference/operational-contract.md section 14). take/update wait for the
 replace/swap_remove primitives."""
-import ctypes
 import itertools
 import shutil
 import subprocess
@@ -10,6 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from native_exports import native_calls
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -247,16 +248,14 @@ fn main() {}
         vm = Interpreter(ir, limit=50000000)
         fn = ir.functions[ir.exports['probe']]
         out = self.folder / 'hash-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.argtypes = [ctypes.c_uint32, ctypes.c_uint64]
-        native.restype = ctypes.c_uint64
-        for wire in vectors:
+        build(ir, out, optimize=True, target='native')
+        calls = [('probe', [int.from_bytes(w, 'little'), len(w)]) for w in vectors]
+        for wire, native in zip(vectors, native_calls(out, calls), strict=True):
             word, n = int.from_bytes(wire, 'little'), len(wire)
             want = oracle(wire)
             self.assertNotIn(want, (0, 1))
             got = vm.invoke(fn, {'word': Cell(word), 'length': Cell(n)})
-            self.assertEqual((got, native(word, n)), (want, want), (wire, accepted(wire)))
+            self.assertEqual((got, native), (want, want), (wire, accepted(wire)))
         sample = vectors[::23]
         cases = [('probe', [int.from_bytes(w, 'little'), len(w)]) for w in sample]
         expected = [{'value': str(oracle(w))} for w in sample]
@@ -373,10 +372,9 @@ export extern "C" fn probe() -> i32 { return run() catch -1 }
 fn main() {}
 """, 'max.crk')
         out = self.folder / 'max-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.restype = ctypes.c_int32
-        self.assertEqual(native(), 1)
+        build(ir, out, optimize=True, target='native')
+        native = native_calls(out, [('probe', [])])[0]
+        self.assertEqual(native, 1)
 
     def test_out_of_memory_preserves_logical_contents_and_recovers(self):
         # Fill a three-page instance with 1 KiB blocks, then insert until an add
@@ -520,7 +518,7 @@ fn main() {}
         subprocess.run([sys.executable, str(ROOT / 'crank'), 'build', str(ROOT / 'tests/fixtures/refused-inserts.crk'),
                         '--target', 'native', '--release', '--native-artifact', 'exe', '-o', str(out)],
                        check=True, capture_output=True, timeout=180)
-        run = subprocess.run([str(out / 'program')], capture_output=True, timeout=60)
+        run = subprocess.run([str(out / host_target().program_name)], capture_output=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
         words = run.stdout.split()
         self.assertEqual(words[0], b'refused')
@@ -585,10 +583,9 @@ fn main() -> Error!void {
         lines = []
         Interpreter(ir, lines.append).run('main')
         out = self.folder / 'reserve-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.restype = ctypes.c_int32
-        results = {'interpreter': lines, 'native': [str(native())]}
+        build(ir, out, optimize=True, target='native')
+        native = native_calls(out, [('probe', [])])[0]
+        results = {'interpreter': lines, 'native': [str(native)]}
         results.update({engine: [got[0]['value']] for engine, got in self.guests(ir, 'reserve', [('probe', [])]).items()})
         self.assertEqual(results, dict.fromkeys(results, ['64']))
 
@@ -628,10 +625,9 @@ fn main() -> map.Error!void {
         lines, live = self.run_main(INVALID_KEYS, 'invalid-keys-run.crk')
         self.assertEqual((lines, live), (['0'], 0))
         out = self.folder / 'invalid-keys-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.restype = ctypes.c_int32
-        self.assertEqual(native(), 0)
+        build(ir, out, optimize=True, target='native')
+        native = native_calls(out, [('probe', [])])[0]
+        self.assertEqual(native, 0)
         for engine, got in self.guests(ir, 'invalid-keys', [('probe', [])] * 2).items():
             self.assertEqual(got, [{'value': '0'}] * 2, engine)
 
@@ -767,10 +763,9 @@ fn main() {{ assert_equal(go() catch 9, 0) }}
         ir = self.source(text.replace('churn(16, 60)', 'churn(700, 20000)')
                          + 'export extern "C" fn probe() -> bool { return churn(700, 20000) catch false }\n', 'churn.crk')
         out = self.folder / 'churn-native'
-        _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.restype = ctypes.c_bool
-        self.assertTrue(native())
+        build(ir, out, optimize=True, target='native')
+        native = native_calls(out, [('probe', [])])[0]
+        self.assertTrue(native)
         for engine, got in self.guests(ir, 'churn', [('probe', [])]).items():
             self.assertIn(got, ([{'value': '1'}], [{'value': 'true'}]), engine)
 

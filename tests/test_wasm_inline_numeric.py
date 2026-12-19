@@ -2,7 +2,6 @@
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 
@@ -54,24 +53,12 @@ def values(ty):
     return FLOATS if ty.startswith("f") else tuple(str(x) for x in integer_values(ty))
 
 
-# The shared scalar runner, reading its (large) case list from stdin.
-ARGV_CASES = "const [directory, casesJSON] = process.argv.slice(2);"
-assert ARGV_CASES in scalar.RUNNER
-RUNNER = scalar.RUNNER.replace(ARGV_CASES, "const [directory] = process.argv.slice(2);\n"
-                               "const casesJSON = (await import('node:fs')).readFileSync(0, 'utf8');")
-
-
 @unittest.skipUnless(scalar.NODE, "Node is required for Wasm execution")
 class InlineNumericTests(unittest.TestCase):
     checked = scalar.DirectWasmTests.checked
 
     def execute(self, directory, cases):
-        result = subprocess.run(
-            [scalar.NODE, "--input-type=module", "-e", RUNNER,
-             (scalar.ROOT / "runtime/js/wasm-runtime.mjs").as_uri(), str(directory)],
-            input=json.dumps(cases), capture_output=True, text=True, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        return scalar.DirectWasmTests.execute(self, directory, cases, timeout=120)
 
     def test_out_of_line_helpers_are_unchanged(self):
         digest, count = hashlib.sha256(), 0

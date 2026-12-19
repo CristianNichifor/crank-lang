@@ -4,7 +4,9 @@ import subprocess
 import tempfile
 import unittest
 
+from native_exports import native_calls
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault, Ty, compile_source
 from crank_lang.ir.ir import lower
@@ -71,7 +73,7 @@ class GenericDataTests(unittest.TestCase):
                     commands = [[scalar.NODE, ROOT / 'runtime/js/wasm-call.mjs', out / 'direct', '__run']]
                     if scalar.CLANG:
                         build(ir, out / 'clang', target='both')
-                        commands += [[out / 'clang/program'],
+                        commands += [[out / 'clang' / host_target().program_name],
                                      [scalar.NODE, ROOT / 'runtime/js/wasm-call.mjs', out / 'clang', '__run']]
                     for cmd in commands:
                         run = subprocess.run(cmd, capture_output=True, timeout=15)
@@ -246,8 +248,7 @@ class GenericDataTests(unittest.TestCase):
             if scalar.CLANG:
                 build(ir, path / 'clang', target='both')
                 self.assertEqual(self.execute(path / 'clang', [('result', [])]), [{'value': '85'}])
-                from crank_lang.backends.c.backend import native_call
-                self.assertEqual(native_call(path / 'clang', 'result', []), 85)
+                self.assertEqual(native_calls(path / 'clang', [('result', [])]), [85])
             _, ds = self.load_modules(path, {'main': modules['main'].replace('accept(right())',
                                                                             'accept(left())')})
             self.assertEqual([d.code for d in ds], ['E103'])

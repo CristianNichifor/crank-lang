@@ -191,7 +191,8 @@ class SemanticIdentityTests(unittest.TestCase):
 
     def test_loader_source_text_identity_separates_newline_bytes_from_semantic_pins(self):
         source = 'export fn value()->i32{return 7}\n'
-        path = self.write('lib.crk', source)
+        path = self.root / 'lib.crk'
+        path.write_bytes(source.encode('utf-8'))
         first_loader, _ = self.load(path)
         first = first_loader.module_identities[str(path.resolve())]
         before_bytes = path.read_bytes()

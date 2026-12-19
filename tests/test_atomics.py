@@ -124,9 +124,9 @@ def aarch64_disassembly(source, march):
     with tempfile.TemporaryDirectory() as folder:
         c_path, object_path = Path(folder) / "main.c", Path(folder) / "main.o"
         c_path.write_text(source)
-        # glibc's x86-64 headers name __float128; on AArch64 long double is that type.
+        # The atomic builtins need no target libc or host SDK headers.
         subprocess.run(["clang", "--target=aarch64-linux-gnu", f"-march={march}", "-O2", "-fno-inline", "-std=c11",
-                        "-D__float128=long double", "-I", str(ROOT / 'runtime/c'), "-c", str(c_path), "-o", str(object_path)],
+                        "-ffreestanding", "-nostdlibinc", "-I", str(ROOT / 'runtime/c'), "-c", str(c_path), "-o", str(object_path)],
                        check=True, capture_output=True)
         return subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(object_path)],
                               check=True, capture_output=True, text=True).stdout
