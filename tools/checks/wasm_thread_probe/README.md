@@ -13,7 +13,7 @@ C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 There are no language, runtime, CLI or build-default changes.
 
-The twelve Node handshake tests cover the following cases.
+The fourteen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -49,6 +49,12 @@ The twelve Node handshake tests cover the following cases.
   reuses a cancelled slot in the same memory only after the previous worker
   has exited. Nested submission returns `-2` before writing job state.
   Only the owning host restores the idle phase after teardown.
+- A persistent Node worker and instance process 32 submissions using the
+  same slot. Every third submission is cancelled after its first addition.
+  Delayed entry and cancellation messages from the previous submission
+  precede each new entry. Their reports cannot release the new job.
+- The last available generation succeeds once. Further submissions return
+  `-3` without modifying the retired slot.
 - Import checks verify rejection of unshared memory and a shared memory with
   an incompatible maximum. The scalar module has no imports, a plain memory
   and the same result. LLVM disassembly confirms that atomics are emitted only
@@ -58,7 +64,7 @@ The local run passed on Linux x86-64 with Clang/LLVM/LLD 22.1.8 and Node
 25.1.0. The evidence establishes the Node handshake and shared-memory
 compatibility of this fixture. It uses a fixed start selector, fixed memory
 and stack regions, a single worker, and bounded synchronous guest waits.
-The job protocol uses one-shot pending, running, completed and cancelled
+Each submission uses pending, running, completed and cancelled
 states, with atomic compare-exchange for ownership and terminal transitions.
 The caller and worker can independently observe completion, but the host
 retains shared memory and both stack regions until worker exit. A separate
@@ -68,14 +74,29 @@ cancelled state cannot by itself authorize memory reuse or replay. The
 partial-effect tests use controlled barriers rather than assuming a worker
 will start at a particular time.
 
-The threaded fixture exports `cancel_peer(state)` for the current peer job.
+## Reusing a peer slot
+
+The threaded fixture keeps a 29-bit generation and a 3-bit phase in one
+atomic word. An idle slot starts at generation zero. On submission,
+`run_jobs` advances the generation and enters initialization in one
+compare-exchange. The host reads `generation(state)` during `start_worker`
+and sends that token with the request. Delayed requests retain their
+original tokens. The peer calls `worker_entry(state, token, pause_after)`.
+Every claim compares phase and generation together, so even a queued
+request that arrives while a new job is pending cannot claim it.
+
+The threaded fixture exports `cancel_peer(state, token)` for the current peer job.
 Only the caller or a participating instance with its own stack can enter it.
 It returns 1 for the transition from pending or running to cancelled, and 0
 otherwise. The winning instance writes 2 to the completion word (1 means
 success), wakes the caller, and releases the test barrier. The caller still
-executes its own job and returns -1 on cancellation or timeout. All potential
-cancellation sources must exit before slot reuse. The probe has no generation
-token to protect a subsequent submission from a stale cancellation request.
+executes its own job and returns -1 on cancellation or timeout. The owner waits
+for the caller, any successful cancellation call, and a matching report
+from the peer after it returns from Wasm (or worker teardown). Only then
+can it call `release_slot(state, token)` to return a terminal slot to idle.
+A cancelled phase alone cannot prove that a participant has stopped writing.
+The persistent test uses a single ordered channel with one live submission.
+The browser endpoint still uses a fresh pair of workers for each call.
 
 The sum measures correctness and worker participation. No speed or scheduling
 claim follows from the test.
@@ -143,8 +164,8 @@ not establish latency, cross-browser support or production pool safety.
   startup failure must preserve task effects and resource invariants. The
   real pool still needs cooperative shutdown and resource cleanup, including
   workers holding allocator locks. The probe has no such locks and uses a
-  one-shot job, so it does not establish safe production forced termination
-  or reusable job-slot lifetime.
+  single slot with host-managed release. This leaves safe production forced
+  termination and multi-worker slot ownership open.
 - Implement the opt-in threaded compiler/runtime path, atomic operations,
   allocator locking and per-instance reentry protection. Verify all four
   backends and unchanged non-threaded production artifacts. Run allocator

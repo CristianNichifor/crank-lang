@@ -40,18 +40,38 @@ EXPORT(stack_slot) void stack_slot(unsigned *out) {
 }
 
 #ifdef THREADED
-static int transition(State *state, unsigned from, unsigned to) {
+/* Compare the generation and phase in one atomic operation. Never wrap:
+ * an old queued message must not become valid again in this memory. */
+enum { PHASE_BITS = 3, PHASE_MASK = 7, MAX_GENERATION = ~0u >> PHASE_BITS };
+
+EXPORT(generation) unsigned generation(State *state) {
+    return LOAD(&state->phase) >> PHASE_BITS;
+}
+
+static int transition(State *state, unsigned token, unsigned from, unsigned to) {
+    if (!token || token > MAX_GENERATION)
+        return 0;
+    from |= token << PHASE_BITS;
+    to |= token << PHASE_BITS;
     return __atomic_compare_exchange_n(&state->phase, &from, to, 0,
                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
 }
 
+/* The owner calls this after run_jobs and the peer's matching report
+ * (or teardown), once all accepted accesses to this generation have ended. */
+EXPORT(release_slot) int release_slot(State *state, unsigned token) {
+    return transition(state, token, COMPLETED, IDLE)
+        || transition(state, token, CANCELLED, IDLE)
+        || transition(state, token, LOCAL, IDLE);
+}
+
 /* A late worker must claim the pending job before performing any effects.
  * pause_after is a test-only barrier after the selected number of effects. */
-EXPORT(worker_entry) int worker_entry(State *state, unsigned pause_after) {
-    if (!transition(state, PENDING, RUNNING))
+EXPORT(worker_entry) int worker_entry(State *state, unsigned token, unsigned pause_after) {
+    if (!transition(state, token, PENDING, RUNNING))
         return 0;
     unsigned count = 0;
-    while (count < state->iterations && LOAD(&state->phase) == RUNNING) {
+    while (count < state->iterations && LOAD(&state->phase) == ((token << PHASE_BITS) | RUNNING)) {
         ADD(&state->total, ++count);
         STORE(&state->worker_count, count);
         if (pause_after && count == pause_after) {
@@ -63,7 +83,7 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned pause_after) {
                 return -1;  /* The test did not release its barrier. */
         }
     }
-    if (count != state->iterations || !transition(state, RUNNING, COMPLETED))
+    if (count != state->iterations || !transition(state, token, RUNNING, COMPLETED))
         return 0;
     STORE(&state->done, 1);
     __builtin_wasm_memory_atomic_notify((int *)&state->done, 1);
@@ -72,12 +92,12 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned pause_after) {
 
 /* Only cancel the peer job for the current submission. The host must
  * join all cancellation sources before making the slot idle again. */
-static int claim_cancel(State *state) {
-    return transition(state, PENDING, CANCELLED) || transition(state, RUNNING, CANCELLED);
+static int claim_cancel(State *state, unsigned token) {
+    return transition(state, token, PENDING, CANCELLED) || transition(state, token, RUNNING, CANCELLED);
 }
 
-EXPORT(cancel_peer) int cancel_peer(State *state) {
-    if (!claim_cancel(state))
+EXPORT(cancel_peer) int cancel_peer(State *state, unsigned token) {
+    if (!claim_cancel(state, token))
         return 0;
     /* Publish a sticky wake before notifying. The caller or a peer waiting
        at a test barrier may not have entered atomic.wait yet. */
@@ -88,20 +108,26 @@ EXPORT(cancel_peer) int cancel_peer(State *state) {
     return 1;
 }
 
-static int completed_or_cancel(State *state) {
+static int completed_or_cancel(State *state, unsigned token) {
     /* Only the winner of the completion/cancellation transition owns the
      * result. There are at most two nonterminal phases to race with. */
-    if (claim_cancel(state))
+    if (claim_cancel(state, token))
         return 0;
-    return LOAD(&state->phase) == COMPLETED;
+    return LOAD(&state->phase) == ((token << PHASE_BITS) | COMPLETED);
 }
 #endif
 
 EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeout_ns) {
 #ifdef THREADED
-    /* Only the host can restore IDLE after every participant has exited.
-       A nested caller must fail before changing even one job field. */
-    if (!transition(state, IDLE, INITIALIZING))
+    unsigned previous = LOAD(&state->phase);
+    if (previous & PHASE_MASK)
+        return -2;
+    if ((previous >> PHASE_BITS) == MAX_GENERATION)
+        return -3;
+    unsigned token = (previous >> PHASE_BITS) + 1;
+    unsigned initializing = (token << PHASE_BITS) | INITIALIZING;
+    if (!__atomic_compare_exchange_n(&state->phase, &previous, initializing, 0,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
         return -2;
 #endif
     STORE(&state->total, 0);
@@ -113,11 +139,11 @@ EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeo
     STORE(&state->partial_ready, 0);
 
 #ifdef THREADED
-    STORE(&state->phase, PENDING);
+    STORE(&state->phase, (token << PHASE_BITS) | PENDING);
     int started = start_worker(1, (unsigned)state);
     /* Close the pending slot before fallback. If a worker already claimed
        it despite a reported refusal, join it instead of duplicating effects. */
-    int local = started < 0 && transition(state, PENDING, LOCAL);
+    int local = started < 0 && transition(state, token, PENDING, LOCAL);
 #else
     int local = 1;
     STORE(&state->phase, LOCAL);
@@ -135,7 +161,7 @@ EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeo
          * its work on the caller: it may have already performed effects. */
         if (!LOAD(&state->done))
             __builtin_wasm_memory_atomic_wait32((int *)&state->done, 0, timeout_ns);
-        if (!completed_or_cancel(state))
+        if (!completed_or_cancel(state, token))
             return -1;
     }
 #endif

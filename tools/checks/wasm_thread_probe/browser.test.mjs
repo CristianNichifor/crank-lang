@@ -70,7 +70,7 @@ if (!isMainThread) {
         const run = await probe(t, 'normal');
         assert.equal(run.mode, 'threaded');
         assert.equal(run.result, expected);
-        assert.deepEqual(run.state, [expected, 1000, 1000, 1000, 1, 4, 0, 0]);
+        assert.deepEqual(run.state, [expected, 1000, 1000, 1000, 1, (1 << 3) | 4, 0, 0]);
         assert(run.caller.slot < run.caller.top && run.caller.top < run.peer.slot);
         assert.equal(run.peer.top, 3 * 65536);
     });
