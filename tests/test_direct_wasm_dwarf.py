@@ -12,7 +12,9 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
-from crank_lang.backends.direct_wasm.wasm_dwarf import BorrowedScalar, CachedScalar, FrameSlot, _slots, append_dwarf
+from crank_lang.backends.direct_wasm.wasm_dwarf import (
+    BorrowedRecord, BorrowedScalar, CachedScalar, FrameSlot, _slots, append_dwarf,
+)
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
@@ -70,6 +72,26 @@ export extern "C" fn doubled(x: i64) -> i64 {
 """
 
 
+RECORD = """type Reading {
+    active: bool,
+    align(256) value: i32,
+    delta: i16,
+    bias: i32,
+}
+
+fn adjust(reading: ref Reading) -> Reading {
+    mut n = reading.value
+    while n < 0 { n = reading.bias }
+    return Reading { active: reading.active, value: n, delta: reading.delta, bias: reading.bias }
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    let source = Reading { active: true, value: x, delta: -2, bias: 9 }
+    return adjust(ref source).value
+}
+"""
+
+
 class DirectWasmDwarfTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -122,12 +144,13 @@ class DirectWasmDwarfTests(unittest.TestCase):
     def test_compiler_dwarf_matches_probe_and_tracks_rebuilds(self):
         source = self.root / 'main.crk'
         output = self.root / 'out'
-        for fixture in (SOURCE, MEMORY, MUTABLE):
+        for fixture in (SOURCE, MEMORY, MUTABLE, RECORD):
             source.write_text(fixture)
             options = dict(trap_reports=True, line_table=True, build_facts=True)
             build(checked(source), output, **options)
             plain = self.original.read_bytes()
             expected = append_debug_line(plain, source=source)
+            self.assertTrue(expected.startswith(plain))
             for enabled in (True, False):
                 with self.subTest(fixture=fixture[:25], enabled=enabled):
                     build(checked(source), output, dwarf=enabled, **options)
@@ -265,6 +288,85 @@ export extern "C" fn score(x: i32) -> i32 {
         self.assertEqual(stops, [pc, pc, pc])
         # n changes to zero on the second iteration. The borrow still reads -5.
         self.assertEqual(visible, [{'borrowed': 37}, {'borrowed': -5}, {'borrowed': -5}])
+
+    def test_record_parameter_needs_wasm32_address_and_stops_before_outer_loop(self):
+        record = BorrowedRecord(b'Flat', 4, ((b'value', (b'i32', 5, 4), 0),))
+        # One nop before the outer loop, then a write in the inner loop.
+        body = bytes.fromhex('00 01 03 40 03 40 41 00 21 00 0b 0b 0b')
+        params = _slots(body, b'\x7f\x7e', {0: b'a', 1: b'b'}, False, {}, {b'a': record, b'b': record})[0]
+        self.assertEqual(params[0], (b'a', (1, 2), record, b'\xed\x00\x00\x23\x00'))
+        self.assertEqual(params[1], (b'b', None, None, b'\xed\x00\x01\x9f'))
+
+    def test_unsupported_record_parameters_keep_raw_slots(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Flat { value: i32 }
+type Nested { value: i32, item: Flat }
+
+fn read(removed: ref Flat) -> i32 { return removed.value }
+
+fn inspect(nested: ref Nested, mutable: mut Flat, copied: Flat) -> i32 {
+    while mutable.value < 0 { mutable.value = nested.value }
+    return read(ref copied)
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    let a = Nested { value: 1, item: Flat { value: 2 } }
+    mut b = Flat { value: x }
+    return inspect(ref a, mut b, a.item)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = sections(self.original.read_bytes())[-1][1]
+        for name in (b'nested', b'mutable', b'copied'):
+            self.assertIn(b'\x04' + name + b'\0', info)
+        # read was inlined, so its shared record has no surviving slot.
+        self.assertNotIn(b'removed\0', info)
+        self.assertNotIn(b'Flat\0', info)
+        self.assertNotIn(b'Nested\0', info)
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_shared_record_members_after_hidden_result_slot(self):
+        source = self.root / 'main.crk'
+        source.write_text(RECORD)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        record, = info.split('DW_TAG_structure_type')[1:]
+        header, *members = record.split('DW_TAG_subprogram')[0].split('DW_TAG_member')
+        self.assertIn('"Reading"', header)
+        self.assertRegex(header, r'DW_AT_byte_size\s+\(512\)')
+        offsets, types = {}, {}
+        for member in members:
+            name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', member)[1]
+            types[name] = re.search(r'DW_AT_type\s+\(0x[0-9a-f]+ "([^"]+)"\)', member)[1]
+            offsets[name] = int(re.search(r'DW_AT_data_member_location\s+\((\d+)\)', member)[1])
+        self.assertEqual(types, {'active': 'bool', 'value': 'i32', 'delta': 'i16', 'bias': 'i32'})
+        self.assertEqual(offsets, {'active': 0, 'value': 256, 'delta': 260, 'bias': 264})
+
+        function, = [f for f in info.split('DW_TAG_subprogram') if '"adjust"' in f]
+        parameter = function.split('DW_TAG_formal_parameter')[1].split('DW_TAG_')[0]
+        self.assertIn('"reading"', parameter)
+        self.assertRegex(parameter, r'DW_AT_type\s+\(0x[0-9a-f]+ "Reading"\)')
+        self.assertNotIn('DW_OP_stack_value', parameter)
+        match = re.search(r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_plus_uconst (0x[0-9a-f]+)', parameter)
+        slot, offset = (int(value, 16) for value in match.groups())
+        self.assertEqual((slot, offset), (1, 0))
+        low, high = [int(re.search(rf'DW_AT_{attr}_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+                     for attr in ('low', 'high')]
+        pc = int(re.search(r'\[(0x[0-9a-f]+),', function.split('DW_TAG_variable')[1])[1], 16)
+        # Break at the loop guard. The local changes on a backedge, but
+        # reading.value still holds the original negative input.
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[pc:pc + 4], bytes.fromhex('02 40 03 40'))
+        pc += 4
+        locations = {name: (low, high, slot) for name in offsets}
+        getters = {'bool': 'getUint8', 'i32': 'getInt32', 'i16': 'getInt16'}
+        results, stops, visible = self.debugger_values(locations, [pc], [37, -5], offsets,
+                                                       {name: getters[ty] for name, ty in types.items()})
+        self.assertEqual(results, [37, 9])
+        self.assertEqual(stops, [pc] * 3)
+        self.assertEqual(visible, [{'active': 1, 'value': x, 'delta': -2, 'bias': 9} for x in (37, -5, -5)])
 
     def test_shared_parameter_requires_wasm32_address_and_ends_on_overwrite(self):
         module = Module()
@@ -528,7 +630,7 @@ export extern "C" fn branch(x: u64) -> u64 {
                 frame_offsets[name] = int(offset[1], 16)
         return locations
 
-    def debugger_values(self, locations, pcs, inputs, frame_offsets=None):
+    def debugger_values(self, locations, pcs, inputs, frame_offsets=None, getters=None):
         script = """
 import {Session} from 'node:inspector';
 import {readFileSync} from 'node:fs';
@@ -557,9 +659,9 @@ session.on('Debugger.paused', ({params: {callFrames: [frame]}}) => {
                  (_, {result}) => {
                      const pc = frame.location.columnNumber - base;
                      const vars = {};
-                     for (const [name, [lo, hi, slot, offset]] of Object.entries(addresses)) {
+                     for (const [name, [lo, hi, slot, offset, getter]] of Object.entries(addresses)) {
                          if (lo <= pc && pc < hi)
-                             vars[name] = new DataView(memory.buffer).getInt32(result.value[slot] + offset, true);
+                             vars[name] = new DataView(memory.buffer)[getter](result.value[slot] + offset, true);
                      }
                      snapshots.push([pc, result.value, vars]);
                  });
@@ -569,7 +671,8 @@ const {score, memory} = new WebAssembly.Instance(new WebAssembly.Module(readFile
 console.log(JSON.stringify([JSON.parse(inputs).map(x => score(x)), snapshots]));
 session.disconnect();
 """
-        addresses = {name: (*locations[name], offset) for name, offset in (frame_offsets or {}).items()}
+        addresses = {name: (*locations[name], offset, (getters or {}).get(name, 'getInt32'))
+                     for name, offset in (frame_offsets or {}).items()}
         result = subprocess.run(['node', '--input-type=module', '-e', script, self.original,
                                  json.dumps(pcs), json.dumps(inputs), json.dumps(addresses)],
                                 capture_output=True, text=True, check=True, timeout=20)

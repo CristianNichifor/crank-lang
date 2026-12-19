@@ -67,8 +67,32 @@ def _source_type(ty, carrier):
 
 
 BorrowedScalar = namedtuple('BorrowedScalar', 'name')
+BorrowedRecord = namedtuple('BorrowedRecord', 'name size members')
 CachedScalar = namedtuple('CachedScalar', 'name slot read flush')
 FrameSlot = namedtuple('FrameSlot', 'base stack offset initializers boundary', defaults=(None,))
+
+
+def _borrowed_record(backend, ty):
+    """Describe only complete flat records with known scalar member types."""
+    record = backend.ir.records.get(ty.name)
+    if (not record or record.kind != 'type' or not record.children
+            or ty.name.startswith('@') or record.attrs.get('variant_record')):
+        return None
+    # Some nominal tokens share an integer carrier but carry a size tag.
+    types = [field.attrs['type'] for field in record.children]
+    if any(t.name not in _SOURCE_TYPES or t.size is not None for t in types):
+        return None
+    layout = backend.layouts.layout(ty, 'wasm32')
+    if layout.kind != 'struct' or len(layout.fields) != len(types):
+        return None
+    members = []
+    for field, member, stored in zip(record.children, types, layout.fields):
+        _, encoding, size = _SOURCE_TYPES[member.name]
+        if (stored.name != 'f_' + field.value or stored.layout.kind != 'scalar'
+                or stored.layout.size != size):
+            return None
+        members.append((field.value.encode(), (member.name.encode(), encoding, size), stored.offset))
+    return BorrowedRecord(ty.name.encode(), layout.size, tuple(members))
 
 
 def source_bindings(backend):
@@ -77,17 +101,24 @@ def source_bindings(backend):
     for name in backend.functions:
         fn = backend.ir.functions[name]
         found = _scope_bindings(fn.children, backend.dwarf_slots, backend.memory)
-        # Scalar borrows refer to caller storage unless the memory emitter
-        # recorded a dedicated cache for the parameter.
         parameters = {}
         for p in fn.attrs['params']:
             if p.value == '_':
                 continue
             ty = p.attrs['type'].name
             if p.attrs.get('readonly') or p.attrs['mutable']:
-                if not backend.memory or ty not in _SOURCE_TYPES:
+                if not backend.memory:
                     continue
-                ty = backend.dwarf_slots.get(id(p), BorrowedScalar(ty))
+                if ty in _SOURCE_TYPES:
+                    ty = backend.dwarf_slots.get(id(p), BorrowedScalar(ty))
+                elif p.attrs['mutable']:
+                    continue
+                else:
+                    # MemoryEmitter reads a shared record directly at the
+                    # incoming address. No local copy or cache can diverge.
+                    ty = _borrowed_record(backend, p.attrs['type'])
+                    if ty is None:
+                        continue
             parameters[p.value.encode()] = ty
         if found or parameters:
             bindings[name.encode()] = found, parameters
@@ -487,6 +518,8 @@ def _memory_location(index, offset):
 
 
 def _parameter(index, label, span, ty, carrier):
+    if isinstance(ty, BorrowedRecord) and carrier == 0x7f:
+        return label, span, ty, _memory_location(index, 0)
     if isinstance(ty, BorrowedScalar) and carrier == 0x7f:
         # The local holds a wasm32 address. Leave that address on the
         # expression stack, without DW_OP_stack_value, as for frame slots.
@@ -523,10 +556,15 @@ def _debug_info(subprograms):
         0x02, 0x17,  # DW_AT_location, DW_FORM_sec_offset
         0, 0,
     ])
-    used_types = set()
+    used_types, records = set(), set()
     for name, _, _, slots, machine, variables in subprograms:
         if name:
-            used_types.update(ty for _, _, ty, _ in slots.values() if ty)
+            for _, _, ty, _ in slots.values():
+                if isinstance(ty, BorrowedRecord):
+                    records.add(ty)
+                    used_types.update(member for _, member, _ in ty.members)
+                elif ty:
+                    used_types.add(ty)
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
             used_types.update(ty for _, ty, _ in variables.values())
     if used_types:
@@ -549,6 +587,17 @@ def _debug_info(subprograms):
             0x0b, 0x0b,  # DW_AT_byte_size, DW_FORM_data1
             0, 0,
         ])
+    if records:
+        abbrev += bytes([
+            12, 0x13, 1,  # DW_TAG_structure_type, children
+            0x03, 0x08,  # DW_AT_name, DW_FORM_string
+            0x0b, 0x0f,  # DW_AT_byte_size, DW_FORM_udata
+            0, 0,
+            13, 0x0d, 0,  # DW_TAG_member
+            0x03, 0x08, 0x49, 0x13,  # name and DW_AT_type, DW_FORM_ref4
+            0x38, 0x0f,  # DW_AT_data_member_location, DW_FORM_udata
+            0, 0,
+        ])
     if any(_scope_boundary(slot, span, end - start) < end - start
            for _, start, end, _, _, variables in subprograms for slot, (_, _, span) in variables.items()):
         abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
@@ -562,6 +611,13 @@ def _debug_info(subprograms):
         references[ty] = len(info) + 4  # ref4 includes the CU length field
         label, encoding, size = ty
         info += b'\x07' + label + b'\0' + bytes([encoding, size])
+
+    for record in sorted(records):
+        references[record] = len(info) + 4
+        info += b'\x0c' + record.name + b'\0' + uleb(record.size)
+        for label, ty, offset in record.members:
+            info += b'\x0d' + label + b'\0' + struct.pack('<I', references[ty]) + uleb(offset)
+        info += b'\0'
 
     def location_list(start, location, span):
         low, high = span
