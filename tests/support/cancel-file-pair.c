@@ -23,10 +23,13 @@ static int refuse(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(vo
 
 /* Instrument only host call boundaries, keeping the real guard, wait,
    caller reclamation and join. A subprocess watchdog bounds every barrier. */
-static int queries;
+static int queries, fail_query;
 static void (*after_lookup)(void);
 static int counted_stat(int file, struct stat *info) {
-    ++queries;
+    if (++queries == fail_query) {
+        errno=EIO;
+        return -1;
+    }
     int result=fstat(file,info);
     if (after_lookup) after_lookup();
     return result;
@@ -71,6 +74,11 @@ static int left;
 static enum { NORMAL, BETWEEN, INTERRUPTED, BEFORE_PEER, IN_FLIGHT, EXPIRE, AFTER_ERROR, REUSED } mode;
 
 #if GUARD
+static void expire_in_guard(void) {
+    after_lookup=NULL;
+    fake_seconds=13;
+}
+
 static void stop_in_guard(void) {
     after_lookup=NULL;
     assert(uni_cancel_read_signal(&wake)==0);
@@ -192,9 +200,29 @@ int main(void) {
     assert(lseek(left,0,SEEK_CUR)==0 && lseek(right,0,SEEK_CUR)==0);
 
 #if GUARD
+    /* Either failed identity query must preserve caller order. The first
+       successful read cancels the second before it can touch the file. */
+    for (fail_query=1; fail_query<=2; ++fail_query) {
+        reset(right);
+        mode=BETWEEN;
+        r=probe_pair(&wake,NULL,first,second,1);
+        assert(queries==fail_query && !uni_pool.started && reads==1);
+        assert(r.first==1 && r.second==UNI_CANCEL_READ_CANCELLED);
+        assert(a[0]=='a' && b[0]==44 && lseek(right,0,SEEK_CUR)==0);
+    }
+    fail_query=0;
+
     /* The initial check cannot authorize either syscall after a stop. */
     reset(right);
     mode=NORMAL;
+    fake_seconds=12;
+    after_lookup=expire_in_guard;
+    r=probe_pair(&wake,&deadline,first,second,1);
+    fake_seconds=0;
+    assert(queries==2 && !reads && r.first==UNI_CANCEL_READ_DEADLINE && r.second==r.first);
+    assert(lseek(left,0,SEEK_CUR)==0 && lseek(right,0,SEEK_CUR)==0);
+
+    reset(right);
     after_lookup=stop_in_guard;
     r=probe_pair(&wake,NULL,first,second,1);
     assert(queries==2 && !reads && r.first==UNI_CANCEL_READ_CANCELLED && r.second==r.first);
