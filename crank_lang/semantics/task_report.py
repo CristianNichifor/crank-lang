@@ -1,17 +1,33 @@
 """Which spawns of a program can run at the same time, and why the others cannot: the tasks of crank effects."""
 
 from crank_lang.frontend.frontend import core_module_path
-from crank_lang.semantics.task_file_candidates import bundled_read, mut_name_binding, read_parameters
+from crank_lang.semantics.task_file_candidates import bundled_read, mut_name_binding, native_file_read_pair, read_parameters
 
 
-def report(ir):
+def report(ir, *, experimental_file_pairs=False):
     """One entry per spawn, in source order: with the tasks it runs beside, or the reason that the caller runs it."""
     found = []
-    for name in sorted(ir.task_functions): _block(ir.functions[name].children, name, found, ir)
+    for name in sorted(ir.task_functions):
+        body = ir.functions[name].children
+        companions = _file_companions(body, ir) if experimental_file_pairs else None
+        _block(body, name, found, ir, companions)
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
 
 
-def _block(body, function, found, ir):
+def _file_companions(body, ir):
+    """Like the native emitter, consider only top-level statements in this function."""
+    companions = {}
+    for scope in body:
+        pair = native_file_read_pair(scope, ir)
+        if pair is not None:
+            _, first, second = pair
+            # Handles are scoped, so different pairs may reuse the same names.
+            companions[first.attrs["binding"]] = second.value
+            companions[second.attrs["binding"]] = first.value
+    return companions
+
+
+def _block(body, function, found, ir, companions):
     pending = {}  # handle -> its entry
     for node in body:
         waited = [handle for handle in node.attrs.get("task_wait", ()) if handle in pending]
@@ -26,10 +42,17 @@ def _block(body, function, found, ir):
             entry = {"function": function, "line": node.token.line, "task": spawned[0]}
             reads = _file_read(node.children[0], ir)
             if reads is not None: entry["file_read"] = reads
+            if companions and node.attrs.get("binding") in companions:
+                entry["conditional"] = {
+                    "kind": "guarded_file_read_pair",
+                    "companion": companions[node.attrs["binding"]],
+                    "condition": "experimental opt-in, supported native target, enabled threaded executor, "
+                                 "no memory limit, distinct regular held files",
+                }
             found.append(entry)
             if "task_parallel" in node.attrs: pending[node.value] = entry
             else: entry.update(runs="caller", because=node.attrs["on_caller"])
-        for key in ("body", "else"): _block(node.attrs.get(key, ()), function, found, ir)
+        for key in ("body", "else"): _block(node.attrs.get(key, ()), function, found, ir, companions)
 
 
 def _file_read(call, ir):
