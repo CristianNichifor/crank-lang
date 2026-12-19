@@ -30,6 +30,7 @@ from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 
 
 def _name_map(reader, names, kind):
@@ -68,10 +69,11 @@ _SLOT_TYPES = {
 
 # Source types whose values occupy the entire Wasm slot.
 _SOURCE_TYPES = {
-    'i32': (0x7f, 0x05), 'u32': (0x7f, 0x07),
-    'i64': (0x7e, 0x05), 'u64': (0x7e, 0x07),
-    'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04),
+    name: (0x7f if INTEGER_TYPES[name].bits == 32 else 0x7e,
+           0x05 if INTEGER_TYPES[name].signed else 0x07)
+    for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits in (32, 64)
 }
+_SOURCE_TYPES.update({'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04)})
 
 
 def _source_bindings(source, binary):
