@@ -191,6 +191,18 @@ def mark_unused_names(body):
 
 ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
 
+# Clang's x86-64 convention keeps the slab in its argument register across a
+# recursive call. Outside optimized System V builds the macro has no effect.
+PRESERVE_RECURSIVE = """#if defined(__clang__) && defined(__x86_64__) && !defined(_WIN32) && defined(__OPTIMIZE__)
+#if __has_attribute(preserve_most)
+#define UNI_PRESERVE_RECURSIVE __attribute__((preserve_most))
+#endif
+#endif
+#ifndef UNI_PRESERVE_RECURSIVE
+#define UNI_PRESERVE_RECURSIVE
+#endif
+"""
+
 
 def float_range_test(value, low, high_exclusive):
     """C test that truncating `value` lands in [low, high_exclusive), with
@@ -667,12 +679,59 @@ class CBackend(NativeBoundsFacts):
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
         elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
         elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
+        if fn.value in self.preserved_recursive_functions:
+            linkage += "UNI_PRESERVE_RECURSIVE "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.typed_void_results:
             result = f"UNI_ERES({result})"
         elif fn.value in self.typed_word_results:
             result = f"UNI_CRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    @cached_property
+    def preserved_recursive_functions(self):
+        """Direct branching recursion that passes the same slab to each child.
+
+        Ordinary calls make the caller keep a copy of the slab pointer and
+        reload the argument before each call. Preserving that argument helps
+        when more than one child is called, with a leaf body containing only
+        slab primitives and simple computation.
+        """
+        from crank_lang.semantics.arena_provenance import walk
+
+        if self.profile == "freestanding": return frozenset()
+        candidates = set()
+        for name, fn in self.ir.functions.items():
+            params = fn.attrs["params"]
+            if (not params or name in self.external_functions or name in self.native_shared_functions
+                    or any(fn.attrs.get(key) for key in ("using", "c_symbol", "indirect_target"))):
+                continue
+            # Borrowed parameters are ineligible as function values (E710).
+            slab = params[0].attrs
+            ty = slab["type"]
+            if ty.name != "buffer" or ty.size != "slab" or not (slab["mutable"] or slab.get("readonly")):
+                continue
+            result = fn.attrs["return"]
+            if result.name not in INTEGER_TYPES and name not in self.typed_word_results:
+                continue
+            recursive = 0
+            for node in walk(fn):
+                if node.kind != "call": continue
+                callee, args = self.ir.call_parts(node)
+                if callee in {"slab_push", "slab_clear", "id_index"}: continue
+                if callee != name: break
+                argument = args[0]
+                if argument.kind == "prefix" and argument.value in {"ref", "mut"}:
+                    argument = argument.children[0]
+                if argument.kind != "name" or argument.attrs.get("binding") != slab["binding"]: break
+                recursive += 1
+            else:
+                if recursive >= 2: candidates.add(name)
+        if candidates:
+            # Generated function references must retain the ordinary C ABI.
+            for fn in self.ir.functions.values():
+                candidates.difference_update(node.value for node in walk(fn) if node.kind == "function_ref")
+        return frozenset(candidates)
+
     # Integer argument registers of the x86-64 C calling convention.
     ARGUMENT_REGISTERS = 6
     def passed_buffers(self, fn):
@@ -3661,6 +3720,7 @@ class CBackend(NativeBoundsFacts):
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
+                tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
@@ -3824,6 +3884,8 @@ class CBackend(NativeBoundsFacts):
             # A test runs inside its host, not under main, and crank test asks for the same watch.
             bodies.append("#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
         header=self.runtime_text("c_runtime.h")
+        if self.preserved_recursive_functions:
+            header = PRESERVE_RECURSIVE + header
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
         if self.concurrent:

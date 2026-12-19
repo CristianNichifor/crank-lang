@@ -255,6 +255,23 @@ export extern "C" fn probe() -> usize { return run() catch 0 }
         # Id(Node) is fixed-size, so Node is not a recursive value type (E121).
         self.compare(TREE, 31 + 31 * 1000)
 
+    def test_branching_recursion_propagates_slab_full_after_a_successful_child(self):
+        source = TREE.split("fn run()", 1)[0] + """
+fn run() -> Error!usize {
+    mut heap = system_allocator()
+    mut nodes = try slab_reserve(Node, mut heap, 5)
+    let id = try slab_push(mut nodes, Node { left: Child.None, right: Child.None })
+    let root = build(mut nodes, 2) catch |code| {
+        assert_equal(error_name(code), "Error.SlabFull")
+        assert_equal(nodes.len, 5)
+        return check(mut nodes, id) + nodes.len * 1000
+    }
+    return check(mut nodes, root)
+}
+export extern "C" fn probe() -> usize { return run() catch 0 }
+"""
+        self.compare(source, 5001)
+
     def test_readers_take_data_and_length_unless_they_need_the_descriptor(self):
         self.compare(READERS, 31 + 8 * 100 + 5 * 10**4 + 2 * 10**5 + 6 * 10**6 + 19 * 10**7)
         with tempfile.TemporaryDirectory() as directory:
@@ -265,6 +282,13 @@ export extern "C" fn probe() -> usize { return run() catch 0 }
             with self.subTest(name=name):
                 signature = re.search(rf'u_function_{name}_\w+\((.*?)\);', c).group(1)
                 self.assertEqual('uni_u64 len_' in signature, by_words, signature)
+        for name, preserves_registers in (('build', True), ('count', True), ('sum', False), ('element', False),
+                                            ('forwarded', False)):
+            with self.subTest(name=name):
+                signatures = re.findall(rf"(?m)^static inline [^\n]* u_function_{name}_\w+\([^\n]*\);?$", c)
+                self.assertEqual(len(signatures), 2)
+                self.assertTrue(all(('UNI_PRESERVE_RECURSIVE ' in signature) == preserves_registers
+                                    for signature in signatures))
         # The buffer readers keep their checks against the length they were given.
         for name in ('sum', 'element'):
             body = re.search(rf'u_function_{name}_\w+\([^;]*\)\n\{{.*?\n\}}', c, re.S).group(0)
