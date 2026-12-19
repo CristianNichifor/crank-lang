@@ -4,6 +4,7 @@ Each seed's program must print the same bytes and reach the same outcome
 (success or trap) on the interpreter, native C, Clang Wasm and Direct Wasm.
 The longer run is `python3 tools/checks/fuzz_differential.py --seeds 0:500 --jobs 4`.
 """
+import base64
 import os
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.checks import fuzz_differential as fuzz  # noqa: E402
@@ -62,8 +64,73 @@ class GeneratorTests(unittest.TestCase):
                     self.assertEqual(trapping[0], len(lines) - 2)
 
 
+class ReplayTests(unittest.TestCase):
+    def test_replay_respects_project_permissions_before_execution(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked') as execute:
+            root = Path(temp)
+            (root / 'crank.toml').write_text('[permissions]\nproject = []\n')
+            program = root / 'main.crk'
+            program.write_text('fn main() { print(1) }\n')
+            from crank_lang.frontend.frontend import Fault
+            with self.assertRaises(Fault) as denied:
+                fuzz.replay(program, None, False)
+            self.assertEqual(denied.exception.diagnostic.code, 'E410')
+            execute.assert_not_called()
+
+    def test_replay_refuses_file_access_and_large_inputs_before_execution(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked') as execute:
+            fixtures = Path(__file__).parent / 'fixtures'
+            with self.assertRaisesRegex(ValueError, 'standard streams only.*files'):
+                fuzz.replay(fixtures / 'host-read-arena.crk', None, False)
+            path = Path(temp) / 'large.bin'
+            path.write_bytes(bytes(65537))
+            with self.assertRaisesRegex(ValueError, 'exceeds 65536'):
+                fuzz.replay(fixtures / 'host-streams.crk', path, False)
+            execute.assert_not_called()
+
+    def test_replay_reports_byte_divergence_and_cleans_build_directory(self):
+        results = {name: {'status': 'exit:0', 'output': data}
+                   for name, data in [('interpreter', b'\xfe'), ('native', b'\xff')]}
+        with patch.object(fuzz, 'execute_checked', return_value=results) as execute:
+            entry = fuzz.replay(Path(__file__).parent / 'fixtures' / 'host-streams.crk', None, False)
+        self.assertEqual(entry['outcome'], 'diverged')
+        self.assertEqual(entry['groups'], [['interpreter'], ['native']])
+        self.assertEqual(execute.call_args.args[-1], b'')
+        self.assertFalse(execute.call_args.args[1].exists())
+
+
 @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
 class SeedSetDifferentialTests(unittest.TestCase):
+    def test_replay_binary_input_on_all_four_backends(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'case.bin'
+            data = b'\x00\xff\x80abc\n'
+            path.write_bytes(data)
+            program = Path(__file__).parent / 'fixtures' / 'host-streams.crk'
+            result = subprocess.run([sys.executable, fuzz.__file__, '--replay', program.resolve(),
+                                     '--input', path, '--release'], cwd=temp, capture_output=True,
+                                    text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            report = json.loads(result.stdout)
+            self.assertTrue(report['release'])
+            self.assertEqual(report['outcome'], 'agreed')
+            self.assertEqual(set(report['results']), {'interpreter', 'native', 'clang-wasm', 'direct-wasm'})
+            for entry in report['results'].values():
+                self.assertEqual(entry['status'], 'exit:0')
+                self.assertEqual(base64.b64decode(entry['stdout_base64']), data + b'out\n')
+            self.assertEqual(list(Path(temp).iterdir()), [path])
+
+    def test_replay_preserves_partial_reads_and_unhandled_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'case.bin'
+            path.write_bytes(b'1234567')
+            program = Path(__file__).parent / 'fixtures' / 'host-stream-read.crk'
+            report = fuzz.replay(program, path, False)
+            self.assertEqual(report['outcome'], 'agreed', report)
+            result = report['results']['interpreter']
+            self.assertEqual(result['status'], 'exit:1')
+            self.assertEqual(base64.b64decode(result['stdout_base64']), b'12345673\nstream is not readable\n')
+
     def test_fuzz_cli_smoke(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as temp:

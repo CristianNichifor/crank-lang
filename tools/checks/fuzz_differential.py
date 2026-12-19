@@ -8,10 +8,12 @@ Trap text and exit signals are not compared.
 
     python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
     python3 tools/checks/fuzz_differential.py --seed 17 --minimize
+    python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin
     python3 tools/checks/fuzz_differential.py --profile elision --seeds 0:100 --jobs 2
 """
 import argparse
 import base64
+import io
 import json
 import time
 import random
@@ -620,13 +622,21 @@ NODE_RUNNER = r'''
 import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 const {instantiate} = await import(process.argv[2]);
+const input = [];
+for await (const chunk of process.stdin) input.push(chunk);
+const bytes = Buffer.concat(input);
 const results = [];
 for (const directory of process.argv.slice(3)) {
   const manifest = JSON.parse(await readFile(path.join(directory, 'module.json'), 'utf8'));
   const output = [];
+  let offset = 0;
   const instance = await instantiate(await readFile(path.join(directory, 'module.wasm')),
     text => output.push(Buffer.from(text)),
-    {read: () => 0, write: bytes => { output.push(Buffer.from(bytes)); return 0; }});
+    {read: view => {
+       const count = bytes.copy(view, 0, offset, offset + view.length);
+       offset += count;
+       return count;
+     }, write: bytes => { output.push(Buffer.from(bytes)); return 0; }, error: () => 0});
   let status;
   try { status = 'exit:' + Number(instance.exports[manifest.__run.symbol]()); }
   catch (error) {
@@ -643,14 +653,21 @@ class Inconclusive(Exception):
     """The program exceeded an interpreter budget; it says nothing about parity."""
 
 
-def interpret(typed):
-    from crank_lang.frontend.frontend import Fault
-    from crank_lang.interpreter.runtime import Interpreter
+def interpret(typed, stdin=b''):
+    from crank_lang.frontend.frontend import Fault, error_messages
+    from crank_lang.interpreter.runtime import Interpreter, Result
     chunks = []
     vm = Interpreter(typed, lambda text: chunks.append((text + '\n').encode()),
-                     input_reader=lambda n: b'', byte_writer=chunks.append)
+                     input_reader=io.BytesIO(stdin).read, byte_writer=chunks.append)
     try:
         value = vm.run()
+        if isinstance(value, Result):
+            if value.error is None:
+                value = value.value
+            else:
+                messages = error_messages(typed.records, typed.functions['main'].attrs['return'])
+                vm.output(value.error if messages is None else messages[value.error.tag - 1])
+                value = 1
         status = f'exit:{value if isinstance(value, int) else 0}'
     except Fault as error:
         if error.diagnostic.code == 'R001':
@@ -663,26 +680,30 @@ def interpret(typed):
 
 def execute(source, workdir, release=False):
     """Return {backend: {'status', 'output'}} for the four executions of source."""
-    from crank_lang.backends.c.backend import build
-    from crank_lang.backends.c.native_build import host_target
-    from tools.checks.conformance import checked, command
-    from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+    from tools.checks.conformance import checked
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / 'main.crk'
     path.write_text(source, encoding='utf-8')
-    typed = checked(path)
-    results = {'interpreter': interpret(typed)}
+    return execute_checked(checked(path), workdir, release)
+
+
+def execute_checked(typed, workdir, release, stdin=b''):
+    from crank_lang.backends.c.backend import build
+    from crank_lang.backends.c.native_build import host_target
+    from tools.checks.conformance import command
+    from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+    results = {'interpreter': interpret(typed, stdin)}
     clang = workdir / ('release' if release else 'debug')
     build(typed, clang, optimize=release)
     build_direct(typed, workdir / 'direct')
-    native = command([clang / host_target().program_name], timeout=30, cwd=workdir)
+    native = command([clang / host_target().program_name], input=stdin, timeout=30, cwd=workdir)
     results['native'] = {'status': 'trap' if native.returncode < 0 else f'exit:{native.returncode}',
                          'output': native.stdout}
     runner = workdir / 'runner.mjs'
     runner.write_text(NODE_RUNNER, encoding='utf-8')
     wasm = command(['node', runner, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), clang, workdir / 'direct'],
-                   timeout=60, cwd=workdir)
+                   input=stdin, timeout=60, cwd=workdir)
     wasm.check_returncode()
     clang_wasm, direct = json.loads(wasm.stdout)
     for name, result in (('clang-wasm', clang_wasm), ('direct-wasm', direct)):
@@ -820,6 +841,39 @@ def minimize(source, release=False, *, trials=None, expected=None, expected_stat
     return '\n'.join(lines) + '\n'
 
 
+def replay(path, input_path, release):
+    """Compile in place to honor project permissions and imports. Run trusted code only."""
+    from crank_lang.semantics.host_uses import HostUses
+    from tools.checks.conformance import checked
+
+    if path.suffix != '.crk' or not path.is_file():
+        raise ValueError('--replay requires a .crk file')
+    typed = checked(path)
+    if 'main' not in typed.functions:
+        raise ValueError('replay requires a main function')
+    graph = HostUses(typed)
+    uses = {use for name in graph.reachable(['main']) for use in graph.direct(name)[0]}
+    refused = sorted(uses - {'input', 'output'})
+    if refused:
+        raise ValueError('replay supports standard streams only, found: ' + ', '.join(refused))
+    stdin = b''
+    if input_path is not None:
+        if not input_path.is_file():
+            raise ValueError('--input requires a regular file')
+        with input_path.open('rb') as stream:
+            stdin = stream.read(65537)
+        if len(stdin) > 65536:
+            raise ValueError('--input exceeds 65536 bytes')
+    with tempfile.TemporaryDirectory(prefix='fuzz-replay-') as temp:
+        results = execute_checked(typed, Path(temp), release, stdin)
+    groups = divergence(results)
+    return {'program': str(path), 'release': release, 'input_bytes': len(stdin),
+            'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
+            'results': {name: {'status': result['status'],
+                               'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
+                        for name, result in results.items()}}
+
+
 def parse_seeds(text):
     if ':' in text:
         start, stop = text.split(':')
@@ -829,8 +883,11 @@ def parse_seeds(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
-    parser.add_argument('--seed', type=int, help='print and run one seed')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--replay', type=Path, help='execute a trusted Crank program with standard streams only')
+    parser.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
+    mode.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
+    mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
     parser.add_argument('--jobs', type=int, default=1)
     parser.add_argument('--minimize', action='store_true', help='minimize --seed before printing')
@@ -840,6 +897,21 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not (shutil.which('node') and shutil.which('clang')):
         parser.error('node and clang are required')
+    if args.input is not None and args.replay is None:
+        parser.error('--input requires --replay')
+    if args.replay is not None:
+        if args.minimize or args.report or args.jobs != 1 or args.profile != 'mixed':
+            parser.error('--replay supports --input and --release only')
+        try:
+            with redirect_stdout(sys.stderr):
+                entry = replay(args.replay, args.input, args.release)
+        except Exception as error:
+            diagnostic = getattr(error, 'diagnostic', None)
+            detail = f'{diagnostic.code}: {diagnostic.message}' if diagnostic else str(error)
+            entry = {'program': str(args.replay), 'detail': detail,
+                     'outcome': 'inconclusive' if isinstance(error, Inconclusive) else 'error'}
+        print(json.dumps(entry, indent=2))
+        return 0 if entry['outcome'] == 'agreed' else 1
     if args.seed is not None:
         source = GENERATORS[args.profile](args.seed)
         if args.minimize:
