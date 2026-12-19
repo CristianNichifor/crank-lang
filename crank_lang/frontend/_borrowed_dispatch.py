@@ -30,6 +30,25 @@ class _Table:
         raise ValueError("method outside borrowed trait")
 
 
+def _ordered_methods(checker, trait, methods):
+    """Parent declaration order, then local methods. Visit diamond bases once."""
+    by_owner = {}
+    for tag in methods:
+        by_owner.setdefault(tag[0], []).append(tag)
+    seen, order = set(), []
+
+    def append(owner):
+        if owner in seen:
+            return
+        seen.add(owner)
+        for parent in checker.trait_supers[owner]:
+            append(parent)
+        order.extend(by_owner.get(owner, ()))
+
+    append(trait)
+    return tuple(order)
+
+
 class _Layouts:
     """One immutable table per requested pair, local to one checked program."""
 
@@ -49,27 +68,12 @@ class _Layouts:
             raise ValueError("trait is not object safe")
         if not implements(checker, trait, concrete):
             raise ValueError("missing implementation")
-        # Dispatchers can precede their parents in the source. Walk the declared
-        # parent list in order, emitting a diamond's common parent just once.
-        by_owner = {}
-        for tag in methods:
-            by_owner.setdefault(tag[0], []).append(tag)
         slots = []
-        seen = set()
-
-        def append(owner):
-            if owner in seen:
-                return
-            seen.add(owner)
-            for parent in checker.trait_supers[owner]:
-                append(parent)
-            for tag in by_owner.get(owner, ()):
-                dispatcher = checker.trait_dispatch[tag]
-                function, bindings = impl_for(checker, tag, concrete, dispatcher.token)
-                receiver = dispatcher.attrs["params"][1]
-                slots.append(_Slot(tag, receiver.attrs["mutable"], function, tuple(bindings.items())))
-
-        append(trait)
+        for tag in _ordered_methods(checker, trait, methods):
+            dispatcher = checker.trait_dispatch[tag]
+            function, bindings = impl_for(checker, tag, concrete, dispatcher.token)
+            receiver = dispatcher.attrs["params"][1]
+            slots.append(_Slot(tag, receiver.attrs["mutable"], function, tuple(bindings.items())))
         table = _Table(trait, concrete, tuple(slots), checker)
         self._tables[key] = table
         return table

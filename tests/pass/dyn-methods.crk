@@ -1,0 +1,60 @@
+import "core:host" as core_host
+import "core:io"
+
+trait Count { fn get(self: ref Self) -> i32 }
+trait Shift: Count { fn apply(self: ref Self, amount: i32) -> i32 }
+trait Check: Count { fn apply(self: ref Self, expected: i64) -> bool }
+trait Measure: Shift + Check { fn scale(self: ref Self) -> f64 }
+
+type Product { factor: i32 }
+type Offset { base: i32, shift: i32 }
+
+impl Count for Product { fn get(self: ref Self) -> i32 { return self.factor } }
+impl Count for Offset { fn get(self: ref Self) -> i32 { return self.base } }
+
+impl Shift for Product {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.factor * amount }
+}
+impl Shift for Offset {
+    fn apply(self: ref Self, amount: i32) -> i32 { return self.base + self.shift + amount }
+}
+
+impl Check for Product {
+    fn apply(self: ref Self, expected: i64) -> bool { return expected == self.factor as i64 }
+}
+impl Check for Offset {
+    fn apply(self: ref Self, expected: i64) -> bool { return expected == self.shift as i64 }
+}
+
+impl Measure for Product { fn scale(self: ref Self) -> f64 { return self.factor as f64 } }
+impl Measure for Offset { fn scale(self: ref Self) -> f64 { return self.shift as f64 } }
+
+fn evaluate(value: ref dyn Measure, n: i32) -> i32 {
+    let count = Count.get(value)
+    let shifted = Shift.apply(value, n)
+    let scale = Measure.scale(value)
+    if Check.apply(value, count as i64) { return shifted + scale as i32 }
+    return shifted - scale as i32
+}
+
+fn forward(value: ref dyn Measure, n: i32) -> i32 { return evaluate(value, n) }
+
+fn choose(product: bool, n: i32) -> i32 {
+    if product {
+        let x = Product { factor: 7 }
+        return forward(dyn(Measure, ref x), n)
+    }
+    let y = Offset { base: 20, shift: 2 }
+    return forward(dyn(Measure, ref y), n)
+}
+
+fn main(host: core_host.Host) {
+    mut data = [1]u8 { 0 }
+    let count = io.read(host.stdin, mut data) catch 0
+    if count > 0 { print(choose(data[0] == 'p', 3), live_allocations()) }
+}
+
+test "diamond parent, same method name and distinct signatures" {
+    assert_equal(choose(true, 3), 28)
+    assert_equal(choose(false, 3), 23)
+}

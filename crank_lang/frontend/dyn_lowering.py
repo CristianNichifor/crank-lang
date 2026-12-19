@@ -1,25 +1,39 @@
-"""Checked lowering for the one-method, call-scoped shared trait view.
+"""Checked lowering for call-scoped shared trait views.
 
-A one-entry table can travel as its code word. The companion word is the
-address of the borrowed concrete place. Code and address are constructed
-together, and only the corresponding adapter restores the concrete type.
+One method travels directly as a code word. Larger interfaces use a static
+table of typed code words per (trait, concrete type). In either case the
+first word holds the borrowed address and only a matching adapter restores
+its concrete type.
 """
 from crank_lang.frontend.frontend import ENV_POINTER, VOID, Node, Ty, function_type
 
 _ENV = Ty(ENV_POINTER)
 
 
-def declare(checker, trait, view):
-    """Create a private two-word record after checking the trait surface."""
-    tag = checker.dyn_views[view.name]
-    method = checker.trait_dispatch[tag]
-    params = method.attrs["params"][2:]  # skip comptime Self and receiver
-    signature = function_type((_ENV, *(p.attrs["type"] for p in params)), method.attrs["return"])
-    fields = [Node("field", method.token, key, attrs=dict(type=ty, mutable=False, private=False))
-              for key, ty in (("env", _ENV), ("code", signature))]
-    record = Node("type", method.token, view.name, fields, dict(dyn_method=tag))
-    checker.records[view.name] = record
+def _field(token, name, ty):
+    return Node("field", token, name, attrs=dict(type=ty, mutable=False, private=False))
+
+
+def _record(checker, token, name, fields, **attrs):
+    record = Node("type", token, name, fields, attrs)
+    checker.records[name] = record
     checker.program.children.append(record)
+
+
+def declare(checker, view):
+    """Create the private view and, for multiple methods, its table type."""
+    tags = checker.dyn_views[view.name]
+    slots = []
+    for i, tag in enumerate(tags):
+        method = checker.trait_dispatch[tag]
+        params = method.attrs["params"][2:]  # skip comptime Self and receiver
+        signature = function_type((_ENV, *(p.attrs["type"] for p in params)), method.attrs["return"])
+        slots.append(_field(method.token, "code" if len(tags) == 1 else f"code{i}", signature))
+    token = slots[0].token
+    if len(tags) > 1:
+        _record(checker, token, view.name + "$table", slots)
+        slots = [_field(token, "table", _ENV)]
+    _record(checker, token, view.name, [_field(token, "env", _ENV), *slots], dyn_methods=tags)
 
 
 def _param(token, name, ty, readonly=False):
@@ -40,47 +54,67 @@ def _operands(token, signature):
     return params, [Node("name", token, p.value) for p in params]
 
 
-def maker(checker, view, table, token):
-    """Build the private adapter and view constructor once per concrete type."""
-    concrete = table.concrete
-    name = f"{view.name}$make${concrete.name}"
-    if name in checker.functions:
-        return name
-    record = checker.records[view.name]
-    tag = record.attrs["dyn_method"]
-    slot = table.slots[table.index(*tag, mutable=False)]
-    signature = record.children[1].attrs["type"]
+def _entry(checker, token, name, concrete, slot, signature):
     params, args = _operands(token, signature)
     # The adapter's environment came from a ref parameter of exactly this type.
     receiver = Node("call", token, children=[Node("name", token, "closure_env_read"),
                                             Node("name", token, "$address"), Node("name", token, concrete.name)])
     call = Node("call", token, children=[Node("name", token, slot.function), receiver, *args])
-    adapter = _function(checker, token, name + "$entry", [_param(token, "$address", _ENV), *params],
+    adapter = _function(checker, token, name, [_param(token, "$address", _ENV), *params],
                         signature.elem, call)
+    return Node("function_ref", token, adapter)
+
+
+def maker(checker, view, table, token):
+    """Construct one immutable table and one shared receiver loan per pair."""
+    concrete = table.concrete
+    name = f"{view.name}$make${concrete.name}"
+    if name in checker.functions:
+        return name
     loan = Node("prefix", token, "ref", [Node("name", token, "$receiver")])
     erased = Node("call", token, children=[Node("name", token, "closure_env_read"), loan],
                   attrs={"dyn_receiver": concrete})
-    value = Node("record", token, view.name, attrs={"fields": {
-        "env": erased, "code": Node("function_ref", token, adapter)}})
+    fields = {"env": erased}
+    if len(table.slots) == 1:
+        ty = checker.records[view.name].children[1].attrs["type"]
+        fields["code"] = _entry(checker, token, name + "$entry", concrete, table.slots[0], ty)
+    else:
+        layout = checker.records[view.name + "$table"]
+        entries = {}
+        for i, (field, slot) in enumerate(zip(layout.children, table.slots, strict=True)):
+            entries[field.value] = _entry(checker, token, f"{name}$entry{i}", concrete, slot, field.attrs["type"])
+        literal = Node("record", token, layout.value, attrs={"fields": entries})
+        fields["table"] = Node("call", token, children=[Node("name", token, "closure_env_read"), literal],
+                               attrs={"dyn_table": name})
+    value = Node("record", token, view.name, attrs={"fields": fields})
     return _function(checker, token, name, [_param(token, "$receiver", concrete, readonly=True)], view, value)
 
 
 def caller(checker, view, tag, token):
-    """One typed indirect call site per trait, independent of concrete type."""
-    name = view.name + "$call"
+    """One typed indirect call site per declaring method, shared by all receivers."""
+    record = checker.records[view.name]
+    tags = record.attrs["dyn_methods"]
+    index = tags.index(tag)
+    name = view.name + "$call" + (str(index) if len(tags) > 1 else "")
     if name in checker.functions:
         return name
-    record = checker.records[view.name]
-    if record.attrs["dyn_method"] != tag:
-        checker.fail("E228", "Method outside borrowed trait", record)
-    signature = record.children[1].attrs["type"]
-    params, args = _operands(token, signature)
 
     def read(field):
         base = Node("name", token, "$view", attrs={"dyn_argument": True})
         return Node("member", token, field, [base])
 
-    code, env = read("code"), read("env")
+    env = read("env")
+    if len(tags) == 1:
+        code = read("code")
+        signature = record.children[1].attrs["type"]
+    else:
+        layout = checker.records[view.name + "$table"]
+        field = layout.children[index]
+        signature = field.attrs["type"]
+        table = Node("call", token, children=[Node("name", token, "closure_env_read"), read("table"),
+                                               Node("name", token, layout.value)])
+        code = Node("member", token, field.value, [table])
+    params, args = _operands(token, signature)
     bind = Node("bind", token, "$code", [code], dict(mutable=False, type=None))
     call = Node("call", token, children=[Node("name", token, "$code"), env, *args])
     return _function(checker, token, name, [_param(token, "$view", view), *params], signature.elem,
