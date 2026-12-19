@@ -10,7 +10,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
 from crank_lang.backends.shared.wasm_component import (
     Enum, List, Record, Result, _CORE_FUNC, _CORE_MEMORY, _FUNC, _TYPE, _imports, _name, _vec,
 )
-from tools.checks.wasm_pollable_component import _PollableComponent, _export, _function
+from crank_lang.backends.shared.wasm_pollable_component import _PollableComponent, _export, _function
 
 
 MAX_CHUNK = 4096

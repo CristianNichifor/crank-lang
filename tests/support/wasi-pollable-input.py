@@ -16,7 +16,7 @@ store.set_wasi(config)
 mode = sys.argv[2]
 if mode in ('--binary', '--chunks', '--fill', '--cancel'):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.checks.wasm_input_component import (
+    from crank_lang.backends.shared.wasm_input_component import (
         encode_cancellable_reader, encode_chunk_reader, encode_fill_reader, encode_input, input_guest,
     )
     if mode == '--cancel':
