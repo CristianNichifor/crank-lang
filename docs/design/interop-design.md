@@ -930,7 +930,11 @@ transfer, drop calls the destructor import. Handles are i32 indices into the
 host table; they are not forgeable from safe code because no conversion from an
 integer exists.
 
-The private [pollable encoder](../../tools/checks/wasm_pollable_component.py)
+[`crank run-wasi-filter`](../guides/wasi-held-streams.md) uses the borrowed
+input and output adapters below to execute import-free Crank transforms.
+The host supplies standard streams only with the two explicit grants.
+
+The private [pollable encoder](../../crank_lang/backends/shared/wasm_pollable_component.py)
 wraps a core binary in either of two WASI 0.2.3 components. The consumer
 accepts one owned pollable, borrows it for `ready` and drops it. The
 clock adapter imports `subscribe-duration` and the blocking method. The
@@ -941,7 +945,7 @@ double drops and undeclared imports. The adapters accept trusted probe
 guests and rely on engine validation before linking. Production
 `--component` builds still reject core imports.
 
-The private [stdin adapter](../../tools/checks/wasm_input_component.py)
+The private [stdin adapter](../../crank_lang/backends/shared/wasm_input_component.py)
 encodes a single-byte probe, a bounded chunk reader and a fill operation.
 They request stdin, a monotonic timer, streams, errors and polling. Each poll
 borrows both subscriptions. Each call checks readiness before reading and
@@ -965,7 +969,7 @@ and a terminal status, including partial data on timeout, EOF, an empty
 read or a host failure. Wasmtime tests check real pipe reads and use a
 controlled provider to observe timer creation and resource destruction.
 
-The separate [stdout probe](../../tools/checks/wasm_output_component.py)
+The separate [stdout probe](../../crank_lang/backends/shared/wasm_output_component.py)
 requests an output stream, two pollables and one monotonic deadline for
 the transfer. It polls before each `check-write`, sends at most the granted
 byte count and retries a zero grant once after polling again. It checks

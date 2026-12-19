@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.checks.wasm_output_component import encode_cancellable_writer, encode_writer
+from crank_lang.backends.shared.wasm_output_component import encode_cancellable_writer, encode_writer
 
 
 @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')

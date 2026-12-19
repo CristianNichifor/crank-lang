@@ -3,7 +3,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
     Module, OP, call, local_get, local_set, local_tee, sleb, uleb,
 )
 from crank_lang.backends.shared.wasm_component import Enum, List, Record
-from tools.checks.wasm_input_component import (
+from crank_lang.backends.shared.wasm_input_component import (
     MAX_CHUNK, _StreamComponent, _i32, _poll_mask, _return_if, _scratch,
 )
 

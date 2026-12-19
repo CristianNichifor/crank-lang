@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Crank command line (run it as ./crank). No third-party Python dependencies."""
+"""The Crank command line (run it as ./crank). The optional WASI filter command requires Wasmtime."""
 from contextlib import ExitStack
 from pathlib import Path
 import argparse
@@ -455,6 +455,18 @@ def run_command(folders):
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
+    s = sub.add_parser("run-wasi-filter", help="Build and run a byte filter on explicitly granted WASI 0.2 streams",
+                       description="Compile transform(u8) -> u8 and stream its output to stdout. Requires the Wasmtime "
+                                   "Python bindings. Progress goes to stderr. See docs/guides/wasi-held-streams.md.",
+                       allow_abbrev=False, formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file", help="Crank library exporting transform with the C ABI")
+    s.add_argument("--allow-stdin", action="store_true", required=True, help="Grant input from inherited stdin")
+    s.add_argument("--allow-stdout", action="store_true", required=True, help="Grant output to inherited stdout")
+    s.add_argument("--wasm-backend", choices=["direct", "clang"], default="direct")
+    s.add_argument("--limit", type=int, required=True, help="Maximum bytes in a frame (1 to 4096)")
+    s.add_argument("--frames", type=int, default=1, help="Maximum frames to transfer (default 1)")
+    s.add_argument("--read-some", action="store_true", help="Flush after each nonempty read")
+    s.add_argument("--timeout-ms", type=int, default=5000, help="Polling deadline for all frames (1 to 60000 ms, default 5000)")
     s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
                        description="Run once with Clang Wasm and up to two Node workers. Requires task.parallel(host), groups of "
                                    "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
@@ -627,6 +639,9 @@ def run_command(folders):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "run-wasi-filter":
+            from crank_lang.tooling.wasm_held_streams import run_filter
+            return run_filter(args)
         if args.command == "bindgen":
             from crank_lang.tooling.bindgen import main as bindgen
             return bindgen(args)
