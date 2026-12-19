@@ -18,6 +18,7 @@ class LoopbackProbeTests(unittest.TestCase):
         # Grant every possible ephemeral assignment before asking the OS.
         # Keep sockets open throughout the tests instead of racing a rebind.
         cls.local = _NetworkPolicy(local=(endpoint(port) for port in range(65536)))
+        cls.listening = _NetworkPolicy(local=cls.local.local, peers=cls.local.local)
 
     def test_denial_precedes_socket_creation_even_for_granted_nonloopback(self):
         for wire in (endpoint(1), b'\xc0\x00\x02\x01\x00\x50', bytes(6),
@@ -48,21 +49,72 @@ class LoopbackProbeTests(unittest.TestCase):
             self.assertEqual(client.fileno(), -1)
 
     def test_tcp_peer_check_transfer_eof_and_cleanup(self):
-        policy = _NetworkPolicy(local=self.local.local, peers=self.local.local)
-        with probe._bound(policy, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+        with probe._bound(self.listening, endpoint(0), socket.SOCK_STREAM) as (server, listener):
             remote = listener.local
             self.assertNotEqual(remote, endpoint(0))
             with probe._connect(_NetworkPolicy(outbound=[remote]), remote) as client:
                 with probe._accept(server, listener) as stream:
-                    self.assertEqual(stream.getpeername(), client.getsockname())
-                    self.assertEqual(client.send(b'x'), 1)
-                    self.assertEqual(stream.recv(1), b'x')
-                    self.assertEqual(stream.send(b'y'), 1)
-                    self.assertEqual(client.recv(1), b'y')
-                self.assertEqual(stream.fileno(), -1)
-                self.assertEqual(client.recv(1), b'')
-            self.assertEqual(client.fileno(), -1)
+                    self.assertEqual(stream._socket.getpeername(), client._socket.getsockname())
+                    buffer = bytearray(b'???')
+                    self.assertEqual(client.write(b'x'), 1)
+                    self.assertEqual(stream.read_into(buffer), 1)
+                    self.assertEqual(buffer, b'x??')
+                    self.assertEqual(stream.write(b'y'), 1)
+                    self.assertEqual(client.read_into(buffer), 1)
+                    self.assertEqual(buffer, b'y??')
+                self.assertEqual(stream._socket.fileno(), -1)
+                self.assertEqual(client.read_into(buffer), 0)
+                self.assertEqual(buffer, b'y??')
+            self.assertEqual(client._socket.fileno(), -1)
         self.assertEqual(server.fileno(), -1)
+
+    def test_tcp_explicit_close_consumes_connection(self):
+        with probe._bound(self.listening, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+            outbound = _NetworkPolicy(outbound=[listener.local])
+            with probe._connect(outbound, listener.local) as client, probe._accept(server, listener) as stream:
+                client.close()
+                self.assertEqual(stream.read_into(bytearray(1)), 0)
+                with self.assertRaisesRegex(ValueError, 'closed'):
+                    client.close()
+                with self.assertRaisesRegex(ValueError, 'closed'):
+                    client.write(b'x')
+                with self.assertRaisesRegex(ValueError, 'closed'):
+                    client.read_into(bytearray(1))
+            with self.assertRaisesRegex(ValueError, 'closed'):
+                stream.write(b'x')
+
+    def test_tcp_bounds_and_partial_write(self):
+        with probe._bound(self.listening, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+            outbound = _NetworkPolicy(outbound=[listener.local])
+            with probe._connect(outbound, listener.local) as client, probe._accept(server, listener) as stream:
+                with (patch.object(socket.socket, 'send', return_value=2) as send,
+                      patch.object(socket.socket, 'recv_into', return_value=1) as recv):
+                    for invalid in (bytearray(0), bytearray(probe._LIMIT + 1), b'x'):
+                        with self.assertRaises(ValueError):
+                            stream.read_into(invalid)
+                    for invalid in (b'', bytes(probe._LIMIT + 1), bytearray(1)):
+                        with self.assertRaises(ValueError):
+                            client.write(invalid)
+                    send.assert_not_called()
+                    recv.assert_not_called()
+                    payload = bytes(probe._LIMIT)
+                    self.assertEqual(client.write(payload), 2)
+                    send.assert_called_once_with(payload)
+                    buffer = bytearray(probe._LIMIT)
+                    self.assertEqual(stream.read_into(buffer), 1)
+                    recv.assert_called_once_with(buffer)
+
+    def test_tcp_timeout_unwinds_both_connections(self):
+        with probe._bound(self.listening, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+            outbound = _NetworkPolicy(outbound=[listener.local])
+            with self.assertRaises(TimeoutError), probe._connect(outbound, listener.local) as client:
+                with probe._accept(server, listener) as stream:
+                    with patch.object(socket.socket, 'recv_into', side_effect=TimeoutError) as recv:
+                        stream.read_into(bytearray(1))
+            recv.assert_called_once()
+            self.assertEqual(stream._socket.fileno(), -1)
+            self.assertEqual(client._socket.fileno(), -1)
+            self.assertGreaterEqual(server.fileno(), 0)
 
     def test_tcp_denied_peer_closes_accepted_socket(self):
         with probe._bound(self.local, endpoint(0), socket.SOCK_STREAM) as (server, listener):
@@ -76,15 +128,14 @@ class LoopbackProbeTests(unittest.TestCase):
                 self.assertGreaterEqual(server.fileno(), 0)
 
     def test_datagram_helpers_reject_streams_before_io(self):
-        policy = _NetworkPolicy(local=self.local.local, peers=self.local.local)
-        with probe._bound(policy, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+        with probe._bound(self.listening, endpoint(0), socket.SOCK_STREAM) as (server, listener):
             outbound = _NetworkPolicy(outbound=[listener.local])
             with probe._connect(outbound, listener.local), probe._accept(server, listener) as stream:
                 with patch.object(socket.socket, 'sendto') as send, patch.object(socket.socket, 'recvfrom') as recv:
                     with self.assertRaises(PermissionError):
-                        probe._send_datagram(stream, outbound, listener.local, b'x')
+                        probe._send_datagram(stream._socket, outbound, listener.local, b'x')
                     with self.assertRaises(PermissionError):
-                        probe._receive_datagram(stream, listener)
+                        probe._receive_datagram(stream._socket, listener)
                     send.assert_not_called()
                     recv.assert_not_called()
 
@@ -117,8 +168,7 @@ class LoopbackProbeTests(unittest.TestCase):
             self.assertEqual(sock.fileno(), -1)
 
     def test_resolved_tcp_uses_one_snapshot(self):
-        policy = _NetworkPolicy(local=self.local.local, peers=self.local.local)
-        with probe._bound(policy, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+        with probe._bound(self.listening, endpoint(0), socket.SOCK_STREAM) as (server, listener):
             remote = listener.local
             query = ('test.invalid', int.from_bytes(remote[-2:], 'big'))
             outbound = _NetworkPolicy(outbound=[remote])
@@ -127,8 +177,10 @@ class LoopbackProbeTests(unittest.TestCase):
             with patch.object(socket, 'getaddrinfo', side_effect=AssertionError):
                 with probe._connect_resolved(outbound, resolver, *query) as client:
                     with probe._accept(server, listener) as stream:
-                        client.sendall(b'x')
-                        self.assertEqual(stream.recv(1), b'x')
+                        self.assertEqual(client.write(b'x'), 1)
+                        buffer = bytearray(1)
+                        self.assertEqual(stream.read_into(buffer), 1)
+                        self.assertEqual(buffer, b'x')
                 with self.assertRaises(LookupError), probe._connect_resolved(outbound, resolver, *query):
                     self.fail('unexpected reuse')
 
@@ -165,8 +217,10 @@ class LoopbackProbeTests(unittest.TestCase):
             outbound = _NetworkPolicy(outbound=[remote])
             with probe._connect(outbound, remote) as client:
                 with probe._accept(server, listener) as stream:
-                    client.sendall(b'6')
-                    self.assertEqual(stream.recv(1), b'6')
+                    self.assertEqual(client.write(b'6'), 1)
+                    buffer = bytearray(1)
+                    self.assertEqual(stream.read_into(buffer), 1)
+                    self.assertEqual(buffer, b'6')
         with probe._bound(policy, requested, socket.SOCK_DGRAM) as (client, source):
             with probe._bound(policy, requested, socket.SOCK_DGRAM) as (server, listener):
                 outbound = _NetworkPolicy(outbound=[listener.local])

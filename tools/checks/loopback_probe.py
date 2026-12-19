@@ -51,6 +51,35 @@ def _bound(policy: _NetworkPolicy, requested, kind):
         yield sock, listener
 
 
+class _Connection:
+    """One checked stream. The enclosing host scope also closes it on unwind."""
+
+    def __init__(self, stream):
+        self._socket = stream
+
+    def _open(self):
+        if self._socket.fileno() == -1:
+            raise ValueError("connection closed")
+        return self._socket
+
+    def close(self):
+        self._open().close()
+
+    def read_into(self, buffer):
+        # A zero result means peer EOF, so never issue a zero-length read.
+        stream = self._open()
+        if type(buffer) is not bytearray or not 1 <= len(buffer) <= _LIMIT:
+            raise ValueError("expected a bounded nonempty bytearray")
+        return stream.recv_into(buffer)
+
+    def write(self, data):
+        stream = self._open()
+        if type(data) is not bytes or not 1 <= len(data) <= _LIMIT:
+            raise ValueError("expected bounded nonempty bytes")
+        # A short send belongs to the caller. Never retry a partial write.
+        return stream.send(data)
+
+
 @contextmanager
 def _connect(policy: _NetworkPolicy, remote):
     target = _address(policy.connect(remote))
@@ -59,7 +88,7 @@ def _connect(policy: _NetworkPolicy, remote):
         stream.connect(target)
         if _wire(stream.getpeername()) != remote:
             raise PermissionError("connected endpoint differs")
-        yield stream
+        yield _Connection(stream)
 
 
 @contextmanager
@@ -80,7 +109,7 @@ def _accept(server, listener):
     with stream:
         stream.settimeout(_TIMEOUT)
         listener.accept(_wire(peer))
-        yield stream
+        yield _Connection(stream)
 
 
 def _require_datagram(sock):

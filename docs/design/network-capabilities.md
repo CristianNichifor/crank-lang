@@ -115,6 +115,16 @@ nonzero flow or scope fields. UDP destinations must match the socket family.
 Both UDP operations check the socket type before transferring bytes because
 a connected stream can ignore the destination passed to `sendto`.
 
+After the destination or accepted peer passes its checks, the TCP probe
+returns a scoped connection. Each read takes a caller-owned bytearray and
+each write takes immutable bytes. Both require 1 to 1,024 bytes. One socket
+call reports the actual count, including short transfers. A zero read means
+peer EOF. The caller handles any unsent suffix. Timeouts and other socket
+errors propagate to the caller. Explicit close consumes the connection.
+The enclosing scope closes any remaining connection even on failure.
+This models lifetime rules in a trusted Python harness. Checker enforcement
+and native and Wasm resource handling remain open.
+
 The TCP probe can consume one response from the offline resolver below.
 It checks every answer against the caller's outbound grants and the loopback
 restriction before opening a socket. It connects to the first numeric answer
