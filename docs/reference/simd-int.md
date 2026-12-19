@@ -54,10 +54,13 @@ native build with `--native-simd`. For example, this program prints `1143174`.
 outputs/simd-int/program
 ```
 
-The option covers the three wrapping operations above and whole-vector
-`==` and `!=` on all eight 128-bit integer shapes. It preserves the aggregate
-ABI, lane order and overflow rules. Clang can scalarize operations, and
-comparisons use scalar code when Clang lacks vector reduction support.
+The option covers the three wrapping operations above, whole-vector
+`==` and `!=`, and the [mask comparisons](simd-mask.md) `equal`, `less` and
+`less_equal` on all eight 128-bit integer shapes. Mask comparisons use
+the signedness of the lane type and pack lane zero into the low bit.
+The option preserves the aggregate ABI, lane order and overflow rules.
+Clang can scalarize operations. Whole-vector comparisons use scalar
+code when Clang lacks vector reduction support.
 Float operations are unchanged. Measure your workload before enabling it.
 
 Omit the flag for the default scalar lowering. The option requires
