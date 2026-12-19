@@ -643,8 +643,11 @@ class DirectWasmBackend:
             self.stack_global = self.module.declare_global("i32", STACK_TOP)
             from crank_lang.backends.direct_wasm.wasm_abi import internal_result
             reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
+            # Table targets retain the ordinary caller-provided result address.
+            # A local flag/global payload convention would change their signature.
             self.internal_results = frozenset(name for name, fn in self.ir.functions.items()
-                                              if name not in reserved and internal_result(fn.attrs["return"]))
+                                              if name not in reserved and internal_result(fn.attrs["return"])
+                                              and not fn.attrs.get("indirect_target"))
             self.internal_result_ids = frozenset(id(self.ir.functions[name]) for name in self.internal_results)
             if self.internal_results:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
@@ -819,6 +822,8 @@ class DirectWasmBackend:
     def indirect_call(self, ty):
         """call_indirect for a value of fn type ty; the slot is on top of the stack."""
         params = tuple(SCALARS[p.name] for p in ty.args)
+        if is_aggregate(ty.elem):
+            return call_indirect(self.module.signature_index(("i32", *params), None))
         result = None if ty.elem == VOID else SCALARS[ty.elem.name]
         return call_indirect(self.module.signature_index(params, result))
     def float_writer_callees(self):

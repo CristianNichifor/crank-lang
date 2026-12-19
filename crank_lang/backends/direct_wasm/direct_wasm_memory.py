@@ -2613,7 +2613,10 @@ class MemoryEmitter(FunctionEmitter):
         nothing left on the stack."""
         if n.attrs.get("indirect"):
             callee, *args = n.children
-            return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
+            ty = n.attrs["resolved"]
+            result = into if into is not None else self.slot(ty) if is_aggregate(ty) else b""
+            code = result + self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
+            return code if into is not None else code + result
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]
         if name in IO_INTRINSICS:
