@@ -46,6 +46,20 @@ class LockCase(unittest.TestCase):
 
 
 class LockFileTests(LockCase):
+    def test_cross_volume_roots_keep_pins_without_absolute_paths(self):
+        from pathlib import PureWindowsPath
+        from unittest.mock import patch
+        project = PureWindowsPath("C:/project")
+        for root in ("D:/shared", "//server/share/shared"):
+            self.assertIsNone(lockfile.relative_root(PureWindowsPath(root), project))
+        with patch.object(lockfile, "relative_root", return_value=None):
+            self.assertEqual(self.run_lock()[0], 0)
+            self.assertEqual(self.run_lock(check=True)[0], 0)
+        self.assertNotIn("path =", self.lock.read_text())
+        compile_path(self.app / "main.crk")
+        self.write("shared/text/wrap.crk", WRAP + "// changed\n")
+        self.assertEqual(self.fault().code, "E802")
+
     def test_lock_is_sorted_and_stable(self):
         self.write("shared/a.crk", "pub fn a() {}\n")
         self.assertEqual(self.run_lock()[0], 0)

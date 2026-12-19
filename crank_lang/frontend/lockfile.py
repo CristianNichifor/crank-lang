@@ -106,14 +106,22 @@ def _quote(text):
     return json.dumps(text, ensure_ascii=False)
 
 
+def relative_root(root, project):
+    """The location hint is optional when drives or UNC shares differ."""
+    if root.anchor.casefold() != project.anchor.casefold():
+        return None
+    return Path(os.path.relpath(root, project)).as_posix()
+
+
 def lock_text(project, roots, origins=None):
     """The bytes of crank.lock for these named roots: sorted by name then path, so it is byte-stable."""
     origins = origins or {}
     lines = [HEADER, f"lock = {LOCK_FORMAT}", f"compiler = {_quote(compiler_identity())}"]
     for name, root in sorted(pinned_roots(roots).items()):
         files = root_files(root, project)
-        lines += ["", "[[root]]", f"name = {_quote(name)}",
-                  f"path = {_quote(Path(os.path.relpath(root, project)).as_posix())}"]
+        lines += ["", "[[root]]", f"name = {_quote(name)}"]
+        relative = relative_root(root, project)
+        if relative is not None: lines.append(f"path = {_quote(relative)}")
         if origins.get(name): lines.append(f"origin = {_quote(origins[name])}")
         lines.append(f"tree = {_quote(tree_digest(files))}")
         lines.append("files = [")

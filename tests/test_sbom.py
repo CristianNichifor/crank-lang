@@ -35,6 +35,20 @@ class SbomTests(unittest.TestCase):
         self.assertEqual(lock_command(self.root / 'app', out=lambda line: None), 0)
         return read_lock(self.root / 'app/crank.lock')
 
+    def test_root_without_path_uses_configured_location_and_verifies_bytes(self):
+        from unittest.mock import patch
+        with patch("crank_lang.frontend.lockfile.relative_root", return_value=None):
+            self.lock()
+        with patch("os.path.relpath", side_effect=ValueError("different volume")):
+            text = sbom_text(self.entry)
+        self.assertIn("lib:lib.crk", text)
+        self.assertNotIn(str(self.root), text)
+        self.assertNotIn("at None", text)
+        (self.root / "lib/lib.crk").write_text(LIB + "// changed\n")
+        from crank_lang.frontend.lockfile import LockError
+        with self.assertRaises(LockError):
+            sbom_text(self.entry)
+
     def test_spdx_lists_roots_files_compiler_and_places(self):
         lock = self.lock()
         text = sbom_text(self.root / 'app')
