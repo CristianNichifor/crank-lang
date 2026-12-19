@@ -1,4 +1,4 @@
-"""Strict JSON grammar and borrowed raw spellings, checked on all backends."""
+"""JSON grammar, borrowed spellings, traversal and UTF-8 decoding, checked on all backends."""
 import io
 import itertools
 import json
@@ -50,6 +50,44 @@ def oracle(data):
     return kind, data.strip(b' \t\r\n')
 
 
+def decoded_record(raw):
+    try:
+        text = json.loads(raw.decode()).encode('utf-8')
+    except UnicodeEncodeError:
+        return b'Error.InvalidUtf8\n'
+    if len(text) > 64:
+        return b'Error.NoRoom\n'
+    return f'{len(text)}\n'.encode() + text + b'\n'
+
+
+def child_records(raw):
+    # raw_decode returns character offsets. Slice before encoding so multibyte
+    # characters and escaped spellings both retain their exact source bytes.
+    decoder = json.JSONDecoder(parse_int=Number, parse_float=Number)
+    text = raw.decode()
+    obj = text.startswith('{')
+    at = 1
+    while True:
+        while text[at] in ' \r\n\t,':
+            at += 1
+        if at == len(text) - 1:
+            yield b'end\n'
+            return
+        key = b''
+        if obj:
+            _, end = decoder.raw_decode(text, at)
+            key = text[at:end].encode()
+            at = text.index(':', end) + 1
+            while text[at] in ' \r\n\t':
+                at += 1
+        _, end = decoder.raw_decode(text, at)
+        child = text[at:end].encode()
+        kind, _ = oracle(child)
+        yield f'Kind.{kind} {len(key)} {len(child)}\n'.encode()
+        yield key + child
+        at = end
+
+
 def cases():
     seeds = [
         b'', b' ', b'\x00', b'\xef\xbb\xbfnull', b'\xff\xfe0\x00',
@@ -71,6 +109,15 @@ def cases():
         b'"\xf0\x80\x80\x80"', b'"\xf4\x90\x80\x80"', b'"\xf5\x80\x80\x80"',
     ]
     yield from seeds
+    yield b'{"a":1,"\\u0061":2,"a":3, "a:b\\\"":-1.30e-02}'
+    yield '{"é":[1,2], "🙂": "é🙂"}'.encode()
+    for code in (0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xd800, 0xdbff,
+                 0xdc00, 0xdfff, 0xe000, 0xffff, 0x10000, 0x10ffff):
+        yield json.dumps(chr(code)).encode()
+    for count in (63, 64, 65):
+        yield b'"' + b'\\u007f' * count + b'"'
+    yield b'"' + b'x' * 65 + b'\\udfff"'
+    yield json.dumps(''.join(map(chr, range(32)))).encode()
 
     # Every byte, both literal and after a backslash in a string.
     for byte in range(256):
@@ -143,6 +190,11 @@ class JsonDifferentialTests(unittest.TestCase):
         expected = [oracle(data) for data in inputs]
         self.assertGreater(sum(result is not None for result in expected), 100)
         self.assertGreater(sum(result is None for result in expected), 100)
+        # Keep each response within the interpreter's 64 KiB output budget.
+        for start in range(0, len(inputs), 1100):
+            self.check_batch(inputs[start:start + 1100], expected[start:start + 1100])
+
+    def check_batch(self, inputs, expected):
         framed = b''.join(struct.pack('<I', len(data)) + data for data in inputs)
         for backend in BACKENDS:
             with self.subTest(backend=backend):
@@ -161,6 +213,12 @@ class JsonDifferentialTests(unittest.TestCase):
                         kind, raw = result
                         self.assertEqual(line, f'Kind.{kind} {len(raw)}\n'.encode(), message)
                         self.assertEqual(output.read(len(raw) + 1), raw + b'\n', message)
+                        if kind == 'String':
+                            record = decoded_record(raw)
+                            self.assertEqual(output.read(len(record)), record, message)
+                        elif kind in ('Array', 'Object'):
+                            for record in child_records(raw):
+                                self.assertEqual(output.read(len(record)), record, message)
                 self.assertEqual(output.read(), b'')
 
 
