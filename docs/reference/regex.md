@@ -14,6 +14,7 @@ allocator, host capability or mutable pattern.
 | `regex.cursor()` | a fresh `regex.Cursor` at byte zero |
 | `regex.next_match(ref pattern, input, mut position)` | the next non-overlapping `option.Option(regex.Match)` |
 | `regex.split(ref pattern, input)` | a reusable `regex.Split` yielding read-only `[]u8` fields |
+| `regex.split_limit(ref pattern, input, limit)` | a reusable `regex.LimitedSplit` yielding at most `limit` fields |
 | `regex.replace_all(ref pattern, input, replacement, mut out)` | `regex.Error!usize` giving the written byte count |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
 
@@ -115,6 +116,34 @@ Empty matches consume no bytes. Splitting `ab` with the empty pattern yields
 `""`, `"a"`, `"b"`, `""`. Splitting an empty input with the same pattern yields
 two empty fields. Traversing the fields has the same search cost as walking
 a match cursor to exhaustion.
+
+### Limiting the number of fields
+
+Use `split_limit` to separate a key from a value that can itself contain
+separators. The `usize` limit counts fields, including empty ones. The final
+field keeps the remaining input without searching it for more separators.
+A limit of zero yields no fields. A limit of one yields the complete input,
+even when empty. Each loop starts with the original limit.
+
+```crk test
+import "core:regex"
+
+test "keep the rest of the value" {
+    let separator = try regex.compile("=")
+    let fields = regex.split_limit(ref separator, "query=x=y", 2)
+    mut count = 0
+    for field in fields {
+        if count == 0 { assert(field == view("query")) }
+        else { assert(field == view("x=y")) }
+        count += 1
+    }
+    assert_equal(count, 2)
+}
+```
+
+The same cursor rules apply to empty matches. Splitting `ab` with the empty
+pattern and a limit of two yields `""` and `"ab"`. The first separator
+advances the search without consuming the `a`.
 
 ## Replacing matches with literal bytes
 

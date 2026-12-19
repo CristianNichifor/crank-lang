@@ -421,3 +421,53 @@ impl iter.Iterable for Split {
         }
     }
 }
+
+/// At most limit fields, with the final field holding the unsplit tail.
+pub type LimitedSplit { private pattern: Pattern, private input: []u8, private limit: usize }
+
+pub type LimitedSplitCursor {
+    private search: Cursor,
+    private start: usize,
+    private end: usize,
+    private next: usize,
+    private remaining: usize,
+}
+
+/// A zero limit yields no fields. One yields the complete input without searching.
+pub fn split_limit(pattern: ref Pattern, input: []u8, limit: usize) -> LimitedSplit {
+    return LimitedSplit { pattern, input, limit }
+}
+
+fn limited_at(pattern: ref Pattern, input: []u8, position: Cursor, start: usize, remaining: usize) -> LimitedSplitCursor {
+    mut search = position
+    if remaining > 1 {
+        match next_match(ref pattern, input, mut search) {
+            option.Option.Some(hit) {
+                // Even when an empty separator moves the search forward,
+                // the following field starts at the separator's actual end.
+                return LimitedSplitCursor { search, start, end: hit.start, next: hit.end, remaining }
+            }
+            option.Option.None {}
+        }
+    }
+    mut last: usize = 1
+    if remaining == 0 { last = 0 }
+    return LimitedSplitCursor { search, start, end: input.len, next: input.len, remaining: last }
+}
+
+impl iter.Iterable for LimitedSplit {
+    fn start(self: ref LimitedSplit) -> LimitedSplitCursor {
+        return limited_at(ref self.pattern, self.input, cursor(), 0, self.limit)
+    }
+
+    fn has_item(self: ref LimitedSplit, position: LimitedSplitCursor) -> bool { return position.remaining != 0 }
+
+    fn item(self: ref LimitedSplit, position: LimitedSplitCursor) -> []u8 {
+        return self.input[position.start..position.end]
+    }
+
+    fn advance(self: ref LimitedSplit, position: LimitedSplitCursor) -> LimitedSplitCursor {
+        if position.remaining == 0 { return position }
+        return limited_at(ref self.pattern, self.input, position.search, position.next, position.remaining - 1)
+    }
+}

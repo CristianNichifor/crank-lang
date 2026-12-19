@@ -1,0 +1,25 @@
+import "core:regex"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    let pattern = regex.compile("=") catch |why| { return 0 }
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut input = "a=b=c"
+        if i % 2 == 1 { input = "x==" }
+        let fields = regex.split_limit(ref pattern, view(input), 2)
+        for field in fields {
+            sum += 1
+            for byte in field { sum += byte as u64 }
+        }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "the second field keeps any later equals sign" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 357)
+    assert_equal(verify(2), 540)
+    assert_equal(verify(16), 4320)
+}

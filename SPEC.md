@@ -3621,6 +3621,13 @@ fields. A zero-width separator consumes no bytes, so the byte skipped by the
 search cursor belongs to the following field. Splitting uses fixed storage
 and requires no allocation.
 
+`regex.split_limit(ref pattern, input, limit: usize) -> regex.LimitedSplit`
+has the same borrowing and separator rules as `split` and returns at most
+`limit` fields per iteration. Zero yields no fields. One yields the entire
+input, even if empty. For a positive limit the iterator searches for at most
+`limit - 1` separators and yields the remaining suffix as the final field,
+including any later separators. Empty fields count toward the limit.
+
 `regex.replace_all(ref pattern, input, replacement, mut out) -> regex.Error!usize`
 copies unmatched bytes and substitutes the literal bytes of `replacement` for
 each match that a fresh cursor would return. Empty matches insert the
