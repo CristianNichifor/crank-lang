@@ -8,8 +8,9 @@ import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, local_get
+from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
+from tools.checks.wasm_pollable_component import encode_clock, encode_consumer
 
 
 FIXTURE = Path(__file__).parent / 'fixtures' / 'wasi-pollable-import.wat'
@@ -44,13 +45,32 @@ assert.equal(calls.length, 4);
 '''
 
 
-def guest_binary():
+def guest_binary(*, extra_import=False, double_drop=False):
     """The core function in the fixture, using the existing core encoder."""
     module = Module()
     ready = module.import_function('poll', 'ready', ('i32',), 'i32')
     drop = module.import_function('poll', 'drop', ('i32',), None)
+    if extra_import:
+        module.import_function('poll', 'start', ('i64',), 'i32')
     consume = module.declare_function(('i32',), 'i32', 'consume')
-    module.define_function(consume, (), local_get(0) + call(ready) + local_get(0) + call(drop))
+    release = local_get(0) + call(drop)
+    module.define_function(consume, (), local_get(0) + call(ready) + release + (release if double_drop else b''))
+    return module.encode()
+
+
+def clock_binary(*, stale=False):
+    """Use the ordinary core encoder for a timer, with no WAT translation."""
+    module = Module()
+    start = module.import_function('host', 'start', ('i64',), 'i32')
+    wait = module.import_function('host', 'wait', ('i32',), None)
+    check = module.import_function('host', 'check', ('i32',), 'i32')
+    drop = module.import_function('host', 'drop', ('i32',), None)
+    run = module.declare_function((), 'i32', 'run')
+    code = (const(1_000_000, 'i64') + call(start) + local_tee(0) + call(wait)
+            + local_get(0) + call(check) + local_get(0) + call(drop))
+    if stale:
+        code += local_get(0) + call(check) + b'\x1a'  # discard the second result
+    module.define_function(run, ('i32',), code)
     return module.encode()
 
 
@@ -69,8 +89,38 @@ def embedded_core(component):
 
 
 class WasiResourceImportTests(unittest.TestCase):
+    def test_generated_component_import_scope(self):
+        consumer = encode_consumer(guest_binary())
+        clock = encode_clock(clock_binary())
+        self.assertEqual(embedded_core(consumer), guest_binary())
+        self.assertEqual(embedded_core(clock), clock_binary())
+        self.assertNotIn(b'wasi:clocks/', consumer)
+        self.assertNotIn(b'[method]pollable.block', consumer)
+        self.assertIn(b'wasi:clocks/monotonic-clock@0.2.3', clock)
+        for binary in (consumer, clock):
+            self.assertIn(b'wasi:io/poll@0.2.3', binary)
+
+    @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
+    def test_generated_clock_component(self):
+        import wasmtime
+        from wasmtime import component
+
+        self.check_clock(encode_clock(clock_binary()), encode_clock(clock_binary(stale=True)))
+        # Adding just one extra core import must fail validation even if
+        # the module would never call the requested function.
+        with self.assertRaises(wasmtime.WasmtimeError):
+            component.Component(wasmtime.Engine(), encode_consumer(guest_binary(extra_import=True)))
+
     @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_real_clock_pollable(self):
+        import wasmtime
+
+        wat = FIXTURE.with_name('wasi-pollable-clock.wat').read_text(encoding='utf-8')
+        stale = wat.replace('call $drop))', 'call $drop local.get $owner call $check drop))')
+        self.assertNotEqual(stale, wat)
+        self.check_clock(wasmtime.wat2wasm(wat), wasmtime.wat2wasm(stale))
+
+    def check_clock(self, binary, stale):
         import wasmtime
         from wasmtime import component
 
@@ -79,17 +129,14 @@ class WasiResourceImportTests(unittest.TestCase):
         linker.add_wasip2()
         store = wasmtime.Store(engine)
         store.set_wasi(wasmtime.WasiConfig())
-        wat = FIXTURE.with_name('wasi-pollable-clock.wat').read_text(encoding='utf-8')
-        loaded = component.Component(engine, wasmtime.wat2wasm(wat))
+        loaded = component.Component(engine, binary)
         run = linker.instantiate(store, loaded).get_func(store, 'run')
         for _ in range(3):
             self.assertIs(run(store), True)
             run.post_return(store)
 
         # The real provider must not receive another borrow after the drop.
-        stale = wat.replace('call $drop))', 'call $drop local.get $owner call $check drop))')
-        self.assertNotEqual(stale, wat)
-        invalid = component.Component(engine, wasmtime.wat2wasm(stale))
+        invalid = component.Component(engine, stale)
         run = linker.instantiate(store, invalid).get_func(store, 'run')
         with self.assertRaisesRegex(wasmtime.WasmtimeError, 'unknown handle index'):
             run(store)
@@ -181,11 +228,23 @@ class WasiResourceImportTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_imported_resource_ownership_in_component_runtime(self):
         import wasmtime
+
+        wat = FIXTURE.read_text(encoding='utf-8')
+        double_drop = wat.replace('call $drop)', 'call $drop\n      local.get $resource\n      call $drop)')
+        self.assertNotEqual(double_drop, wat)
+        reference = wasmtime.wat2wasm(wat)
+        invalid = wasmtime.wat2wasm(double_drop)
+        with self.subTest(adapter='wat'):
+            self.check_consumer(reference, invalid)
+        with self.subTest(adapter='binary'):
+            self.check_consumer(encode_consumer(guest_binary()), encode_consumer(guest_binary(double_drop=True)))
+
+    def check_consumer(self, binary, double_drop):
+        import wasmtime
         from wasmtime import component
 
         engine = wasmtime.Engine()
-        wat = FIXTURE.read_text(encoding='utf-8')
-        loaded = component.Component(engine, wasmtime.wat2wasm(wat))
+        loaded = component.Component(engine, binary)
         # The subset's import must also match Wasmtime's genuine WASI 0.2
         # interface. The controlled host below makes destruction observable.
         wasi = component.Linker(engine)
@@ -242,9 +301,7 @@ class WasiResourceImportTests(unittest.TestCase):
         # The same valid component type can wrap a buggy core implementation.
         # A second drop must trap in the actual canonical resource table, even
         # though the first drop already reached the host destructor.
-        double_drop = wat.replace('call $drop)', 'call $drop\n      local.get $resource\n      call $drop)')
-        self.assertNotEqual(double_drop, wat)
-        invalid = component.Component(engine, wasmtime.wat2wasm(double_drop))
+        invalid = component.Component(engine, double_drop)
         store = wasmtime.Store(engine)
         consume = linker.instantiate(store, invalid).get_func(store, 'consume')
         with self.assertRaisesRegex(wasmtime.WasmtimeError, 'unknown handle index'):
