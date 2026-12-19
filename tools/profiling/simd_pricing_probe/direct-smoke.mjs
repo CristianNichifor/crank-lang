@@ -1,0 +1,33 @@
+// Exercise the same import-free Direct Wasm modules whose opcodes were counted.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+for (const path of process.argv.slice(2)) {
+    const module = new WebAssembly.Module(readFileSync(path));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    const {exports: guest} = new WebAssembly.Instance(module);
+    const at = guest.crank_alloc(48);
+    assert.notEqual(at, 0);
+    for (const [View, bits] of [[Uint8Array, 8], [Uint16Array, 16],
+                                [Uint32Array, 32], [BigUint64Array, 64]]) {
+        const n = 128 / bits;
+        const max = (1n << BigInt(bits)) - 1n;
+        const lane = value => bits === 64 ? value : Number(value);
+        const left = Array.from({length: n}, (_, i) => lane(i === 0 ? max : (max >> 1n) - BigInt(i - 1)));
+        const right = Array.from({length: n}, (_, i) => lane(BigInt(2 * i + 1)));
+        const expected = left.map((x, i) => lane((BigInt(x) + BigInt(right[i])) & max));
+        const read = offset => new View(guest.memory.buffer, at + offset, n);
+        for (const prefix of ['i', 'u']) {
+            read(0).set(left);
+            read(16).set(right);
+            read(32).fill(lane(42n));
+            const name = `add_${prefix}${bits}`;
+            guest[name](at, n, at + 16, n, at + 32, n);
+            assert.deepEqual([...read(32)], expected, `${path} ${name}`);
+            assert.deepEqual([...read(0)], left);
+            assert.deepEqual([...read(16)], right);
+        }
+    }
+    guest.crank_free(at);
+    console.log(`${path}: 8 integer shapes passed`);
+}
