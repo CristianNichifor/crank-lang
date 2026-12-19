@@ -88,6 +88,37 @@ def corners(qemu, enabled):
     execute(qemu, obj, driver)
 
 
+def floating_point(qemu):
+    """Run IEEE corner cases from public scalar and vector builds."""
+    fixture = ROOT / "tests/pass/simd-float.crk"
+    run(sys.executable, ROOT / "crank", "test", fixture, "--backend", "all")
+    driver = OUTPUT / "float-main.c"
+    driver.write_text("extern int run_float_fixture(void);\n"
+                      "int main(void) { return run_float_fixture(); }\n")
+    passed = []
+    for mode, flags in (("scalar", []), ("vector", ["--native-simd"])):
+        folder = OUTPUT / ("float-" + mode)
+        run(sys.executable, ROOT / "crank", "build", fixture, "--target", "native",
+            "--native-artifact", "exe", *flags, "-o", folder)
+        for level in ("-O0", "-O2"):
+            obj = OUTPUT / f"float-{mode}{level}.o"
+            run("zig", "cc", "-target", TARGET, "-std=c11", level, "-ffp-contract=off",
+                "-fno-fast-math", "-fno-vectorize", "-fno-slp-vectorize",
+                "-Dmain=run_float_fixture", "-c", folder / "module.c", "-o", obj)
+            # Inspect before linking musl. Optimization can fold known inputs.
+            if level == "-O0":
+                asm = run("llvm-objdump", "-d", obj, stdout=subprocess.PIPE).stdout
+                obj.with_suffix(".asm").write_text(asm)
+                for shape in ("4s", "2d"):
+                    for op in ("fadd", "fsub", "fmul", "fdiv"):
+                        packed = re.search(rf"\b{op}\s+v[0-9]+\.{shape},", asm)
+                        if bool(packed) != (mode == "vector"):
+                            raise RuntimeError(f"Unexpected {op} {shape} selection in {obj}")
+            execute(qemu, obj, driver, ["-fsanitize=undefined"])
+            passed.append(f"{mode}{level}")
+    return passed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default=shutil.which("qemu-aarch64-static") or "qemu-aarch64")
@@ -100,6 +131,7 @@ def main():
     run(sys.executable, ROOT / "crank", "test", HERE / "corners.crk", "--backend", "all")
     corners(args.qemu, False)
     corners(args.qemu, True)
+    floats = floating_point(args.qemu)
     passed = []
     for script, operations in (("run", ("add",)), ("arithmetic", ("sub", "mul")), ("compare", ("compare",))):
         folder = OUTPUT / script
@@ -116,7 +148,7 @@ def main():
                 execute(args.qemu, folder / f"{stem}.o", driver, flags)
                 passed.append(f"{op}-{mode}")
                 print(f"{op} {mode} passed")
-    report.write_text(json.dumps({"target": TARGET, "versions": versions, "executed": passed,
+    report.write_text(json.dumps({"target": TARGET, "versions": versions, "executed": passed, "float": floats,
                                   "corners": ["four backends", "scalar", "vector"]}, indent=2) + "\n")
 
 
