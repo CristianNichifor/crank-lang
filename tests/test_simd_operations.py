@@ -118,7 +118,17 @@ class SimdOperationTests(unittest.TestCase):
             self.run_backends(source, len(tests))
 
     def test_storage_and_generic_calls_on_all_backends(self):
-        self.run_backends(FIXTURE, 2)
+        self.run_backends(FIXTURE, 3)
+
+    def test_bare_vector_does_not_claim_equal_bound(self):
+        self.diagnostic("""fn same(comptime T: Type, a: T, b: T) -> bool where T: Equal {
+    return a == b
+}
+fn main() {
+    let v = simd.splat(i32, 4, 7)
+    assert(same(v, v))
+}
+""", 'E223')
 
     def diagnostic(self, source, expected):
         with tempfile.TemporaryDirectory() as folder:

@@ -541,6 +541,18 @@ to open sockets, perform DNS lookup or access the host.
   sequences represent numeric endpoints. This encoding is independent of
   OS socket address layouts.
 
+- `parse_ipv6(data)` returns an `IPv6Address` with 16 network-order octets.
+  Accept eight groups of one to four hexadecimal digits, optionally compressing
+  one or more zero groups with a single `::`. A final strict dotted IPv4
+  address may replace the last two groups. Zone identifiers are rejected.
+  Invalid input fails with `InvalidAddress`.
+- `parse_ipv6_endpoint(data)` requires `[address]:port` and returns an
+  `IPv6Endpoint` with the IPv6 address and a `u16` port. Missing delimiters
+  give `InvalidEndpoint`. The decimal port uses the IPv4 rules.
+  `encode_ipv6_endpoint` and `decode_ipv6_endpoint` use exactly 18 bytes,
+  the 16 octets followed by the big-endian port. Other lengths fail with
+  `InvalidEncoding`.
+
 These functions allocate no storage, retain no view into their inputs and
 have the same behavior on every backend. Actual network I/O remains
 behind the future capability-bearing `core:net` API.
@@ -3284,6 +3296,16 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   containers. A fixed stack holds their closing delimiters. Excess nesting
   fails with `NestingLimit`, malformed grammar with `InvalidSyntax`, and
   malformed UTF-8 with `InvalidUtf8`.
+- `visit(data, visitor)` validates a complete array or object, then calls
+  `visitor(key, child)` for each immediate child in source order until it
+  returns false. The callback has type `ref fn([]u8, Value) -> bool`.
+  Keys are borrowed quoted strings for objects and empty slices for arrays.
+  Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
+- `decode_string(data, mut out)` validates one JSON string and returns the
+  count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
+  a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings
+  with `InvalidSyntax` and short buffers with `NoRoom`. Errors leave output
+  unchanged.
 - `write_string(data: []u8, out: mut []u8) -> json.Error!usize` writes the
   quoted JSON representation of UTF-8 bytes and returns the number of bytes
   written. It escapes quotes, backslashes and control bytes (as lowercase

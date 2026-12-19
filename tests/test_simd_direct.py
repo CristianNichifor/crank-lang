@@ -10,13 +10,13 @@ from tools.profiling import wasm_instruction_profile as profile
 
 
 class DirectSimdTests(unittest.TestCase):
-    def generate(self, source):
+    def generate(self, source, **options):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "main.crk"
             path.write_text(source, encoding="utf-8")
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])
-            return DirectWasmBackend(checker).generate()
+            return DirectWasmBackend(checker, **options).generate()
 
     def test_explicit_vectors_use_only_scalar_instructions(self):
         binary, manifest = self.generate('''import "base:simd"
@@ -44,6 +44,7 @@ fn main() {}
 }
 fn main() {}
 '''
+        self.assertEqual(self.generate(scalar), self.generate(scalar, experimental_v128=True))
         self.assertEqual(self.generate(scalar),
                          self.generate('import "base:simd"\n' + scalar))
 

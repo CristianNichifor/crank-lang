@@ -1,5 +1,6 @@
 """Review-only pricing checks, with no production weight changes."""
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -22,6 +23,38 @@ class PricingProbeTests(unittest.TestCase):
                             if opcode not in probe.DIVISION_LANES))
         self.assertEqual(probe.profile.OP_WEIGHTS, production)
         self.assertFalse(any((0xfd, opcode) in production for opcode in prices))
+
+    def test_llvm_counts_distinguish_unnamed_direct_functions(self):
+        functions, names = probe.llvm_counts("""
+00000004 <CODE>:
+00000005 <>:
+      06: fd 6e    i8x16.add
+00000009 <wrapper>:
+      0a: 0b       end
+0000000c <>:
+      0d: fd 8e 01 i16x8.add
+""", by_index=True)
+        self.assertEqual(functions, {'function_0': {0x6e: 1}, 'function_2': {0x8e: 1}})
+        self.assertEqual(names, {0x6e: 'i8x16.add', 0x8e: 'i16x8.add'})
+
+    @unittest.skipUnless(shutil.which('llvm-objdump') and shutil.which('node'), 'requires LLVM and Node')
+    def test_direct_integer_fixture_rejects_unpriced_adds(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        scalar, vector = (Path(folder.name) / f'{name}.wasm' for name in ('scalar', 'vector'))
+        prices = probe.candidate_prices()
+        off = probe.direct_inventory(scalar, False, prices)
+        self.assertEqual(off['static_occurrences'], 0)
+        on = probe.direct_inventory(vector, True, prices)
+        self.assertIn('Unpriced SIMD instruction', on['enforcement'])
+        self.assertEqual(on['candidate_simd_static_cost'], 32)
+        self.assertEqual(on['distinct_opcodes'], 6)
+        log = probe.run('node', str(probe.HERE / 'direct-smoke.mjs'), str(scalar), str(vector))
+        self.assertEqual(log.count('8 integer shapes passed'), 2)
+        del prices[0x8e]
+        partial = probe.direct_inventory(vector, True, prices)
+        self.assertIsNone(partial['candidate_simd_static_cost'])
+        self.assertEqual(probe.coverage({'direct': partial}, prices)[0], ['0x8e i16x8.add'])
 
     def test_invalid_candidate_rows_are_refused(self):
         load = '0x00\tv128.load\tload\t1\n'

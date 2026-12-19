@@ -1,40 +1,80 @@
-/* Private Linux prototype for a cancellation-aware read. A wake descriptor
+/* Private POSIX prototype for a cancellation-aware read. A wake descriptor
    belongs to a cancellation lifetime, not to the borrowed file descriptor.
    Readers and the signalling thread must finish before the wake is closed.
    The file descriptor must stay open with exclusive read access until the
    call returns. Readiness is dependable for a pipe with a single reader;
    a regular-file read may still block after poll and cannot be interrupted
    by this prototype. No compiler lowering currently includes this header. */
-#if defined(__linux__) && !defined(__wasm__) && !defined(_WIN32)
+#if (defined(__linux__) || defined(__APPLE__)) && !defined(__wasm__) && !defined(_WIN32)
 #define UNI_CANCEL_FILE_READ_SUPPORTED 1
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
 #include <stdint.h>
+#if defined(__APPLE__) || defined(UNI_CANCEL_TEST_PIPE)
+#define UNI_CANCEL_PIPE_WAKE 1
+#include <fcntl.h>
+#else
 #include <sys/eventfd.h>
+#endif
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 /* Private outcomes; these are not part of HOST-ABI.md. */
 enum { UNI_CANCEL_READ_FAILED = -1, UNI_CANCEL_READ_CANCELLED = -2, UNI_CANCEL_READ_DEADLINE = -3 };
-typedef struct { int descriptor; } uni_cancel_read_wake;
+typedef struct {
+    int descriptor;
+#ifdef UNI_CANCEL_PIPE_WAKE
+    int writer;
+#endif
+} uni_cancel_read_wake;
 
 static inline int uni_cancel_read_open(uni_cancel_read_wake *wake) {
+#ifdef UNI_CANCEL_PIPE_WAKE
+    /* Darwin has no eventfd. Keep the read end alive until every signaller
+       has joined. The host must exclude concurrent fork/exec during setup. */
+    wake->descriptor = wake->writer = -1;
+    int ends[2];
+    if (pipe(ends) < 0) return -1;
+    for (int i = 0; i < 2; ++i) {
+        int flags = fcntl(ends[i], F_GETFL);
+        if (flags < 0 || fcntl(ends[i], F_SETFD, FD_CLOEXEC) < 0 ||
+                fcntl(ends[i], F_SETFL, flags | O_NONBLOCK) < 0) {
+            close(ends[0]);
+            close(ends[1]);
+            return -1;
+        }
+    }
+    wake->descriptor = ends[0];
+    wake->writer = ends[1];
+    return 0;
+#else
     wake->descriptor = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     return wake->descriptor < 0 ? -1 : 0;
+#endif
 }
 
 /* The wake stays readable once cancellation is requested. In particular,
    one reader cannot consume the signal intended for another reader. */
 static inline int uni_cancel_read_signal(const uni_cancel_read_wake *wake) {
+#ifdef UNI_CANCEL_PIPE_WAKE
+    ssize_t result;
+    do result = write(wake->writer, "x", 1); while (result < 0 && errno == EINTR);
+    return result == 1 || (result < 0 && errno == EAGAIN) ? 0 : -1;
+#else
     int result;
     do result = eventfd_write(wake->descriptor, 1); while (result < 0 && errno == EINTR);
     return result < 0 && errno != EAGAIN ? -1 : 0;
+#endif
 }
 
 static inline void uni_cancel_read_close(uni_cancel_read_wake *wake) {
     if (wake->descriptor >= 0) {
+#ifdef UNI_CANCEL_PIPE_WAKE
+        close(wake->writer);
+        wake->writer = -1;
+#endif
         close(wake->descriptor);
         wake->descriptor = -1;
     }
@@ -88,6 +128,9 @@ static inline int uni_cancel_file_read_until(const uni_cancel_read_wake *wake, i
                                             const struct timespec *deadline) {
     if (wake->descriptor < 0 || file < 0 || file == wake->descriptor)
         return UNI_CANCEL_READ_FAILED;
+#ifdef UNI_CANCEL_PIPE_WAKE
+    if (file == wake->writer) return UNI_CANCEL_READ_FAILED;
+#endif
     struct stat status;
     for (;;) {
         int stopped = uni_cancel_read_check(wake, deadline);

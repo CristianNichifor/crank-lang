@@ -51,3 +51,16 @@ after removing it from the queue. Otherwise it uses the usual locked join.
 Compare both variants to `guarded` within the same run. Cachegrind serializes
 thread execution and changes scheduling. Its instruction counts cannot
 establish a native speedup or predict how often a worker wins the race.
+
+For native elapsed time on Linux or macOS, use a separate output directory
+to preserve the instruction-count report.
+
+```sh
+python3 benchmarks/paired-file-read/attribute.py --completion --wall --samples 21 \
+  --output outputs/paired-file-read-wall
+```
+
+This runs the same whole-unit controls in shuffled order after a validation
+warmup. The `wall_ns` samples include process startup, worker initialization
+and exit. Compare distributions within one run. Scheduling and filesystem
+cache variation can exceed the difference between completion variants.

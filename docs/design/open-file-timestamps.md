@@ -39,9 +39,10 @@ time records changes to metadata and needs its own meaning.
   Windows values in [2³¹, 2³²) seconds, including genuine dates in that range,
   because it cannot distinguish them from wrapped negative seconds.
 - Native Windows currently queries size using `_fstat64`, which does not
-  preserve fractional seconds for modification time. Investigate
-  `GetFileTime` on the held OS handle, conversion from 100-ns ticks since
-  1601, error mapping and invalid CRT descriptors on an actual Windows runner
+  preserve fractional seconds for modification time. The private C conversion
+  helper checks unsigned FILETIME ticks against both signed nanosecond limits
+  before scaling. The remaining work is to test
+  `GetFileTime` on the held OS handle, error mapping and invalid CRT descriptors on an actual Windows runner
   before completing that adapter.
 
 ## WASI preview 1 representation gap
@@ -57,8 +58,9 @@ unavailable, preserving the output slot.
 For nonnegative in-range timestamps, the probe can convert the unsigned
 value exactly. Hosts might reject a pre-epoch stat or clamp it to a nonnegative
 value, and clamping cannot be identified from the returned value alone.
-Wasmtime behavior, including the treatment of pre-epoch values and overflow,
-needs independent verification before specifying a portable query. A hosted
+On Linux, Wasmtime 51.0.0 returned success and zero for both `-123456789`
+and `-1` ns. The returned timestamp is indistinguishable from the actual
+epoch. This limits portable signed queries through preview 1. A hosted
 custom provider can expose signed values directly through a future guest ABI.
 
 ## Validation and decisions before integration
@@ -72,8 +74,7 @@ permission errors and absent or out-of-range metadata. The WASI probe also
 checks `fd_read` before and after the stat, a closed descriptor, ordinary
 positive time and wrapped negative time on Node.
 
-Locally on Linux, five focused tests passed. Windows and macOS have no
-actual local result, and Wasmtime was unavailable. The prototype adds no
+Windows and macOS still need actual host verification. The prototype adds no
 compiler intrinsic or import. The next design review needs to settle how
 WASI hosts express unsupported pre-epoch times, the signed output ABI and
 whether the API is a separate `modified` query or the beginning of a metadata

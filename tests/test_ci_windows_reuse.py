@@ -1,5 +1,9 @@
 """Exercise the Windows shadow proof without network access or Git writes."""
 import copy
+import hashlib
+import io
+import json
+import zipfile
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +55,37 @@ class WindowsReuseTests(unittest.TestCase):
             result, actual = reuse.verify(self.evidence, 42, self.trusted)
         self.assertEqual(result, expected, actual)
         self.assertIn(reason, actual)
+
+    def test_downloaded_artifact_binding(self):
+        prior = self.evidence['prior']
+        for job in prior['jobs']['jobs']:
+            name = job['name']
+            with self.subTest(name=name):
+                receipt = prior['receipts'][name]
+                stamp = dict(format='crank.windows-fingerprint.v1', job=name, run_id=1,
+                             attempt=1, commit=self.tested, tools=receipt['tools'])
+                stream = io.BytesIO()
+                with zipfile.ZipFile(stream, 'w') as bundle:
+                    bundle.writestr('fingerprint.json', json.dumps(stamp))
+                    bundle.writestr('junit.xml' if name.startswith('units') else 'corpus.log', receipt['report'])
+                archive = stream.getvalue()
+                part = f"units-{job['id']}" if name.startswith('units') else 'corpus-0'
+                artifact = dict(name=f'platform-{part}-windows-1-1', expired=False,
+                                digest='sha256:' + hashlib.sha256(archive).hexdigest(),
+                                workflow_run=dict(id=1, head_sha=self.head, repository_id=42, head_repository_id=42))
+
+                def read(metadata=artifact, data=archive, commit=self.tested):
+                    return reuse.artifact_receipt(prior['run'], job, metadata, data, commit, 42)
+
+                self.assertEqual(read(), receipt)
+                with self.assertRaisesRegex(ValueError, 'digest'):
+                    read(data=archive + b'changed')
+                with self.assertRaisesRegex(ValueError, 'identity'):
+                    read(commit=self.current)
+                for changed in (dict(artifact, expired=True), dict(artifact, name='other'),
+                                dict(artifact, workflow_run=dict(artifact['workflow_run'], id=2))):
+                    with self.assertRaisesRegex(ValueError, 'provenance'):
+                        read(metadata=changed)
 
     def test_exact_pr_to_dev_shadow_match(self):
         self.verdict(True, 'shadow only')
@@ -116,8 +151,16 @@ class WindowsReuseTests(unittest.TestCase):
         receipt = self.evidence['prior']['receipts'][self.unit_name]
         receipt['report'] = '<testsuite tests="1" failures="0" errors="0"/>'
         self.verdict(False, 'JUnit report')
-        receipt['report'] = '<testsuite tests="1" failures="0" errors="0"><testcase><skipped/></testcase></testsuite>'
+        receipt['report'] = '<testsuite tests="1" failures="0" errors="0" skipped="1"><testcase><skipped/></testcase></testsuite>'
         self.verdict(False, 'no successful unit test')
+
+    def test_unreconciled_junit_counts_require_fresh_tests(self):
+        receipt = self.evidence['prior']['receipts'][self.unit_name]
+        report = receipt['report']
+        receipt['report'] = report.replace('tests="1"', 'tests="2854"')
+        self.verdict(False, 'declares 2854 tests but lists 1 cases')
+        receipt['report'] = report.replace('tests="1"', 'tests="1" skipped="1"')
+        self.verdict(False, 'skip count differs')
 
     def test_corpus_missing_result(self):
         receipt = self.evidence['prior']['receipts']['corpus (windows-latest)']

@@ -1,6 +1,7 @@
 module core.json
 
 import "core:utf8"
+import "core:format_digits"
 
 pub error Error {
     include utf8.Error,
@@ -226,4 +227,87 @@ export fn write_string(data: []u8, out: mut []u8) -> Error!usize {
     }
     out[at] = '"'
     return needed
+}
+
+/// Visit direct children in source order, preserving duplicate keys. An array
+/// supplies an empty key view, an object supplies a quoted JSON string.
+/// Validate the entire document before calling the visitor.
+export fn visit(data: []u8, visitor: ref fn([]u8, Value) -> bool) -> Error!void {
+    let parent = try parse(data)
+    if parent.kind != Kind.Array and parent.kind != Kind.Object { fail Error.InvalidSyntax }
+    let raw = parent.raw
+    mut at = skip(raw, 1)
+    while at < raw.len - 1 {
+        let start = at
+        mut key_end = at
+        if parent.kind == Kind.Object {
+            key_end = try string_end(raw, at)
+            at = skip(raw, try expect(raw, skip(raw, key_end), ':'))
+        }
+        let end = try value_end(raw, at)
+        let child = Value { kind: try classify(raw[at]), raw: raw[at..end] }
+        if !visitor(raw[start..key_end], child) { return }
+        at = skip(raw, end)
+        if raw[at] == ',' { at = skip(raw, at + 1) }
+    }
+}
+
+// Four digits already checked by string_end.
+fn code_unit(raw: []u8, at: usize) -> u32 {
+    mut value: u32 = 0
+    for byte in raw[at..at + 4] {
+        value = value * 16
+        if digit(byte) { value += (byte - '0') as u32 }
+        else { value += ((byte | 32) - 'a' + 10) as u32 }
+    }
+    return value
+}
+
+fn decode_pass(raw: []u8, out: mut []u8, write: bool) -> Error!usize {
+    mut at: usize = 1
+    mut used: usize = 0
+    while at < raw.len - 1 {
+        mut byte = raw[at]
+        at += 1
+        if byte == 92 {
+            byte = raw[at]
+            at += 1
+            if byte == 'u' {
+                mut scalar = code_unit(raw, at)
+                at += 4
+                if scalar >= 0xd800 and scalar <= 0xdbff {
+                    if raw.len - at < 6 or raw[at] != 92 or raw[at + 1] != 'u' { fail Error.InvalidUtf8 }
+                    let low = code_unit(raw, at + 2)
+                    if low < 0xdc00 or low > 0xdfff { fail Error.InvalidUtf8 }
+                    scalar = 0x10000 + (scalar - 0xd800) * 1024 + (low - 0xdc00)
+                    at += 6
+                }
+                mut bytes = [4]u8 { repeat 0 }
+                let size = format_digits.scalar_utf8(mut bytes, 0, scalar) catch |why| { fail Error.InvalidUtf8 }
+                if write {
+                    for i in 0..size { out[used + i] = bytes[i] }
+                }
+                used += size
+                continue
+            }
+            if byte == 'b' { byte = 8 }
+            else if byte == 'f' { byte = 12 }
+            else if byte == 'n' { byte = 10 }
+            else if byte == 'r' { byte = 13 }
+            else if byte == 't' { byte = 9 }
+        }
+        if write { out[used] = byte }
+        used += 1
+    }
+    return used
+}
+
+/// Decode one quoted JSON string to UTF-8. Reject unpaired surrogates.
+/// On any failure leave the caller's output unchanged.
+export fn decode_string(data: []u8, out: mut []u8) -> Error!usize {
+    let value = try parse(data)
+    if value.kind != Kind.String { fail Error.InvalidSyntax }
+    let needed = try decode_pass(value.raw, mut out, false)
+    if needed > out.len { fail Error.NoRoom }
+    return decode_pass(value.raw, mut out, true)
 }

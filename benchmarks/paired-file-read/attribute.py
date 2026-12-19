@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attribute user-space instructions to the file guard and the task pool."""
+"""Attribute process time or user-space instructions to the file guard and the task pool."""
 import argparse
 import hashlib
 import json
@@ -7,9 +7,10 @@ from pathlib import Path
 import random
 import stat
 import sys
+import time
 
 from completion import publish_completion
-from run import ROOT, cachegrind_count, run, summary
+from run import ROOT, cachegrind_count, machine, run, summary
 
 GUARD = '    if (executor && !uni_task_files_independent(left,right)) executor=0;'
 DISPATCH = '    uni_task_group(pair,2,executor);'
@@ -46,7 +47,7 @@ def sources(folder):
     }
 
 
-def measure(folder, output, samples, completion=False, cachegrind=False):
+def measure(folder, output, samples, completion=False, cachegrind=False, wall=False):
     sys.path.insert(0, str(ROOT))
     try:
         from crank_lang.tooling import native_instruction_profile as profile
@@ -80,6 +81,14 @@ def measure(folder, output, samples, completion=False, cachegrind=False):
         rng.shuffle(order)
         orders.append(order)
         for name in order:
+            if wall:
+                start = time.perf_counter_ns()
+                result = run([binaries[name]], cwd=folder)
+                elapsed = time.perf_counter_ns() - start
+                if result.stdout != expected:
+                    raise AssertionError(f'Timed program {name} did not match the output oracle')
+                counts[name].append(elapsed)
+                continue
             if cachegrind:
                 path = output / f'{name}.cachegrind'
                 counts[name].append(cachegrind_count(binaries[name], folder, expected, path))
@@ -89,7 +98,8 @@ def measure(folder, output, samples, completion=False, cachegrind=False):
                 raise AssertionError(f'Counted program {name} did not match the output oracle')
             counts[name].append(found['instructions'])
     verify_inputs(folder, report)
-    result = {'method': 'Cachegrind Ir' if cachegrind else 'perf_event_open',
+    method = 'wall_ns' if wall else 'Cachegrind Ir' if cachegrind else 'perf_event_open'
+    result = {'method': method, 'machine': machine(),
               'expected_stdout': expected, 'inputs': report['inputs'], 'commands': commands,
               'generated_source_sha256': hashes, 'orders': orders, 'counts': counts,
               'summary': {name: summary(values) for name, values in counts.items()}}
@@ -103,11 +113,15 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT / 'outputs/paired-file-read-attribution')
     parser.add_argument('--samples', type=int, default=9)
     parser.add_argument('--completion', action='store_true', help='include guarded completion experiments')
-    parser.add_argument('--cachegrind', action='store_true', help='use Valgrind Cachegrind Ir instead of perf')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--wall', action='store_true', help='measure native process elapsed nanoseconds')
+    mode.add_argument('--cachegrind', action='store_true', help='use Valgrind Cachegrind Ir instead of perf')
     args = parser.parse_args()
-    if sys.platform != 'linux' or args.samples < 2:
-        parser.error('Linux and two or more samples are required')
-    measure(args.benchmark_output.resolve(), args.output.resolve(), args.samples, args.completion, args.cachegrind)
+    if sys.platform != 'linux' and not (sys.platform == 'darwin' and args.wall):
+        parser.error('requires Linux or macOS with --wall')
+    if args.samples < 2:
+        parser.error('two or more samples are required')
+    measure(args.benchmark_output.resolve(), args.output.resolve(), args.samples, args.completion, args.cachegrind, args.wall)
 
 
 if __name__ == '__main__':

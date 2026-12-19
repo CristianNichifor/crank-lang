@@ -100,12 +100,19 @@ def body_counts(binary):
         yield len(imported) + index, counts
 
 
-def llvm_counts(disassembly):
+def llvm_counts(disassembly, *, by_index=False):
+    index = 0
     functions, mnemonics, current = {}, {}, None
     for line in disassembly.splitlines():
-        header = re.match(r'^\w+ <([^>]+)>:', line)
+        header = re.match(r'^\w+ <([^>]*)>:', line)
         if header:
-            current = header[1]
+            # Direct Wasm has no name section. LLVM emits <> for its internal
+            # functions and export names for wrappers, all in code order.
+            if by_index and header[1] != 'CODE':
+                current = f'function_{index}'
+                index += 1
+            else:
+                current = header[1]
             continue
         instruction = re.match(r'^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2}\s+)+)\s*([\w.]+)', line)
         if instruction is None:
@@ -125,12 +132,35 @@ def llvm_counts(disassembly):
     return functions, mnemonics
 
 
-def inventory(path, disassembly, enabled, prices):
+def direct_inventory(path, enabled, prices):
+    """Review the same integer fixture as the native probe, without installing weights."""
+    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+    from crank_lang.frontend.modules import compile_path
+
+    _, checker, diagnostics, _ = compile_path(ROOT / 'tools/checks/simd_native_probe/integer.crk')
+    if diagnostics:
+        raise RuntimeError(diagnostics)
+    binary, _ = DirectWasmBackend(checker, experimental_v128=enabled).generate()
+    path.write_bytes(binary)
+    return inventory(path, enabled, prices, by_index=True)
+
+
+def inventory(path, enabled, prices, *, by_index=False):
+    disassembly = run('llvm-objdump', '-d', str(path))
+    path.with_suffix('.disassembly.txt').write_text(disassembly)
     binary = path.read_bytes()
-    functions = binary_counts(binary)
-    llvm, mnemonics = llvm_counts(disassembly)
+    if by_index:
+        # The Direct fixture is import-free, so code order equals function index.
+        functions = {f'function_{index}': counts for index, counts in body_counts(binary)}
+    else:
+        functions = binary_counts(binary)
+    llvm, mnemonics = llvm_counts(disassembly, by_index=by_index)
     if {name: counts for name, counts in functions.items() if counts} != llvm:
         raise ValueError(f'Decoder and LLVM inventories disagree: {path}')
+    return report_inventory(path, binary, functions, mnemonics, enabled, prices)
+
+
+def report_inventory(path, binary, functions, mnemonics, enabled, prices):
     explicit, ambient = Counter(), Counter()
     for name, counts in functions.items():
         (ambient if name.startswith('ambient_') else explicit).update(counts)
@@ -195,12 +225,17 @@ def main():
         path = output / f'{name}.wasm'
         simd = ['-msimd128'] if enabled else []
         run('clang', *common, *optimization, *simd, str(HERE / 'probe.c'), '-o', str(path))
-        disassembly = run('llvm-objdump', '-d', str(path))
-        path.with_suffix('.disassembly.txt').write_text(disassembly)
-        reports[name] = inventory(path, disassembly, enabled, prices)
+        reports[name] = inventory(path, enabled, prices)
         binaries.append(str(path))
+    direct = []
+    for name, enabled in [('direct-off', False), ('direct-on', True)]:
+        path = output / f'{name}.wasm'
+        reports[name] = direct_inventory(path, enabled, prices)
+        direct.append(str(path))
+    smoke = run('node', str(HERE / 'smoke.mjs'), *binaries)
+    smoke += run('node', str(HERE / 'direct-smoke.mjs'), *direct)
+    (output / 'smoke.log').write_text(smoke)
     (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
-    (output / 'smoke.log').write_text(run('node', str(HERE / 'smoke.mjs'), *binaries))
     missing, unobserved = coverage(reports, prices)
     (output / 'coverage.json').write_text(json.dumps({
         'candidate_rows': len(prices), 'missing': missing, 'unobserved': unobserved,

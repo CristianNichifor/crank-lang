@@ -13,7 +13,7 @@ C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 There are no language, runtime, CLI or build-default changes.
 
-The seven focused tests cover the following cases.
+The eight focused tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -36,6 +36,9 @@ The seven focused tests cover the following cases.
 - A worker paused after all additions but before publishing completion is
   released after cancellation. Its completion transition fails, preserving
   the cancelled state even though all additions have happened.
+- Duplicate entries cannot claim running or terminal jobs. A fresh worker
+  reuses a cancelled slot in the same memory only after the previous worker
+  has exited. This relies on host teardown before resetting the slot.
 - Import checks verify rejection of unshared memory and a shared memory with
   an incompatible maximum. The scalar module has no imports, a plain memory
   and the same result. LLVM disassembly confirms that atomics are emitted only

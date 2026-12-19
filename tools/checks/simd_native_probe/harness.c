@@ -11,6 +11,10 @@ DECLARE(int8_t, add_i8);
 DECLARE(uint8_t, add_u8);
 DECLARE(int16_t, add_i16);
 DECLARE(uint16_t, add_u16);
+DECLARE(int32_t, add_i32);
+DECLARE(uint32_t, add_u32);
+DECLARE(int64_t, add_i64);
+DECLARE(uint64_t, add_u64);
 
 static uint64_t next_bits(uint64_t *state) {
     *state ^= *state << 13;
@@ -49,6 +53,10 @@ int main(void) {
     TEST(uint8_t, uint8_t, add_u8, 16);
     TEST(int16_t, uint16_t, add_i16, 8);
     TEST(uint16_t, uint16_t, add_u16, 8);
+    TEST(int32_t, uint32_t, add_i32, 4);
+    TEST(uint32_t, uint32_t, add_u32, 4);
+    TEST(int64_t, uint64_t, add_i64, 2);
+    TEST(uint64_t, uint64_t, add_u64, 2);
     puts("256 runtime cases per shape: all wrapping results matched");
     return 0;
 }

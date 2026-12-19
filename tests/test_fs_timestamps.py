@@ -145,7 +145,37 @@ for (const nanos of [-(1n << 63n), -1n, 0n, (1n << 63n) - 1n]) {
                 _, expected = held_file(root, requested)
                 self.run_ok(['node', '--input-type=module', '-e', script, NODE_FILES.as_uri(), str(expected)], root)
 
-    def test_wasi_positive_and_wrapped_negative_timestamp(self):
+    def test_wasi_pre_epoch_provider_behavior(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            probe = self.compile_probe(folder, wasm=True)
+            node = ['node', ROOT / 'tools/wasi-run.mjs', f'--dir={folder}::.', probe]
+            preferred = wasi_command(probe, folder=folder)
+            commands = [node] if preferred[0] == 'node' else [node, preferred]
+            for requested in (*TIMES[1:], 0):
+                # FILETIME has 100 ns ticks. Use the actual filesystem value
+                # even if a request just before the epoch rounded to zero.
+                _, expected = held_file(folder, requested)
+                for command in commands:
+                    with self.subTest(requested=requested, expected=expected, host=command[0]):
+                        cause, raw, status, value = struct.unpack('<QQqq', self.run_ok(command, folder))
+                        if cause:
+                            self.assertLess(expected, 0)
+                            self.assertIn(status, (-1, -2, -5))
+                            self.assertEqual(value, 42)
+                        elif expected >= 0:
+                            self.assertEqual((raw, status, value), (expected, 0, expected))
+                        elif command is not node and raw == 0:
+                            # Wasmtime 51 clamps negative mtimes to the epoch.
+                            self.assertEqual((status, value), (0, 0))
+                        elif os.name == 'nt' and command is node and raw == expected + (1 << 32) * 10**9:
+                            # Windows Node can widen negative seconds to u32.
+                            # Preview 1 cannot distinguish this from a future date.
+                            self.assertEqual((status, value), (0, raw))
+                        else:
+                            self.assertEqual((raw, status, value), (expected % (1 << 64), -2, 42))
+
+    def test_wasi_positive_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             probe = self.compile_probe(folder, wasm=True)
@@ -155,20 +185,6 @@ for (const nanos of [-(1n << 63n), -1n, 0n, (1n << 63n) - 1n]) {
                 with self.subTest(host=command[0]):
                     cause, raw, status, value = struct.unpack('<QQqq', self.run_ok(command, folder))
                     self.assertEqual((cause, raw, status, value), (0, expected, 0, expected))
-            # Native Node WASI wraps the unsigned pre-epoch value on Linux. This
-            # probe exposes the ambiguity; it never converts a wrapped value back
-            # to negative time. A host error also leaves the output untouched.
-            if os.name != 'nt':
-                _, expected = held_file(folder, TIMES[1])
-                cause, raw, status, value = struct.unpack('<QQqq', self.run_ok(node, folder))
-                if expected < 0 and not cause:
-                    self.assertEqual(raw, expected % (1 << 64))
-                    self.assertEqual((status, value), (-2, 42))
-                elif cause:
-                    self.assertIn(status, (-1, -2, -5))
-                    self.assertEqual(value, 42)
-                else:
-                    self.assertEqual((status, value), (0, expected))
 
 
 if __name__ == '__main__':

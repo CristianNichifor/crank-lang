@@ -54,9 +54,23 @@ static int observed_clock(clockid_t clock, struct timespec *value) {
     }
     return clock_gettime(clock, value);
 }
+#if defined(__APPLE__) || defined(UNI_CANCEL_TEST_PIPE)
+/* Force partial setup failure by closing the second endpoint immediately. */
+static int fail_setup, first_end;
+static int observed_pipe(int ends[2]) {
+    int result = pipe(ends);
+    if (!result && fail_setup) {
+        first_end = ends[0];
+        assert(close(ends[1]) == 0);
+    }
+    return result;
+}
+#define pipe observed_pipe
+#endif
 #define poll observed_poll
 #define clock_gettime observed_clock
 #include "c_cancel_file_read.h"
+#undef pipe
 #undef poll
 #undef clock_gettime
 
@@ -319,26 +333,51 @@ static void deadline_ready_or_cancel(int cancel) {
 }
 
 static void lifetime_errors(void) {
+    uni_cancel_read_wake wake;
+#ifdef UNI_CANCEL_PIPE_WAKE
+    fail_setup = 1;
+    assert(uni_cancel_read_open(&wake) == -1);
+    assert(wake.descriptor == -1 && wake.writer == -1);
+    assert(fcntl(first_end, F_GETFD) < 0 && errno == EBADF);
+    fail_setup = 0;
+#endif
+#ifdef __linux__
     /* Force creation failure without exhausting the machine's descriptors. */
     struct rlimit original, limited;
     assert(getrlimit(RLIMIT_NOFILE, &original) == 0);
     limited = original;
     limited.rlim_cur = 0;
     assert(setrlimit(RLIMIT_NOFILE, &limited) == 0);
-    uni_cancel_read_wake wake;
     assert(uni_cancel_read_open(&wake) == -1);
     assert(wake.descriptor == -1);
     uni_cancel_read_close(&wake);
     assert(setrlimit(RLIMIT_NOFILE, &original) == 0);
+#endif
 
     /* Repeated lifetimes cannot consume resources or clear cancellation. */
     for (int i = 0; i < 100; ++i) {
         assert(uni_cancel_read_open(&wake) == 0);
         int fd = wake.descriptor;
+#ifdef UNI_CANCEL_PIPE_WAKE
+        int writer = wake.writer;
+        assert(fcntl(writer, F_GETFD) & FD_CLOEXEC);
+        assert(fcntl(writer, F_GETFL) & O_NONBLOCK);
+        uint8_t bytes[512] = {0};
+        assert(uni_cancel_file_read(&wake, writer, bytes, 1) == UNI_CANCEL_READ_FAILED);
+        if (!i) {
+            while (write(writer, bytes, sizeof bytes) > 0) {}
+            while (write(writer, bytes, 1) > 0) {}
+            assert(errno == EAGAIN);
+        }
+#else
         assert(eventfd_write(fd, UINT64_MAX - 1) == 0);
+#endif
         assert(uni_cancel_read_signal(&wake) == 0);  /* full counter is already signalled */
         uni_cancel_read_close(&wake);
         assert(fcntl(fd, F_GETFD) < 0 && errno == EBADF);
+#ifdef UNI_CANCEL_PIPE_WAKE
+        assert(wake.writer == -1 && fcntl(writer, F_GETFD) < 0 && errno == EBADF);
+#endif
     }
 }
 
@@ -358,7 +397,7 @@ int main(void) {
 
 
 class CancelFileReadTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == 'linux', 'eventfd prototype requires Linux')
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'POSIX wake probe')
     def test_pipe_read_cancellation_and_wake_lifetime(self):
         clang = shutil.which('clang')
         if clang is None:
@@ -367,9 +406,12 @@ class CancelFileReadTests(unittest.TestCase):
             folder = Path(temp)
             source, binary = folder / 'cancel.c', folder / 'cancel'
             source.write_text(HARNESS, encoding='utf-8')
-            for optimization in ('-O0', '-O2'):
+            variants = [('-O0',), ('-O2',)]
+            if sys.platform == 'linux':
+                variants.append(('-O2', '-DUNI_CANCEL_TEST_PIPE'))
+            for optimization in variants:
                 with self.subTest(optimization=optimization):
-                    built = subprocess.run([clang, '-std=c11', optimization, '-pthread', '-Wall', '-Wextra', '-Werror',
+                    built = subprocess.run([clang, '-std=c11', *optimization, '-pthread', '-Wall', '-Wextra', '-Werror',
                                             '-I', str(HEADER.parent), str(source), '-o', str(binary)],
                                            capture_output=True, text=True, timeout=30)
                     self.assertEqual(built.returncode, 0, built.stderr)

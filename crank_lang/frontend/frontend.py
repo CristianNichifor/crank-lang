@@ -2709,7 +2709,7 @@ class Checker(ViewTypes):
         self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
                   site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
 
-    def exposes_private(self, ty):
+    def exposes_private(self, ty, *, comparison=False):
         """The declaration whose private fields comparing or printing ty would reveal, else None."""
         seen, pending = set(), [ty]
         while pending:
@@ -2721,6 +2721,9 @@ class Checker(ViewTypes):
             declaration = self.records.get(t.name) if t.name in self.records else (
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
+            # Vector equality compares public lane values. Its private storage
+            # field still cannot be projected or exposed by formatting.
+            if comparison and "simd_shape" in declaration.attrs: continue
             if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
@@ -4536,7 +4539,8 @@ class Checker(ViewTypes):
                 self.fail('E172', 'Borrowed descriptors have no equality or identity operation; inspect their pointees', n)
             if n.value in {"==", "!="} and not self.in_capability_module() and any(self.capability_type(ty) for ty in (at, bt)):
                 self.fail("E141", "Host capabilities cannot be compared outside core.host", n)
-            hidden = self.exposes_private(at) or self.exposes_private(bt) if n.value in {"==", "!="} else None
+            hidden = (self.exposes_private(at, comparison=True) or self.exposes_private(bt, comparison=True)
+                      if n.value in {"==", "!="} else None)
             if hidden:
                 self.fail(self.private_code(hidden), "Cannot compare values that expose another module's private fields", n)
             if n.value in {"==", "!="} and any(

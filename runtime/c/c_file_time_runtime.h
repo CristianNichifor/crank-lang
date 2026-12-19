@@ -29,6 +29,18 @@ static inline int uni_file_time_from_parts(int64_t seconds, int64_t nanos, int64
     return 0;
 }
 
+/* Windows FILETIME uses unsigned 100 ns ticks since 1601. Subtract in the
+   unsigned domain before scaling, including dates before the Unix epoch. */
+static inline int uni_file_time_from_ticks(uint64_t ticks, int64_t *out) {
+    const uint64_t epoch=UINT64_C(116444736000000000);
+    uint64_t distance=ticks<epoch ? epoch-ticks : ticks-epoch;
+    /* Neither signed endpoint is divisible by 100. */
+    if (distance>INT64_MAX/100) return UNI_FILE_TIME_UNAVAILABLE;
+    int64_t nanos=(int64_t)distance*100;
+    *out=ticks<epoch ? -nanos : nanos;
+    return 0;
+}
+
 /* WASI preview 1 file times are unsigned nanoseconds. A value above the
    signed range may also be a negative time wrapped by the provider. */
 static inline int uni_file_time_from_wasi(int cause, uint8_t kind, uint64_t nanos, int64_t *out) {
