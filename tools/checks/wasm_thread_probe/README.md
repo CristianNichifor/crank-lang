@@ -100,6 +100,24 @@ using Node workers, structured cloning and real message ports. The adapter
 simulates secure context and isolation flags. It cannot verify browser
 headers, browser worker loading or page responsiveness on an actual engine.
 
+### Browser verification
+
+On 2026-12-19, Headless Chromium 158.0.8127.0 on Linux ran the local
+probe five times in each of three configurations. For each configuration
+we served the same two Wasm binaries and module scripts from loopback.
+
+| Page configuration | Observed behavior |
+| --- | --- |
+| No isolation headers | Scalar fallback before worker startup |
+| Both isolation headers above | Two dedicated workers with separate stack slots |
+| Both headers plus `Content-Security-Policy: worker-src 'none'` | Scalar fallback after policy refusal |
+
+Every call returned 1,001,000. During the isolated runs a 1 ms interval
+on the page continued firing. Each threaded run reported 1,000 operations
+per participant. After each group of five calls, the browser reported zero
+live workers. These checks cover one browser on a local machine. They do
+not establish latency, cross-browser support or production pool safety.
+
 ## Remaining W1–W3 work
 
 - Specify the production entry selector, import return semantics, and stack
@@ -116,10 +134,9 @@ headers, browser worker loading or page responsiveness on an actual engine.
   backends and unchanged non-threaded production artifacts. Run allocator
   stress and actual platform tests in CI.
 - Verify the design's separate `wasi.thread-spawn`/`wasi_thread_start`
-  contract with a compatible Wasmtime. The local probe only exercises Node
-  and the `env` spelling. No Wasmtime executable was available locally.
-- W2 still needs an actual browser run with and without isolation headers,
-  including refusal by worker policy, page responsiveness and teardown.
+  contract with a compatible Wasmtime. The worker probe exercises the `env` spelling
+  under Node and Chromium.
+- W2 still needs automated browser coverage and validation on other engines.
 - W3 still needs Direct Wasm shared-memory imports, atomic instructions,
   stack handling and a synchronized allocator. The probe compiles C with
   Clang and makes no Direct Wasm or Crank code generation claim.
