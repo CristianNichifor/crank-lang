@@ -255,11 +255,12 @@ class CBackend(NativeBoundsFacts):
     # Session factories bypass __init__. They always use scalar SIMD emission.
     _native_vector_add_widths = ()
     _native_vector_compare_widths = ()
+    _native_simd_int = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, whole=False, experimental_narrow_add=False,
                  experimental_narrow_compare=False, experimental_wide_compare=False,
-                 experimental_add32=False, experimental_add64=False):
+                 experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
@@ -270,6 +271,9 @@ class CBackend(NativeBoundsFacts):
             raise ValueError("experimental_add32 must be a bool")
         if type(experimental_add64) is not bool:
             raise ValueError("experimental_add64 must be a bool")
+        if type(experimental_simd_int) is not bool:
+            raise ValueError("experimental_simd_int must be a bool")
+        self._native_simd_int = experimental_simd_int
         if experimental_narrow_add:
             self._native_vector_add_widths = (8, 16)
         if experimental_add32:
@@ -281,7 +285,7 @@ class CBackend(NativeBoundsFacts):
         if experimental_wide_compare:
             self._native_vector_compare_widths += (32, 64)
         if _function_emission_reuse is not None:
-            if self._native_vector_add_widths or self._native_vector_compare_widths:
+            if self._native_vector_add_widths or self._native_vector_compare_widths or self._native_simd_int:
                 raise ValueError("experimental SIMD requires uncached emission")
             from crank_lang.backends.c.emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
@@ -1398,6 +1402,39 @@ class CBackend(NativeBoundsFacts):
         self.line(f"__builtin_memcpy(&{x}, &{a}.f_lanes, sizeof {x});")
         self.line(f"__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});")
         return x, y
+
+    def native_simd_int_body(self, fn):
+        """Specialize only the bundled core:simd_int vector functions, keeping the scalar body for Wasm."""
+        if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
+            return False
+        match = re.fullmatch(r"m[0-9]+__wrapping_(sub|mul)__ct_[0-9]+", fn.value)
+        if not match:
+            return False
+        from crank_lang.frontend.frontend import core_module_path
+        if core_module_path(fn.token) != "simd_int":
+            return False
+        params, result = fn.attrs["params"], fn.attrs["return"]
+        if (len(params) != 2 or fn.attrs.get("using") or fn.value in self.external_functions
+                or any(p.attrs["mutable"] or p.attrs.get("readonly") or p.attrs["type"] != result for p in params)):
+            return False
+        record = self.ir.records.get(result.name)
+        shape = record.attrs.get("simd_shape") if record else None
+        if not shape or shape.elem.name not in INTEGER_TYPES:
+            return False
+        bits = INTEGER_TYPES[shape.elem.name].bits
+        # Both arguments have already been evaluated and copied. Operate on
+        # unsigned bits even for signed lanes, then return the first copy.
+        a, b = (self.env[p.value] for p in params)
+        self.line("#if defined(__clang__) && !defined(__wasm__)")
+        self.line("{")
+        x, y = self.native_vector_inputs(self.ctype(Ty(f"u{bits}")), a, b)
+        op = "-" if match[1] == "sub" else "*"
+        self.line(f"{x} {op}= {y};")
+        self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
+        self.line(f"return {a};")
+        self.line("}")
+        self.line("#else")
+        return True
 
     def simd(self, node):
         """Operations on the shared, aligned aggregate vector representation."""
@@ -3517,7 +3554,10 @@ class CBackend(NativeBoundsFacts):
                 if self.task_file_pair_experiment and self.memory_limit is None:
                     from crank_lang.semantics.task_file_candidates import native_file_read_pairs
                     self.file_pairs = native_file_read_pairs(fn.children, self.ir)
+                vector_body = self._native_simd_int and self.native_simd_int_body(fn)
                 self.block(fn.children)
+                if vector_body:
+                    self.line("#endif")
                 if descriptors:
                     if self.debug_lines: descriptors = map(self.mark_line, descriptors)
                     body_start = self.lines.index(header) + 2  # a spawn puts its thunk before the header
@@ -3896,7 +3936,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3915,8 +3955,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_add32 must be a bool")
     if type(experimental_add64) is not bool:
         raise ValueError("experimental_add64 must be a bool")
+    if type(experimental_simd_int) is not bool:
+        raise ValueError("experimental_simd_int must be a bool")
     if ((experimental_simd or experimental_narrow_compare or experimental_wide_compare
-         or experimental_add32 or experimental_add64)
+         or experimental_add32 or experimental_add64 or experimental_simd_int)
             and (target != "native" or emit is not None or profile != "hosted")):
         raise ValueError("experimental SIMD requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
@@ -4011,7 +4053,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_narrow_add=experimental_simd,
                      experimental_narrow_compare=experimental_narrow_compare,
                      experimental_wide_compare=experimental_wide_compare,
-                     experimental_add32=experimental_add32, experimental_add64=experimental_add64)
+                     experimental_add32=experimental_add32, experimental_add64=experimental_add64,
+                     experimental_simd_int=experimental_simd_int)
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4287,6 +4330,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_COMPARE=1")
     if 32 in emitter._native_vector_compare_widths:
         native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
+    if emitter._native_simd_int:
+        native_common.append("-DUNI_EXPERIMENTAL_SIMD_INT=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
     if NATIVE_THREADS: native_common += native.thread_options(NATIVE_THREADS)
