@@ -14,7 +14,7 @@ extern int start_worker(int start, unsigned argument);
 #define STORE(ptr, value) (*(ptr) = (value))
 #endif
 
-enum { PENDING, RUNNING, COMPLETED, CANCELLED };
+enum { IDLE, INITIALIZING, PENDING, RUNNING, COMPLETED, CANCELLED, LOCAL };
 
 typedef struct {
     unsigned total;
@@ -80,25 +80,34 @@ static int completed_or_cancel(State *state) {
 #endif
 
 EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeout_ns) {
+#ifdef THREADED
+    /* Only the host can restore IDLE after every participant has exited.
+       A nested caller must fail before changing even one job field. */
+    if (!transition(state, IDLE, INITIALIZING))
+        return -2;
+#endif
     STORE(&state->total, 0);
     state->iterations = iterations;
     STORE(&state->worker_count, 0);
     STORE(&state->caller_count, 0);
     STORE(&state->done, 0);
-    STORE(&state->phase, PENDING);
     STORE(&state->gate, 0);
     STORE(&state->partial_ready, 0);
 
 #ifdef THREADED
+    STORE(&state->phase, PENDING);
     int started = start_worker(1, (unsigned)state);
+    /* Close the pending slot before fallback. If a worker already claimed
+       it despite a reported refusal, join it instead of duplicating effects. */
+    int local = started < 0 && transition(state, PENDING, LOCAL);
 #else
-    int started = -1;
+    int local = 1;
+    STORE(&state->phase, LOCAL);
     (void)timeout_ns;
 #endif
     job(state);
     STORE(&state->caller_count, iterations);
-    if (started < 0) {
-        /* A refusal guarantees that the worker has not been started. */
+    if (local) {
         job(state);
         STORE(&state->caller_count, 2 * iterations);
     }

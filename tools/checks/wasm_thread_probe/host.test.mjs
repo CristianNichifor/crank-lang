@@ -10,7 +10,8 @@ const workerStackTop = 3 * 65536;
 const iterations = 1000;
 const expected = iterations * (iterations + 1);
 const timeout = 5_000_000_000n;
-const phase = {pending: 0, running: 1, completed: 2, cancelled: 3};
+const phase = {idle: 0, pending: 2, running: 3, completed: 4, cancelled: 5, local: 6};
+const phaseWord = 5;
 const gate = 6;
 const partialReady = 7;
 
@@ -61,6 +62,9 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                     assert.equal(Atomics.load(words, partialReady), 1);
                     // A second entry cannot claim an in-progress job.
                     assert.equal(guest.worker_entry(argument, 0), 0);
+                    const busy = [...words];
+                    assert.equal(guest.run_jobs(argument, 9, 0n), -2);
+                    assert.deepEqual([...words], busy);
                 }
                 return worker.threadId;
             },
@@ -100,13 +104,14 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     }
     assert.deepEqual(errors, []);
     assert.ok(workers.every(worker => worker.threadId === -1));
-    if (workers.length) {
-        const terminal = [...words];
-        assert.equal(guest.worker_entry(stateAddress, 0), 0);
-        assert.deepEqual([...words], terminal);
-    }
+    const terminal = [...words];
+    assert.equal(guest.worker_entry(stateAddress, 0), 0);
+    assert.equal(guest.run_jobs(stateAddress, 9, 0n), -2);
+    assert.deepEqual([...words], terminal);
+    // Only the owning host knows that worker termination has finished.
+    Atomics.store(words, phaseWord, phase.idle);
     assert.equal(guest.__stack_pointer.value, callerStack);
-    return {result, state: [...words], beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
+    return {result, state: terminal, beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
 }
 
 test('threaded module executes on a real worker and caller', async () => {
@@ -129,8 +134,23 @@ test('threaded module executes on a real worker and caller', async () => {
 test('refused worker startup replays both jobs on the caller', async () => {
     const run = await runThreaded('refused');
     assert.equal(run.result, expected);
-    assert.deepEqual(run.state, [expected, iterations, 0, 2 * iterations, 0, phase.pending, 0, 0]);
+    assert.deepEqual(run.state, [expected, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
     assert.equal(run.started, 0);
+});
+
+test('claimed work is joined even if the host reports refusal', () => {
+    const memory = sharedMemory();
+    let guest;
+    guest = new WebAssembly.Instance(threaded, {env: {
+        memory,
+        start_worker(_, argument) {
+            assert.equal(guest.worker_entry(argument, 0), 1);
+            return -1;
+        },
+    }}).exports;
+    assert.equal(guest.worker_entry(stateAddress, 0), 0);
+    assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);
+    assert.deepEqual([...state(memory)], [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
 });
 
 test('accepted but stalled worker times out without replaying work', async () => {
@@ -199,5 +219,5 @@ test('shared memory compatibility and scalar fallback', () => {
     const guest = new WebAssembly.Instance(scalar).exports;
     assert.ok(guest.memory.buffer instanceof ArrayBuffer);
     assert.equal(guest.run_jobs(stateAddress, iterations, timeout), expected);
-    assert.deepEqual([...state(guest.memory)], [expected, iterations, 0, 2 * iterations, 0, phase.pending, 0, 0]);
+    assert.deepEqual([...state(guest.memory)], [expected, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
 });
