@@ -108,9 +108,13 @@ def _quote(text):
 
 def relative_root(root, project):
     """The location hint is optional when drives or UNC shares differ."""
-    if root.anchor.casefold() != project.anchor.casefold():
+    if root.anchor.lower() != project.anchor.lower():
         return None
-    return Path(os.path.relpath(root, project)).as_posix()
+    try:
+        return Path(os.path.relpath(root, project)).as_posix()
+    except ValueError:
+        # Windows can reject a relative path across distinct mounts.
+        return None
 
 
 def lock_text(project, roots, origins=None):

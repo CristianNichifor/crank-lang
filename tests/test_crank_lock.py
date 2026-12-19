@@ -52,6 +52,8 @@ class LockFileTests(LockCase):
         project = PureWindowsPath("C:/project")
         for root in ("D:/shared", "//server/share/shared"):
             self.assertIsNone(lockfile.relative_root(PureWindowsPath(root), project))
+        with patch("os.path.relpath", side_effect=ValueError("different mounts")):
+            self.assertIsNone(lockfile.relative_root(self.top / "shared", self.app))
         with patch.object(lockfile, "relative_root", return_value=None):
             self.assertEqual(self.run_lock()[0], 0)
             self.assertEqual(self.run_lock(check=True)[0], 0)
