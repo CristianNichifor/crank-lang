@@ -1,14 +1,16 @@
 # Run Crank over TCP with crank-stream
 
-This standalone POSIX host can connect once to an explicitly granted
-numeric TCP endpoint, use an inherited connection or accept one peer on
-an inherited listener. The host checks the actual peer before reading or
-starting the guest. The guest sees two byte pipes through the existing
-`core:io` API. It never inherits a TCP descriptor or selects a destination.
+This standalone host can connect once to an explicitly granted numeric
+TCP endpoint on Windows and POSIX. On POSIX it can also use an inherited
+connection or accept one peer on an inherited listener. The host checks
+the actual peer before reading or starting the guest. The guest sees two
+byte pipes through the existing `core:io` API. It never inherits a TCP
+descriptor or selects a destination.
 
 Use `./crank-stream` from the root of a checkout or unpacked source
 archive. Run `./crank-stream --help` for the supported options. The command
-requires Python 3 and a POSIX host with `poll` and `MSG_DONTWAIT`. Keep
+requires Python 3. On Windows run `python crank-stream` in place of
+`./crank-stream`. POSIX hosts must have `poll` and `MSG_DONTWAIT`. Keep
 the source tree together. You can symlink the launcher into your PATH or
 invoke it by absolute path. Relative source paths resolve from your working
 directory.
@@ -18,8 +20,8 @@ Choose one mode and replace the example source with your Crank entry file.
 | Mode | Required options |
 | --- | --- |
 | Connect once | `--connect DESTINATION --peer GRANT` |
-| Use an existing connection | `--fd FD --peer GRANT` |
-| Accept once | `--fd FD --accept-local LOCAL --peer GRANT` |
+| Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
+| Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
 
 ## Connect once
 
@@ -39,13 +41,14 @@ with a local peer, run this Python example instead.
 ```python
 import socket
 import subprocess
+import sys
 
 with socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
     listener.settimeout(15)
     target = f"127.0.0.1:{listener.getsockname()[1]}"
-    args = ["./crank-stream",
+    args = [sys.executable, "crank-stream",
             "tools/connected_stream/reply.crk",
             "--connect", target, "--peer", target]
     with subprocess.Popen(args) as child, listener.accept()[0] as peer:
@@ -64,7 +67,7 @@ one numeric connection attempt without DNS, retries or fallback. A
 refusal, timeout or unexpected peer closes the socket and prevents guest
 startup. This is a plain TCP stream without TLS or peer authentication.
 
-## Use an inherited connection
+## Use an inherited connection on POSIX
 
 The launching process must pass an open descriptor numbered 3 or higher.
 Passing an integer without inheriting the socket fails. Use `--fd` for
@@ -105,7 +108,7 @@ with socket.socket() as listener:
                 assert child.wait() == 0
 ```
 
-## Accept one connection
+## Accept one connection on POSIX
 
 Add `--accept-local` with the exact address and port of an already
 listening TCP socket. In this mode `--peer` is the allowed **source**
@@ -191,7 +194,13 @@ A completed run returns the guest exit status. Usage errors return 2.
 A refused grant, compilation failure, socket error or timeout returns 1.
 Host diagnostics go to stderr. Guest programs may also return 1 or 2.
 
-Stopping the host with SIGINT or SIGTERM during transfer kills and reaps
+Windows uses two threads for byte transfer because Winsock cannot poll
+anonymous pipes. On timeout the host kills the guest to unblock pipe I/O
+and joins both threads before closing the socket. The TCP waits in those
+threads last at most 200 ms each. Windows rejects `--fd` and
+`--accept-local`.
+
+On POSIX, stopping the host with SIGINT or SIGTERM during transfer kills and reaps
 the guest, closes the host's descriptors and removes the temporary build
 directory. The host exits with 130 or 143 respectively. A guest terminated
 by a signal yields 128 plus the signal number.

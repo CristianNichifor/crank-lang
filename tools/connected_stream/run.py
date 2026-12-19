@@ -248,6 +248,98 @@ def relay(stream, child, timeout, idle_timeout=None):
                 continue
 
 
+def threaded_relay(stream, child, timeout, idle_timeout=None):
+    """Relay one owned connection where socket polling cannot include pipes.
+
+    Each pump holds at most one chunk. Killing the guest releases blocking pipe
+    I/O. Short socket waits bound cleanup even when the peer never sends EOF.
+    """
+    import threading
+
+    start = time.monotonic()
+    end = start + timeout
+    idle_end = end if idle_timeout is None else start + idle_timeout
+    stopped = threading.Event()
+    lock = threading.Lock()
+    errors = []
+    stream.settimeout(0.2)
+
+    def remaining(progress=False):
+        nonlocal idle_end
+        with lock:
+            now = time.monotonic()
+            if now >= min(end, idle_end):
+                raise TimeoutError('idle stream timed out' if idle_end < end else 'stream session timed out')
+            if progress and idle_timeout is not None:
+                idle_end = now + idle_timeout
+            return min(end, idle_end) - now
+
+    def receive():
+        while not stopped.is_set():
+            try:
+                data = stream.recv(CHUNK)
+            except TimeoutError:
+                continue
+            if not data:
+                child.stdin.close()
+                return
+            remaining(progress=True)
+            pending = memoryview(data)
+            while pending and not stopped.is_set():
+                try:
+                    written = child.stdin.write(pending)
+                except BrokenPipeError:
+                    return
+                if not written:
+                    raise BrokenPipeError('no progress writing to guest')
+                pending = pending[written:]
+
+    def send():
+        while not stopped.is_set():
+            data = child.stdout.read(CHUNK)
+            if not data:
+                child.wait()
+                stopped.set()
+                return
+            pending = memoryview(data)
+            while pending and not stopped.is_set():
+                try:
+                    sent = stream.send(pending)
+                except TimeoutError:
+                    continue
+                if not sent:
+                    raise ConnectionError('no progress writing to peer')
+                remaining(progress=True)
+                pending = pending[sent:]
+
+    def pump(transfer):
+        try:
+            transfer()
+        except Exception as exc:
+            with lock:
+                errors.append(exc)
+            stopped.set()
+
+    workers = []
+    try:
+        for transfer in (receive, send):
+            worker = threading.Thread(target=pump, args=(transfer,))
+            worker.start()
+            workers.append(worker)
+        while not stopped.wait(remaining()):
+            # Progress since the wait began can move the idle deadline.
+            pass
+        if errors:
+            raise errors[0]
+        return child.returncode
+    finally:
+        stopped.set()
+        if child.poll() is None:
+            child.kill()
+        for worker in workers:
+            worker.join()
+
+
 def stop(signum, frame):
     # Unwind the active session so the pipes, guest, socket and build directory
     # are released even when a supervisor stops only the host process.
@@ -258,17 +350,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     transport = parser.add_mutually_exclusive_group(required=True)
-    transport.add_argument('--fd', type=int, help='inherited TCP descriptor (3 or higher)')
+    transport.add_argument('--fd', type=int, help='inherited TCP descriptor (POSIX only, 3 or higher)')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
-    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
+    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port (POSIX only)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
-    if os.name != 'posix' or not hasattr(select, 'poll') or not hasattr(socket, 'MSG_DONTWAIT'):
-        parser.error('requires POSIX descriptor passing and poll')
+    if os.name == 'nt':
+        if args.fd is not None:
+            parser.error('Windows supports --connect only. Inherited sockets require POSIX')
+        transfer = threaded_relay
+    elif os.name == 'posix' and hasattr(select, 'poll') and hasattr(socket, 'MSG_DONTWAIT'):
+        transfer = relay
+    else:
+        parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     if args.accept_local is not None and args.fd is None:
         parser.error('--accept-local requires --fd')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
@@ -300,7 +398,7 @@ def main():
             with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   bufsize=0, close_fds=True) as child:
                 try:
-                    status = relay(stream, child, args.timeout, args.idle_timeout)
+                    status = transfer(stream, child, args.timeout, args.idle_timeout)
                     return status if status >= 0 else 128 - status
                 finally:
                     if child.poll() is None:

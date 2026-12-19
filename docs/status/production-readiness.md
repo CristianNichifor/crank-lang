@@ -34,10 +34,11 @@ python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py
 
 ## Networking
 
-The [POSIX launcher](../../tools/connected_stream/README.md) must enforce
-endpoint grants, clean up idle connections and restore inherited listener
-flags. Frame forwarding must agree across all four backends on short chunks,
-missing rights and partial frames. A Windows TCP host remains open.
+The [TCP launcher](../../tools/connected_stream/README.md) must enforce
+outbound endpoint grants and clean up idle connections on Windows and POSIX.
+POSIX must also restore inherited listener flags. Frame forwarding must
+agree across all four backends on short chunks, missing rights and partial
+frames. Windows inherited connections and listeners remain unsupported.
 
 ```sh
 python3 -m pytest -rs tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py
