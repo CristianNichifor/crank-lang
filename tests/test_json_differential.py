@@ -202,6 +202,19 @@ def cases():
 
 
 class JsonDifferentialTests(unittest.TestCase):
+    def test_syntax_import_avoids_numeric_tables(self):
+        from crank_lang.frontend.modules import BUNDLED_CORE, ModuleLoader
+        loader = ModuleLoader()
+        entry = ROOT / 'json-syntax-only.crk'
+        loader.inline_sources[entry] = ('import "core:json"\n'
+                                        'fn main() -> json.Error!void { let value = try json.parse("1") }')
+        _, _, diagnostics, sources = loader.load(entry)
+        self.assertEqual(diagnostics, [])
+        paths = {Path(path) for path in sources}
+        self.assertIn(BUNDLED_CORE / 'json.crk', paths)
+        for name in ('parse.crk', 'pow5.crk', 'json_number.crk'):
+            self.assertNotIn(BUNDLED_CORE / name, paths)
+
     def test_strict_grammar_and_raw_spelling(self):
         inputs = list(dict.fromkeys(cases()))
         expected = [oracle(data) for data in inputs]
