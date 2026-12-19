@@ -153,6 +153,55 @@ class DirectWasmDwarfTests(unittest.TestCase):
             self.assertRegex(parameter, r'DW_AT_name\s+\("x"\)')
             self.assertRegex(parameter, r'DW_AT_location\s+\(DW_OP_WASM_location 0x0 0x0, DW_OP_stack_value\)')
 
+    def test_artificial_slots_opt_in_and_keep_machine_indices(self):
+        module = Module()
+        fn = module.declare_function(('i32',), None)
+        # Reuse slot 1 and read zero-initialized slot 128. Other locals
+        # are unused, including a named temporary. Parameter 0 stays hidden.
+        code = bytes.fromhex('20 00 21 01 41 00 22 01 1a 20 80 01 1a')
+        module.define_function(fn, ('i32',) * 128, code, [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'}, {fn: {1: 'alias', 2: 'temporary'}})
+        binary = module.encode()
+        self.assertNotIn(b'wasm.local[', append_debug_line(binary))
+        info = sections(append_debug_line(binary, wasm_locals=True))[-1][1]
+        self.assertEqual(info.count(b'wasm.local['), 2)
+        self.assertIn(b'wasm.local[1]\0', info)
+        self.assertIn(b'wasm.local[128]\0', info)
+        self.assertIn(b'\x05\xed\0\x80\x01\x9f', info)
+        self.assertNotIn(b'alias', info)
+        self.assertNotIn(b'temporary', info)
+
+    def test_invalid_machine_slot_cannot_supply_a_location(self):
+        module = Module()
+        fn = module.declare_function((), None)
+        module.define_function(fn, ('i64',), b'\x20\x01\x1a', [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'})
+        with self.assertRaisesRegex(ValueError, 'invalid Wasm local index'):
+            append_debug_line(module.encode(), wasm_locals=True)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_artificial_local_types_and_locations(self):
+        module = Module()
+        fn = module.declare_function((), None)
+        types = ('i32', 'i32', 'i64', 'f32', 'f64')
+        code = b''.join(bytes([0x20, i, 0x1a]) for i in range(len(types)))
+        module.define_function(fn, types, code, [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'})
+        self.probe.write_bytes(append_debug_line(module.encode(), wasm_locals=True))
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertEqual(info.count('DW_TAG_base_type'), 4)
+        self.assertEqual(info.count('DW_ATE_unsigned'), 2)
+        self.assertEqual(info.count('DW_ATE_float'), 2)
+        variables = info.split('DW_TAG_variable')[1:]
+        self.assertEqual(len(variables), len(types))
+        for index, (ty, variable) in enumerate(zip(types, variables)):
+            self.assertIn(f'"wasm.local[{index}]"', variable)
+            self.assertRegex(variable, r'DW_AT_artificial\s+\(true\)')
+            self.assertIn(f'"wasm.{ty}"', variable)
+            self.assertIn(f'DW_OP_WASM_location 0x0 {hex(index)}, DW_OP_stack_value', variable)
+
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_engine_results_are_unchanged(self):
         script = """
@@ -166,7 +215,10 @@ for (const path of process.argv.slice(1)) {
     }
 }
 """
-        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe],
+        slots = self.root / 'slots.wasm'
+        slots.write_bytes(append_debug_line(self.binary, wasm_locals=True))
+        self.assertIn(b'wasm.local[', slots.read_bytes())
+        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe, slots],
                        check=True, timeout=20)
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
