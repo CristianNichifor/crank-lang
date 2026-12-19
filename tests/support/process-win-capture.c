@@ -13,7 +13,7 @@ enum { FALSE, TRUE, ERROR_BROKEN_PIPE, ERROR_READ_FAULT, ERROR_INVALID_PARAMETER
 #define INFINITE UINT32_MAX
 enum scenario { OK, PIPE_ONE, PIPE_TWO, SPAWN, PEEK, READ, WAIT, STATUS, TIMEOUT,
                 BUSY, BROKEN, BAD_COMMAND, PRE_CANCEL, SETUP_CANCEL, INVALID_EVENT, ACTIVE_CANCEL,
-                FINAL_CANCEL, WAIT_CANCEL_ERROR };
+                FINAL_CANCEL, FINAL_CLOSE, FINAL_PEEK, FINAL_READ, DESCENDANT, WAIT_CANCEL_ERROR };
 static enum scenario mode;
 static unsigned opened, live, waits, elapsed, last;
 static unsigned stops, exited, reap_fault;
@@ -22,7 +22,7 @@ static DWORD GetLastError(void) { return last; }
 static ULONGLONG GetTickCount64(void) { return elapsed; }
 static BOOL CloseHandle(HANDLE h) {
     assert(h>=1 && h<=5 && (live & (1u<<h)));
-    if (reap_fault==3 && h==5) { last=456; return FALSE; }
+    if ((reap_fault==3 || (mode==FINAL_CLOSE && !exited)) && h==5) { last=456; return FALSE; }
     live &= ~(1u<<h);
     last=99;
     return TRUE;
@@ -96,14 +96,14 @@ static BOOL TerminateProcess(HANDLE child, DWORD code) {
 static BOOL GetExitCodeProcess(HANDLE child, DWORD *code) {
     assert(child==5);
     if (reap_fault==2) { last=456; return FALSE; }
-    if (mode==STATUS) { last=123; return FALSE; }
+    if (mode==STATUS && !exited) { last=123; return FALSE; }
     *code=0xffffffffu;
     return TRUE;
 }
 static BOOL PeekNamedPipe(HANDLE pipe, void *buffer, DWORD size, DWORD *read_count,
                           DWORD *available, DWORD *remaining) {
     assert((pipe==1 || pipe==3) && !buffer && !size && !read_count && !remaining);
-    if (mode==PEEK) { last=123; return FALSE; }
+    if (mode==PEEK || (mode==FINAL_PEEK && waits==3 && pipe==1)) { last=123; return FALSE; }
     if (mode==BROKEN) { last=ERROR_BROKEN_PIPE; return FALSE; }
     *available=mode==TIMEOUT ? 0 : pending[pipe/2];
     return TRUE;
@@ -111,7 +111,9 @@ static BOOL PeekNamedPipe(HANDLE pipe, void *buffer, DWORD size, DWORD *read_cou
 static BOOL ReadFile(HANDLE pipe, uint8_t *into, DWORD size, DWORD *got, void *overlapped) {
     int index=pipe/2;
     assert(!overlapped && size && size<=4096 && size<=pending[index]);
-    if (mode==READ) { last=123; return FALSE; }
+    /* A descendant writes to stderr while the last stdout chunk drains. */
+    if (mode==DESCENDANT && waits==3 && !index && pending[0]==8192) pending[1]+=17;
+    if (mode==READ || (mode==FINAL_READ && waits==3 && pipe==1)) { last=123; return FALSE; }
     *got=waits==3 && size>2000 ? 2000 : size;
     for (DWORD i=0; i<*got; ++i) into[i]=index ? 'E' : 'O';
     consumed[index]+=*got;
@@ -140,6 +142,19 @@ int main(void) {
                 assert(!outputs[1].truncated && outputs[1].used==sizeof errors);
                 for (size_t i=0; i<sizeof errors; ++i) assert(errors[i]=='E');
             } else assert(!outputs[0].used && !outputs[1].used);
+        } else if (mode==DESCENDANT) {
+            assert(!result.error && !pending[0] && pending[1]==17);
+            assert(outputs[1].used==sizeof errors && !outputs[1].truncated);
+        } else if (mode==FINAL_READ || mode==FINAL_PEEK) {
+            assert(result.error==123 && pending[0]==8192);
+            assert(!pending[1] && outputs[1].used==sizeof errors);
+        } else if (mode==FINAL_CLOSE || mode==STATUS) {
+            DWORD original=mode==FINAL_CLOSE ? 456 : 123;
+            assert(result.error==original && result.unfinished==5 && live==(1u<<5));
+            assert(!pending[0] && !pending[1]);
+            exited=1;
+            assert(!uni_process_windows_reap(&result,TRUE,0));
+            assert(!stops && !result.unfinished && result.error==original && result.exit_code==0xffffffffu);
         } else if (mode==BAD_COMMAND) assert(result.error==ERROR_INVALID_PARAMETER && !opened);
         else if (mode==TIMEOUT || mode==BUSY) assert(result.error==ERROR_TIMEOUT && elapsed==7);
         else if (mode==PRE_CANCEL || mode==SETUP_CANCEL || mode==ACTIVE_CANCEL) {

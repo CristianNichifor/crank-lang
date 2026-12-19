@@ -99,9 +99,11 @@ executable path. The caller owns the returned process handle and the captures.
 The [private capture probe](../../runtime/c/c_process_windows_capture.h)
 uses a pair of anonymous pipes. Each turn drains up to 4096 bytes per stream
 even after the caller's buffers fill. The probe retains each prefix and flags
-truncation independently. After the direct child exits it drains a snapshot of
-the remaining bytes, so it need not wait for descendants to close inherited
-writers. The raw Windows exit code is separate from launch and I/O errors.
+truncation independently. After the direct child exits, the probe checks the
+available byte count on both pipes before draining either one. Each final read
+stays within that stream's snapshot even if descendants keep writing. A final
+read failure on one pipe still allows the other to drain. The probe reports the
+first error separately from the raw Windows exit code.
 
 The caller may lend a manual-reset cancellation event. It stays open and
 must not be reset during capture. The probe checks it before pipe setup and
@@ -114,8 +116,10 @@ unfinished child handle to the caller. Replaying the command could repeat
 effects. The caller can wait again with a finite budget or explicitly request
 termination of the direct child. [Termination is asynchronous](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess).
 The reap helper closes the handle after observing exit and reading the code.
-If reaping fails or times out, the caller retains ownership for another
-attempt. The capture error stays separate from the cleanup result.
+If reading the exit code or closing the process handle fails during capture,
+the caller receives the handle for a retry. If reaping fails or times out,
+the caller retains ownership for another attempt. The capture error stays
+separate from the cleanup result.
 
 An internal `CBackend(..., experimental_windows_process=True)` option
 connects the argument encoder and launcher to the ordinary
