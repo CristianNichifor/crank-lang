@@ -42,6 +42,9 @@ if (mode === 'stall') {
         const iterations = new Uint32Array(memory.buffer, argument + 4, 1)[0];
         const pauseAfter = mode === 'running' || mode === 'cancel-running' ? 1 : mode === 'finishing' ? iterations : 0;
         const completed = guest.worker_entry(argument, token, pauseAfter);
-        parentPort.postMessage({threadId, stack: guest.__stack_pointer.value, slot, completed});
+        // Simulate clean worker exit after publishing completion but before
+        // handing its final report to the host.
+        if (mode !== 'exit-before-report')
+            parentPort.postMessage({threadId, stack: guest.__stack_pointer.value, slot, completed});
     }
 }

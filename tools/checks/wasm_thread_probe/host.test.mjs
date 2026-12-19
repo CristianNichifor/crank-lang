@@ -78,10 +78,9 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                 worker.on('error', error => errors.push(error));
                 workers.push(worker);
                 if (mode !== 'stall') {
-                    reports.push(new Promise(resolve => {
+                    reports.push(new Promise((resolve, reject) => {
                         worker.once('message', resolve);
-                        worker.once('error', error => resolve({error: String(error)}));
-                        worker.once('exit', code => resolve({error: `Worker exited before report (${code})`}));
+                        worker.once('exit', code => reject(new Error(`Worker exited before report (${code})`)));
                     }));
                 }
                 if (mode === 'running' || mode === 'finishing' || mode === 'cancel-running') {
@@ -126,6 +125,8 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                         timer = setTimeout(() => reject(new Error('Worker report timed out')), 5000);
                     }),
                 ]);
+            } catch (error) {
+                errors.push(error);
             } finally {
                 clearTimeout(timer);
             }
@@ -133,7 +134,6 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     } finally {
         await Promise.all(workers.map(worker => worker.terminate()));
     }
-    assert.deepEqual(errors, []);
     assert.ok(workers.every(worker => worker.threadId === -1));
     const terminal = [...words];
     assert.equal(guest.cancel_peer(stateAddress, guest.generation(stateAddress)), 0);
@@ -143,6 +143,9 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     // Only the owning host knows that worker termination has finished.
     assert.equal(guest.release_slot(stateAddress, guest.generation(stateAddress)), 1);
     assert.equal(guest.__stack_pointer.value, callerStack);
+    // A guest may already have published all effects when the host loses
+    // its report. Only surface failure after teardown and slot retirement.
+    if (errors.length) throw errors[0];
     return {result, state: snapshot(terminal), beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
 }
 
@@ -152,7 +155,6 @@ test('threaded module executes on a real worker and caller', async () => {
     assert.deepEqual(run.state, [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
     assert.equal(run.started, 1);
     assert.equal(run.workerReports.length, 1);
-    assert.equal(run.workerReports[0].error, undefined);
     assert.equal(run.workerReports[0].completed, 1);
     assert.ok(run.workerReports[0].threadId > 0);
     assert.equal(run.workerReports[0].stack, workerStackTop);
@@ -161,6 +163,19 @@ test('threaded module executes on a real worker and caller', async () => {
     assert.ok(run.workerReports[0].slot >= workerStackTop - 16384 &&
         run.workerReports[0].slot < workerStackTop);
     assert.ok(run.callerStack < workerStackTop - 16384);
+});
+
+test('clean exit without a report fails after teardown without replay', async () => {
+    const memory = sharedMemory();
+    await assert.rejects(runThreaded('exit-before-report', timeout, memory), /Worker exited before report [(]0[)]/);
+    const words = state(memory);
+    assert.deepEqual(snapshot(words), [expected, iterations, iterations, iterations, 1, phase.idle, 0, 0]);
+    assert.deepEqual([...new Int32Array(memory.buffer, stateAddress + 64, 2)], [0, 0]);
+    // The failed submission is retired. A fresh generation may use its stack.
+    const next = await runThreaded('normal', timeout, memory);
+    assert.equal(next.result, expected);
+    assert.equal(words[phaseWord] >>> 3, 2);
+    assert.equal(next.workerReports[0].stack, workerStackTop);
 });
 
 test('refused worker startup replays both jobs on the caller', async () => {

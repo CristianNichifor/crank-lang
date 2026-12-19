@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The sixteen Node handshake tests cover the following cases.
+The seventeen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -23,6 +23,9 @@ The sixteen Node handshake tests cover the following cases.
   the expected sum and a per-participant count. The worker reports its Node
   thread ID, instance stack pointer and address of a live C stack slot.
   The caller checks that the stack slots lie in separate reserved regions.
+- A worker exits cleanly after publishing completion but before sending its
+  report. The host rejects the operation after teardown, preserves both
+  participants' effects exactly once and allows a new generation to run.
 - A negative start result means startup was refused. The guest runs both jobs
   on the caller, with the same sum and no worker participation.
 - A host that claims the pending job and then reports refusal cannot trigger
