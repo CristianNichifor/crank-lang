@@ -4293,11 +4293,12 @@ declaring trait, including inherited methods. Write `Shape.area(s)` for a
 receiver. Only a mutable view permits the latter (E228). A shared view
 requires that all methods, including inherited ones, use `ref Self`.
 
-Other arguments in a call creating a loan must be names or literals. When
-creating or forwarding an exclusive view, pass only by-value scalar names
-or literals alongside it (E171). Also bind complex arguments before calling
-a method through an exclusive view. These restrictions prevent a second
-argument from holding another loan or accessing the view during the call.
+Other arguments in a call creating a shared view must be names or literals.
+When creating or forwarding an exclusive view or calling a method through
+one, other arguments must be by-value scalars. They may use names, literals,
+unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
+Ordinary typing and loan rules still apply. In particular a scalar name
+cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
 `mut Self` and any additional arguments are by-value integers, floats or

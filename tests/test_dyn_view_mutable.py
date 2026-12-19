@@ -36,6 +36,9 @@ class MutableDynTests(unittest.TestCase):
                 ("E171", "mut x = Cell { x: 0 } set(dyn(Set, ref x), 1)"),
                 ("E171", "mut x = Cell { x: 0 } set(dyn(Set, mut x.x), 1)"),
                 ("E171", "mut x = Cell { x: 0 } set(dyn(Set, mut x), x.x)"),
+                ("E171", "mut x = Cell { x: 0 } set(dyn(Set, mut x), 1 + x.x * 2)"),
+                ("E172", "mut x = Cell { x: 0 } let y = ref x.x set(dyn(Set, mut x), y + 1)"),
+                ("E172", "mut x = Cell { x: 0 } let y = mut x.x set(dyn(Set, mut x), 2 * y)"),
                 ("E172", "mut x = Cell { x: 0 } let y = ref x set(dyn(Set, mut x), 1) print(y.x)"),
                 ("E172", "mut x = Cell { x: 0 } let y = mut x set(dyn(Set, mut x), 1) print(y.x)")):
             with self.subTest(body=body):
@@ -44,6 +47,8 @@ class MutableDynTests(unittest.TestCase):
     def test_receiver_modes_and_forwarding(self):
         for code, body in (
                 ("E171", "set(s, 1)"),
+                ("E171", "set(mut s, 2 * (other(mut s) + 1))"),
+                ("E171", "Set.write(mut s, -other(mut s))"),
                 ("E228", "Set.write(s, 1)"),
                 ("E171", "let leaked = s"),
                 ("E171", "print(s.env)"),
