@@ -99,3 +99,18 @@ or ambient socket operation is part of the proposal.
 The numeric slice does not establish socket availability, concurrency,
 TLS, address-family portability or networking speed. Those remain exits
 of the corresponding later implementation and measurement slices.
+
+## Private loopback probe
+
+[The host probe](../../tools/checks/loopback_probe.py) exercises the private
+numeric policy on TCP and UDP sockets. It accepts only `127.0.0.1` and uses
+three-second socket timeouts. Its tests grant the full set of possible
+loopback port assignments before requesting an ephemeral bind. They keep
+the assigned sockets open and grant outbound access to the chosen port.
+A separate peer grant controls TCP acceptance and each UDP receive.
+The probe discards denied datagrams and rejects payloads over 1,024 bytes.
+
+Run the bounded fixtures with
+`python3 -m unittest discover -s tests -p test_loopback_probe.py`.
+The Python test harness owns the sockets and policies. There is no guest
+socket API, DNS lookup, new permission or production runtime import.
