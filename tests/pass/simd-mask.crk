@@ -1,0 +1,71 @@
+import "base:simd"
+import "core:simd_mask"
+
+fn main() {
+    let a = simd.from_array([4]i32 { 1, 0, 0, 1 })
+    let b = simd.splat(i32, 4, 1)
+    let matching = simd_mask.equal(a, b)
+    assert_equal(simd_mask.bitmask(matching), 9)
+    assert(simd_mask.any(matching))
+    assert(!simd_mask.all(matching))
+    assert(simd_mask.select(matching, b, simd.splat(i32, 4, 0)) == a)
+}
+
+test "lane zero occupies the low bit" { main() }
+
+fn ordered(comptime T: Type, comptime N: usize, low: simd.Vector(T, N), high: simd.Vector(T, N)) {
+    let full = (1 as u32 << (N as u32)) - 1
+    let matches = simd_mask.equal(low, low)
+    assert_equal(simd_mask.bitmask(matches), full)
+    assert(simd_mask.all(matches))
+    assert(!simd_mask.any(simd_mask.less(low, low)))
+    assert(simd_mask.all(simd_mask.less_equal(low, low)))
+    assert(simd_mask.all(simd_mask.less(low, high)))
+    assert(!simd_mask.any(simd_mask.less_equal(high, low)))
+    assert(simd_mask.select(matches, high, low) == high)
+    assert(simd_mask.select(simd_mask.equal(low, high), high, low) == low)
+}
+
+test "all ten shapes compare at scalar precision" {
+    ordered(simd.splat(u8, 16, 0), simd.splat(u8, 16, 255))
+    ordered(simd.splat(i8, 16, -128), simd.splat(i8, 16, 127))
+    ordered(simd.splat(u16, 8, 0), simd.splat(u16, 8, 65535))
+    ordered(simd.splat(i16, 8, -32768), simd.splat(i16, 8, 32767))
+    ordered(simd.splat(u32, 4, 0), simd.splat(u32, 4, 4294967295))
+    ordered(simd.splat(i32, 4, -2147483648), simd.splat(i32, 4, 2147483647))
+    ordered(simd.splat(u64, 2, 0), simd.splat(u64, 2, 18446744073709551615))
+    ordered(simd.splat(i64, 2, -9223372036854775808), simd.splat(i64, 2, 9223372036854775807))
+    ordered(simd.splat(f32, 4, -0.5), simd.splat(f32, 4, 0.5))
+    ordered(simd.splat(f64, 2, -0.5), simd.splat(f64, 2, 0.5))
+    assert_equal(live_allocations(), 0)
+}
+
+test "float comparisons leave unordered lanes false and select copies exact bits" {
+    let nan = f32_from_bits(0x7fc0002a)
+    let negative = f32_from_bits(0x80000000)
+    let a = simd.from_array([4]f32 { nan, negative, -1.0, 2.0 })
+    let b = simd.splat(f32, 4, 0.0)
+    assert_equal(simd_mask.bitmask(simd_mask.equal(a, b)), 2)
+    assert_equal(simd_mask.bitmask(simd_mask.less(a, b)), 4)
+    assert_equal(simd_mask.bitmask(simd_mask.less_equal(a, b)), 6)
+    let selected = simd_mask.select(simd_mask.less(a, b), b, a)
+    assert_equal(f32_to_bits(simd.extract(selected, 0)), 0x7fc0002a)
+    assert_equal(f32_to_bits(simd.extract(selected, 1)), 0x80000000)
+    assert_equal(f32_to_bits(simd.extract(selected, 2)), 0)
+    let wide = simd.from_array([2]f64 { f64_from_bits(0x7ff800000000003a), 1.0 })
+    assert_equal(simd_mask.bitmask(simd_mask.less_equal(wide, wide)), 2)
+    assert_equal(simd_mask.bitmask(simd_mask.equal(wide, wide)), 2)
+}
+
+type Bytes = simd.Vector(u8, 16)
+
+test "packed masks cover lane fifteen and ignore inactive bits" {
+    let edge = simd.from_array([16]u8 { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 })
+    let zeros = simd.splat(u8, 16, 0)
+    assert_equal(simd_mask.bitmask(simd_mask.less(zeros, edge)), 0x8001)
+    let upper = simd_mask.Mask(Bytes) { bits: 0xffff0000 }
+    assert_equal(simd_mask.bitmask(upper), 0)
+    assert(!simd_mask.any(upper))
+    assert(!simd_mask.all(upper))
+    assert(simd_mask.select(upper, edge, zeros) == zeros)
+}

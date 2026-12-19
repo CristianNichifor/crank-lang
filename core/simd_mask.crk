@@ -1,0 +1,61 @@
+module core.simd_mask
+
+import "base:simd"
+
+// The vector type identifies both the scalar type and the lane count.
+pub type Mask(comptime V: Type) { bits: u32 }
+
+fn flag(i: usize) -> u32 { return 1 as u32 << (i as u32) }
+
+fn make(comptime V: Type, bits: u32) -> Mask(V) { return Mask(V) { bits } }
+
+export fn equal(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> Mask(simd.Vector(T, N)) {
+    let left = simd.to_array(a)
+    let right = simd.to_array(b)
+    mut bits: u32 = 0
+    for i in 0..N {
+        if left[i] == right[i] { bits = bits | flag(i) }
+    }
+    return make(simd.Vector(T, N), bits)
+}
+
+export fn less(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> Mask(simd.Vector(T, N)) {
+    let left = simd.to_array(a)
+    let right = simd.to_array(b)
+    mut bits: u32 = 0
+    for i in 0..N {
+        if left[i] < right[i] { bits = bits | flag(i) }
+    }
+    return make(simd.Vector(T, N), bits)
+}
+
+export fn less_equal(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> Mask(simd.Vector(T, N)) {
+    let left = simd.to_array(a)
+    let right = simd.to_array(b)
+    mut bits: u32 = 0
+    for i in 0..N {
+        if left[i] <= right[i] { bits = bits | flag(i) }
+    }
+    return make(simd.Vector(T, N), bits)
+}
+
+export fn bitmask(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> u32 {
+    return mask.bits & (flag(N) - 1)
+}
+
+export fn any(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> bool {
+    return bitmask(mask) != 0
+}
+
+export fn all(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> bool {
+    return bitmask(mask) == flag(N) - 1
+}
+
+export fn select(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N)), a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    let left = simd.to_array(a)
+    mut result = simd.to_array(b)
+    for i in 0..N {
+        if (mask.bits & flag(i)) != 0 { result[i] = left[i] }
+    }
+    return simd.from_array(result)
+}
