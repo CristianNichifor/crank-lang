@@ -9,10 +9,12 @@ from unittest.mock import patch
 
 from crank_lang.backends.c import backend
 from crank_lang.backends.c.native_build import host_target
+from crank_lang.frontend.modules import compile_path
 from crank_lang.semantics.task_report import report
 from tools.checks.conformance import checked
 
 ROOT = Path(__file__).resolve().parents[1]
+PRIVATE_BUILD = ROOT / 'benchmarks/paired-file-read/build.py'
 FIXTURE = ROOT / 'tests/fixtures/task-file-read-parallel.crk'
 BRANCH_FIXTURE = ROOT / 'tests/fixtures/task-file-read-branches.crk'
 RIGHTS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-errors.crk'
@@ -153,6 +155,64 @@ class TaskFileLoweringTests(unittest.TestCase):
         self.assertEqual(source.count('uni_task_file_pair('), 3)  # helper and one dispatch per arm
         expected = '98 121\n99 120\n97 120\n'
         self.run_generated(source, expected, 2, ('-O2',), 2 if sys.platform in ('linux', 'darwin') else 0)
+
+    def test_private_driver_keeps_capability_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            entry = folder / 'main.crk'
+            entry.write_text(FIXTURE.read_text())
+            for allowed, denied in (('files', 'threads'), ('threads', 'files')):
+                with self.subTest(denied=denied):
+                    (folder / 'crank.toml').write_text(f'[permissions]\nproject = ["output","anywhere","{allowed}"]\n')
+                    result = subprocess.run([sys.executable, PRIVATE_BUILD, entry, folder / 'out'],
+                                            cwd=folder, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f'error[E410]: project uses {denied}', result.stderr)
+                    self.assertFalse((folder / 'out').exists())
+
+    def test_private_build_rejects_bad_budgets_and_targets(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE, target='native')
+        self.assertFalse(diagnostics)
+        with tempfile.TemporaryDirectory() as temp:
+            for threads in (True, '2', -1, 2**31):
+                with self.subTest(threads=threads), self.assertRaisesRegex(ValueError, 'experimental_file_threads'):
+                    backend.build(checker, temp, target='native', experimental_file_threads=threads)
+            for options in ({'target': 'both'}, {'target': 'wasm'}, {'target': 'native', 'emit': 'c'},
+                            {'target': 'native', 'profile': 'freestanding'}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'hosted native'):
+                    backend.build(checker, temp, experimental_file_threads=2, **options)
+            self.assertFalse(list(Path(temp).iterdir()))
+
+    def test_private_build_is_scoped_and_falls_back_in_same_cache(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE, target='native')
+        self.assertFalse(diagnostics)
+        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
+        supported = sys.platform in ('linux', 'darwin')
+        with tempfile.TemporaryDirectory() as temp, patch.object(backend, 'NATIVE_THREADS', 0):
+            output = Path(temp) / 'build'
+            for index, options in enumerate(({'experimental_file_threads': 2},
+                                             {'experimental_file_threads': 1},
+                                             {'experimental_file_threads': 2, 'memory_limit': 1048576},
+                                             {}, {'experimental_file_threads': 2})):
+                with self.subTest(index=index):
+                    backend.build(checker, output, target='native', native_artifact='exe', build_facts=True, **options)
+                    self.assertEqual(backend.NATIVE_THREADS, 0)
+                    self.assertFalse(backend.TASK_FILE_PAIR_EXPERIMENT)
+                    source = (output / 'module.c').read_text()
+                    facts = json.loads((output / 'build.json').read_text())
+                    enabled = supported and index in (0, 4)
+                    self.assertEqual('guarded_file_reads' in facts, enabled)
+                    self.assertEqual('uni_task_file_pair(' in source, enabled)
+                    threads = options.get('experimental_file_threads', 0)
+                    commands = [flag for flag in facts['compile'] if flag.startswith('-DUNI_THREADS=')]
+                    self.assertEqual(commands, [f'-DUNI_THREADS={threads}'] if threads else [])
+                    folder = Path(temp) / str(index)
+                    folder.mkdir()
+                    self.run_program([str(output / host_target().program_name)], folder, expected)
+                    if enabled and index == 0:
+                        # Recompile an instrumented copy of this exact module
+                        # to require worker reads and same-file caller fallback.
+                        self.run_generated(source, expected, 2, ('-O2',), 7)
 
     def test_native_build_modes(self):
         variants = [(FIXTURE, (), EXPECTED), (FIXTURE, ('--release',), EXPECTED),

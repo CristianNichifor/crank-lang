@@ -3916,7 +3916,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False):
+          experimental_add32=False, experimental_add64=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3925,6 +3925,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    # Private, build-local read-pair experiment. No change to CLI defaults or
+    # to the thread budget of a later build in the same process.
+    if experimental_file_threads is not None:
+        if type(experimental_file_threads) is not int or not 0 <= experimental_file_threads <= 0x7fffffff:
+            raise ValueError("experimental_file_threads must be a nonnegative signed 32-bit integer")
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("experimental file reads require hosted native compilation")
     if type(experimental_simd) is not bool:
         raise ValueError("experimental_simd must be a bool")
     if type(experimental_narrow_compare) is not bool:
@@ -4042,6 +4049,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
+    if experimental_file_threads is not None:
+        emitter.experimental_file_threads = experimental_file_threads
+        emitter.task_file_pair_experiment = (experimental_file_threads >= 2 and memory_limit is None
+                                             and sys.platform in ("linux", "darwin"))
+        emitter.task_file_cancel_experiment = emitter.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
     if target == "wasm": emitter.task_file_pair_experiment = False
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4363,7 +4375,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         native_common.append("-DUNI_EXPERIMENTAL_SIMD_WIDE_COMPARE=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
     if NATIVE_ALLOC_PROFILE: native_common.append("-DUNI_ALLOC_PROFILE")
-    if NATIVE_THREADS: native_common += native.thread_options(NATIVE_THREADS)
+    threads = getattr(emitter, "experimental_file_threads", NATIVE_THREADS)
+    if threads: native_common += native.thread_options(threads)
     link_options = lto_link_options(native_lto)
     if native_lto != "none":
         native_common.append("-flto=" + native_lto)
@@ -4415,7 +4428,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native_artifact != "exe":
         dest=output/"module.so"
         # The pool's workers never end, so dlclose must not unmap their code.
-        resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and native == ELF else []
+        resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
         shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
                                       require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
         links.append([*native_common,*driver_options,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
