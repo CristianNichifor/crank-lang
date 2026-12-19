@@ -1,0 +1,28 @@
+import "core:host" as core_host
+import "core:fs"
+
+error Error { include fs.Error, include task.Error }
+
+fn read(file: mut core_host.FileAccess, into: mut []u8) -> Error!usize {
+    return try fs.read(mut file, mut into)
+}
+
+fn single(host: ref Host, file: mut core_host.FileAccess, into: mut []u8,
+    clock: time.Clock, span: time.Duration) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        time.cancel_after(tasks, clock, span)
+        let first = try spawn tasks, read(mut file, mut into)
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    mut file = try fs.open_path(host.anywhere, "held")
+    defer fs.discard(move file)
+    mut a = [1]u8 { 33 }
+    single(ref host, mut file, mut a, time.test_clock(), time.from_nanos(0)) catch |why| { print(error_name(why)) }
+    print(a[0])
+    single(ref host, mut file, mut a, time.test_clock(), time.from_nanos(1)) catch |why| { print(error_name(why)) }
+    print(a[0])
+    single(ref host, mut file, mut a, time.monotonic(host), time.from_millis(100)) catch |why| { print(error_name(why)) }
+    print(a[0])
+}
