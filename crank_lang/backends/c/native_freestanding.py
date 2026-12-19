@@ -28,14 +28,21 @@ TRAP_SITE = re.compile(r"\buni_trap\(|\buni_index\(|\buni_range\(|\buni_checked_
 def proven_operator(node, type_name):
     """True when a literal right operand proves a shift or division cannot trap.
 
-    Only a no-trap build asks, so hosted emission is unchanged."""
+    Shared by no-trap builds and Direct Wasm debug division checks."""
     right = node.children[1]
-    if type_name not in INTEGER_TYPES or right.kind != "literal" or type(right.value) is not int:
+    if type_name not in INTEGER_TYPES:
         return False
+    negative = right.kind == "prefix" and right.value == "-"
+    literal = right.children[0] if negative else right
+    if literal.kind != "literal" or type(literal.value) is not int:
+        return False
+    value = -literal.value if negative else literal.value
+    integer = INTEGER_TYPES[type_name]
     if node.value == ">>":
-        return 0 <= right.value < INTEGER_TYPES[type_name].bits
+        return 0 <= value < integer.bits
     if node.value in {"/", "%"}:
-        return right.value > 0 and (not INTEGER_TYPES[type_name].signed or right.value != -1)
+        # Exclude zero and signed MIN / -1 (also undefined for C remainder).
+        return integer.low <= value <= integer.high and value not in (0, -1)
     return False
 
 

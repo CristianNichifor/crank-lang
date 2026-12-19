@@ -20,7 +20,7 @@ TYPES = {
 TARGETS = ("native", "clang", "direct")
 
 
-def operations(bits, high, values):
+def operations(bits, signed, high, values):
     mask = (1 << bits) - 1
     for n in (0, 1, bits - 1):
         yield f"shl{n}", f"int.wrapping_shift_left(x, {n})", [x << n for x in values]
@@ -29,11 +29,15 @@ def operations(bits, high, values):
         right = [((x & mask) >> n) | (x << (bits - n)) for x in values]
         yield f"rotl{n}", f"int.rotate_left(x, {n})", left
         yield f"rotr{n}", f"int.rotate_right(x, {n})", right
-    for d in (1, 3, high):
+    divisors = [1, 3, high]
+    if signed:
+        divisors.extend([-2, -3, -high - 1])
+    for d in divisors:
         # Crank truncates towards zero. Avoid Python's floor division on negatives.
-        quotients = [-(abs(x) // d) if x < 0 else x // d for x in values]
-        yield f"div{d}", f"x / {d}", quotients
-        yield f"mod{d}", f"x % {d}", [x - q * d for x, q in zip(values, quotients)]
+        quotients = [(-1 if (x < 0) != (d < 0) else 1) * (abs(x) // abs(d)) for x in values]
+        suffix = f"neg{-d}" if d < 0 else str(d)
+        yield f"div{suffix}", f"x / {d}", quotients
+        yield f"mod{suffix}", f"x % {d}", [x - q * d for x, q in zip(values, quotients)]
 
 
 def matrix():
@@ -44,7 +48,7 @@ def matrix():
         high = (1 << (bits - 1 if signed else bits)) - 1
         values = [0, 1, 7, high - 1, high]
         values.extend([-high - 1, -high, -7, -1] if signed else [(1 << (bits - 1)) + 1])
-        for operation, expression, expected in operations(bits, high, values):
+        for operation, expression, expected in operations(bits, signed, high, values):
             name = f"{ty}_{operation}"
             source.append(f'export extern "C" fn {name}(x: {ty}) -> {ty} {{ return {expression} }}')
             for x, result in zip(values, expected):
@@ -87,11 +91,11 @@ class KernelIntegerTests(unittest.TestCase):
 
     def test_unproven_operands(self):
         expressions = ("int.wrapping_shift_left(x, y)", "int.rotate_left(x, y)", "int.rotate_right(x, y)",
-                       "x >> y", "x << y", "x / y", "x % y")
+                       "x >> y", "x << y", "x / y", "x % y", "x / 0", "x % 0")
         with tempfile.TemporaryDirectory() as directory:
             for target in TARGETS:
                 for ty in TYPES:
-                    signed_edges = ("x / -1", "x % -1") if ty.startswith("i") else ()
+                    signed_edges = ("x / -1", "x % -1", "x / -0", "x % -0", "x / -y", "x % -y") if ty.startswith("i") else ()
                     for expr in expressions + signed_edges:
                         with self.subTest(target=target, ty=ty, expr=expr):
                             source = f'export extern "C" fn f(x: {ty}, y: {ty}) -> {ty} {{ return {expr} }}'
