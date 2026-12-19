@@ -15,7 +15,46 @@ typedef struct {
     /* On timeout or a failure while the process may still be running,
        the caller takes this handle and must close it. Never replay. */
     HANDLE unfinished;
+    BOOL termination_requested;
 } uni_process_result;
+
+/* The caller owns the result exclusively. Waiting never implies killing.
+   An explicit stop targets only the owned direct child. The original
+   capture error survives even if later cleanup fails or needs a retry. */
+static DWORD uni_process_windows_reap(uni_process_result *result, BOOL terminate, DWORD wait_ms) {
+    HANDLE child=result->unfinished;
+    if (!child) return 0;
+    if (wait_ms==INFINITE) return ERROR_INVALID_PARAMETER;
+    DWORD status=WaitForSingleObject(child,0);
+    if (status==WAIT_FAILED) return GetLastError();
+    if (status==WAIT_TIMEOUT && terminate && !result->termination_requested) {
+        if (TerminateProcess(child,ERROR_CANCELLED)) {
+            result->termination_requested=TRUE;
+        } else {
+            /* Exit can race the stop request. Only a signalled process
+               establishes completion, even after ERROR_ACCESS_DENIED. */
+            DWORD error=GetLastError();
+            if (WaitForSingleObject(child,0)!=WAIT_OBJECT_0) return error;
+            status=WAIT_OBJECT_0;
+        }
+    }
+    if (status==WAIT_TIMEOUT) status=WaitForSingleObject(child,wait_ms);
+    if (status==WAIT_TIMEOUT) return ERROR_TIMEOUT;
+    if (status==WAIT_FAILED) return GetLastError();
+    if (!GetExitCodeProcess(child,&result->exit_code)) return GetLastError();
+    if (!CloseHandle(child)) return GetLastError();
+    result->unfinished=0;
+    return 0;
+}
+
+/* Borrow a manual-reset event. Its owner keeps it open and does not
+   reset it until the call returns. It is never inherited by the child. */
+static DWORD uni_process_cancel_check(HANDLE cancel) {
+    if (!cancel) return 0;
+    DWORD status=WaitForSingleObject(cancel,0);
+    if (status==WAIT_FAILED) return GetLastError();
+    return status==WAIT_OBJECT_0 ? ERROR_CANCELLED : 0;
+}
 
 /* These are private byte pipes with one reader. While the child runs, take
    one chunk per turn so a busy stream cannot starve the other. Once the
@@ -46,7 +85,7 @@ static DWORD uni_process_drain(HANDLE pipe, uni_process_stream *stream, BOOL fin
 static uni_process_result uni_process_windows_capture(
         const WCHAR *application, HANDLE input, const uint8_t *command, size_t bytes,
         uint16_t *words, uint16_t *line, size_t units, uni_process_stream output[2],
-        DWORD timeout_ms) {
+        DWORD timeout_ms, HANDLE cancel) {
     uni_process_result result={0};
     HANDLE readers[2], streams[3]={input,0,0}, child=0;
     int opened=0;
@@ -58,6 +97,8 @@ static uni_process_result uni_process_windows_capture(
         result.error=ERROR_INVALID_PARAMETER;
         return result;
     }
+    result.error=uni_process_cancel_check(cancel);
+    if (result.error) return result;
     for (; opened<2; ++opened) {
         if (!CreatePipe(&readers[opened],&streams[opened+1],NULL,4096)) {
             /* Failed CreatePipe outputs are unspecified. */
@@ -65,6 +106,8 @@ static uni_process_result uni_process_windows_capture(
             goto done;
         }
     }
+    result.error=uni_process_cancel_check(cancel);
+    if (result.error) goto done;
     child=uni_process_windows_spawn(application,(WCHAR *)line,streams);
     if (!child) { result.error=GetLastError(); goto done; }
     for (int i=1; i<=2; ++i) {
@@ -74,9 +117,14 @@ static uni_process_result uni_process_windows_capture(
 
     ULONGLONG start=GetTickCount64();
     DWORD delay=0;
+    /* Wait-any selects the lowest signalled index. Completion wins
+       over simultaneous cancellation and gets the final drain. */
+    HANDLE events[2]={child,cancel};
     for (;;) {
-        DWORD status=WaitForSingleObject(child,delay);
+        DWORD status=cancel ? WaitForMultipleObjects(2,events,FALSE,delay)
+                            : WaitForSingleObject(child,delay);
         if (status==WAIT_FAILED) { result.error=GetLastError(); break; }
+        if (status==WAIT_OBJECT_0+1) { result.error=ERROR_CANCELLED; break; }
         BOOL final=status==WAIT_OBJECT_0, progress=FALSE;
         if (final) {
             if (!GetExitCodeProcess(child,&result.exit_code)) result.error=GetLastError();

@@ -25,6 +25,10 @@ static void check(HANDLE file, const char *expected) {
     assert(CloseHandle(file));
 }
 int main(int argc, char **argv) {
+    if (argc==2 && !strcmp(argv[1],"sleep")) {
+        Sleep(5000);
+        return 12;
+    }
     if (argc==2 && !strcmp(argv[1],"bulk")) {
         /* Fill stderr first and then stdout, well past either pipe quota. */
         char block[16384];
@@ -71,10 +75,25 @@ int main(int argc, char **argv) {
     uni_process_stream output[2]={{prefix,9,0,FALSE},{NULL,0,0,FALSE}};
     const uint8_t bulk[]="probe.exe\0bulk";
     uni_process_result result=uni_process_windows_capture(path,files[0],bulk,sizeof bulk,
-                                                          words,line,128,output,10000);
+                                                          words,line,128,output,10000,NULL);
     assert(!result.error && !result.unfinished && result.exit_code==0xffffffffu);
     assert(output[0].truncated && output[1].truncated);
     assert(output[0].used==9 && !output[1].used && !memcmp(prefix,"OOOOOOOOO",10));
+    HANDLE cancel=CreateEventW(NULL,TRUE,TRUE,NULL);
+    assert(cancel);
+    const uint8_t slow[]="probe.exe\0sleep";
+    result=uni_process_windows_capture(path,files[0],slow,sizeof slow,
+                                       words,line,128,output,10000,cancel);
+    assert(result.error==ERROR_CANCELLED && !result.unfinished);
+    assert(!output[0].used && !output[0].truncated && !output[1].truncated);
+    assert(WaitForSingleObject(cancel,0)==WAIT_OBJECT_0 && ResetEvent(cancel));
+    result=uni_process_windows_capture(path,files[0],slow,sizeof slow,
+                                       words,line,128,output,0,cancel);
+    assert(result.error==ERROR_TIMEOUT && result.unfinished);
+    assert(!uni_process_windows_reap(&result,TRUE,5000));
+    assert(result.error==ERROR_TIMEOUT && !result.unfinished && result.exit_code==ERROR_CANCELLED);
+    assert(!uni_process_windows_reap(&result,TRUE,0));
+    assert(CloseHandle(cancel));
     check(files[0],"X");
     check(files[1],"out");
     check(files[2],"err");

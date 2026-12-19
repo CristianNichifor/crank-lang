@@ -88,9 +88,19 @@ truncation independently. After the direct child exits it drains a snapshot of
 the remaining bytes, so it need not wait for descendants to close inherited
 writers. The raw Windows exit code is separate from launch and I/O errors.
 
-The wait budget starts after launch. A timeout or I/O failure closes the pipes
-and returns any unfinished process handle for the caller to manage and close.
-The child may still be running. Replaying the command could repeat effects.
+The caller may lend a manual-reset cancellation event. It stays open and
+must not be reset during capture. The probe checks it before pipe setup and
+again before launch. Once launched, each wait observes both child completion
+and cancellation. If both are signalled together, completion wins and the
+probe drains the final snapshot. The wait budget starts after launch.
+
+A timeout, cancellation or I/O failure closes the pipes and returns any
+unfinished child handle to the caller. Replaying the command could repeat
+effects. The caller can wait again with a finite budget or explicitly request
+termination of the direct child. [Termination is asynchronous](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess).
+The reap helper closes the handle after observing exit and reading the code.
+If reaping fails or times out, the caller retains ownership for another
+attempt. The capture error stays separate from the cleanup result.
 
 Windows execution still needs executable lookup, public exit status and
 truncation rules, and coordination with concurrent launches that inherit
