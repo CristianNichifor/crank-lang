@@ -152,9 +152,9 @@ and refusal to instrument unpriced instructions even in unreachable code.
 There are no production SIMD prices yet. The profiler decoder is independent
 of Direct Wasm lowering.
 
-The internal Python build APIs accept `experimental_simd=True`. The CLI
-and default builds retain scalar lowering. The experiment keeps the aggregate
-ABI and the flat export manifest.
+The internal Python build APIs accept `experimental_simd=True`. Default
+builds retain scalar lowering. Both modes keep the aggregate ABI and
+the flat export manifest.
 
 - Direct Wasm supports hosted core modules without WASI. Integer operations
   across all eight shapes use SIMD128. The independent internal option
@@ -164,11 +164,12 @@ ABI and the flat export manifest.
   Modules that emit vector instructions declare `+simd128` in the
   `target_features` custom section. For an opted-in build, `build.json`,
   when requested, records both the option and actual SIMD128 use.
-- Hosted native Clang builds with `target="native"` use vector wrapping
-  addition for 8-bit and 16-bit integers. The compile command records the
-  option in every object cache key. The [archive test](../../tests/test_simd_native.py)
-  switches modes in one output folder and runs each variant against a C oracle.
-  Clang Wasm, combined targets and standalone C emission reject the option.
+- [Hosted native Clang builds](../reference/simd-int.md#native-integer-simd)
+  support `--target native --native-simd` on x86-64 and AArch64 for integer
+  wrapping addition, subtraction, multiplication and whole-vector comparison.
+  The [CLI test](../../tests/test_simd_cli.py) checks execution and cache
+  separation. The [archive tests](../../tests/test_simd_native.py) use
+  individual internal switches to isolate the operations against C oracles.
 
 The [integer and float probe](../../tests/test_simd_v128_probe.py) executes both Wasm
 variants in Node and checks the decoded inventory against LLVM disassembly.

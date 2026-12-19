@@ -60,10 +60,10 @@ aggregate ABI register transfers and excluding nop padding. They are useful
 for identifying lowering differences, but hardware latency, throughput and
 end-to-end application performance require separate measurements.
 
-This probe has no production build entry point, changes no Wasm compiler
-flags and requires no SIMD opcode prices. The normal compiler continues
-using scalar lowering. The experiment covers only native integer
-wrapping addition, with x86-64 and arm64 native instruction matchers.
+The [native build option](../../../docs/reference/simd-int.md#native-integer-simd)
+selects all the integer operations covered here. The probes keep separate
+controls to measure each group. Default builds retain scalar lowering.
+Wasm compiler flags and instruction prices are unchanged.
 
 ## Integer equality
 
