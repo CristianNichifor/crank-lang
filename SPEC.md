@@ -3432,6 +3432,11 @@ a value in `0..bound` without modulo bias (R005 for a bound of 0), `next_f64` an
 `f64` in [0, 1) and `shuffle(T, mut rng, mut items)` a uniform permutation. It is
 not for cryptography.
 
+`random.next_bytes(rng: mut Random, into: mut []u8)` fills caller storage
+from successive `next_u64` words in little-endian order. Each call discards
+unused high bytes of the last word. An empty slice consumes no words.
+This deterministic operation needs no host capability.
+
 `random.access(system: ref Host) -> host.RandomAccess` derives a narrow,
 affine capability from the root without reaching the host. The token carries
 one right, to fill bytes, and owns no resource. Multiple leaves may be derived
