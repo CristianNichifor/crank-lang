@@ -448,6 +448,13 @@ def run_command(folders):
                            help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
+    s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
+                       description="Run once with Clang Wasm and one Node worker. Requires task.parallel(host), groups of "
+                                   "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
+                                   "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
+    collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
@@ -679,6 +686,15 @@ def run_command(folders):
                       for name in getattr(args, option[2:].replace("-", "_"))]
             return sbom_command(args.path, args.format, args.target, linked)
         source = Path(args.file).read_text()
+        if args.command == "run-wasm-workers":
+            from crank_lang.backends.c.wasm_tasks import run as run_wasm_workers
+            _, checker, diagnostics, _ = compile_path(args.file, target="wasm")
+            report_warnings(checker, source, args.file)
+            if diagnostics:
+                for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
+                return 1
+            print(run_wasm_workers(checker), end="")
+            return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)

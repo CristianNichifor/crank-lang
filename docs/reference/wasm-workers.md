@@ -1,0 +1,70 @@
+# Experimental Wasm workers
+
+Use `crank run-wasm-workers` to run a trusted, compute-only Crank program
+once on Clang Wasm with a Node worker. Ordinary `crank run` and
+`crank build` keep their existing defaults. Wasm I/O stays sequential.
+
+Save this example as `sum.crk`. It computes the sums of two consecutive
+ranges and returns zero when their combined result is correct.
+
+```crk test
+fn tally(limit: i32) -> i32 {
+    mut sum: i32 = 0
+    for i in 0..limit { sum += i }
+    return sum
+}
+
+fn compute(executor: task.Executor, n: i32) -> task.Error!i32 {
+    mut sum: i32 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let first = try spawn group, tally(n)
+        let second = try spawn group, tally(n + 1)
+        sum = try task.join(move first) + try task.join(move second)
+    }
+    return sum
+}
+
+fn main(host: Host) -> i32 {
+    let result = compute(task.parallel(host), 17) catch return 1
+    if result != 289 { return 2 }
+    return 0
+}
+
+test "sum of consecutive ranges" { assert_equal(try compute(task.sequential(), 17), 289) }
+```
+
+With Clang targeting wasm32, `wasm-ld` and Node with shared Wasm memory
+and worker threads on your PATH, run the following command.
+
+```sh
+./crank run-wasm-workers sum.crk
+```
+
+A successful invocation prints one JSON object, for example
+`{"result":0,"submissions":1,"threadId":1}`. The worker ID may vary.
+The exit status is zero for a successful invocation even when the signed
+Crank result is nonzero. A compilation error, unavailable worker, trap,
+timeout or missing completion report fails the command. The runner
+discards the memory and never retries a failed invocation on the caller.
+
+## Which programs can run
+
+- Use `main(host: Host) -> i32` and `task.parallel(host)`. At least one
+  parallel group must execute. Each group needs two or more adjacent
+  pool-eligible spawns. Check the task report with `crank effects sum.crk --target wasm`.
+- Use direct, nonrecursive calls with integers, booleans, fixed arrays and
+  slices. The runner rejects allocation, foreign code, exports, nested task
+  groups and host effects other than thread selection, including output.
+  It accepts a limited set of lowered instructions and checks task counts
+  against the generated C.
+- One worker runs each group's last task while the caller runs the other
+  tasks in source order. The group joins before the next submission. After
+  65,535 submissions, remaining tasks run on the caller so an old ticket
+  can never claim a new frame.
+- Shared memory is fixed at four Wasm pages (256 KiB). The compiler checks
+  static stack usage against a 16 KiB budget per participant. Each atomic
+  wait and worker shutdown has a five-second timeout. Each external tool,
+  including the Node process, has a 30-second timeout.
+
+This command is for trusted inputs. It provides no sandbox and does not
+expose a browser or WASI worker interface.

@@ -1,7 +1,7 @@
-/* Private host for compiler-emitted groups of spawn frames.
+/* Experimental Wasm host for compiler-emitted groups of spawn frames.
  * Included after the scalar C runtime, before the generated task thunks.
  * One owner submits consecutive groups, with at most one peer. */
-#ifdef PROBE_TASKS
+#ifdef UNI_WASM_TASKS
 #undef UNI_THREADS
 #define UNI_THREADS 2
 typedef struct uni_task {

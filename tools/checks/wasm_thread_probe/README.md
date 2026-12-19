@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The twenty-three Node handshake tests cover the following cases.
+The twenty-four Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -104,7 +104,8 @@ will start at a particular time.
 
 ## Try a local Crank program
 
-The optional [program runner](program.py) accepts a trusted local entry
+For a single execution, use [`crank run-wasm-workers`](../../../docs/reference/wasm-workers.md).
+The [differential test runner](program.py) accepts a trusted local entry
 file. From the repository root, substitute your program for the example
 path. Use `--run` for one execution. It compiles only the threaded module
 and prints its signed result, submission count and worker thread ID as JSON.
@@ -140,7 +141,7 @@ does not match the reported group widths and task count. Clang must
 report static stack use totaling at most 16 KiB per build. The host checks
 that static storage and the caller stack fit below the join word.
 
-This is a local compiler experiment for trusted inputs. It does not sandbox
+The test runner shares the experimental command’s compiler and runtime. It does not sandbox
 source code, provide a general task scheduler or change `crank run`.
 
 ## Compiled Crank work
@@ -182,7 +183,7 @@ threaded Crank scheduler and a shared allocator remain open.
 [spawn_pair.crk](spawn_pair.crk) calls `task.parallel(host)` and joins two
 spawns. The runner compiles the same hosted C output twice. The scalar build
 keeps the usual Wasm runtime. In the threaded build, the probe includes
-[spawn_group.h](spawn_group.h) after the runtime to select the compiler's
+[c_wasm_tasks.h](../../../runtime/c/c_wasm_tasks.h) after the runtime to select the compiler's
 existing task frames and provide a private two-thread implementation of
 `uni_task_group`. The compiler emits the capture, task thunks and join code.
 The probe checks for one thunk per spawn in generated C and indirect dispatch in
@@ -220,7 +221,7 @@ claimed ticket cannot enable fallback. A failed join traps and the host
 discards the memory after teardown. The fixture has no
 allocation, guest cancellation, nested submission or host effects in the
 task bodies. It exercises compiler lowering with a dedicated test runtime.
-Production Wasm builds remain sequential.
+Ordinary Wasm builds remain sequential.
 
 ```sh
 ./crank test tools/checks/wasm_thread_probe/spawn_pair.crk --backend all
