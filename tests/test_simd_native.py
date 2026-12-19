@@ -1,4 +1,4 @@
-"""Native narrow-add emission, execution and object cache isolation."""
+"""Native narrow-lane emission, execution and object cache isolation."""
 from pathlib import Path
 import json
 import shutil
@@ -37,6 +37,16 @@ class NativeSimdTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uncached emission"):
             self.generate(experimental_narrow_add=True, _function_emission_reuse=object())
 
+    def test_narrow_compare_requires_explicit_uncached_native_emission(self):
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_narrow_compare=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_narrow_compare=True, _function_emission_reuse=object())
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "hosted native"):
+                build(self.checker, folder, target="wasm", experimental_narrow_compare=True)
+            self.assertFalse(list(Path(folder).iterdir()))
+
     def test_build_rejects_other_targets_before_emission(self):
         with tempfile.TemporaryDirectory() as folder:
             for options in ({"target": "both"}, {"target": "wasm"}, {"target": "native", "emit": "c"},
@@ -50,18 +60,27 @@ class NativeSimdTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
                          "requires Clang and an archiver")
     def test_native_build_isolates_cache_and_executes_both_variants(self):
+        self.check_variants(self.checker, "experimental_simd", "NARROW_ADD", 4, "harness.c")
+
+    @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
+                         "requires Clang and an archiver")
+    def test_native_comparisons_detect_each_bit_difference(self):
+        _, checker, diagnostics, _ = compile_path(FIXTURE / "compare.crk")
+        self.assertEqual(diagnostics, [])
+        self.check_variants(checker, "experimental_narrow_compare", "NARROW_COMPARE", 12, "compare.c")
+
+    def check_variants(self, checker, option, define, operations, harness):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
             seen = {}
-            for options in ({}, {"experimental_simd": True}, {"experimental_simd": False},
-                            {"experimental_simd": True}):
-                enabled = options.get("experimental_simd", False)
-                _, manifest = build(self.checker, output, target="native", native_artifact="static",
+            for options in ({}, {option: True}, {option: False}, {option: True}):
+                enabled = options.get(option, False)
+                _, manifest = build(checker, output, target="native", native_artifact="static",
                                     optimize=True, **options)
                 source = (output / "module.c").read_text()
-                self.assertEqual(source.count("vector_size(16)"), 4 if enabled else 0)
+                self.assertEqual(source.count("vector_size(16)"), operations if enabled else 0)
                 facts = json.loads((output / "build.json").read_text())
-                self.assertEqual("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1" in facts["compile"], enabled)
+                self.assertEqual(f"-DUNI_EXPERIMENTAL_SIMD_{define}=1" in facts["compile"], enabled)
                 cache = json.loads((output / ".native-cache/build.json").read_text())
                 unit, = cache["units"]
                 self.assertEqual(unit["reused"], enabled in seen)
@@ -70,10 +89,11 @@ class NativeSimdTests(unittest.TestCase):
                     continue
                 seen[enabled] = unit["key"], manifest
                 exe = output / "probe.exe"
-                subprocess.run(["clang", FIXTURE / "harness.c", output / "libmodule.a", "-o", exe],
+                subprocess.run(["clang", FIXTURE / harness, output / "libmodule.a", "-o", exe],
                                check=True, timeout=60)
                 result = subprocess.run([exe], capture_output=True, text=True, check=True, timeout=30)
-                self.assertIn("all wrapping results matched", result.stdout)
+                if harness == "harness.c":
+                    self.assertIn("all wrapping results matched", result.stdout)
             self.assertNotEqual(seen[True][0], seen[False][0])
             self.assertEqual(seen[True][1], seen[False][1])
 

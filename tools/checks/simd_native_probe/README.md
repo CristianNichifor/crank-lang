@@ -58,3 +58,32 @@ This probe has no production build entry point, changes no Wasm compiler
 flags and requires no SIMD opcode prices. The normal compiler continues
 using scalar lowering. The experiment covers only native integer
 wrapping addition, with x86-64 and arm64 native instruction matchers.
+
+## Narrow integer equality
+
+The separate internal option `experimental_narrow_compare=True` selects
+Clang vector comparison for `==` and `!=` on i8, u8, i16 and u16 vectors.
+Each true comparison lane contains all ones. Reducing the mask by bitwise
+AND tests whether every lane matched. The hosted native build records
+this option separately from addition in its object cache and build facts.
+
+```sh
+python3 tools/checks/simd_native_probe/compare.py
+python3 tools/checks/simd_native_probe/compare.py --target aarch64-linux-gnu
+```
+
+The host probe runs both builds with UBSan, comparing equal inputs and
+each of 128 single-bit changes per shape through the scalar-slice exports.
+It also checks for vector comparisons in the aggregate equality wrappers.
+Clang 22.1.8 at `-O2` gave the static instruction counts below. The arm64
+run covers disassembly only.
+
+| Target | Mode | i8 | u8 | i16 | u16 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86-64 | Scalar | 49 | 14 | 25 | 14 |
+| x86-64 | Vector | 12 | 12 | 12 | 12 |
+| arm64 | Scalar | 16 | 12 | 17 | 12 |
+| arm64 | Vector | 11 | 11 | 11 | 11 |
+
+LLVM can use a byte comparison for the entire 16-bit equality mask on
+x86-64. The runtime checks exercise both bytes of every lane.
