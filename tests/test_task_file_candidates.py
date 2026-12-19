@@ -75,14 +75,15 @@ fn main() {{}}
         self.assertEqual(report(ir), ordinary)
         self.assertEqual(ir.dump(), before)
 
-    def test_guarded_pair_does_not_cross_loop_task_or_wait_boundaries(self):
+    def test_guarded_pair_does_not_cross_while_mutable_iteration_task_or_wait_boundaries(self):
         nested = """ {
             try task_scope other = task.scope(task.parallel(host), task.Policy.join_all) {
                 let first = try spawn other, fs.read(mut left, mut a)
                 let second = try spawn other, fs.read(mut right, mut b)
             }
         }"""
-        for outer in ('while offset == 1', 'try task_scope parent = task.scope(task.parallel(host), task.Policy.join_all)',
+        for outer in ('while offset == 1', 'mut values = [2]u64 { 0, 1 } for mut pos in values',
+                      'try task_scope parent = task.scope(task.parallel(host), task.Policy.join_all)',
                       'if offset == 1'):
             with self.subTest(outer=outer):
                 ir, _ = self.program(FIRST + '\n' + SECOND, before=outer + nested)

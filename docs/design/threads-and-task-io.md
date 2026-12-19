@@ -293,9 +293,10 @@ and leaves suspension for large numbers of network connections.
 #### T3a. Guarded read pair experiment (proposal, 2026-12-18)
 
 **Activation.** Keep the default builds and current SPEC semantics sequential for
-file effects. The first experiment is enabled only in the test process by patching
-`crank_lang.backends.c.backend.TASK_FILE_PAIR_EXPERIMENT` to true; the internal
-switch defaults to false. There is no CLI flag or public opt-in. The experimental
+file effects. The private driver in `benchmarks/paired-file-read/build.py` selects
+`experimental_file_threads=2` for one native build. Tests can also patch the
+internal `TASK_FILE_PAIR_EXPERIMENT` switch, which defaults to false.
+There is no CLI flag or public opt-in. The experimental
 lowering applies to hosted native Linux and macOS with at least two configured
 threads and no memory limit. Selecting `task.parallel(host)` alone retains existing
 behavior. Interpreter, Clang Wasm, Direct Wasm, unsupported native targets,
@@ -317,6 +318,14 @@ checking. No intervening work, explicit joins, waits, other host effects,
 forwarding calls, fail-fast policy, cancellation or deadlines qualify. Capture
 only the validated arguments, without moving any potentially failing or observable
 argument evaluation ahead of the first call.
+
+An eligible scope can occur in an ordinary conditional arm or inside a
+by-value collection `for` loop. The whole scope must finish within that
+iteration. Each visit captures fresh arguments and repeats the guard on the
+current descriptors, even when an earlier open used the same descriptor
+number. A join error exits before the next iteration. Mutable or borrowed
+iteration, `while`, range-loop latches and enclosing task scopes remain
+outside the experiment. No spawn can add tasks to an outer scope from a loop.
 
 **Runtime guard.** Use the live descriptors held by those same mutable file
 capabilities. Check both with the POSIX regular-file identity query on the

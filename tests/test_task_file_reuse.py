@@ -190,12 +190,13 @@ class TaskFileReuseTests(unittest.TestCase):
                 assert not edited.bundle_reused
                 check_guard(edited, False)
                 assert bundle(edited) == bundle(negative_baseline)
-                # Reuse a guarded branch, then move it under a loop, which
+                # Reuse a guarded branch, then move it under a while, which
                 # must discard the pair even though its own body is identical.
                 branch = program.replace('    try task_scope', '    if offset == 0 { try task_scope')
                 branch = branch.replace(second, second + ' }')
                 loop = branch.replace('if offset == 0', 'while offset == 0')
-                for text, expected in ((branch, True), (loop, False), (branch, True)):
+                values = branch.replace('if offset == 0', 'for pos in [2]u64 { 0, 1 }')
+                for text, expected in ((branch, True), (loop, False), (values, True), (loop, False), (branch, True)):
                     entry.write_text(text, encoding='utf-8')
                     changed = session.emit(entry)
                     assert not changed.bundle_reused

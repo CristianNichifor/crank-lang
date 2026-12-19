@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PRIVATE_BUILD = ROOT / 'benchmarks/paired-file-read/build.py'
 FIXTURE = ROOT / 'tests/fixtures/task-file-read-parallel.crk'
 BRANCH_FIXTURE = ROOT / 'tests/fixtures/task-file-read-branches.crk'
+OFFSETS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-offsets.crk'
 RIGHTS_FIXTURE = ROOT / 'tests/fixtures/task-file-read-errors.crk'
 OPT_IN = ('import sys; sys.path.insert(0, ' + repr(str(ROOT)) + '); '
           'import crank; from crank_lang.backends.c import backend; '
@@ -155,6 +156,21 @@ class TaskFileLoweringTests(unittest.TestCase):
         self.assertEqual(source.count('uni_task_file_pair('), 3)  # helper and one dispatch per arm
         expected = '98 121\n99 120\n97 120\n'
         self.run_generated(source, expected, 2, ('-O2',), 2 if sys.platform in ('linux', 'darwin') else 0)
+
+    def test_read_pair_rechecks_held_identity_each_iteration(self):
+        ir = checked(OFFSETS_FIXTURE)
+        self.assertFalse(any('conditional' in entry for entry in report(ir)))
+        preview = report(ir, experimental_file_pairs=True)
+        self.assertEqual([entry['conditional']['companion'] for entry in preview], ['second', 'first'])
+        ordinary = self.generated(False, OFFSETS_FIXTURE)
+        source = self.generated(True, OFFSETS_FIXTURE)
+        self.assertEqual(source.count('uni_task_file_pair('), 2)  # helper and one static site
+        # The third open uses a hardlink to the first file. Trace requires
+        # worker dispatch twice, then source-order caller fallback. The last
+        # byte on each iteration checks that read_at left the cursor alone.
+        expected = '97 122\n120\n98 120\n120\n99 98\n97\n'
+        self.run_generated(ordinary, expected, 2, ('-O2',), 0)
+        self.run_generated(source, expected, 2, ('-O2',), 3 if sys.platform in ('linux', 'darwin') else 0)
 
     def test_private_driver_keeps_capability_checks(self):
         with tempfile.TemporaryDirectory() as temp:

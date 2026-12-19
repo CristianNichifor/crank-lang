@@ -76,16 +76,20 @@ def file_read_pair(scope, ir):
 
 
 def native_file_read_pairs(body, ir):
-    """Index guarded scopes in a function, without crossing a task scope or loop.
+    """Index complete guarded scopes without crossing an enclosing task scope.
 
     Each branch emits its own frames inside the selected arm, after evaluating
-    the condition. Never combine spawns from different control-flow paths.
+    the condition. A by-value collection loop also creates fresh frames and
+    finishes both joins in each iteration before advancing to the next item.
     """
     pairs = {}
     def visit(statements):
         for node in statements:
-            if node.kind != "if" or node.attrs.get("latched") or node.attrs.get("task_wait"):
+            if node.attrs.get("latched") or node.attrs.get("task_wait"):
                 continue
+            if node.kind == "for" and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias"):
+                visit(node.attrs.get("body", ()))
+            if node.kind != "if": continue
             if node.attrs.get("match_scope"):
                 pair = _native_file_read_pair(node, ir)
                 if pair is not None: pairs[id(node)] = pair
