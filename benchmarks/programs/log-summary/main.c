@@ -2,6 +2,10 @@
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -169,6 +173,9 @@ static int busier(const void *a, const void *b) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;
+#endif
     if (argc > 2) fail("usage: log_summary [FILE]");
     FILE *input = argc == 2 ? fopen(argv[1], "rb") : stdin;
     if (!input) fail(strerror(errno));

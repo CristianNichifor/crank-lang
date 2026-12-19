@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build
 from crank_lang.frontend.error_handlers import nodes_of
 from crank_lang.frontend.frontend import compile_source
@@ -32,7 +33,7 @@ class MissingCheckTests(unittest.TestCase):
                 built = subprocess.run([sys.executable, ROOT / 'crank', 'build', path, *flags, '-o', out],
                                        capture_output=True, timeout=300)
                 self.assertEqual(built.returncode, 0, (name, built.stdout, built.stderr))
-                commands[name] = [out / 'program'] if 'native' in name else ['node', ROOT / 'runtime/js/wasm-call.mjs', out]
+                commands[name] = [out / host_target().program_name] if 'native' in name else ['node', ROOT / 'runtime/js/wasm-call.mjs', out]
             for name, command in commands.items():
                 ran = subprocess.run(command, capture_output=True, timeout=120)
                 with self.subTest(engine=name):
@@ -132,7 +133,7 @@ fn main() { print(f(2000000000, 2)) print(f(1, 2)) }
         with TemporaryDirectory() as directory, \
                 mock.patch('crank_lang.backends.c.backend.bounded_accumulator_operations', every_sum):
             build(compile_source(source)[2], Path(directory), target='native', optimize=True)
-            ran = subprocess.run([Path(directory) / 'program'], capture_output=True, timeout=120)
+            ran = subprocess.run([Path(directory) / host_target().program_name], capture_output=True, timeout=120)
             self.assertEqual((ran.returncode, ran.stdout), (0, b'-1\n2\n'), ran.stderr)
 
 

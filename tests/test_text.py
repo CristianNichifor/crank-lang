@@ -1,5 +1,4 @@
 """Owned validated text.Text (docs/reference/operational-contract.md section 12)."""
-import ctypes
 import subprocess
 import sys
 import tempfile
@@ -11,7 +10,7 @@ from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Cell, Interpreter
-from test_utf8 import accepted, scalar_vectors
+from test_utf8 import accepted, native_results, scalar_vectors
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,12 +130,10 @@ class TextTests(unittest.TestCase):
         fn = ir.functions[ir.exports['probe']]
         out = self.folder / 'native-probe'
         _, manifest = build(ir, out, optimize=True, target='native')
-        native = getattr(ctypes.CDLL(str(out / 'module.so')), manifest['probe']['symbol'])
-        native.argtypes = [ctypes.c_uint32, ctypes.c_uint64]
-        native.restype = ctypes.c_int32
-        for word, length, expected in self.vectors:
+        results = native_results(out, manifest['probe']['symbol'], self.vectors)
+        for (word, length, expected), native in zip(self.vectors, results, strict=True):
             result = vm.invoke(fn, {'word': Cell(word), 'length': Cell(length)})
-            self.assertEqual((result, native(word, length)), (expected, expected), (hex(word), length))
+            self.assertEqual((result, native), (expected, expected), (hex(word), length))
         self.assertEqual(vm.live, 0)
 
     def test_oracle_sample_on_both_guests(self):

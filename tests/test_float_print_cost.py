@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.frontend.modules import _compile_path_owned  # noqa: E402
 from crank_lang.backends.c.backend import include_float_formatter  # noqa: E402
 
@@ -42,7 +43,7 @@ class FloatPrintCostTests(unittest.TestCase):
                 c = (scratch / name / "module.c").read_text()
                 self.assertEqual("UNI_POW5_INVERSE" in c, expected)
                 self.assertEqual("uni_ryu_f64_finite" in c, expected)
-            run = subprocess.run([str(scratch / "f" / "program")], capture_output=True, text=True)
+            run = subprocess.run([str(scratch / "f" / host_target().program_name)], capture_output=True, text=True)
             self.assertEqual(run.stdout, "0.1\n1e+21 5e-324 0.3\n")
 
     def test_formatter_marker_is_removed_without_float_output(self):
@@ -78,7 +79,7 @@ class FloatPrintCostTests(unittest.TestCase):
             (scratch / "r.crk").write_text("fn main() -> i32 {\n" + body + "    return 0\n}\n")
             result = build(scratch / "r.crk", scratch / "out", "--target", "native")
             self.assertEqual(result.returncode, 0, result.stderr)
-            run = subprocess.run([str(scratch / "out" / "program")], capture_output=True, text=True)
+            run = subprocess.run([str(scratch / "out" / host_target().program_name)], capture_output=True, text=True)
         self.assertEqual(run.stdout.splitlines(), [float_text(value, 64) for value in values])
 
     def test_c_tables_match_their_generator(self):

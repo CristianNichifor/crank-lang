@@ -49,7 +49,7 @@ class LogSummaryTests(unittest.TestCase):
         log = self.folder / 'app.log'
         log.write_bytes(case.data)
         for key in ('unified-debug', 'unified-release', 'c'):
-            program = self.folder / key / 'program'
+            program = bench.artifact(self.folder, key)
             for args, status, out, err in (
                     ([log], 0, case.stdout, b''),
                     ([self.folder / 'missing'], 1, b'', b'no such file or directory'),

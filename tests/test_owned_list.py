@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -241,7 +242,7 @@ error Error { include mem.Error }
         direct = self.directory / 'direct'
         build(ir, native, optimize=True)
         build_direct(ir, direct)
-        for command in ([sys.executable, ROOT/'crank','run',PROGRAM], [native/'program'],
+        for command in ([sys.executable, ROOT/'crank','run',PROGRAM], [native / host_target().program_name],
                         ['node',ROOT/'runtime/js/wasm-call.mjs',native], ['node',ROOT/'runtime/js/wasm-call.mjs',direct]):
             for wire, status, output in packet_cases():
                 with self.subTest(command=command, wire=wire.hex()[:16], expected=output):

@@ -52,7 +52,7 @@ class ConfigCheckTests(unittest.TestCase):
         good_file.write_bytes(good.data)
         bad_file.write_bytes(bad.data)
         for key in ('unified-debug', 'unified-release'):
-            program = self.folder / key / 'program'
+            program = bench.artifact(self.folder, key)
             for args, status, out, err in (
                     ([good_file], 0, b'', b''),
                     ([bad_file], 1, bad.stdout, b''),

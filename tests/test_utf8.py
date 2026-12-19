@@ -1,5 +1,4 @@
 """Strict scalar-value UTF-8 recognition and byte-exact hosted echo."""
-import ctypes
 import json
 from pathlib import Path
 import random
@@ -9,6 +8,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Cell, Interpreter
@@ -59,6 +59,24 @@ def scalar_vectors():
     return sorted(vectors)
 
 
+def native_results(out, symbol, vectors):
+    # The child owns the DLL for the whole sweep. On Windows the OS keeps
+    # the file locked until the last process using the DLL unloads it.
+    script = """
+import ctypes
+import json
+import sys
+probe = getattr(ctypes.CDLL(sys.argv[1]), sys.argv[2])
+probe.argtypes = [ctypes.c_uint32, ctypes.c_uint64]
+probe.restype = ctypes.c_int32
+json.dump([probe(word, length) for word, length in json.load(sys.stdin)], sys.stdout)
+"""
+    inputs = [(word, length) for word, length, _ in vectors]
+    run = subprocess.run([sys.executable, '-I', '-S', '-c', script, out / 'module.so', symbol],
+                         input=json.dumps(inputs), text=True, capture_output=True, timeout=30, check=True)
+    return json.loads(run.stdout)
+
+
 def echo_vectors():
     prefix = b'x' * 4095 + '🙂'.encode() + b'\0'
     return [b'', GOLDEN, b'\xef\xbb\xbf'*2, 'e\u0301\u00e9'.encode(),
@@ -81,13 +99,10 @@ class Utf8Tests(unittest.TestCase):
         fn = self.validation.functions[self.validation.exports['probe']]
         out = self.folder/'native-validator'
         _, manifest = build(self.validation, out, optimize=True, target='native')
-        dll = ctypes.CDLL(str(out/'module.so'))
-        native = getattr(dll, manifest['probe']['symbol'])
-        native.argtypes = [ctypes.c_uint32, ctypes.c_uint64]
-        native.restype = ctypes.c_int32
-        for word, length, expected in self.vectors:
+        results = native_results(out, manifest['probe']['symbol'], self.vectors)
+        for (word, length, expected), native in zip(self.vectors, results, strict=True):
             result = vm.invoke(fn, {'word':Cell(word), 'length':Cell(length)})
-            self.assertEqual((result,native(word,length)), (expected,expected), (hex(word),length))
+            self.assertEqual((result,native), (expected,expected), (hex(word),length))
         self.assertEqual(vm.live, 0)
 
     def test_strict_oracle_both_freestanding_guests(self):
@@ -124,7 +139,7 @@ class Utf8Tests(unittest.TestCase):
         build(ir, clang, target='wasm', optimize=True, wasm_memory_pages=2)
         build_direct(ir, direct, wasm_memory_pages=2)
         wires = echo_vectors()
-        for command in ([sys.executable, ROOT/'crank','run',ECHO,'--steps','1000000'], [native/'program']):
+        for command in ([sys.executable, ROOT/'crank','run',ECHO,'--steps','1000000'], [native / host_target().program_name]):
             for wire in wires:
                 with self.subTest(command=command, wire=wire[:10], length=len(wire)):
                     result = subprocess.run(command, input=wire, capture_output=True, timeout=30)

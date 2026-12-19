@@ -1,5 +1,9 @@
 #include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 
 #define INPUT_LIMIT (64u * 1024u * 1024u)
@@ -57,6 +61,9 @@ static void radix_pass(const uint32_t *source, uint32_t *target, size_t n, unsig
 }
 
 int main(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;
+#endif
     uint8_t *data = NULL;
     size_t size = 0;
     uint32_t *values = NULL, *scratch = NULL;

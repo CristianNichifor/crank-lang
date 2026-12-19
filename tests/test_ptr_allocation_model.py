@@ -12,6 +12,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
+
 FIXTURES = ROOT / "tests" / "unsafe_interpreter"
 FOUR_BACKEND_FIXTURES = ("ptr-of-local", "ptr-of-elements", "ptr-of-slice-parameter",
                          "ptr-write-pointer-first-live", "ptr-of-through-loan",
@@ -46,7 +49,7 @@ class PointerAllocationModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             done = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), *options, "-o", scratch],
                                   capture_output=True, text=True, cwd=ROOT, timeout=300)
-            program = Path(scratch) / "program"
+            program = Path(scratch) / host_target().program_name
             ran = (subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
                    if done.returncode == 0 and program.exists() else None)
         return done, ran
@@ -57,6 +60,8 @@ class PointerAllocationModelTests(unittest.TestCase):
             with self.subTest(fixture=name):
                 done, ran = self.build(source, "--target", "native")
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIsNotNone(ran)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(ran.stdout.split(), run(source))
 
     def test_direct_wasm_matches_the_interpreter(self):
