@@ -18,6 +18,24 @@ on nightly. Use the commands below from that tree. See the
 | SIMD | Opt-in packed arithmetic and comparisons | Native floating-point selection, extrema, absolute value and square root | Scalar defaults remain. Wasm opcode prices need review. |
 | Direct Wasm debugging | Nested lexical scopes | Range variables, match payloads and nested frame-backed scalars | Aggregate and alias coverage remains incomplete. |
 
+## Nightly additions after the #257 snapshot
+
+- [Exclusive views](../reference/borrowed-dispatch.md) accept scalar arithmetic
+  when creating or forwarding the view and when calling a method.
+- [Clang Wasm workers](../reference/wasm-workers.md#passing-records-between-tasks)
+  accept plain records of integers and booleans as messages and results.
+  Channels still require allocation outside the worker model.
+- [Exact network transfers](../reference/net.md) report partial progress on
+  errors, including EOF before the requested frame is complete.
+- Direct Wasm DWARF locates shared scalar parameters in the caller's memory.
+  Mutable parameters still expose an address.
+- The [AArch64 probe](../../tools/checks/simd_native_probe/README.md) checks
+  packed floating-point instructions per specialization under QEMU.
+  Native hardware measurements remain open.
+- macOS libc imports link through the selected SDK's libSystem stub. Five
+  libc tests and two freestanding ARM64 ordering tests now run in macOS CI.
+  Hosted validation of these changes is pending.
+
 ## Running the checks
 
 Run these checks at the repository root with the [CI tools](../guides/ci.md).
@@ -78,7 +96,7 @@ Frame forwarding must agree across all four backends on short chunks,
 missing rights and partial frames.
 
 ```sh
-python3 -m pytest -rs tests/test_net_connection.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
+python3 -m pytest -rs tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
 ```
 
 ## SIMD

@@ -3890,7 +3890,9 @@ The experimental [Wasm worker command](docs/reference/wasm-workers.md)
 runs eligible compute-only groups on Clang Wasm with the caller and one to
 eight Node workers. It uses shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
-It rejects allocation, nested groups and host I/O. It grants no parallel
+Workers can receive and return plain, non-affine records whose fields
+are integers or booleans. The command rejects allocation, nested groups
+and host I/O. It grants no parallel
 execution to ordinary Wasm builds.
 
 ```
