@@ -491,6 +491,8 @@ def run_command(folders):
                    help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
+    s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
+                   help="Use indirect borrowed trait calls for the selected plain records (one trait per build)")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
                         "(hosted --target native on x86-64 or AArch64)")
@@ -660,6 +662,16 @@ def run_command(folders):
             import gc
             gc.disable()
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            selection = None
+            if args.borrowed_dispatch:
+                from crank_lang.ir.ir import BorrowedDispatch
+                if len(args.borrowed_dispatch) != 1:
+                    raise ValueError("--borrowed-dispatch selects one trait per build")
+                trait, _, names = args.borrowed_dispatch[0].partition("=")
+                records = tuple(names.split(","))
+                if not all(name.isidentifier() for name in (trait, *records)):
+                    raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
+                selection = BorrowedDispatch(trait, records)
             if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
                 raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
@@ -777,6 +789,7 @@ def run_command(folders):
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
+                                     borrowed_dispatch=selection,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
                                      trap_reports=not args.release, component=args.component, line_table=args.line_table, dwarf=args.dwarf,
                                      build_facts=args.release or args.build_facts)
@@ -787,7 +800,7 @@ def run_command(folders):
                 backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
-                                     native_simd=args.native_simd,
+                                     native_simd=args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,

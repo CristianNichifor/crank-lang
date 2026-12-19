@@ -1,12 +1,36 @@
-# Borrowed dispatch from Python
+# Borrowed dispatch
+
+Use `crank build --borrowed-dispatch TRAIT=RECORD[,RECORD...]` to lower
+selected trait calls through typed function values. Omit the option for
+ordinary static calls. Each build accepts one trait and a list of distinct
+plain record names. The source still uses ordinary trait calls.
+
+## Command line
+
+Build the [example](../../tests/fixtures/borrowed-dispatch-errors.crk)
+for native and Clang Wasm, then build it again for Direct Wasm.
+
+```sh
+./crank build tests/fixtures/borrowed-dispatch-errors.crk --target both \
+  --borrowed-dispatch Track=Counter,Ledger --build-facts -o outputs/track
+./crank build tests/fixtures/borrowed-dispatch-errors.crk --target wasm \
+  --wasm-backend direct --borrowed-dispatch Track=Counter,Ledger \
+  --build-facts -o outputs/track-direct
+node runtime/js/wasm-call.mjs outputs/track
+node runtime/js/wasm-call.mjs outputs/track-direct
+```
+
+With `--build-facts`, the `borrowed_dispatch` field of `build.json` records
+the trait and records selected for this build. Selecting only `Track=Counter`
+leaves calls on `Ledger` static. The option applies only to `build`.
+
+## Python API
 
 The Python compiler API can lower ordinary trait calls through typed function
 values. Pass a `BorrowedDispatch` selection to `crank_lang.ir.ir.lower` or
 `lower_with_native_evidence`. Omitting the option keeps static dispatch. The
 selection applies to one lowering of a checked program. It leaves the checker
 available for another lowering.
-
-## Build and run
 
 Run this example from the repository root with Clang and Node on the path.
 The [input program](../../tests/fixtures/borrowed-dispatch-errors.crk) uses
@@ -63,7 +87,7 @@ clear operations.
   by-value scalars. Results may be scalars or void, including nested typed
   error results. Methods requiring capabilities are unsupported.
 - The source checker and ownership checks still apply. The mode introduces
-  no stored trait objects, escaping loans, syntax or CLI flag.
+  no stored trait objects, escaping loans or new source syntax.
 - Check the diagnostics returned by `compile_path` before lowering. Ordinary
   lowering failures still raise `Fault`. Invalid Python argument types raise
   `TypeError` and unsupported selections raise `ValueError`.

@@ -152,7 +152,7 @@ class DirectWasmBackend:
     stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
-                 wasi=False, whole=False, experimental_v128=False, experimental_float_v128=False):
+                 borrowed_dispatch=None, wasi=False, whole=False, experimental_v128=False, experimental_float_v128=False):
         # Internal only. The production profiler rejects unpriced SIMD operations.
         if type(experimental_v128) is not bool:
             raise ValueError("experimental_v128 must be a bool")
@@ -191,7 +191,11 @@ class DirectWasmBackend:
         self.float_formatter = getattr(checker, "implicit_symbols", {}).get(FLOAT_FORMATTER_MODULE)
         self.float_writers = {}
         self.can_recompile = False
-        if hasattr(checker, "exports"):
+        if borrowed_dispatch is not None:
+            if hasattr(checker, "exports"):
+                raise ValueError("borrowed dispatch needs a checker")
+            self.ir = lower(checker, borrowed_dispatch=borrowed_dispatch)
+        elif hasattr(checker, "exports"):
             self.ir = checker
         else:
             # Owned lowering consumes the checker's function ASTs.
@@ -1638,7 +1642,7 @@ class FunctionEmitter:
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
           _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False,
-          line_table=False, build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False):
+          line_table=False, build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False, borrowed_dispatch=None):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
@@ -1661,7 +1665,8 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
                       can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component,
                       line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
-                      experimental_float_v128=experimental_float_v128, dwarf=dwarf)
+                      experimental_float_v128=experimental_float_v128, dwarf=dwarf,
+                      borrowed_dispatch=borrowed_dispatch)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
@@ -1670,12 +1675,13 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
                       _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component,
                       line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
-                      experimental_float_v128=experimental_float_v128, dwarf=dwarf)
+                      experimental_float_v128=experimental_float_v128, dwarf=dwarf,
+                      borrowed_dispatch=borrowed_dispatch)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
            memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False, line_table=False,
-           build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False):
+           build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False, borrowed_dispatch=None):
     if line_table and not trap_reports:
         raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
@@ -1695,6 +1701,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         reject_trapping_operations(checker, profile)
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
+                                borrowed_dispatch=borrowed_dispatch,
                                 experimental_v128=experimental_simd, experimental_float_v128=experimental_float_v128)
     emitter.no_trap = no_trap
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
@@ -1774,7 +1781,8 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
             **({"experimental_float_v128": True} if experimental_float_v128 else {}),
             **({"simd128": emitter.module.uses_simd128} if experimental_simd or experimental_float_v128 else {}),
             "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
-            "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)}))
+            "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)},
+            borrowed_dispatch=borrowed_dispatch))
     else:
         (output / "build.json").unlink(missing_ok=True)  # left by an earlier build that asked
     return artifacts, manifest
@@ -1818,9 +1826,9 @@ def _write_artifacts(output, binary, manifest, ir, roots=(None, ())):
     return artifacts
 
 
-def _write_build_facts(output, checker, artifacts, roots, options):
+def _write_build_facts(output, checker, artifacts, roots, options, *, borrowed_dispatch=None):
     """build.json of a Direct Wasm build: no C compiler and no linker, so its options, sources and files."""
     from crank_lang.backends.c.build_facts import source_inputs, wasm_only_facts, write_build_facts
     facts = wasm_only_facts({"backend": "direct", "stack_size": STACK_TOP, **options})
     inputs = source_inputs(getattr(checker, "source_inputs", None) or {}, *roots)
-    return write_build_facts(output, facts, inputs, artifacts)
+    return write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=borrowed_dispatch)
