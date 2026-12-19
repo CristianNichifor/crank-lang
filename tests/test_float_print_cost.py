@@ -58,7 +58,10 @@ class FloatPrintCostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             ir = (scratch / "out" / "module.ir.json").read_text()
             self.assertIn("append_f64_bits", ir)
-            self.assertNotIn("append_f32_finite", ir)
+            self.assertIn("digits_f64", ir)
+            self.assertNotIn("append_f32_bits", ir)
+            self.assertNotIn("decimal_f32_bits", ir)
+            self.assertNotIn("digits_f32", ir)
 
     def test_native_ryu_matches_the_python_mirror_on_random_doubles(self):
         import random, struct

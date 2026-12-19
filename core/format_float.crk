@@ -41,53 +41,32 @@ fn push_zeros(out: mut Buffer(u8), count: i32) -> mem.Error!void {
     while n > 0 { try buffer.push(mut out, 48 as u8); n -= 1 }
 }
 
-fn push_integer(out: mut Buffer(u8), value: u64) -> mem.Error!void {
-    mut scale: u64 = 1
-    while value / scale >= 10 { scale = scale * 10 }
-    while scale > 0 {
-        try buffer.push(mut out, (48 + value / scale % 10) as u8)
-        scale = scale / 10
-    }
+// JSON and printed text use the same decomposition. Only printed text
+// has spellings for non-finite numbers and a mandatory decimal point.
+fn append_special(out: mut Buffer(u8), nan: bool, negative: bool) -> mem.Error!void {
+    if nan { try push_bytes(mut out, 110, 97, 110); return }
+    if negative { try buffer.push(mut out, 45 as u8) }
+    try push_bytes(mut out, 105, 110, 102)
 }
 
-// Append the shortest round-trip decimal text of the f32 with these IEEE bits.
 export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> mem.Error!void {
-    let negative = (bits >> 31) != 0
-    let biased = ((bits >> 23) & 255) as i32
-    let mantissa = (bits & 8388607) as u64
-    if biased == 255 {
-        if mantissa != 0 { try push_bytes(mut out, 110, 97, 110); return }
-        if negative { try buffer.push(mut out, 45 as u8) }
-        try push_bytes(mut out, 105, 110, 102)
+    let negative = bits >> 31 != 0
+    let decimal = decimal_f32_bits(bits) catch |why| {
+        try append_special(mut out, (bits & 8388607) != 0, negative)
         return
     }
     if negative { try buffer.push(mut out, 45 as u8) }
-    if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
-    if biased == 0 {
-        try append_f32_finite(mut out, mantissa, 0 - 151, true)
-        return
-    }
-    try append_f32_finite(mut out, mantissa + 8388608, biased - 152, mantissa != 0 or biased <= 1)
+    try append_decimal(mut out, decimal.value, decimal.exponent)
 }
 
-// Append the shortest round-trip decimal text of the f64 with these IEEE bits.
 export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> mem.Error!void {
-    let negative = (bits >> 63) != 0
-    let biased = ((bits >> 52) & 2047) as i32
-    let mantissa = bits & 4503599627370495
-    if biased == 2047 {
-        if mantissa != 0 { try push_bytes(mut out, 110, 97, 110); return }
-        if negative { try buffer.push(mut out, 45 as u8) }
-        try push_bytes(mut out, 105, 110, 102)
+    let negative = bits >> 63 != 0
+    let decimal = decimal_f64_bits(bits) catch |why| {
+        try append_special(mut out, (bits & 4503599627370495) != 0, negative)
         return
     }
     if negative { try buffer.push(mut out, 45 as u8) }
-    if biased == 0 and mantissa == 0 { try push_bytes(mut out, 48, 46, 48); return }
-    if biased == 0 {
-        try append_f64_finite(mut out, mantissa, 0 - 1076, true)
-        return
-    }
-    try append_f64_finite(mut out, mantissa + 4503599627370496, biased - 1077, mantissa != 0 or biased <= 1)
+    try append_decimal(mut out, decimal.value, decimal.exponent)
 }
 
 fn pow5_bits(e: i32) -> i32 { return ((e * 1217359) >> 19) + 1 }
@@ -143,27 +122,23 @@ export fn decimal_f64_bits(bits: u64) -> Error!Decimal {
         if mantissa == 0 { return Decimal { value: 0, exponent: 0 } }
         return digits_f64(mantissa, 0 - 1076, true)
     }
-    return digits_f64(mantissa + 4503599627370496, biased - 1077, mantissa != 0 or biased <= 1)
-}
-
-// Append the shortest decimal that rounds back to the f64 m2 * 2^e2, where
-// e2 already carries Ryu's extra factor of 4 and narrow_low is false only
-// for a power of two whose lower neighbour is half as far as the upper.
-fn append_f64_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> mem.Error!void {
+    let m2 = mantissa + 4503599627370496
     // Integers below 2^53 print exactly as their digits.
-    let e = e2 + 2
-    if e <= 0 and e >= 0 - 52 {
-        let shift = (0 - e) as u64
+    if biased >= 1023 and biased <= 1075 {
+        let shift = (1075 - biased) as u64
         if (m2 & ((1 as u64 << shift) - 1)) == 0 {
-            try push_integer(mut out, m2 >> shift)
-            try push_bytes(mut out, 46, 48, 0)
-            return
+            // Keep the shortest coefficient, as the general Ryu path does.
+            mut value = m2 >> shift
+            mut exponent: i32 = 0
+            while value % 10 == 0 { value = value / 10; exponent += 1 }
+            return Decimal { value: value, exponent: exponent }
         }
     }
-    let decimal = digits_f64(m2, e2, narrow_low)
-    try append_decimal(mut out, decimal.value, decimal.exponent)
+    return digits_f64(m2, biased - 1077, mantissa != 0 or biased <= 1)
 }
 
+// The exponent carries Ryu's extra factor of 4. Only a power of two
+// whose lower neighbour is half as far as the upper uses narrow_low=false.
 fn digits_f64(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
     let even = (m2 & 1) == 0
     let mv = 4 * m2
@@ -217,11 +192,6 @@ fn digits_f64(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
 }
 
 // Append the shortest decimal that rounds back to the f32 m2 * 2^e2.
-fn append_f32_finite(out: mut Buffer(u8), m2: u64, e2: i32, narrow_low: bool) -> mem.Error!void {
-    let decimal = digits_f32(m2, e2, narrow_low)
-    try append_decimal(mut out, decimal.value, decimal.exponent)
-}
-
 fn digits_f32(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
     let even = (m2 & 1) == 0
     let mv = 4 * m2

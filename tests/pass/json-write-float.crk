@@ -1,3 +1,4 @@
+import "core:format_float"
 import "core:json"
 import "core:json_number"
 
@@ -30,6 +31,15 @@ test "JSON binary32 finite spellings round trip at the original width" {
     try round32(1, "1e-45")
     try round32(0xff7fffff, "-3.4028235e38")
     assert_equal(live_allocations(), 0)
+}
+
+test "integer fast path keeps the shortest decimal coefficient" {
+    let hundred = try format_float.decimal_f64_bits(f64_to_bits(100.0))
+    assert_equal(hundred.value, 1)
+    assert_equal(hundred.exponent, 2)
+    let large = try format_float.decimal_f64_bits(f64_to_bits(9007199254740990.0))
+    assert_equal(large.value, 900719925474099)
+    assert_equal(large.exponent, 1)
 }
 
 test "JSON binary64 handles a full 24-byte spelling including the sign" {

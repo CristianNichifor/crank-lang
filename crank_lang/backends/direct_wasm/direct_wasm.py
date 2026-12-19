@@ -248,22 +248,17 @@ class DirectWasmBackend:
     def formatter_function_indices(self):
         """Indices of core/format_float functions: printing a float waits on output,
         so the formatter keeps one copy of each helper rather than one per call site."""
-        if self.float_formatter is None:
+        if self.formatter_source is None:
             return frozenset()
-        entries = [name for name in self.float_formatter.values() if name in self.ir.functions]
-        if not entries:
-            return frozenset()
-        source = self.ir.functions[entries[0]].token.file
         return frozenset(self.functions[name] for name, fn in self.ir.functions.items()
-                         if fn.token.file == source and name in self.functions)
+                         if fn.token.file == self.formatter_source and name in self.functions)
 
     def drop_unreached_formatter_functions(self):
-        """Keep only the core/format_float functions a printed float width calls.
+        """Keep formatter functions reached by print writers or ordinary code.
 
-        The formatter is compiled in whole, but a program that prints only
-        f64 never runs the f32 path; dropping it before function indices are
-        reserved keeps its code out of the module. User functions stay, so
-        every one of them is still checked and emitted.
+        The implicit import keeps every formatter entry through validation.
+        Before reserving indices, discard unused paths (such as f32 for an
+        f64-only program) while preserving callers like core/json_number.
         """
         functions = self.ir.functions
         entries = [name for name in self.float_formatter.values() if name in functions]
@@ -271,24 +266,10 @@ class DirectWasmBackend:
             return
         source = self.formatter_source = functions[entries[0]].token.file
         owned = {name for name, fn in functions.items() if fn.token.file == source}
-        pending = [self.float_formatter[f"append_f{width}_bits"] for width in self.float_writers]
-        reached = set()
-        while pending:
-            name = pending.pop()
-            if name in reached or name not in owned:
-                continue
-            reached.add(name)
-            nodes = [functions[name]]
-            while nodes:
-                node = nodes.pop()
-                if node.kind == "call":
-                    pending.append(self.ir.call_parts(node)[0])
-                attrs = node.attrs
-                nodes.extend(node.children)
-                nodes.extend(attrs.get("body", ()))
-                nodes.extend(attrs.get("else", ()))
-                if "fields" in attrs:
-                    nodes.extend(attrs["fields"].values())
+        # Reuse the call graph from reached_program, including function references.
+        roots = [*self.float_writer_callees(), *self.ir.exports.values(), *(fn.value for fn in self.ir.tests)]
+        roots.extend(functions.keys() - owned)
+        reached = self.graph.reachable(roots)
         for name in owned - reached:
             del functions[name]
             if name not in self.checked: self.program.functions.pop(name, None)
