@@ -66,9 +66,16 @@ def check_report(name, report):
     if name.startswith('units '):
         root = ET.fromstring(report)
         suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
-        require(suites and all(int(suite.attrib['tests']) == len(suite.findall('testcase'))
-                               and int(suite.attrib['failures']) == 0 and int(suite.attrib['errors']) == 0
-                               for suite in suites), 'incomplete or failed JUnit report')
+        require(suites, 'missing JUnit report suites')
+        for suite in suites:
+            declared = int(suite.attrib['tests'])
+            recorded = len(suite.findall('testcase'))
+            require(declared == recorded,
+                    f'JUnit report declares {declared} tests but lists {recorded} cases')
+            require(int(suite.attrib['failures']) == 0 and int(suite.attrib['errors']) == 0,
+                    'failed JUnit report')
+            require(int(suite.get('skipped', 0)) == len(suite.findall('testcase/skipped')),
+                    'JUnit report skip count differs')
         cases = [case for suite in suites for case in suite.findall('testcase')]
         require(any(case.find('skipped') is None for case in cases) and
                 all(case.find('failure') is None and case.find('error') is None for case in cases),
