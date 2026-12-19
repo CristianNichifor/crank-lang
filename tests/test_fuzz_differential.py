@@ -5,6 +5,8 @@ Each seed's program must print the same bytes and reach the same outcome
 The longer run is `python3 tools/checks/fuzz_differential.py --seeds 0:500 --jobs 4`.
 """
 import base64
+from contextlib import redirect_stdout
+import io
 import os
 import json
 from pathlib import Path
@@ -115,6 +117,88 @@ class MutationTests(unittest.TestCase):
         run.assert_called_once()
 
 
+class InputReductionTests(unittest.TestCase):
+    @staticmethod
+    def results(data, status='exit:0'):
+        return {'interpreter': {'status': 'exit:0', 'output': data},
+                'native': {'status': status, 'output': data.replace(b'\x80', b'\xff')}}
+
+    def test_cli_reduces_first_divergent_mutation_and_retains_original(self):
+        def execute(typed, folder, release, data, **options):
+            return self.results(data)
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked', side_effect=execute) as run:
+            source = Path(temp) / 'seed.bin'
+            source.write_bytes(b'abc')
+            stdout = io.StringIO()
+            with patch.object(fuzz.shutil, 'which', return_value='/tool'), redirect_stdout(stdout):
+                code = fuzz.main(['--replay', str(STREAM_PROGRAM), '--input', str(source), '--release',
+                                  '--mutations', '10', '--mutation-seed', '9', '--minimize'])
+            self.assertEqual(code, 1)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report['outcome'], 'diverged')
+            self.assertEqual((report['case'], report['agreed']), (3, 3))
+            self.assertEqual(base64.b64decode(report['input_base64']), b'ab\x80c')
+            self.assertEqual(base64.b64decode(report['minimized_input_base64']), b'\x80')
+            self.assertEqual(report['minimized_input_bytes'], 1)
+            self.assertEqual(source.read_bytes(), b'abc')
+            self.assertEqual(run.call_count, 4 + report['reduction_trials'] + 2)
+            self.assertTrue(all(call.kwargs['reuse_build'] for call in run.call_args_list[1:]))
+            self.assertTrue(all(call.args[2] for call in run.call_args_list))
+
+    def test_rejects_status_change_even_with_matching_groups(self):
+        initial = self.results(b'\x80')
+        trap = self.results(b'', status='trap')
+        self.assertEqual(fuzz.divergence(initial), fuzz.divergence(trap))
+        with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked',
+                                                                side_effect=[initial, initial, trap]):
+            path = Path(temp) / 'one.bin'
+            path.write_bytes(b'\x80')
+            report = fuzz.replay(STREAM_PROGRAM, path, False, reduce_failure=True)
+        self.assertEqual(report['minimized_input_bytes'], 1)
+        self.assertEqual(report['minimized_input_base64'], report['input_base64'])
+
+    def test_unstable_or_inconclusive_reduction_cannot_hide_original(self):
+        initial = self.results(b'\x80')
+        agreement = self.results(b'')
+        for attempts in ([agreement], [initial, initial, agreement], [initial, fuzz.Inconclusive('step budget')]):
+            with self.subTest(attempts=attempts), patch.object(fuzz, 'execute_checked',
+                                                               side_effect=[initial, *attempts]):
+                with tempfile.TemporaryDirectory() as temp:
+                    path = Path(temp) / 'one.bin'
+                    path.write_bytes(b'\x80')
+                    report = fuzz.replay(STREAM_PROGRAM, path, False, reduce_failure=True)
+                self.assertEqual(report['outcome'], 'diverged')
+                self.assertEqual(base64.b64decode(report['input_base64']), b'\x80')
+                self.assertIn('reduction_error', report)
+                self.assertNotIn('minimized_input_base64', report)
+
+    def test_empty_input_and_reduction_budget(self):
+        original = b'\x80' * 65536
+        expected = fuzz.signature(self.results(original))
+        seen = []
+
+        def run(data):
+            seen.append(len(data))
+            return self.results(data if data == original else b'')
+
+        self.assertEqual(fuzz.minimize_input(original, expected, run), (original, 32))
+        self.assertEqual(len(seen), 33)
+
+        def always(data):
+            return self.results(b'\x80')
+
+        self.assertEqual(fuzz.minimize_input(original, expected, always), (b'', 1))
+        self.assertEqual(fuzz.minimize_input(b'', expected, always), (b'', 0))
+
+    def test_agreement_needs_no_extra_runs(self):
+        with patch.object(fuzz, 'execute_checked', return_value=self.results(b'')) as run:
+            report = fuzz.replay(STREAM_PROGRAM, None, False, reduce_failure=True)
+        run.assert_called_once()
+        self.assertEqual(report['outcome'], 'agreed')
+        self.assertNotIn('minimized_input_base64', report)
+
+
 class ReplayTests(unittest.TestCase):
     def test_replay_respects_project_permissions_before_execution(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(fuzz, 'execute_checked') as execute:
@@ -123,9 +207,9 @@ class ReplayTests(unittest.TestCase):
             program = root / 'main.crk'
             program.write_text('fn main() { print(1) }\n')
             from crank_lang.frontend.frontend import Fault
-            for count in (0, 2):
-                with self.subTest(mutations=count), self.assertRaises(Fault) as denied:
-                    fuzz.replay(program, None, False, mutations=count)
+            for count, reduce in ((0, False), (2, False), (2, True)):
+                with self.subTest(mutations=count, reduce=reduce), self.assertRaises(Fault) as denied:
+                    fuzz.replay(program, None, False, mutations=count, reduce_failure=reduce)
                 self.assertEqual(denied.exception.diagnostic.code, 'E410')
             execute.assert_not_called()
 

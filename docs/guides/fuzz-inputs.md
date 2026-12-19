@@ -57,4 +57,22 @@ python3 tools/checks/fuzz_differential.py \
   --replay tests/fixtures/host-stream-read.crk --input "$work/failed.bin"
 ```
 
+## Reduce a divergent input
+
+Add `--minimize` to a single replay or a mutation campaign to shrink the
+first input on which the backends disagree. The tool reruns the original
+case, tries at most 32 byte-range deletions and verifies any shorter result.
+It reuses the same build. Each accepted deletion preserves the groups of
+agreeing backends and every backend's exit code or trap status. Output bytes
+may change. The original seed file stays untouched.
+
+The JSON report retains the original results and `input_base64`. It adds
+`minimized_input_base64`, `minimized_input_bytes` and `reduction_trials`.
+To replay the reduced case, use `minimized_input_base64` in the extraction
+example above and choose a fresh output file. An empty string represents
+zero bytes. The reduced input can equal the original if no deletion worked.
+If the disagreement changes during verification or execution fails, the
+report includes `reduction_error` and keeps the original finding. A
+divergence still exits with status 1.
+
 For generated Crank programs, see [the compiler guide](compiler-guide.md).

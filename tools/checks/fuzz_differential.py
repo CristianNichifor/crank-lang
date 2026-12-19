@@ -871,6 +871,31 @@ def mutate_inputs(original, count, seed):
         yield bytes(data)
 
 
+def minimize_input(data, expected, run, *, trials=32):
+    """Delete byte ranges while preserving each backend's status and agreement group."""
+    if expected is None or signature(run(data)) != expected:
+        raise ValueError('divergence changed during replay')
+    original = data
+    width = len(data)
+    attempts = 0
+    while width and attempts < trials:
+        for start in range(0, len(data), width):
+            if attempts >= trials:
+                break
+            candidate = data[:start] + data[start + width:]
+            attempts += 1
+            if signature(run(candidate)) == expected:
+                data = candidate
+                # Restart at the new midpoint after a successful deletion.
+                width = (len(data) + 1) // 2
+                break
+        else:
+            width //= 2
+    if data != original and signature(run(data)) != expected:
+        raise ValueError('divergence changed after reduction')
+    return data, attempts
+
+
 def replay_error(path, error):
     diagnostic = getattr(error, 'diagnostic', None)
     detail = f'{diagnostic.code}: {diagnostic.message}' if diagnostic else str(error)
@@ -878,7 +903,7 @@ def replay_error(path, error):
             'outcome': 'inconclusive' if isinstance(error, Inconclusive) else 'error'}
 
 
-def replay(path, input_path, release, *, mutations=0, mutation_seed=0):
+def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False):
     """Compile in place to honor project permissions and imports. Run trusted code only."""
     from crank_lang.semantics.host_uses import HostUses
     from tools.checks.conformance import checked
@@ -906,9 +931,13 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0):
         if len(stdin) > MAX_INPUT:
             raise ValueError('--input exceeds 65536 bytes')
     with tempfile.TemporaryDirectory(prefix='fuzz-replay-') as temp:
+        def rerun(candidate):
+            return execute_checked(typed, Path(temp), release, candidate, reuse_build=True)
+
+        reduce_with = rerun if reduce_failure else None
         if not mutations:
             results = execute_checked(typed, Path(temp), release, stdin)
-            return replay_report(path, release, stdin, results)
+            return replay_report(path, release, stdin, results, reduce_with)
         report = {'program': str(path), 'release': release, 'mutation_seed': mutation_seed,
                   'mutations': mutations, 'outcome': 'agreed', 'agreed': 0}
         for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
@@ -918,7 +947,7 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0):
                 if divergence(results) is None:
                     report['agreed'] += 1
                     continue
-                report.update(replay_report(path, release, data, results))
+                report.update(replay_report(path, release, data, results, reduce_with))
             except Exception as error:
                 report.update(replay_error(path, error))
             # Save the exact input even if execution stopped before all backends returned.
@@ -927,13 +956,23 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0):
         return report
 
 
-def replay_report(path, release, stdin, results):
+def replay_report(path, release, stdin, results, reduce_with=None):
     groups = divergence(results)
-    return {'program': str(path), 'release': release, 'input_bytes': len(stdin),
-            'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
-            'results': {name: {'status': result['status'],
-                               'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
-                        for name, result in results.items()}}
+    entry = {'program': str(path), 'release': release, 'input_bytes': len(stdin),
+             'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
+             'results': {name: {'status': result['status'],
+                                'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
+                         for name, result in results.items()}}
+    if groups and reduce_with:
+        entry['input_base64'] = base64.b64encode(stdin).decode('ascii')
+        try:
+            reduced, attempts = minimize_input(stdin, signature(results), reduce_with)
+            entry.update(minimized_input_base64=base64.b64encode(reduced).decode('ascii'),
+                         minimized_input_bytes=len(reduced), reduction_trials=attempts)
+        except Exception as error:
+            # Even a failed or unstable reduction must keep the original finding.
+            entry['reduction_error'] = str(error)[:2000] or type(error).__name__
+    return entry
 
 
 def parse_seeds(text):
@@ -954,7 +993,7 @@ def main(argv=None):
     mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
     parser.add_argument('--jobs', type=int, default=1)
-    parser.add_argument('--minimize', action='store_true', help='minimize --seed before printing')
+    parser.add_argument('--minimize', action='store_true', help='reduce a divergent --seed program or --replay stdin')
     parser.add_argument('--report', type=Path, help='write a JSON report')
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
                         help='mixed programs, check-elision boundaries, or integer SIMD operations')
@@ -968,12 +1007,12 @@ def main(argv=None):
     if args.mutation_seed is not None and not args.mutations:
         parser.error('--mutation-seed requires --mutations')
     if args.replay is not None:
-        if args.minimize or args.report or args.jobs != 1 or args.profile != 'mixed':
-            parser.error('--replay supports --input, --mutations, --mutation-seed and --release only')
+        if args.report or args.jobs != 1 or args.profile != 'mixed':
+            parser.error('--replay supports --input, --mutations, --mutation-seed, --minimize and --release only')
         try:
             with redirect_stdout(sys.stderr):
                 entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
-                               mutation_seed=args.mutation_seed or 0)
+                               mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize)
         except Exception as error:
             entry = replay_error(args.replay, error)
         print(json.dumps(entry, indent=2))
