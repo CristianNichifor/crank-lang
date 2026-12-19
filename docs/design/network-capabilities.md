@@ -103,12 +103,20 @@ of the corresponding later implementation and measurement slices.
 ## Private loopback probe
 
 [The host probe](../../tools/checks/loopback_probe.py) exercises the private
-numeric policy on TCP and UDP sockets. It accepts only `127.0.0.1` and uses
+numeric policy on TCP and UDP sockets. It accepts only `127.0.0.1` and `::1` and uses
 three-second socket timeouts. Its tests grant the full set of possible
 loopback port assignments before requesting an ephemeral bind. They keep
 the assigned sockets open and grant outbound access to the chosen port.
 A separate peer grant controls TCP acceptance and each UDP receive.
 The probe discards denied datagrams and rejects payloads over 1,024 bytes.
+
+IPv6 listeners accept IPv6 only. The probe rejects mapped addresses and
+nonzero flow or scope fields. UDP destinations must match the socket family.
+
+The TCP probe can consume one response from the offline resolver below.
+It checks every answer against the caller's outbound grants and the loopback
+restriction before opening a socket. It connects to the first numeric answer
+once, without a second lookup or fallback to another destination.
 
 Run the bounded fixtures with
 `python3 -m unittest discover -s tests -p test_loopback_probe.py`.

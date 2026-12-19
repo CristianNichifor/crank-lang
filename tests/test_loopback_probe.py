@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from crank_lang.interpreter._network_policy import _NetworkPolicy
 from tools.checks import loopback_probe as probe
+from tools.checks.resolver_probe import _Resolver
 
 
 def endpoint(port):
@@ -101,3 +102,70 @@ class LoopbackProbeTests(unittest.TestCase):
                     probe._receive_datagram(server, source)
         for sock in (client, server, other):
             self.assertEqual(sock.fileno(), -1)
+
+    def test_resolved_tcp_uses_one_snapshot(self):
+        policy = _NetworkPolicy(local=self.local.local, peers=self.local.local)
+        with probe._bound(policy, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+            remote = listener.local
+            query = ('test.invalid', int.from_bytes(remote[-2:], 'big'))
+            outbound = _NetworkPolicy(outbound=[remote])
+            responses = iter([[remote], []])
+            resolver = _Resolver([query], outbound, lambda *_: next(responses))
+            with patch.object(socket, 'getaddrinfo', side_effect=AssertionError):
+                with probe._connect_resolved(outbound, resolver, *query) as client:
+                    with probe._accept(server, listener) as stream:
+                        client.sendall(b'x')
+                        self.assertEqual(stream.recv(1), b'x')
+                with self.assertRaises(LookupError), probe._connect_resolved(outbound, resolver, *query):
+                    self.fail('unexpected reuse')
+
+    def test_later_denied_answer_blocks_entire_connection(self):
+        query = ('test.invalid', 80)
+        for second in (bytes(15) + b'\x01\0P', b'\xc0\0\x02\x01\0P'):
+            answers = [endpoint(80), second]
+            policy = _NetworkPolicy(outbound=answers)
+            resolver = _Resolver([query], policy, lambda *_: answers)
+            caller = _NetworkPolicy(outbound=answers[:1]) if len(second) == 18 else policy
+            with patch.object(socket, 'socket') as create:
+                with self.assertRaises(PermissionError), probe._connect_resolved(caller, resolver, *query):
+                    self.fail('unexpected connection')
+                create.assert_not_called()
+
+    def test_ipv6_wire_preserves_endpoint_and_rejects_flow_or_scope(self):
+        wire = bytes(15) + b'\x01\xff\xff'
+        self.assertEqual(probe._address(wire), ('::1', 65535))
+        self.assertEqual(probe._wire(('::1', 65535, 0, 0)), wire)
+        for extra in ((1, 0), (0, 1)):
+            with self.assertRaises(PermissionError):
+                probe._wire(('::1', 65535, *extra))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            with self.assertRaises(PermissionError):
+                probe._send_datagram(sock, _NetworkPolicy(outbound=[wire]), wire, b'x')
+
+    def test_ipv6_tcp_and_udp(self):
+        address = bytes(15) + b'\x01'
+        requested = address + bytes(2)
+        grants = frozenset(address + port.to_bytes(2, 'big') for port in range(65536))
+        policy = _NetworkPolicy(local=grants, peers=grants)
+        with probe._bound(policy, requested, socket.SOCK_STREAM) as (server, listener):
+            remote = listener.local
+            outbound = _NetworkPolicy(outbound=[remote])
+            with probe._connect(outbound, remote) as client:
+                with probe._accept(server, listener) as stream:
+                    client.sendall(b'6')
+                    self.assertEqual(stream.recv(1), b'6')
+        with probe._bound(policy, requested, socket.SOCK_DGRAM) as (client, source):
+            with probe._bound(policy, requested, socket.SOCK_DGRAM) as (server, listener):
+                outbound = _NetworkPolicy(outbound=[listener.local])
+                self.assertEqual(probe._send_datagram(client, outbound, listener.local, b'6'), 1)
+                self.assertEqual(probe._receive_datagram(server, listener), (source.local, b'6'))
+
+    def test_refused_connection_does_not_retry_other_answers(self):
+        query = ('test.invalid', 80)
+        answers = [endpoint(80), bytes(15) + b'\x01\0P']
+        policy = _NetworkPolicy(outbound=answers)
+        resolver = _Resolver([query], policy, lambda *_: answers)
+        with patch.object(socket.socket, 'connect', side_effect=ConnectionRefusedError) as connect:
+            with self.assertRaises(ConnectionRefusedError), probe._connect_resolved(policy, resolver, *query):
+                self.fail('unexpected connection')
+            connect.assert_called_once_with(('127.0.0.1', 80))

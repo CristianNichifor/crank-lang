@@ -1,29 +1,37 @@
-"""Private host probe. Only the exact IPv4 loopback address can reach a socket."""
+"""Private host probe. Only exact numeric loopback addresses can reach a socket."""
 from contextlib import contextmanager
 import socket
 
 from crank_lang.interpreter._network_policy import _NetworkPolicy
 
 
+_LOOPBACK6 = bytes(15) + b'\x01'
 _LOOPBACK = b'\x7f\0\0\x01'
 _TIMEOUT = 3.0
 _LIMIT = 1024
 
 
-def _loopback(wire):
-    if len(wire) != 6 or wire[:4] != _LOOPBACK:
-        raise PermissionError("probe requires IPv4 loopback")
-    return wire
+def _family(wire):
+    if wire[:-2] == _LOOPBACK:
+        return socket.AF_INET
+    if wire[:-2] == _LOOPBACK6:
+        return socket.AF_INET6
+    raise PermissionError("probe requires exact loopback")
 
 
 def _address(checked):
-    wire = _loopback(checked)
-    return socket.inet_ntoa(wire[:4]), int.from_bytes(wire[4:], 'big')
+    host = socket.inet_ntop(_family(checked), checked[:-2])
+    return host, int.from_bytes(checked[-2:], 'big')
 
 
 def _wire(address):
-    host, port = address
-    return _loopback(socket.inet_pton(socket.AF_INET, host) + port.to_bytes(2, 'big'))
+    host, port, *extra = address
+    if extra and extra != [0, 0]:
+        raise PermissionError("flow or scope cannot be represented")
+    family = socket.AF_INET6 if extra else socket.AF_INET
+    wire = socket.inet_pton(family, host) + port.to_bytes(2, 'big')
+    _family(wire)
+    return wire
 
 
 @contextmanager
@@ -31,7 +39,10 @@ def _bound(policy: _NetworkPolicy, requested, kind):
     address = _address(policy.bind(requested))
     if kind not in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
         raise ValueError("expected TCP or UDP")
-    with socket.socket(socket.AF_INET, kind) as sock:
+    family = _family(requested)
+    with socket.socket(family, kind) as sock:
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         sock.settimeout(_TIMEOUT)
         sock.bind(address)
         listener = policy.listener(requested, _wire(sock.getsockname()))
@@ -43,11 +54,21 @@ def _bound(policy: _NetworkPolicy, requested, kind):
 @contextmanager
 def _connect(policy: _NetworkPolicy, remote):
     target = _address(policy.connect(remote))
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as stream:
+    with socket.socket(_family(remote), socket.SOCK_STREAM) as stream:
         stream.settimeout(_TIMEOUT)
         stream.connect(target)
         if _wire(stream.getpeername()) != remote:
             raise PermissionError("connected endpoint differs")
+        yield stream
+
+
+@contextmanager
+def _connect_resolved(policy, resolver, host, service):
+    # Check the whole answer under the caller's possibly narrower grants.
+    answers = resolver.resolve(host, service)
+    for endpoint in answers:
+        _family(policy.connect(endpoint))
+    with _connect(policy, answers[0]) as stream:
         yield stream
 
 
@@ -64,6 +85,8 @@ def _accept(server, listener):
 
 def _send_datagram(sock, policy: _NetworkPolicy, remote, data):
     target = _address(policy.connect(remote))
+    if sock.family != _family(remote):
+        raise PermissionError("datagram address family differs")
     if type(data) is not bytes or len(data) > _LIMIT:
         raise ValueError("expected a bounded datagram")
     return sock.sendto(data, target)
