@@ -506,6 +506,8 @@ def run_command(folders):
                    help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
                    help="Experimental direct emitter requires --target wasm; --release leaves out trap reports")
+    s.add_argument("--dwarf", action="store_true",
+                   help="Direct Wasm hosted debug builds: include DWARF 4 source locations and eligible locals, implies --line-table")
     s.add_argument("--line-table", action="store_true",
                    help="Direct Wasm debug builds: add the crank.lines line table, so a trap without a check names its line")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
@@ -667,6 +669,11 @@ def run_command(folders):
                       file=sys.stderr)
             if args.wasm_fuse_try_push is not None and (args.target != "wasm" or args.wasm_backend != "direct"):
                 raise ValueError("--wasm-fuse-try-push requires --target wasm --wasm-backend direct")
+            if args.dwarf:
+                if (args.target != "wasm" or args.wasm_backend != "direct" or args.release
+                        or args.no_trap or args.profile != "hosted" or args.component):
+                    raise ValueError("--dwarf requires a hosted debug build with --target wasm --wasm-backend direct without --component or --no-trap")
+                args.line_table = True
             if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
                 raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
         if args.collection:
@@ -766,7 +773,7 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
-                                     trap_reports=not args.release, component=args.component, line_table=args.line_table,
+                                     trap_reports=not args.release, component=args.component, line_table=args.line_table, dwarf=args.dwarf,
                                      build_facts=args.release or args.build_facts)
             else:
                 from crank_lang.backends.c import backend

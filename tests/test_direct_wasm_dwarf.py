@@ -84,6 +84,24 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.probe = self.root / 'lines.wasm'
         self.probe.write_bytes(append_debug_line(self.binary))
 
+    def test_cli_dwarf_implies_lines_and_rejects_incompatible_targets(self):
+        target = ['--target', 'wasm', '--wasm-backend', 'direct']
+        crank = Path(__file__).resolve().parents[1] / 'crank'
+        cmd = [sys.executable, crank, 'build', self.root / 'main.crk', '--dwarf', '--build-facts',
+               '-o', self.root / 'out']
+        subprocess.run(cmd + target, check=True, capture_output=True, timeout=30)
+        binary = self.original.read_bytes()
+        self.assertTrue(binary.startswith(self.binary))
+        self.assertIn(b'.debug_info', binary)
+        self.assertTrue(json.loads(self.original.with_name('build.json').read_text())['wasm']['dwarf'])
+        for flags in ([], ['--target', 'wasm'], target + ['--release'], target + ['--component'],
+                      target + ['--no-trap'], target + ['--profile', 'bounded', '--memory-limit', '64MiB']):
+            with self.subTest(flags=flags):
+                run = subprocess.run(cmd + flags, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn('--dwarf requires', run.stderr)
+                self.assertEqual(self.original.read_bytes(), binary)
+
     def test_compiler_dwarf_uses_the_checked_revision_without_recompiling(self):
         source = self.root / 'main.crk'
         checker = checked(source)
