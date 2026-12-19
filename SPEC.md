@@ -3424,6 +3424,15 @@ allowed, including at the end of the input. `find(ref pattern, input)` returns
 offsets of the longest match at the earliest start position, independent of
 alternative order. No UTF-8 validation or decoding is performed.
 
+Start a non-overlapping search with `regex.cursor()`. Each call to
+`regex.next_match(ref pattern, input, mut position)` uses the same pattern
+and input and returns the same type as `find`. Anchors and byte offsets
+refer to the original input. The next search starts at the previous end,
+advancing one extra byte after an empty match. An empty match at the end
+or a failed search exhausts the cursor. Subsequent calls return `None`.
+A cursor stores no borrows. Repeated searches can take quadratic time
+in the input length for a fixed pattern.
+
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
