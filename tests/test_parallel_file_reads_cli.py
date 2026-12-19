@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c import backend
+from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,6 +50,28 @@ class ParallelFileReadsCliTests(unittest.TestCase):
                     self.assertEqual(run.returncode, 1)
                     self.assertIn(f'error[E410]: project uses {denied}', run.stderr)
                     self.assertFalse((folder / 'out').exists())
+
+    def test_denied_permissions_precede_platform_refusal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / 'main.crk'
+            source.write_bytes(FIXTURE.read_bytes())
+            output = folder / 'out'
+            for grants, denied in (('"threads"', 'files'), ('"files"', 'threads'), ('"files","threads"', None)):
+                with self.subTest(grants=grants):
+                    (folder / 'crank.toml').write_text(f'[permissions]\nproject = ["output","anywhere",{grants}]\n')
+                    _, checker, diagnostics, _ = compile_path(source, target='native')
+                    self.assertFalse(diagnostics)
+                    with patch.object(backend, 'sys', platform='win32'):
+                        if denied:
+                            with self.assertRaises(Fault) as caught:
+                                backend.build(checker, output, target='native', parallel_file_threads=2)
+                            self.assertEqual(caught.exception.diagnostic.code, 'E410')
+                            self.assertIn(f'project uses {denied}', caught.exception.diagnostic.message)
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'requires Linux or macOS'):
+                                backend.build(checker, output, target='native', parallel_file_threads=2)
+                    self.assertFalse(output.exists())
 
     @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'hosted Linux and macOS')
     def test_build_cache_and_thread_budget_are_scoped(self):
