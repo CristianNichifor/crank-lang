@@ -1,0 +1,97 @@
+// expect: -128
+import "base:mem"
+import "core:sync"
+
+fn roundtrip(comptime T: Type, ch: ref sync.TypedChannel(T), value: T) -> sync.Error!T {
+    let tx: sync.TypedSender(T) = try sync.sender(ch)
+    let rx: sync.TypedReceiver(T) = try sync.receiver(ch)
+    try sync.send(tx, value)
+    try sync.close_sender(tx)
+    return try sync.receive(rx)
+}
+
+test "all atomic scalar payloads preserve their range" {
+    mut heap = system_allocator()
+    let flag = try sync.channel_of(bool, 1, mut heap)
+    assert(try roundtrip(flag, true))
+    let byte = try sync.channel_of(u8, 1, mut heap)
+    assert_equal(try roundtrip(byte, 255), 255)
+    let signed_byte = try sync.channel_of(i8, 1, mut heap)
+    assert_equal(try roundtrip(signed_byte, -128), -128)
+    let short = try sync.channel_of(u16, 1, mut heap)
+    assert_equal(try roundtrip(short, 65535), 65535)
+    let signed_short = try sync.channel_of(i16, 1, mut heap)
+    assert_equal(try roundtrip(signed_short, -32768), -32768)
+    let word = try sync.channel_of(u32, 1, mut heap)
+    assert_equal(try roundtrip(word, 4294967295), 4294967295)
+    let signed_word = try sync.channel_of(i32, 1, mut heap)
+    assert_equal(try roundtrip(signed_word, -2147483648), -2147483648)
+    let large = try sync.channel_of(u64, 1, mut heap)
+    assert_equal(try roundtrip(large, 18446744073709551615), 18446744073709551615)
+    let signed_large = try sync.channel_of(i64, 1, mut heap)
+    assert_equal(try roundtrip(signed_large, -9223372036854775808), -9223372036854775808)
+    let size = try sync.channel_of(usize, 1, mut heap)
+    assert_equal(try roundtrip(size, 18446744073709551615), 18446744073709551615)
+}
+
+fn closed(rx: ref sync.TypedReceiver(i16)) -> bool {
+    let value = sync.receive(rx) catch |why| { return why == sync.Error.Closed }
+    return false
+}
+
+test "typed arena ring wraps and sender drop closes after drain" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
+    let ch = try sync.channel_of(i16, 2, mut space)
+    let rx = try sync.receiver(ch)
+    if true {
+        let tx = try sync.sender(ch)
+        for i in 0..7 {
+            let value = 0 - (i as i16)
+            try sync.send(tx, value)
+            assert_equal(try sync.receive(rx), value)
+        }
+        try sync.send(tx, -32768)
+    }
+    assert_equal(try sync.receive(rx), -32768)
+    assert(closed(rx))
+}
+
+error Error { include sync.Error, include task.Error }
+
+fn send_positive(tx: ref sync.TypedSender(i8), count: i32) -> Error!void {
+    for i in 0..count { try sync.send(tx, i as i8) }
+}
+
+fn receive_negative(rx: ref sync.TypedReceiver(i8), count: i32) -> Error!i32 {
+    mut total: i32 = 0
+    for i in 0..count {
+        let value = try sync.receive(rx)
+        assert_equal(value as i32, i - count)
+        total += value as i32
+    }
+    return total
+}
+
+// Send the negative half first. The tasks have enough data and room to
+// finish in either order. The caller drains the positive half after join.
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.channel_of(i8, 256, mut heap)
+    let tx = try sync.sender(ch)
+    let rx = try sync.receiver(ch)
+    for i in 0..128 { try sync.send(tx, ((i as i32) - 128) as i8) }
+    mut total: i32 = 0
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let a = try spawn tasks, send_positive(tx, 128)
+        let b = try spawn tasks, receive_negative(rx, 128)
+        try task.join(move a)
+        total = try task.join(move b)
+    }
+    for i in 0..128 {
+        let value = try sync.receive(rx)
+        assert_equal(value as i32, i as i32)
+        total += value as i32
+    }
+    print(total)
+}
