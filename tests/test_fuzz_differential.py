@@ -92,6 +92,13 @@ class SeedSetDifferentialTests(unittest.TestCase):
                 self.assertEqual(entry['outcome'], 'agreed', entry)
         self.assertIn('trap', {entry['status'] for entry in entries})
 
+    def test_simd_all_shapes_agree_without_traps(self):
+        for seed in SEEDS:
+            with self.subTest(seed=seed):
+                entry = fuzz.check_seed(seed, profile='simd')
+                self.assertEqual(entry['outcome'], 'agreed', entry)
+                self.assertEqual(entry['status'], 'exit:0')
+
     def test_native_keeps_output_printed_before_a_trap(self):
         source = 'fn main() {\n    print(375)\n    let x: i32 = 2147483647\n    print(x + 1)\n}\n'
         with tempfile.TemporaryDirectory() as temp:

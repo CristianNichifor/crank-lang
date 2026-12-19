@@ -106,7 +106,10 @@ C, Clang Wasm and Direct Wasm. Matching traps count as agreement.
 
 The command defaults to one seed starting at zero. `--count` accepts 1–100
 consecutive unsigned 64-bit seeds. The default `mixed` profile generates a
-mix of language features, and `elision` exercises check-elision boundaries.
+mix of language features. The `elision` profile exercises check-elision boundaries.
+Use `./crank fuzz --profile simd --count 8` to cover all signed and unsigned
+integer vector shapes. The generator combines wrapping addition, lane replacement,
+extraction and equality. This exercises the default backend settings.
 Clang, wasm-ld and Node are required. Generated source and build artifacts
 live in temporary directories, which are cleaned up after each seed.
 Run a reported replay command with the same compiler to regenerate a failing

@@ -498,8 +498,8 @@ def run_command(folders):
     s = sub.add_parser("fuzz", help="Compare all four backends on seeded generated programs", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("--seed", type=int, default=0, help="First seed (unsigned 64-bit, default: 0)")
     s.add_argument("--count", type=int, default=1, help="Consecutive seeds to run (1–100, default: 1)")
-    s.add_argument("--profile", choices=["mixed", "elision"], default="mixed",
-                   help="Mixed programs or boundary values for check-elision rules")
+    s.add_argument("--profile", choices=["mixed", "elision", "simd"], default="mixed",
+                   help="Mixed programs, check-elision boundaries, or integer SIMD operations")
     s.add_argument("--release", action="store_true", help="Use optimized Clang builds")
     s.add_argument("--minimize", action="store_true", help="Reduce one divergent seed with up to 32 deletion trials")
     s.add_argument("--json", action="store_true", help="Emit a machine-readable report and replay commands")

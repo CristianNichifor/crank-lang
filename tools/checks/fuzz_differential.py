@@ -581,7 +581,38 @@ def generate_elision(seed):
     return ElisionGen(seed).program()
 
 
-GENERATORS = {'mixed': generate, 'elision': generate_elision}
+def generate_simd(seed):
+    """Eight consecutive seeds span every signed and unsigned 128-bit integer shape."""
+    rng = random.Random(seed)
+    bits = 8 << ((seed // 2) % 4)
+    signed = seed % 2 == 0
+    kind = ('i' if signed else 'u') + str(bits)
+    count = 128 // bits
+    low = -(1 << (bits - 1)) if signed else 0
+    high = low + (1 << bits) - 1
+
+    def value():
+        return rng.choice((low, low + 1, high, high - 1, 0, 1, rng.randint(low, high)))
+
+    def array():
+        return f'[{count}]{kind} {{ ' + ', '.join(str(value()) for _ in range(count)) + ' }'
+
+    lines = ['import "base:simd"', '', 'fn main() {',
+             f'    mut x = simd.from_array({array()})',
+             f'    let y = simd.from_array({array()})',
+             '    x = simd.wrapping_add(x, y)']
+    for _ in range(8):
+        lane = rng.randrange(count)
+        rhs = rng.choice(('x', 'y', f'simd.splat({kind}, {count}, {value()})'))
+        operation = rng.choice((f'simd.wrapping_add(x, {rhs})',
+                                f'simd.replace(x, {lane}, {value()})',
+                                f'simd.replace(x, {lane}, simd.extract({rhs}, {rng.randrange(count)}))'))
+        lines += [f'    x = {operation}', f'    print(simd.extract(x, {lane}), x == y)']
+    lines += ['    for item in simd.to_array(x) { print(item) }', '}']
+    return '\n'.join(lines) + '\n'
+
+
+GENERATORS = {'mixed': generate, 'elision': generate_elision, 'simd': generate_simd}
 
 
 # Runs __run in each artifact directory with the production host adapter.
@@ -798,7 +829,7 @@ def main(argv=None):
     parser.add_argument('--minimize', action='store_true', help='minimize --seed before printing')
     parser.add_argument('--report', type=Path, help='write a JSON report')
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
-                        help='mixed programs, or boundary values for the check-elision rules')
+                        help='mixed programs, check-elision boundaries, or integer SIMD operations')
     args = parser.parse_args(argv)
     if not (shutil.which('node') and shutil.which('clang')):
         parser.error('node and clang are required')
