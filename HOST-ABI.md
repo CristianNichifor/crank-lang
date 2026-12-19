@@ -326,8 +326,10 @@ the place of the innermost function on the engine's stack trace that has one.
 It reads `crank.lines`, where the module has it, for a trap that has no report, such as a memory fault:
 the engine names the offset of each frame (`wasm-function[n]:0x...`), and the
 `message` becomes `file:line: ` and the engine's own message, with the line of
-the innermost frame that has one. Such a trap still has no `trapReport` and no
-code.
+the innermost frame that has one. If no frame has a statement line,
+the host falls back to the innermost available function declaration in
+`crank.places`, prefixing the message with `file:line:col: `. Such a trap
+still has no `trapReport` and no code.
 
 Release, freestanding and `--no-trap` modules have none of the sections and no
 source name. Clang Wasm modules have none.
