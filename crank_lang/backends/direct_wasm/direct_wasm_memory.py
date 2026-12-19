@@ -39,16 +39,14 @@ V128_STORE_ARRAY = b"\xfd\x0b\x00\x00"
 
 
 # Standard SIMD128 splat, extract_lane, replace_lane and ne opcodes.
-# Float comparisons must use their own lane type for signed zero and NaN.
-V128_LANES = {
-    "i8":  (0x0f, 0x15, 0x17, 0x24),
-    "u8":  (0x0f, 0x16, 0x17, 0x24),
-    "i16": (0x10, 0x18, 0x1a, 0x2e),
-    "u16": (0x10, 0x19, 0x1a, 0x2e),
-    "i32": (0x11, 0x1b, 0x1c, 0x38),
-    "u32": (0x11, 0x1b, 0x1c, 0x38),
-    "i64": (0x12, 0x1d, 0x1e, 0xd7),
-    "u64": (0x12, 0x1d, 0x1e, 0xd7),
+# Only narrow integer extracts distinguish signed and unsigned lanes.
+V128_INTEGER_LANES = {
+    8:  (0x0f, 0x15, 0x17, 0x24),
+    16: (0x10, 0x18, 0x1a, 0x2e),
+    32: (0x11, 0x1b, 0x1c, 0x38),
+    64: (0x12, 0x1d, 0x1e, 0xd7),
+}
+V128_FLOAT_LANES = {
     "f32": (0x13, 0x1f, 0x20, 0x42),
     "f64": (0x14, 0x21, 0x22, 0x48),
 }
@@ -1719,7 +1717,13 @@ class MemoryEmitter(FunctionEmitter):
     def simd_v128(self, node, lane, operands):
         """Keep vectors on the operand stack only, with the same snapshot ABI."""
         operation = node.value
-        splat, extract, replace, ne = V128_LANES[lane]
+        if lane in INTEGER_TYPES:
+            integer = INTEGER_TYPES[lane]
+            splat, extract, replace, ne = V128_INTEGER_LANES[integer.bits]
+            if integer.bits < 32 and not integer.signed:
+                extract += 1  # extract_lane_u immediately follows extract_lane_s
+        else:
+            splat, extract, replace, ne = V128_FLOAT_LANES[lane]
         first = local_get(operands[0])
         if operation == "extract":
             return first + V128_LOAD + v128_op(extract) + bytes([node.attrs["lane"]])
