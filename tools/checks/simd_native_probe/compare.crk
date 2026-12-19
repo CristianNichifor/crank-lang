@@ -1,0 +1,76 @@
+import "base:simd"
+
+fn equal_i8(a: simd.Vector(i8, 16), b: simd.Vector(i8, 16)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_i8(a: []i8, b: []i8) -> i32 {
+    let x = simd.from_array([16]i8 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15] })
+    let y = simd.from_array([16]i8 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15] })
+    if equal_i8(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+fn equal_u8(a: simd.Vector(u8, 16), b: simd.Vector(u8, 16)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_u8(a: []u8, b: []u8) -> i32 {
+    let x = simd.from_array([16]u8 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15] })
+    let y = simd.from_array([16]u8 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15] })
+    if equal_u8(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+fn equal_i16(a: simd.Vector(i16, 8), b: simd.Vector(i16, 8)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_i16(a: []i16, b: []i16) -> i32 {
+    let x = simd.from_array([8]i16 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] })
+    let y = simd.from_array([8]i16 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7] })
+    if equal_i16(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+fn equal_u16(a: simd.Vector(u16, 8), b: simd.Vector(u16, 8)) -> bool {
+    return a == b
+}
+
+export extern "C" fn compare_u16(a: []u16, b: []u16) -> i32 {
+    let x = simd.from_array([8]u16 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] })
+    let y = simd.from_array([8]u16 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7] })
+    if equal_u16(x, y) {
+        if x != y { return -1 }
+        return 1
+    }
+    if x != y { return 0 }
+    return -1
+}
+
+test "compare narrow signed and unsigned lanes" {
+    let a = simd.splat(i8, 16, -128)
+    let b = simd.splat(u8, 16, 255)
+    let c = simd.splat(i16, 8, -32768)
+    let d = simd.splat(u16, 8, 65535)
+    assert(equal_i8(a, a))
+    assert(!equal_i8(a, simd.replace(a, 15, 0)))
+    assert(equal_u8(b, b))
+    assert(!equal_u8(b, simd.replace(b, 7, 0)))
+    assert(equal_i16(c, c))
+    assert(!equal_i16(c, simd.replace(c, 0, 0)))
+    assert(equal_u16(d, d))
+    assert(!equal_u16(d, simd.replace(d, 1, 0)))
+}
