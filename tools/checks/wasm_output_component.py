@@ -25,9 +25,10 @@ class _OutputComponent(_StreamComponent):
         streams.function('[method]output-stream.write', params + [('contents', sleb(data, 33))], sleb(unit, 33))
         streams.function('[method]output-stream.flush', params, sleb(unit, 33))
 
-    def encode_writer(self, *, cancel=False):
+    def encode_writer(self, *, cancel=False, borrowed=False):
         streams = self.streams('output-stream')
-        self.bind(self.stdio('stdout', 'output-stream'), 'get-stdout', 'open')
+        if not borrowed:
+            self.bind(self.stdio('stdout', 'output-stream'), 'get-stdout', 'open')
         self.bind(self.clock(), 'subscribe-duration', 'timer')
         self.bind(self.poll, 'poll', 'poll')
         for method, name in [('subscribe', 'subscribe'), ('check-write', 'check'), ('write', 'write'),
@@ -40,8 +41,11 @@ class _OutputComponent(_StreamComponent):
         if cancel:
             borrow = self.define(b'\x68' + uleb(self.pollable))
             params.append(('cancel', sleb(borrow, 33)))
+        if borrowed:
+            borrow = self.define(b'\x68' + uleb(self.stream))
+            params.append(('output', sleb(borrow, 33)))
         result = _CANCEL_RESULT if cancel else _RESULT
-        return self._lift(_guest(cancel), 'host', 'run', params, result, names, prior_modules=1,
+        return self._lift(_guest(cancel, borrowed), 'host', 'run', params, result, names, prior_modules=1,
                           options=[b'\x03\0', b'\x04' + uleb(self.incoming_allocator)])
 
 
@@ -59,7 +63,12 @@ def encode_cancellable_writer():
     return _OutputComponent(blocking=False).encode_writer(cancel=True)
 
 
-def _guest(cancel):
+def encode_borrowed_writer():
+    """Write to an existing stream without importing stdout."""
+    return _OutputComponent(blocking=False).encode_writer(borrowed=True)
+
+
+def _guest(cancel, borrowed):
     module = Module()
 
     def host(name, params, result=None):
@@ -68,7 +77,8 @@ def _guest(cancel):
     load = host('load', ('i32',), 'i32')
     byte = host('byte', ('i32',), 'i32')
     store = host('store', ('i32', 'i32'))
-    acquire = host('open', (), 'i32')
+    owner = 4 if cancel else 3
+    acquire = local_get(owner) if borrowed else host('open', (), 'i32')
     subscribe = host('subscribe', ('i32',), 'i32')
     timer = host('timer', ('i64',), 'i32')
     poll = host('poll', ('i32',) * 3)
@@ -124,7 +134,7 @@ def _guest(cancel):
         OP['end'] + OP['br'] + b'\0' + OP['end'] + OP['unreachable'],
     ]))
 
-    params = ('i64', 'i32', 'i32') + (('i32',) if cancel else ())
+    params = ('i64', 'i32', 'i32') + ('i32',) * (int(cancel) + int(borrowed))
     run = module.declare_function(params, 'i32', 'run')
     stream = len(params)
     module.define_function(run, ('i32',), b''.join([
@@ -140,7 +150,9 @@ def _guest(cancel):
         _i32(20) + local_get(stream) + local_get(1) + local_get(2) + call(transfer) + store,
         _i32(4) + load + drop,
         _i32(0) + load + drop,
-        local_get(stream) + close + OP['end'],
+        b'' if borrowed else local_get(stream) + close,
+        OP['end'],
+        local_get(owner) + close if borrowed else b'',
         # End the guest borrow on every exit. The caller retains the owner.
         local_get(3) + drop if cancel else b'',
         _i32(16),
