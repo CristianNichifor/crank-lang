@@ -216,6 +216,9 @@ def _compile_object(name, compile_command, source_path, cache):
     with NamedTemporaryFile(dir=cache, suffix=".o", delete=False) as stream:
         temporary = Path(stream.name).absolute()
     try:
+        # CodeView otherwise records the private temporary's absolute name.
+        if host_target() == COFF:
+            compile_command = [*compile_command, "-Xclang", "-object-file-name=" + source_path.with_suffix(".o").name]
         with compiler_limit(unit_description(name)):
             run([*compile_command, "-c", source_path.name, "-o", str(temporary)],
                 check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS, cwd=cache)
@@ -376,8 +379,13 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     # The folder of the build stays out of objects, so equal sources give equal files anywhere.
     # A prefix map would also rewrite the source paths that a debug build names for debuggers.
     # The caller chose -fPIE for a build that links only a program (Hardening.compile_options).
-    position = "-fPIE" in command or "-fPIC" in command or host_target() == COFF
-    command = [*command, *([] if position else ["-fPIC"]), DEBUG_FOLDER]
+    if host_target() == COFF:
+        # lld-link does not incrementally link. Disable Clang's COFF timestamp
+        # and keep the working directory out of CodeView's recorded command.
+        command = [*command, "-mno-incremental-linker-compatible", "-ffile-compilation-dir=."]
+    else:
+        position = "-fPIE" in command or "-fPIC" in command
+        command = [*command, *([] if position else ["-fPIC"]), DEBUG_FOLDER]
     header_text = ("#ifdef UNI_NATIVE_RUNTIME\n"
                    '#define UNI_RUNTIME_STORAGE __attribute__((visibility("hidden")))\n'
                    '#else\n#define UNI_RUNTIME_STORAGE extern __attribute__((visibility("hidden")))\n'

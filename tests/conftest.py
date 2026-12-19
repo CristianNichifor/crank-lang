@@ -120,8 +120,6 @@ PLATFORM_GAPS = {
             "links a sanitized ELF executable with libm",
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
-        "tests/test_native_parallel.py::RealCompilerTests::test_parallel_objects_match_sequential_objects":
-            WINDOWS_NATIVE,
         "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_owned_list.py::OwnedListTests::test_owned_packet_wire_and_exit_status": WINDOWS_NATIVE,
         "tests/test_owning_buffer_construction.py": WINDOWS_NATIVE,

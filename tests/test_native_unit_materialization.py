@@ -89,9 +89,10 @@ class NativeUnitMaterializationTests(unittest.TestCase):
                     include + "int main(void) { return alpha() + zeta() - 3; }\n",
                 ]
                 expected_command = ["cc", "-o", "program"]
-                if platform.system() != "Windows":
-                    expected_command.append("-fPIC")
-                expected_command.append(native_build.DEBUG_FOLDER)
+                if platform.system() == "Windows":
+                    expected_command.extend(["-mno-incremental-linker-compatible", "-ffile-compilation-dir=."])
+                else:
+                    expected_command.extend(["-fPIC", native_build.DEBUG_FOLDER])
                 for unit, source in zip(receipt["units"], expected_sources):
                     name = native_build.content_key([unit["module"], source]) + ".c"
                     self.assertEqual((output / ".native-cache" / name).read_text(), source)
