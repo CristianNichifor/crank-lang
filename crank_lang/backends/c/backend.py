@@ -400,8 +400,9 @@ class CBackend(NativeBoundsFacts):
         token = self.trap_site.token
         if not token.file or token.line < 1: return text
         if token.file not in self.line_files:
-            self.source_site()  # names the file as a trap report does
-            self.line_files[token.file] = len(self.line_files), c_string(self.report_files[token.file])
+            # A debugger needs the actual file name. Only a trap report
+            # has a byte budget that can require dropping the path prefix.
+            self.line_files[token.file] = len(self.line_files), c_string(token.file)
         mark = f"{LINE_MARK}{token.line}:{self.line_files[token.file][0]}"
         return text.replace("\n", mark + "\n") + mark
     def with_debug_lines(self, text):

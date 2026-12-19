@@ -7,8 +7,12 @@ import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import build
-from crank_lang.frontend.modules import compile_path
+from crank_lang.backends.c.backend import build, c_string
+from crank_lang.backends.c.native_build import ELF, host_target
+from crank_lang.backends.shared.backend_ops import report_path
+from crank_lang.frontend.modules import ModuleLoader, compile_path
+
+DUMP = shutil.which("llvm-dwarfdump") or shutil.which("llvm-dwarfdump-22")
 
 PROGRAM = """import "base:mem"
 import dep.{pick}
@@ -74,6 +78,44 @@ class DebugLineTests(unittest.TestCase):
         places = self.places((self.build() / "module.c").read_text())
         self.assertEqual([(file, line) for file, line, c in places if c.startswith("const") and ".data=data_data" in c], [("main.crk", 2)])
 
+    def long_path_build(self, target):
+        # A virtual source avoids depending on platform path-length limits.
+        directory = self.root / "source-path-prefix" / Path(*["d" * 90] * 8)
+        entry = directory / "main.crk"
+        loader = ModuleLoader()
+        loader.inline_sources[entry] = "fn main() -> i32 {\n    let x: i32 = 6\n    return x + 1\n}\n"
+        _, checker, diagnostics, _ = loader.load(entry)
+        self.assertEqual(diagnostics, [])
+        out = self.root / target
+        build(checker, out, target=target)
+        return out, str(entry)
+
+    def check_source_directory(self, artifact):
+        table = subprocess.run([DUMP, "--debug-line", artifact], check=True,
+                               capture_output=True, text=True, timeout=30).stdout
+        self.assertIn("source-path-prefix", table)
+
+    def test_native_debug_file_names_survive_the_trap_path_limit(self):
+        out, path = self.long_path_build("native")
+        text = (out / "module.c").read_text()
+        self.assertIn(f'#line 1 {c_string(path)}', text)
+        self.assertNotEqual(path, report_path(path))
+        self.assertIn('UNI_AT(' + c_string(report_path(path) + ':3:14') + ')', text)
+        program = out / host_target().program_name
+        if DUMP and host_target() == ELF:
+            self.check_source_directory(program)
+        run = subprocess.run([program], capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 7, run.stderr)
+
+    @unittest.skipUnless(DUMP, "llvm-dwarfdump required")
+    def test_clang_wasm_line_table_preserves_the_full_source_directory(self):
+        out, _ = self.long_path_build("wasm")
+        self.check_source_directory(out / "module.wasm")
+        if shutil.which("node"):
+            runner = Path(__file__).resolve().parents[1] / "runtime/js/wasm-call.mjs"
+            run = subprocess.run(["node", runner, out], capture_output=True, timeout=30)
+            self.assertEqual(run.returncode, 7, run.stderr)
+
     def test_only_debug_builds_have_line_directives(self):
         for name, options in (("release", {"optimize": True}), ("c", {"emit": "c"}), ("silent", {"trap_reports": False})):
             with self.subTest(name=name):
@@ -95,10 +137,10 @@ class DebugLineTests(unittest.TestCase):
         if "ptrace" in done.stderr: self.skipTest("this machine does not let gdb start a program")
         self.assertRegex(done.stdout, r"#0 .*dep\.crk:3\n#1 .*main\.crk:8\n")
 
-    @unittest.skipUnless(shutil.which("llvm-dwarfdump"), "llvm-dwarfdump required")
+    @unittest.skipUnless(DUMP, "llvm-dwarfdump required")
     def test_clang_wasm_has_the_source_lines(self):
         module = self.build(target="wasm") / "module.wasm"
-        table = subprocess.run(["llvm-dwarfdump", "--debug-line", module], check=True, capture_output=True, text=True).stdout
+        table = subprocess.run([DUMP, "--debug-line", module], check=True, capture_output=True, text=True).stdout
         names = re.findall(r'name: "(.*)"', table)
         self.assertLessEqual({"main.crk", "dep.crk"}, {Path(name).name for name in names})
 
