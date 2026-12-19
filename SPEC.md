@@ -617,6 +617,19 @@ a set of addresses and grants no network access.
   IPv4-mapped addresses remain IPv6. A manually constructed prefix with
   an invalid length or nonzero host bits matches nothing.
 
+`EndpointRange { addresses: Prefix, first: u16, last: u16 }` describes
+the numeric endpoints in that prefix whose ports lie in the inclusive
+interval from `first` to `last`. Port zero is an ordinary number.
+A reversed interval or invalid prefix describes the empty set.
+
+- `contains_endpoint(range, endpoint)` checks both the address and the port.
+- `intersection(a, b)` returns `option.Option(EndpointRange)`. For overlapping
+  ranges the value uses the more specific prefix and the shared port interval.
+  Disjoint families, prefixes or port intervals yield `None`.
+
+Both operations are pure. An endpoint range grants no network access.
+
+
 `Endpoint` is a copyable enum with variants `IPv4(IPv4Endpoint)` and
 `IPv6(IPv6Endpoint)`. All address and endpoint types implement `Equal`.
 Equality compares the family, address octets and, for endpoints, the port.

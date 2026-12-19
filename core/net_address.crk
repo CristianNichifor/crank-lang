@@ -389,3 +389,36 @@ pub fn contains(range: Prefix, address: Address) -> bool {
     let candidate = prefix(address, range.length) catch |why| { return false }
     return candidate.network == range.network
 }
+
+/// A numeric address prefix paired with an inclusive port interval.
+/// This value carries no host authority. Reversed intervals match nothing.
+pub type EndpointRange { addresses: Prefix, first: u16, last: u16 }
+
+impl Equal for EndpointRange from fields
+
+pub fn contains_endpoint(range: EndpointRange, endpoint: Endpoint) -> bool {
+    match endpoint {
+        Endpoint.IPv4(value) {
+            return value.port >= range.first and value.port <= range.last and contains(range.addresses, Address.IPv4(value.address))
+        }
+        Endpoint.IPv6(value) {
+            return value.port >= range.first and value.port <= range.last and contains(range.addresses, Address.IPv6(value.address))
+        }
+    }
+}
+
+/// Overlapping prefixes of the same family are nested. The more specific
+/// prefix is the intersection if its network belongs to both inputs.
+pub fn intersection(a: EndpointRange, b: EndpointRange) -> option.Option(EndpointRange) {
+    mut first = a.first
+    if b.first > first { first = b.first }
+    mut last = a.last
+    if b.last < last { last = b.last }
+    if first > last { return option.Option.None }
+    mut addresses = a.addresses
+    if b.addresses.length > addresses.length { addresses = b.addresses }
+    if !contains(a.addresses, addresses.network) or !contains(b.addresses, addresses.network) {
+        return option.Option.None
+    }
+    return option.Option.Some(EndpointRange { addresses, first, last })
+}
