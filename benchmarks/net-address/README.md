@@ -11,8 +11,14 @@ endpoint. It checks equality after a wire round trip and sums each
 canonical spelling. The outputs `192.0.2.1:443` and `[::ffff:192.0.2.1]:443`
 contribute 654 and 1,420 respectively. Sixteen rounds return 16,592.
 
+`verify_address` parses a bare address, formats it and attaches port 443.
+It sums the canonical address text and the encoded endpoint bytes.
+`192.0.2.1` contributes 824 and `::ffff:192.0.2.1` contributes 1,916.
+Sixteen rounds return 21,920.
+
 ```sh
 ./crank test benchmarks/net-address/main.crk --backend all
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify --rounds 0 64 --engine direct
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify_mixed --rounds 0 64 --engine direct
+python3 tools/profiling/wasm_instruction_profile.py benchmarks/net-address/main.crk --function verify_address --rounds 0 64 --engine direct
 ```

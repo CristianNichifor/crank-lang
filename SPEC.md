@@ -566,6 +566,22 @@ the number of bytes written. They leave the remaining bytes unchanged and
 append no terminator. If the result would exceed `out.len`, they fail with
 `Error.NoRoom` and leave the entire buffer unchanged.
 
+`Address` is a copyable enum with variants `IPv4(IPv4Address)` and
+`IPv6(IPv6Address)`. It represents a numeric address without a port.
+
+- `parse_address(data: []u8) -> Error!Address` uses `parse_ipv6` when the
+  input contains a colon and `parse_ipv4` otherwise. It accepts a bare
+  address only. Brackets, endpoint syntax, hostnames and scope identifiers
+  fail with `Error.InvalidAddress`.
+- `write_ipv4(address: IPv4Address, out: mut []u8) -> Error!usize` and
+  `write_ipv6(address: IPv6Address, out: mut []u8) -> Error!usize` use the
+  canonical address spelling and buffer rules of the endpoint writers,
+  omitting brackets and port. The maximum lengths are 15 and 39 bytes,
+  respectively. `write_address(address: Address, out: mut []u8) -> Error!usize`
+  selects the writer by family.
+- `with_port(address: Address, port: u16) -> Endpoint` combines the address
+  and port without changing the address family. Port zero is valid.
+
 `Endpoint` is a copyable enum with variants `IPv4(IPv4Endpoint)` and
 `IPv6(IPv6Endpoint)`. All address and endpoint types implement `Equal`.
 Equality compares the family, address octets and, for endpoints, the port.

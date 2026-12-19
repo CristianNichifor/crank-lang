@@ -298,3 +298,50 @@ test "numeric endpoint refusals preserve the selected family's error" {
         if n != 6 and n != 18 { reject_any_wire(wire[0..n]) }
     }
 }
+
+fn check_bare(input: []u8, expected: []u8, port: u16, endpoint: []u8) -> net_address.Error!void {
+    let address = try net_address.parse_address(input)
+    assert(address == try net_address.parse_address(expected))
+    assert(net_address.with_port(address, port) == try net_address.parse_endpoint(endpoint))
+    mut buf = [41]u8 { repeat 33 }
+    let count = try net_address.write_address(address, mut buf[1..expected.len + 1])
+    assert_equal(count, expected.len)
+    assert(buf[1..count + 1] == expected)
+    assert_equal(buf[0], 33)
+    assert_equal(buf[count + 1], 33)
+    let before = buf
+    let unused = net_address.write_address(address, mut buf[0..count - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(before, buf)
+        return
+    }
+    assert(false)
+}
+
+test "bare address formatting and separately supplied port" {
+    try check_bare("255.255.255.255", "255.255.255.255", 65535, "255.255.255.255:65535")
+    try check_bare("0.0.0.0", "0.0.0.0", 0, "0.0.0.0:0")
+    try check_bare("::", "::", 0, "[::]:0")
+    try check_bare("::FFFF:C000:201", "::ffff:192.0.2.1", 443, "[::ffff:192.0.2.1]:443")
+    try check_bare("2001:0DB8:0:0:1:0:0:1", "2001:db8::1:0:0:1", 80, "[2001:db8::1:0:0:1]:80")
+    let longest = view("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+    try check_bare(longest, longest, 1, "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:1")
+    let mapped = try net_address.parse_address("::ffff:192.0.2.1")
+    assert(mapped != try net_address.parse_address("192.0.2.1"))
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_bare(input: []u8) {
+    let unused = net_address.parse_address(input) catch |why| {
+        assert(why == net_address.Error.InvalidAddress)
+        return
+    }
+    assert(false)
+}
+
+test "bare address parsing rejects endpoints, zones and names" {
+    for input in [8]str { "", "127.0.0.1:80", "[::1]", "[::1]:80", "fe80::1%1", "localhost",
+        "01.2.3.4", "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.2555" } {
+        reject_bare(view(input))
+    }
+}

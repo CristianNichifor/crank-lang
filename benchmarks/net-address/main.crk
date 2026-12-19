@@ -45,3 +45,27 @@ test "IPv4 and mapped IPv6 keep distinct wire and text forms" {
     assert_equal(verify_mixed(2), 2074)
     assert_equal(verify_mixed(16), 16592)
 }
+
+export extern "C" fn verify_address(rounds: u64) -> u64 {
+    mut sum: u64 = 0
+    mut text = [39]u8 { repeat 0 }
+    mut wire = [18]u8 { repeat 0 }
+    for i in 0 as u32..rounds as u32 {
+        mut input = "192.0.2.1"
+        if i % 2 == 1 { input = "::FFFF:C000:201" }
+        let value = net_address.parse_address(view(input)) catch |why| { return 0 }
+        let n = net_address.write_address(value, mut text) catch |why| { return 0 }
+        let endpoint = net_address.with_port(value, 443)
+        let size = net_address.encode_endpoint(endpoint, mut wire) catch |why| { return 0 }
+        for at in 0..n { sum += text[at] as u64 }
+        for at in 0..size { sum += wire[at] as u64 }
+    }
+    return sum
+}
+
+test "bare address and endpoint wire byte sums" {
+    assert_equal(verify_address(0), 0)
+    assert_equal(verify_address(1), 824)
+    assert_equal(verify_address(2), 2740)
+    assert_equal(verify_address(16), 21920)
+}

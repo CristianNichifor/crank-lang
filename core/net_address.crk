@@ -200,11 +200,11 @@ pub fn write_ipv4_endpoint(endpoint: IPv4Endpoint, out: mut []u8) -> Error!usize
 }
 
 fn ipv6_body(buf: mut []u8, octets: []u8) -> Error!usize {
-    // All endpoints start with '['. Keep mapped IPv4 tails dotted.
+    // Only mapped IPv4 tails stay dotted.
     if octets[0..12] == view([12]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255 }) {
         let prefix = view("::ffff:")
-        for i in 0..prefix.len { buf[i + 1] = prefix[i] }
-        return dotted(mut buf, 1 + prefix.len, octets[12..16])
+        for i in 0..prefix.len { buf[i] = prefix[i] }
+        return dotted(mut buf, prefix.len, octets[12..16])
     }
 
     // Compress only the first longest run of at least two zero groups.
@@ -222,7 +222,7 @@ fn ipv6_body(buf: mut []u8, octets: []u8) -> Error!usize {
             }
         } else { run = 0 }
     }
-    mut at: usize = 1
+    mut at: usize = 0
     mut i: usize = 0
     while i < 8 {
         if i == start {
@@ -246,7 +246,7 @@ fn ipv6_body(buf: mut []u8, octets: []u8) -> Error!usize {
 pub fn write_ipv6_endpoint(endpoint: IPv6Endpoint, out: mut []u8) -> Error!usize {
     mut buf = [47]u8 { repeat 0 }
     buf[0] = '['
-    mut at = try ipv6_body(mut buf, endpoint.address.octets)
+    mut at = 1 + try ipv6_body(mut buf[1..], endpoint.address.octets)
     buf[at] = ']'
     buf[at + 1] = ':'
     at += 2
@@ -292,4 +292,47 @@ pub fn decode_endpoint(data: []u8) -> Error!Endpoint {
     if data.len == 6 { return Endpoint.IPv4(try decode_ipv4_endpoint(data)) }
     if data.len == 18 { return Endpoint.IPv6(try decode_ipv6_endpoint(data)) }
     fail Error.InvalidEncoding
+}
+
+/// Numeric address without a port. A mapped IPv4 address stays IPv6.
+pub enum Address { IPv4(IPv4Address), IPv6(IPv6Address) }
+
+impl Equal for Address from fields
+
+/// Parse a bare numeric address. IPv6 brackets belong only to endpoints.
+pub fn parse_address(data: []u8) -> Error!Address {
+    if data.len > 45 { fail Error.InvalidAddress }
+    match bytes.index_of(data, ':') {
+        option.Option.Some(_) { return Address.IPv6(try parse_ipv6(data)) }
+        option.Option.None { return Address.IPv4(try parse_ipv4(data)) }
+    }
+}
+
+/// Write dotted decimal without a port. 15 bytes always suffice.
+pub fn write_ipv4(address: IPv4Address, out: mut []u8) -> Error!usize {
+    mut buf = [15]u8 { repeat 0 }
+    let n = try dotted(mut buf, 0, address.octets)
+    return finish(buf[0..n], mut out)
+}
+
+/// Write canonical IPv6 without brackets or port. 39 bytes always suffice.
+pub fn write_ipv6(address: IPv6Address, out: mut []u8) -> Error!usize {
+    mut buf = [39]u8 { repeat 0 }
+    let n = try ipv6_body(mut buf, address.octets)
+    return finish(buf[0..n], mut out)
+}
+
+pub fn write_address(address: Address, out: mut []u8) -> Error!usize {
+    match address {
+        Address.IPv4(value) { return write_ipv4(value, mut out) }
+        Address.IPv6(value) { return write_ipv6(value, mut out) }
+    }
+}
+
+/// Combine separately supplied numeric address and port without reparsing.
+pub fn with_port(address: Address, port: u16) -> Endpoint {
+    match address {
+        Address.IPv4(value) { return Endpoint.IPv4(IPv4Endpoint { address: value, port }) }
+        Address.IPv6(value) { return Endpoint.IPv6(IPv6Endpoint { address: value, port }) }
+    }
 }
