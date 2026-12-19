@@ -930,6 +930,17 @@ transfer, drop calls the destructor import. Handles are i32 indices into the
 host table; they are not forgeable from safe code because no conversion from an
 integer exists.
 
+The private [pollable encoder](../../tools/checks/wasm_pollable_component.py)
+wraps a core binary in either of two WASI 0.2.3 components. The consumer
+accepts one owned pollable, borrows it for `ready` and drops it. Only the
+clock adapter imports `subscribe-duration` and the blocking method. The
+clock and poll interfaces share the same resource type through a type alias.
+[Wasmtime tests](../../tests/test_wasi_resource_import.py) compare these
+adapters with WAT fixtures, run the real timer and check stale handles,
+double drops and undeclared imports. The adapters accept trusted probe
+guests and rely on engine validation before linking. Production
+`--component` builds still reject core imports.
+
 Diagnostics: **E217** WIT construct with no mapping (e.g. `flags` until
 implemented, `future`/`stream` before phase 4), reported by the ingestion tool and
 by the checker when a hand-written interface uses it.
