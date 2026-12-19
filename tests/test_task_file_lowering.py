@@ -186,7 +186,6 @@ class TaskFileLoweringTests(unittest.TestCase):
     def test_private_build_is_scoped_and_falls_back_in_same_cache(self):
         _, checker, diagnostics, _ = compile_path(FIXTURE, target='native')
         self.assertFalse(diagnostics)
-        expected = WINDOWS_EXPECTED if sys.platform == 'win32' else EXPECTED
         supported = sys.platform in ('linux', 'darwin')
         with tempfile.TemporaryDirectory() as temp, patch.object(backend, 'NATIVE_THREADS', 0):
             output = Path(temp) / 'build'
@@ -208,11 +207,11 @@ class TaskFileLoweringTests(unittest.TestCase):
                     self.assertEqual(commands, [f'-DUNI_THREADS={threads}'] if threads else [])
                     folder = Path(temp) / str(index)
                     folder.mkdir()
-                    self.run_program([str(output / host_target().program_name)], folder, expected)
+                    self.run_program([str(output / host_target().program_name)], folder, EXPECTED)
                     if enabled and index == 0:
                         # Recompile an instrumented copy of this exact module
                         # to require worker reads and same-file caller fallback.
-                        self.run_generated(source, expected, 2, ('-O2',), 7)
+                        self.run_generated(source, EXPECTED, 2, ('-O2',), 7)
 
     def test_native_build_modes(self):
         variants = [(FIXTURE, (), EXPECTED), (FIXTURE, ('--release',), EXPECTED),
