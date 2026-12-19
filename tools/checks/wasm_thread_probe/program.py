@@ -91,7 +91,7 @@ def command(*args):
     return result.stdout
 
 
-def build(path, output):
+def build(path, output, *, worker_only=False):
     _, checker, diagnostics, _ = compile_path(path, target='wasm')
     if diagnostics:
         raise ValueError('\n'.join(f'{d.code} line {d.token.line}: {d.message}' for d in diagnostics))
@@ -102,7 +102,8 @@ def build(path, output):
         raise ValueError('expected two compiler-emitted task thunks and a group submission')
     c_file = output / 'tasks.c'
     c_file.write_text(source, encoding='utf-8')
-    for mode in ('scalar', 'threaded'):
+    modes = ('threaded',) if worker_only else ('scalar', 'threaded')
+    for mode in modes:
         obj = output / f'spawn-{mode}.o'
         binary = obj.with_suffix('.wasm')
         threaded = mode == 'threaded'
@@ -132,11 +133,13 @@ def build(path, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
+    parser.add_argument('--run', action='store_true',
+                        help='compile and execute only the threaded module once and print its i32 result as JSON')
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory() as directory:
-            build(args.source.resolve(), Path(directory))
-            print(command('node', str(HERE / 'program.mjs'), directory), end='')
+            build(args.source.resolve(), Path(directory), worker_only=args.run)
+            print(command('node', str(HERE / 'program.mjs'), directory, 'run' if args.run else 'compare'), end='')
     except (ValueError, Fault, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f'Wasm task probe refused {args.source}: {error}\n')
 

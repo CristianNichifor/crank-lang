@@ -66,17 +66,21 @@ async function execute(module, threaded) {
 }
 
 try {
-    const plain = load('scalar');
     const module = load('threaded');
-    const scalarGuest = new WebAssembly.Instance(plain).exports;
-    checkLayout(scalarGuest);
-    const scalar = scalarGuest.uni_run();
-    const refused = await execute(module, false);
-    const worker = await execute(module, true);
-    if (scalar !== refused.result || scalar !== worker.result || refused.submissions !== worker.submissions)
-        throw new Error('scalar, refusal and worker paths disagree');
-    console.log(JSON.stringify({scalar, refused: refused.result, threaded: worker.result,
-                                submissions: worker.submissions, workerThreadId: worker.threadId}));
+    if (process.argv[3] === 'run') {
+        console.log(JSON.stringify(await execute(module, true)));
+    } else {
+        const plain = load('scalar');
+        const scalarGuest = new WebAssembly.Instance(plain).exports;
+        checkLayout(scalarGuest);
+        const scalar = scalarGuest.uni_run();
+        const refused = await execute(module, false);
+        const worker = await execute(module, true);
+        if (scalar !== refused.result || scalar !== worker.result || refused.submissions !== worker.submissions)
+            throw new Error('scalar, refusal and worker paths disagree');
+        console.log(JSON.stringify({scalar, refused: refused.result, threaded: worker.result,
+                                    submissions: worker.submissions, workerThreadId: worker.threadId}));
+    }
 } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
