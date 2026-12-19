@@ -1,6 +1,7 @@
 """Run a Crank program over one explicitly granted TCP stream."""
 import argparse
 from contextlib import ExitStack, contextmanager
+import errno
 import ipaddress
 import math
 import os
@@ -87,6 +88,26 @@ def outbound_stream(destination, policy, timeout):
         yield stream
 
 
+def check_listener(stream):
+    check_tcp(stream)
+    try:
+        if stream.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            return
+    except OSError as exc:
+        # Darwin defines SO_ACCEPTCONN but can reject the query. Refuse an
+        # already connected stream here. Only a successful accept can hand a
+        # connection to the guest, after checking both local and peer grants.
+        if exc.errno != errno.ENOPROTOOPT:
+            raise
+        try:
+            stream.getpeername()
+        except OSError as peer_error:
+            if peer_error.errno == errno.ENOTCONN:
+                return
+            raise
+    raise ValueError('expected a listening TCP socket')
+
+
 @contextmanager
 def granted_stream(fd, peer, accept_local, timeout):
     with socket.socket(fileno=fd) as inherited:
@@ -99,9 +120,7 @@ def granted_stream(fd, peer, accept_local, timeout):
         local, remote = endpoint(accept_local), endpoint(peer)
         if len(local) != len(remote):
             raise ValueError('listener and peer must use the same address family')
-        check_tcp(inherited)
-        if not inherited.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
-            raise ValueError('expected a listening TCP socket')
+        check_listener(inherited)
         policy = _NetworkPolicy(local=[local], peers=[remote])
         listener = policy.listener(local, wire(inherited, inherited.getsockname()))
         # Socket timeouts set O_NONBLOCK on the shared open file description.
