@@ -101,3 +101,13 @@ test "explicit close prevents new messages and allows draining" {
     try sync.close_receiver(rx)
     assert(refused_receive(rx, sync.Error.Closed))
 }
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let tx = try sync.sender(ch)
+    let rx = try sync.receiver(ch)
+    try sync.send(tx, 42)
+    try sync.close_sender(tx)
+    print(try sync.receive(rx))
+}
