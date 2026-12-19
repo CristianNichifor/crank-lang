@@ -1,11 +1,12 @@
-"""Private G3 erased receiver experiment across all execution backends."""
+"""Opt-in erased receiver dispatch across all execution backends."""
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import Fault
-from tools.checks.borrowed_dispatch_probe import compile_borrowed
+from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import BorrowedDispatch, lower
 from tools.checks.fuzz_differential import execute_checked, interpret
 from tools.profiling.wasm_instruction_profile import run_main
 
@@ -14,7 +15,11 @@ SOURCE = Path(__file__).parent / "fixtures" / "borrowed-dispatch.crk"
 
 
 def program(path=SOURCE):
-    return compile_borrowed(path, "Track", "Counter", "Ledger")
+    _, checker, diagnostics, _ = compile_path(path)
+    if diagnostics:
+        d = diagnostics[0]
+        raise Fault(d.code, d.message, d.token, d.hint)
+    return lower(checker, borrowed_dispatch=BorrowedDispatch("Track", ("Counter", "Ledger")))
 
 
 class ErasedDispatchTests(unittest.TestCase):
