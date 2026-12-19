@@ -1,0 +1,15 @@
+import "core:host"
+import "core:io"
+
+// The peer holds back the response until it receives TCP EOF.
+fn exchange(system: ref host.Host) -> io.ExactReadError!i32 {
+    try io.write_stream(system.stdout, "req")
+    try io.write_stream(system.stdout, "uest")
+    mut reply = [3]u8 { repeat 0 }
+    mut received: usize = 0
+    try io.read_exact(system.stdin, mut reply, mut received)
+    if reply[0] == 255 and reply[1] == 0 and reply[2] == 10 { return 0 }
+    return 2
+}
+
+fn main(system: host.Host) -> i32 { return exchange(system) catch 3 }
