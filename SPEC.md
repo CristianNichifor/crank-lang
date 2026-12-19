@@ -4210,21 +4210,33 @@ Not provided yet: trait parameters, associated types of a concrete type,
 
 ## Borrowed trait parameters
 
-A non-generic ordinary function may take a shared `ref dyn Shape` parameter.
-Pass `dyn(Shape, ref c)` directly at the call site, where `c` names a plain
-record with concrete implementations of all methods (E223 for a missing
-implementation). Other arguments of a call creating a loan must be names
-or literals. Bind more complex expressions before the call. A callee may
-forward the view to the same trait parameter or call a method by qualifying
-it with the trait that declares it, as in `Shape.area(s)`. An inherited
-method keeps its declaring trait, even when two parents use the same name.
+A non-generic ordinary function may take a shared `ref dyn Shape` or
+exclusive `mut dyn Shape` parameter. Pass `dyn(Shape, ref c)` or
+`dyn(Shape, mut c)` directly at the call site. The name `c` must denote a
+plain record with concrete implementations of all methods (E223 for a
+missing implementation). A mutable view needs a writable place (E110) and
+the usual exclusive loan of that place (E172). The view cannot change
+receiver mode.
 
-The trait must have at least one method. Each method, including inherited
-methods, must have a `ref Self` receiver. Additional arguments must be by-value integers,
-floats or booleans. The result must be one of those scalars or `void`.
-A method needing a capability, another occurrence of `Self`, an associated
-type, a compile-time argument or a mutable receiver cannot be called through
-this view (E228). A concrete override is required for a default method.
+Forward a shared view `s` as `consume(s)` and an exclusive one as
+`consume(mut s)` to the same trait and mode. Qualify each method with its
+declaring trait, including inherited methods. Write `Shape.area(s)` for a
+`ref Self` receiver and `Shape.resize(mut s, size)` for a `mut Self`
+receiver. Only a mutable view permits the latter (E228). A shared view
+requires that all methods, including inherited ones, use `ref Self`.
+
+Other arguments in a call creating a loan must be names or literals. When
+creating or forwarding an exclusive view, pass only by-value scalar names
+or literals alongside it (E171). Also bind complex arguments before calling
+a method through an exclusive view. These restrictions prevent a second
+argument from holding another loan or accessing the view during the call.
+
+The trait must have at least one method. Each method takes `ref Self` or
+`mut Self` and any additional arguments are by-value integers, floats or
+booleans. The result is one of those scalars or `void`. A capability
+requirement, another occurrence of `Self`, an associated type in the
+signature or a compile-time argument rules out the method (E228).
+A concrete override is required for a default method.
 
 The view lasts only for the synchronous call. It cannot be stored, returned,
 captured or sent to a task (E171). The caller can change a mutable record
