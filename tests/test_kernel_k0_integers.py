@@ -22,7 +22,7 @@ TARGETS = ("native", "clang", "direct")
 
 def operations(bits, signed, high, values):
     mask = (1 << bits) - 1
-    for n in (0, 1, bits - 1):
+    for n in (0, 1, bits // 2, bits - 1):
         yield f"shl{n}", f"int.wrapping_shift_left(x, {n})", [x << n for x in values]
         yield f"shr{n}", f"x >> {n}", [x >> n for x in values]
         left = [(x << n) | ((x & mask) >> (bits - n)) for x in values]
@@ -31,13 +31,26 @@ def operations(bits, signed, high, values):
         yield f"rotr{n}", f"int.rotate_right(x, {n})", right
     divisors = [1, 3, high]
     if signed:
-        divisors.extend([-2, -3, -high - 1])
+        # The two most negative divisors differ by one. At MIN the
+        # corresponding remainders must be -1 and 0, respectively.
+        divisors.extend([-2, -3, -high, -high - 1])
     for d in divisors:
         # Crank truncates towards zero. Avoid Python's floor division on negatives.
         quotients = [(-1 if (x < 0) != (d < 0) else 1) * (abs(x) // abs(d)) for x in values]
         suffix = f"neg{-d}" if d < 0 else str(d)
         yield f"div{suffix}", f"x / {d}", quotients
         yield f"mod{suffix}", f"x % {d}", [x - q * d for x, q in zip(values, quotients)]
+
+    # Exercise the intermediate lane width before a signed shift or division.
+    # A wider backend carrier must not retain bits shifted out of a narrow lane.
+    shifted = [(x << 1) & mask for x in values]
+    if signed:
+        shifted = [x if x <= high else x - (mask + 1) for x in shifted]
+    yield "wrap_shr", "int.wrapping_shift_left(x, 1) >> 1", [x >> 1 for x in shifted]
+    if signed:
+        yield "wrap_div", "int.wrapping_shift_left(x, 1) / -2", [x // -2 for x in shifted]
+        yield "wrap_rem", "int.wrapping_shift_left(x, 1) % -3", [
+            (abs(x) % 3) * (-1 if x < 0 else 1) for x in shifted]
 
 
 def matrix():
@@ -46,7 +59,7 @@ def matrix():
         bits = ctypes.sizeof(ctype) * 8
         signed = ty.startswith("i")
         high = (1 << (bits - 1 if signed else bits)) - 1
-        values = [0, 1, 7, high - 1, high]
+        values = [0, 1, 7, high // 2 + 1, high - 1, high]
         values.extend([-high - 1, -high, -7, -1] if signed else [(1 << (bits - 1)) + 1])
         for operation, expression, expected in operations(bits, signed, high, values):
             name = f"{ty}_{operation}"
@@ -91,12 +104,17 @@ class KernelIntegerTests(unittest.TestCase):
 
     def test_unproven_operands(self):
         expressions = ("int.wrapping_shift_left(x, y)", "int.rotate_left(x, y)", "int.rotate_right(x, y)",
-                       "x >> y", "x << y", "x / y", "x % y", "x / 0", "x % 0")
+                       "x >> y", "x << y", "x << 1", "x / y", "x % y", "x / 0", "x % 0",
+                       "int.floor_div(x, y)", "int.floor_rem(x, y)")
         with tempfile.TemporaryDirectory() as directory:
             for target in TARGETS:
-                for ty in TYPES:
-                    signed_edges = ("x / -1", "x % -1", "x / -0", "x % -0", "x / -y", "x % -y") if ty.startswith("i") else ()
-                    for expr in expressions + signed_edges:
+                for ty, ctype in TYPES.items():
+                    width = ctypes.sizeof(ctype) * 8
+                    edges = (f"x >> {width}", f"x << {width}")
+                    if ty.startswith("i"):
+                        edges += ("x >> -1", "x << -1", "x / -1", "x % -1",
+                                  "x / -0", "x % -0", "x / -y", "x % -y")
+                    for expr in expressions + edges:
                         with self.subTest(target=target, ty=ty, expr=expr):
                             source = f'export extern "C" fn f(x: {ty}, y: {ty}) -> {ty} {{ return {expr} }}'
                             with self.assertRaises(Fault) as caught:
