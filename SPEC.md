@@ -2299,8 +2299,9 @@ compilation inside a file.
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
   `core:` modules, the message names them in order. Today
-  that is `core:dir`. Without it the C of `--emit c` is not checked for any platform,
-  and such a module stops the C compiler there instead.
+  these modules are `core:dir` and `core:process`. If the bundled module itself is the
+  entry file, E208 and E209 point to its module declaration. Without a platform
+  target, `--emit c` leaves platform checks to the C compiler.
 
 Source identifiers beginning with `m` followed by digits and `__` are
 reserved for compiler-generated names (E207); this closes forged private-symbol

@@ -24,7 +24,11 @@ capture cannot be prepared, `run` returns `Failed` without starting the child.
 | --- | --- |
 | `NotFound` | no program of that name, also on the `PATH` |
 | `PermissionDenied` | the host refused to start it, or the token lacks the right |
-| `Failed` | it could not be started, waited for or read, or an argument holds a zero byte |
+| `Failed` | the program could not be started or waited for, a capture read or close failed, or an argument holds a zero byte |
+
+`run` attempts to close both captures even on error. A read or allocation
+failure takes precedence over a close error. Bytes already appended stay in
+the builders, and the child may already have run.
 
 ## Authority
 
@@ -35,7 +39,8 @@ fails with E410 (SPEC.md, "Permissions").
 
 ## Targets
 
-The interpreter and native builds run the program (`posix_spawnp`). Wasm and WASI
+The interpreter and native builds run the program on POSIX. An explicit
+`--target windows-msvc` rejects the import with **E208**. Wasm and WASI
 start no other program: a Wasm build of a program that imports `core:process`, on
 either Wasm backend, is **E209** at that import.
 

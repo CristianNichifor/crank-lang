@@ -14,7 +14,7 @@ pub error Error {
     NotFound = "program not found",
     // The host, or the token, refused to start it.
     PermissionDenied = "permission denied",
-    // It could not be started, waited for or read.
+    // Launch, wait, capture read or close failed.
     Failed = "process failed",
 }
 
@@ -69,6 +69,7 @@ export fn run(access: ref host.ProcessAccess, program: ref Command, output: mut 
     let closed_err = host_process_close(err)
     try read_out
     try read_err
+    if closed_out != 0 or closed_err != 0 { fail Error.Failed }
     return status
 }
 

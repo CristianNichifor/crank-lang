@@ -85,6 +85,28 @@ class CommandLineTests(PlatformCase):
             accepted = crank("check", path, *arguments)
             self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
 
+    def test_process_is_refused_before_emitting_posix_spawn_for_windows(self):
+        path = self.source('import "core:process"\n\nfn main() {\n}\n')
+        output = self.root / "out"
+        for command in (("check", path), ("build", path, "--emit", "c", "-o", output)):
+            with self.subTest(command=command):
+                run = crank(*command, "--target", "windows-msvc")
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("E208", run.stdout + run.stderr)
+                self.assertIn("core:process is not available for target windows-msvc", run.stdout + run.stderr)
+                self.assertFalse((output / "module.c").exists())
+
+    def test_process_entry_is_refused_before_compiling_unsupported_host_code(self):
+        path = BUNDLED_CORE / "process.crk"
+        for command, code in ((("check", path, "--target", "windows-msvc"), "E208"),
+                              (("test", path, "--backend", "wasm"), "E209"),
+                              (("test", path, "--backend", "direct-wasm"), "E209")):
+            with self.subTest(command=command):
+                run = crank(*command)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(code, run.stdout + run.stderr)
+                self.assertIn("process.crk:1:1", run.stdout + run.stderr)
+
     def test_check_accepts_another_program_for_windows_msvc(self):
         accepted = crank("check", self.source(PLAIN), "--target", "windows-msvc")
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)

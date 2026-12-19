@@ -111,6 +111,44 @@ fn main(host: Host) -> Error!void {
                 done = self.crank("run", "--backend", backend, str(self.source))
                 self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_failed_close_reports_failed_after_releasing_both_captures(self):
+        from crank_lang.interpreter.runtime import Interpreter
+        from tools.checks.conformance import checked
+
+        self.source.write_text('''import "core:byte_builder"
+import "core:process"
+
+error Error { include process.Error }
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let program = try process.command(mut heap, "true")
+    mut output = try byte_builder.new(mut heap)
+    mut errors = try byte_builder.new(mut heap)
+    let status = process.run(host.process, program, mut output, mut errors) catch |why| {
+        print(why == process.Error.Failed)
+        return
+    }
+    print(status)
+}
+''')
+        ir = checked(self.source)
+
+        def capture(words, handles):
+            handles[:] = (41).to_bytes(4, "little") + (42).to_bytes(4, "little")
+            return 0
+
+        for failures in ([OSError(), None], [None, OSError()], [OSError(), OSError()]):
+            with self.subTest(failures=failures):
+                lines = []
+                vm = Interpreter(ir, lines.append)
+                with (patch.object(os_process, "run", capture),
+                      patch.object(os, "read", return_value=b""),
+                      patch.object(os, "close", side_effect=failures) as close):
+                    vm.run()
+                self.assertEqual([call.args for call in close.call_args_list], [(41,), (42,)])
+                self.assertEqual(lines, ["true"])
+
     def test_capture_setup_failure_releases_handles(self):
         handles = bytearray(b"?" * 8)
         with patch.object(os_process.tempfile, "TemporaryFile", side_effect=OSError):
