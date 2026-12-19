@@ -57,13 +57,18 @@ class NativeIncrementalTests(unittest.TestCase):
         for command in first:
             self.assertEqual("-fPIC" in command, sys.platform != "win32")
         original = self.units()
+        sidecar = self.output / "module.ir.json"
+        original_ir = sidecar.read_bytes()
+        sidecar.write_bytes(b"stale")
         self.assertEqual(self.compile(), [])
         self.assertTrue(all(unit["reused"] for unit in self.units().values()))
+        self.assertEqual(sidecar.read_bytes(), original_ir)
         self.dep.write_text('export fn twice(n:i32)->i32 {return n * 3}')
         self.assertEqual(len(self.compile()), 1)
         for name, unit in self.units().items():
             self.assertEqual(unit["reused"], name != "module:" + str(self.dep))
             self.assertEqual(unit["key"] == original[name]["key"], unit["reused"])
+        self.assertNotEqual(sidecar.read_bytes(), original_ir)
         self.execute(33)
 
     def test_abi_change_compiles_the_users_and_flags_compile_everything(self):
