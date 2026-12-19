@@ -101,7 +101,7 @@ class ParseCache:
 
 
 def _parse_module(path, source, *, _identity_sink=None):
-    parser = Parser(source, file=str(path))
+    parser = Parser(source, file=str(path), _lossless=_identity_sink is not None)
     try:
         program = parser.program()
     except RecursionError:
@@ -111,7 +111,7 @@ def _parse_module(path, source, *, _identity_sink=None):
         raise Fault(d.code, d.message, d.token, d.hint)
     # One test per distinct spelling; tokens are scanned only to place the error.
     if any(_RESERVED_NAME.match(text) for text in parser.symbols.texts[FIXED_SYMBOL_COUNT:]):
-        for token in parser.lossless:
+        for token in parser.tokens:
             if token.kind == "id" and _RESERVED_NAME.match(token.text):
                 raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
     if _identity_sink is not None:

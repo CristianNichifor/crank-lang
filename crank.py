@@ -16,11 +16,14 @@ if __name__ == "__main__" and sys.argv[1:2] == ["build"]:
     # collection only re-traverses them; start before the compiler imports.
     import gc
     gc.disable()
-from crank_lang.frontend.frontend import compile_source, Fault, error_messages
-from crank_lang.ir.ir import lower_with_native_evidence
-from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parent
+
+def compile_path(path, **options):
+    # Keep the entry point used by documentation tests without importing
+    # the module loader for help, formatting or single-source evaluation.
+    from crank_lang.frontend.modules import compile_path as compile_file
+    return compile_file(path, **options)
 
 def load(path):
     p = Path(path)
@@ -45,8 +48,8 @@ PROGRAM_ACTIONS = {"check", "test", "run"}
 
 def evaluate(source, action="run", name="playground.crk", steps=200_000, compiled=None, input_reader=None,
              memory_limit=None, test_filter=None, program_args=(), coverage=False, *, live_stdio=False):
-    # The interpreter is only needed to run code; builds skip its import.
-    from crank_lang.interpreter.runtime import Interpreter, Result
+    from crank_lang.frontend.frontend import compile_source, Fault, error_messages, reject_foreign_features
+    from crank_lang.ir.ir import lower_with_native_evidence
     start = time.perf_counter()
     if compiled is None: ast, parser, checker, diagnostics = compile_source(source)
     else:
@@ -123,8 +126,12 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                         for library, use, fault in refusals(typed, permissions, libraries):
                             refused[library][use] = fault.diagnostic.hint
                 output.append(json.dumps(report, indent=2, sort_keys=True))
-            else:
-                vm = None if action == "check" and checker.native_only else Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+            elif action in {"run", "test"}:
+                from crank_lang.interpreter.runtime import Interpreter, Result
+                vm = Interpreter(typed, emit, steps, input_reader, emit_bytes, native_evidence, memory_limit=memory_limit)
+            elif action != "check" or not checker.native_only:
+                # Non-executing commands still enforce the interpreter target.
+                reject_foreign_features(typed, "interpreter", native_evidence)
             if action == "run":
                 if live_stdio:
                     # read1 returns available bytes. read_all still needs
@@ -191,7 +198,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
             elif action == "ir": output.append(json.dumps(typed.dump(), indent=2))
             elif action == "effects": pass
             else: raise ValueError(f"Unknown action {action}")
-            if action != "effects" and vm is not None: result["steps"] = vm.steps
+            if action in {"run", "test"}: result["steps"] = vm.steps
         except Fault as e:
             result["ok"] = False
             result["diagnostics"].append(e.diagnostic.render(source, name))
@@ -609,6 +616,7 @@ def run_command(folders):
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
+    from crank_lang.frontend.frontend import compile_source, Fault
     # A platform (target_files.PLATFORMS) is checked as the target it belongs to.
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"

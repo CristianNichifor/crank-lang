@@ -3442,6 +3442,11 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   counts toward the nesting limit. Reversed or out-of-bounds spans fail with
   `InvalidSyntax`. All errors leave the output unchanged. Success returns
   the byte count and leaves subsequent bytes unchanged.
+- `string_size(data, available)`, `string_array_size(data, values, available)`
+  and `string_object_size(data, members, available)` return `json.Error!usize`.
+  Each returns the exact byte count of the corresponding string writer,
+  including quotes, escapes and delimiters, with the same validation and error
+  order as a destination of `available: usize` bytes. They allocate nothing.
 - `write_string_array(data, values, mut out)` and
   `write_string_object(data, members, mut out)` accept the same span types
   and treat each selected byte range as raw UTF-8. Both keys and values

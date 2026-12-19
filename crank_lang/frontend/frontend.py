@@ -893,7 +893,7 @@ def new_symbol_table():
     return _BASE_SYMBOLS.clone()
 
 
-def lex(source, *, symbols=None, file="", _view=None):
+def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
     """Return the lossless token stream and lexical diagnostics.
 
     "id" and "op" spellings are interned in `symbols`: equal spellings share
@@ -901,7 +901,8 @@ def lex(source, *, symbols=None, file="", _view=None):
     bad characters and EOF are not interned, so arbitrary literal text never
     enters the symbol table. The parser passes `_view`, a token list and a
     u32 array, to receive its significant tokens and their symbols from the
-    same pass.
+    same pass. Module loads that only need this view can set _lossless=False
+    to skip allocating trivia tokens and return None for the full stream.
     """
     if symbols is None: symbols = new_symbol_table()
     tokens, diagnostics = [], []
@@ -917,25 +918,27 @@ def lex(source, *, symbols=None, file="", _view=None):
             symbol = find(text)
             if symbol is None: symbol = intern(text)
             t = Token(kind, texts[symbol], start, end, line, col, file)
-            add_token(t); add_significant(t); add_symbol(symbol)
+            if _lossless: add_token(t)
+            add_significant(t); add_symbol(symbol)
             col += end - start
         elif kind == "space" or kind == "comment":
-            add_token(Token(kind, text, start, end, line, col, file))
+            if _lossless: add_token(Token(kind, text, start, end, line, col, file))
             col += end - start
         elif kind == "nl":
-            add_token(Token(kind, text, start, end, line, col, file))
+            if _lossless: add_token(Token(kind, text, start, end, line, col, file))
             line, col = line + 1, 1
         else:
             t = Token(kind, text, start, end, line, col, file)
-            add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
+            if _lossless: add_token(t)
+            add_significant(t); add_symbol(NO_SYMBOL)
             if kind == "bad": diagnostics.append(_unexpected(t))
             col += end - start
         start = end
     t = Token("eof", "<eof>", len(source), len(source), line, col, file)
-    tokens.append(t)
+    if _lossless: tokens.append(t)
     significant.append(t)
     significant_symbols.append(NO_SYMBOL)
-    return tokens, diagnostics
+    return tokens if _lossless else None, diagnostics
 
 # Set by the first parsed task_scope or spawn, so a program without them
 # never loads task_forms.
@@ -1441,7 +1444,7 @@ class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "==": 4, "!=": 4,
                   "<": 5, ">": 5, "<=": 5, ">=": 5, "|": 6, "^": 7, "&": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
-    def __init__(self, source, *, symbols=None, file="", internal=False):
+    def __init__(self, source, *, symbols=None, file="", internal=False, _lossless=True):
         # internal: source synthesised by the closure lowering, the only
         # place EnvPtr may be named.
         self.internal = internal
@@ -1453,7 +1456,7 @@ class Parser:
         self.symbols = symbols
         self.tokens, self.token_symbols = [], array("I")
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
-                                              _view=(self.tokens, self.token_symbols))
+                                              _view=(self.tokens, self.token_symbols), _lossless=_lossless)
         self.source = source
         self.pos = 0
         # Binding catches of the statement being parsed, until error_handlers places them.

@@ -69,3 +69,30 @@ test "late failures preserve every output byte" {
     assert_equal(json.write_string_array("ab", parts, mut out) catch 0, 0)
     assert(view(out) == "!!!!!!!!")
 }
+
+test "exact sizes include delimiters and fit a bounded arena" {
+    let source = [64]u8 { repeat 'x' }
+    let parts = [2]json.Span { span(0, 4), span(4, 64) }
+    let fields = [1]json.Member { json.Member { key: parts[0], value: parts[1] } }
+    let count = try json.string_object_size(source, fields, 71)
+    assert_equal(count, 71)
+    assert_equal(try json.string_array_size(source, parts, 71), count)
+    assert_equal(try json.string_size(source, 66), 66)
+    assert_equal(try json.string_array_size("", parts[0..0], 2), 2)
+    assert_equal(try json.string_object_size("", fields[0..0], 2), 2)
+    assert_equal(json.string_size(source, 65) catch 0, 0)
+    assert_equal(json.string_array_size(source, parts, 70) catch 0, 0)
+    assert_equal(json.string_object_size(source, fields, 70) catch 0, 0)
+    assert_equal(json.string_object_size("", fields[0..0], 1) catch 0, 0)
+
+    // The worst-case spelling would reserve 391 bytes for this input.
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 96)
+    mut out = try buffer.fill(mut space, count, 0 as u8)
+    assert_equal(try json.write_string_object(source, fields, mut out), count)
+    assert_equal(out[0], '{')
+    assert_equal(out[count - 1], '}')
+    assert_equal(try json.write_string_array(source, parts, mut out), count)
+    assert_equal(out[0], '[')
+    assert_equal(out[count - 1], ']')
+}

@@ -124,6 +124,11 @@ inherited connection or listener. Crank programs read and write through
 - [Generational pools](docs/reference/pool.md)
 - [Emitted-C reuse and its limits](docs/internals/emitted-c-reuse.md)
 - [Function effect reports](docs/reference/function-effects.md)
+- [HTTP client and server](applications/http_pair/README.md) with an explicitly granted loopback connection
+- [JSON service](applications/json_service/README.md) with session-local resources
+- [File pipeline](applications/file_pipeline/README.md) with scoped parallel scans
+- [Mini Lang](applications/mini_lang/README.md), a bounded postfix interpreter
+- [Orbit atlas](applications/wasm_lab/README.md), an offline Julia set explorer with two Wasm backends
 - [Graph analyzer application](applications/graph_analyzer/README.md)
 - [Log summary application](applications/log_summary/README.md)
 - [Link check application](applications/link_check/README.md), native and as a WASI module with one folder

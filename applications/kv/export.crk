@@ -1,0 +1,96 @@
+module applications.kv.export
+
+import "base:mem"
+import "core:bytes"
+import "core:host"
+import "core:io"
+import "core:map"
+import "core:sort_by"
+import "core:utf8"
+import "log:checksum"
+import "log:record"
+
+// A checkpoint is a valid store. Keep only offsets into the immutable input
+// so large values need no additional allocation or checksum calculation.
+type Row { start: usize, key_end: usize, end: usize }
+
+error Failure {
+    include mem.Error,
+    include map.Error,
+    include io.Error,
+    NotAStore = "expected a crank-kv 1 store",
+    Incomplete = "unfinished record at end of store",
+    Damaged = "damaged store",
+}
+
+fn key(data: []u8, row: ref Row) -> []u8 {
+    return data[row.start + record.HEADER..row.key_end]
+}
+
+fn checkpoint(tables: ref checksum.Tables, data: ref Buffer(u8)) -> Failure!Buffer(Row) {
+    let magic = view(record.MAGIC)
+    if !bytes.starts_with(data, magic) { fail Failure.NotAStore }
+    mut heap = system_allocator()
+    mut live = try map.new(Row, mut heap, 64)
+    mut start = magic.len
+    while start < data.len {
+        match record.read(tables, data[start..data.len]) {
+            record.Found.Record(header) {
+                let key_end = start + record.HEADER + header.key
+                let row = Row { start, key_end, end: key_end + header.value }
+                let name = key(data, row)
+                for byte in name { if byte <= ' ' or byte == 127 { fail Failure.Damaged } }
+                if header.deleted {
+                    utf8.validate(name) catch fail Failure.Damaged
+                    if header.value != 0 { fail Failure.Damaged }
+                    map.remove(mut live, name)
+                } else {
+                    try map.set(mut live, name, row)
+                }
+                start = row.end
+            }
+            record.Found.Short(_size) { fail Failure.Incomplete }
+            record.Found.Damaged { fail Failure.Damaged }
+        }
+    }
+    mut rows = try buffer.reserve(Row, mut heap, map.len(live))
+    for entry in live { try buffer.push(mut rows, entry.value) }
+    sort_by.unstable(Row, mut rows, fn [ref data](a, b) { return bytes.less(key(data, a), key(data, b)) })
+    return move rows
+}
+
+fn run(system: ref host.Host) -> Failure!void {
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    let data = try io.read_stream(system.stdin, mut heap)
+    let rows = try checkpoint(tables, data)
+    try io.write_stream(system.stdout, view(record.MAGIC))
+    for row in rows { try io.write_stream(system.stdout, data[row.start..row.end]) }
+}
+
+fn main(system: host.Host) -> Failure!i32 {
+    run(system) catch |why| {
+        try io.write_stream(system.stderr, "kv-export: ")
+        try io.write_stream(system.stderr, view(error_message(why)))
+        try io.write_stream(system.stderr, "\n")
+        return 2
+    }
+    return 0
+}
+
+test "a checkpoint sorts live keys and keeps the last value" {
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    mut data = try buffer.reserve(u8, mut heap, 256)
+    try buffer.append(mut data, record.MAGIC)
+    try record.write(tables, mut data, "aa", "old", false)
+    try record.write(tables, mut data, "z", "", false)
+    try record.write(tables, mut data, "aa", "new", false)
+    try record.write(tables, mut data, "z", "", true)
+    try record.write(tables, mut data, "a", "", false)
+    let rows = try checkpoint(tables, data)
+    assert_equal(rows.len, 2)
+    assert(key(data, rows[0]) == "a")
+    assert(key(data, rows[1]) == "aa")
+    assert(data[rows[1].key_end..rows[1].end] == "new")
+}

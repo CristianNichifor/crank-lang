@@ -245,12 +245,12 @@ class ParserParityTests(unittest.TestCase):
         self.assertGreater(faults, 10)       # rejection paths are exercised too
 
     def test_module_parsing_matches_the_legacy_path_on_the_corpus(self):
-        def outcome(parse_module, path, source):
+        def outcome(parse_module, path, source, *, capture=True):
             seen = []
             def sink(program, tokens):
                 seen.append(token_states(tokens))
             try:
-                tree = json.dumps(parse_module(path, source, _identity_sink=sink).dump(), sort_keys=True)
+                tree = json.dumps(parse_module(path, source, _identity_sink=sink if capture else None).dump(), sort_keys=True)
             except Fault as fault:
                 tree = diagnostic_states([fault.diagnostic])
             return tree, seen
@@ -260,10 +260,18 @@ class ParserParityTests(unittest.TestCase):
                 source = path.read_text()
                 actual = outcome(modules._parse_module, path, source)
                 self.assertEqual(actual, outcome(legacy_parse_module, path, source))
+                self.assertEqual(outcome(modules._parse_module, path, source, capture=False), (actual[0], []))
                 if actual[1]:
                     accepted += 1
                     self.assertTrue(all(token["file"] == str(path) for token in actual[1][0]))
         self.assertGreater(accepted, 250)
+
+    def test_ordinary_module_load_skips_trivia_allocations(self):
+        source = "// declaration\r\n  fn f() { } // trailing comment\n"
+        with patch.object(frontend, "Token", wraps=Token) as token:
+            modules._parse_module(Path("unit.crk"), source)
+        self.assertEqual([call.args[0] for call in token.call_args_list],
+                         ["id", "id", "op", "op", "op", "op", "eof"])
 
     def test_the_parser_lexes_once_through_the_public_entry_point(self):
         from unittest.mock import Mock

@@ -1,0 +1,33 @@
+import "core:host"
+import wire.{Problem, receive, send}
+
+fn uppercase(bytes: mut []u8) {
+    mut i: usize = 0
+    while i < bytes.len {
+        if bytes[i] >= 'a' and bytes[i] <= 'z' { bytes[i] -= 32 }
+        i += 1
+    }
+}
+
+fn exchange(system: ref host.Host) -> Problem!i32 {
+    mut body = [1024]u8 { repeat 0 }
+    let size = try receive(ref system.stdin, "POST /upper HTTP/1.1\r\nHost: crank.local\r\nContent-Length: ", mut body)
+    uppercase(mut body[0..size])
+    try send(ref system.stdout, "HTTP/1.1 200 OK\r\nContent-Length: ", body[0..size])
+    return 0
+}
+
+// A propagated main error would print its message into the HTTP stream.
+fn main(system: host.Host) -> i32 {
+    return exchange(ref system) catch 1
+}
+
+test "ASCII case conversion preserves binary data" {
+    mut bytes = [5]u8 { 'a', 0, 'z', 255, '!' }
+    uppercase(mut bytes)
+    assert_equal(bytes[0], 'A')
+    assert_equal(bytes[1], 0)
+    assert_equal(bytes[2], 'Z')
+    assert_equal(bytes[3], 255)
+    assert_equal(bytes[4], '!')
+}

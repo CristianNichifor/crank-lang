@@ -1,0 +1,30 @@
+module wasm_lab.julia
+
+// Return the first iteration outside the radius-two disk, or -1 if
+// the orbit stays inside for the entire observation. The lab uses |c| < 2.
+export extern "C" fn escape_step(real: f64, imag: f64, cr: f64, ci: f64, limit: i32) -> i32 {
+    mut x = real
+    mut y = imag
+    mut step: i32 = 0
+    while true {
+        let xx = x * x
+        let yy = y * y
+        if xx + yy > 4.0 { return step }
+        if step >= limit or step >= 256 { return 0 - 1 }
+        y = 2.0 * x * y + ci
+        x = xx - yy + cr
+        step += 1
+    }
+    return 0 - 1
+}
+
+test "initial point and exact radius" {
+    assert_equal(escape_step(3.0, 0.0, 0.0, 0.0, 0), 0)
+    assert_equal(escape_step(0.0, 2.0, 0.0, 0.0, 1), 1)
+}
+
+test "bounded orbit and final iteration" {
+    assert_equal(escape_step(0.0, 0.0, 0.0, 0.0, 256), 0 - 1)
+    assert_equal(escape_step(0.0, 0.0, 1.0, 0.0, 2), 0 - 1)
+    assert_equal(escape_step(0.0, 0.0, 1.0, 0.0, 3), 3)
+}
