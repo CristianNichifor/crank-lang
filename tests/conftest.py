@@ -524,8 +524,6 @@ PLATFORM_GAPS = {
         "tests/test_recipes.py::EmitCTests::test_the_dependency_file_survives_odd_names_and_names_the_config": "macOS make 3.81 reports the output up to date (not yet traced)",
         # nm lists Mach-O symbols differently, so the weak pool is not found (not yet traced): 1 tests
         "tests/test_task_scope.py::TaskScopeTest::test_threaded_native_matches_the_sequential_executor": "nm lists Mach-O symbols differently, so the weak pool is not found (not yet traced)",
-        # macOS reports EPERM where Linux reports EISDIR: 1 tests
-        "tests/test_wasi_files.py::WasiFileTests::test_changes_match_native": "macOS reports EPERM where Linux reports EISDIR",
     },
 }
 GAPS = PLATFORM_GAPS.get(sys.platform, {})
