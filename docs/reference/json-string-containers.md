@@ -27,6 +27,29 @@ fail with `InvalidSyntax`. The writers check capacity including quotes,
 separators and escapes before storing any bytes. On `NoRoom` the caller
 can retry with a larger output slice.
 
+When allocating output, use `json.string_size`, `json.string_array_size`
+or `json.string_object_size` with the maximum permitted byte count in place
+of the output slice. These calls validate the input and return the exact
+size or fail with the same error as the writer. This trades an additional
+scan for a smaller reservation. The writer validates its inputs again.
+
+```crk test
+import "core:json"
+
+test "reserve the exact escaped length within a budget" {
+    let source = "keyline\n"
+    let fields = [1]json.Member { json.Member {
+        key: json.Span { start: 0, end: 3 },
+        value: json.Span { start: 3, end: 8 }
+    } }
+    let size = try json.string_object_size(view(source), fields, 24)
+    mut heap = system_allocator()
+    mut out = try buffer.fill(mut heap, size, 0 as u8)
+    assert_equal(try json.write_string_object(view(source), fields, mut out), size)
+    assert(view(out) == "{\"key\":\"line\\u000a\"}")
+}
+```
+
 For a boolean, number, null or nested container, use `json.write_array`
 or `json.write_object` with complete JSON spellings. Those functions
 also require quoted object keys.

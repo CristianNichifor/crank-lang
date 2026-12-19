@@ -18,9 +18,11 @@ fn main(host: Host) -> io.Error!void {
         let parts = [2]json.Span { first, last }
         let fields = [1]json.Member { json.Member { key: first, value: last } }
         let array = json.write_string_array(data, parts, mut out) catch 0
+        assert_equal(json.string_array_size(data, parts, array) catch 0, array)
         try io.write_stream(host.stdout, out[0..array])
         try io.write_stream(host.stdout, "\n")
         let object = json.write_string_object(data, fields, mut out) catch 0
+        assert_equal(json.string_object_size(data, fields, object) catch 0, object)
         try io.write_stream(host.stdout, out[0..object])
         try io.write_stream(host.stdout, "\n")
         at += end
