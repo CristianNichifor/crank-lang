@@ -1964,6 +1964,12 @@ class Interpreter:
             self.release_drop_temporaries(exit_mark)
             return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)
         finally:
+            # The argument scope lives outside block(). Only by-value
+            # parameters own storage here. Borrowed places outlive the call.
+            if bindings and self.__dict__.get("_raw_allocations"):
+                self.end_raw_allocations({p.value: bindings[p.value] for p in fn.attrs["params"]
+                                          if p.value in bindings and not p.attrs["mutable"]
+                                          and not p.attrs.get("readonly") and p.attrs["type"].name != "slice"})
             self.scopes = old_scopes
             self.type_maps.pop()
             self.count_sums = old_sums

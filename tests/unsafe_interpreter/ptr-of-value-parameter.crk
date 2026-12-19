@@ -1,0 +1,20 @@
+// expect: 5 R032
+import "base:ptr"
+
+fn borrow(x: ref i32) -> Ptr(i32) {
+    unsafe { return ptr.of(ref x) }
+}
+
+fn escape(x: i32) -> Ptr(i32) {
+    unsafe { return ptr.of(ref x) }
+}
+
+fn main() {
+    let value = 5
+    let alias = borrow(ref value)
+    let expired = escape(value)
+    unsafe {
+        print(ptr.read(alias))
+        print(ptr.read(expired))
+    }
+}
