@@ -2250,6 +2250,14 @@ class CBackend(NativeBoundsFacts):
             into=self.place(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
+        if name in {"host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
+            if name == "host_net_take":
+                return self.temporary(ty, "uni_net_take()")
+            if name == "host_net_close":
+                return self.temporary(ty, f"uni_net_close({self.expr(args[0])})")
+            data = args[0].children[0] if name == "host_net_read" else args[0]
+            value = self.expr(data)
+            return self.temporary(ty, f"uni_{name[5:]}({value}.data,{self.length(value, self.ty(data))})")
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
@@ -3822,6 +3830,13 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled and not self.region_only:
             arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
+        if any("uni_net_" in body for body in bodies):
+            # Include on cached body hits too. The launcher creates these
+            # private pipe ends before compiling its temporary guest.
+            if getattr(self, "_network_pipes", None) is not None:
+                source, sink = self._network_pipes
+                header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
+            header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
@@ -4088,7 +4103,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None,
+          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, _network_pipes=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4239,6 +4254,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    if _network_pipes is not None:
+        if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
+                or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
+                or _network_pipes[0] == _network_pipes[1]):
+            raise ValueError("network grant requires two distinct private native pipe ends")
+        emitter._network_pipes = _network_pipes
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
