@@ -942,14 +942,19 @@ guests and rely on engine validation before linking. Production
 `--component` builds still reject core imports.
 
 The private [stdin adapter](../../tools/checks/wasm_input_component.py)
-encodes a third component and its core guest directly as bytes. It requests
-stdin, a monotonic timer, streams, errors and polling. It borrows both
-subscriptions for one poll, checks the deadline before reading a byte and
-drops both subscription owners before closing the stream. The allocator
-provides eight bytes for the returned list of two indices. The next read
-reuses that space after the guest consumes the list. This fixed layout
-requires one invocation at a time. Linux pipe tests compare the binary
-and WAT paths for readiness, deadline expiry, byte values and EOF.
+encodes both a single-byte probe and a bounded chunk reader. They request
+stdin, a monotonic timer, streams, errors and polling. Each call borrows both
+subscriptions for one poll, checks the deadline before reading and drops both
+subscription owners before closing the stream. Linux pipe tests compare
+the binary and WAT single-byte paths for readiness, deadlines, bytes and EOF.
+
+The chunk reader accepts a limit from 1 through 4096 bytes and performs one
+read. It returns a possibly short byte list or a named error for an expired
+deadline, closed stream, empty read, host failure or invalid limit. Invalid
+limits fail before opening stdin. The poll indices and byte list use the
+same scratch area at different times. Calls are sequential and the canonical
+lift copies each result before scratch reuse. Tests retain earlier results
+through later reads, including a full 4096-byte transfer and EOF.
 
 Diagnostics: **E217** WIT construct with no mapping (e.g. `flags` until
 implemented, `future`/`stream` before phase 4), reported by the ingestion tool and

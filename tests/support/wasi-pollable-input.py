@@ -13,15 +13,24 @@ store = wasmtime.Store(engine)
 config = wasmtime.WasiConfig()
 config.inherit_stdin()
 store.set_wasi(config)
-if '--binary' in sys.argv:
+if '--binary' in sys.argv or '--chunks' in sys.argv:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.checks.wasm_input_component import encode_input, input_guest
-    binary = encode_input(input_guest())
+    from tools.checks.wasm_input_component import encode_chunk_reader, encode_input, input_guest
+    binary = encode_chunk_reader() if '--chunks' in sys.argv else encode_input(input_guest())
 else:
     fixture = Path(__file__).parents[1] / 'fixtures/wasi-pollable-input.wat'
     binary = wasmtime.wat2wasm(fixture.read_text(encoding='utf-8'))
 loaded = component.Component(engine, binary)
 run = linker.instantiate(store, loaded).get_func(store, 'run')
-for _ in range(3):
-    print(run(store, int(sys.argv[1]), '--read' in sys.argv))
+if '--chunks' in sys.argv:
+    arguments = list(map(int, sys.argv[3:]))
+else:
+    arguments = ['--read' in sys.argv] * 3
+
+results = []
+for argument in arguments:
+    results.append(run(store, int(sys.argv[1]), argument))
     run.post_return(store)
+# Keep all returned lists alive until after the scratch area has been reused.
+for result in results:
+    print(result.hex() if isinstance(result, bytes) else result)
