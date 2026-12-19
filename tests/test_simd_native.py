@@ -46,6 +46,18 @@ class NativeSimdTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uncached emission"):
             self.generate(experimental_add32=True, _function_emission_reuse=object())
 
+    def test_add64_is_independent_and_requires_uncached_emission(self):
+        wide, manifest = self.generate(experimental_add64=True)
+        scalar, original = self.generate()
+        self.assertEqual(manifest, original)
+        self.assertEqual(wide.count("vector_size(16)"), 2)
+        self.assertEqual(wide.count("typedef uni_u64 u_vector_"), 2)
+        self.assertEqual(self.generate(experimental_add64=False), (scalar, original))
+        with self.assertRaisesRegex(ValueError, "must be a bool"):
+            self.generate(experimental_add64=1)
+        with self.assertRaisesRegex(ValueError, "uncached emission"):
+            self.generate(experimental_add64=True, _function_emission_reuse=object())
+
     def test_emission_reuse_cannot_mix_variants(self):
         with self.assertRaisesRegex(ValueError, "must be a bool"):
             self.generate(experimental_narrow_add="false")
@@ -70,6 +82,8 @@ class NativeSimdTests(unittest.TestCase):
                     build(self.checker, folder, experimental_simd=True, **options)
                 with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
                     build(self.checker, folder, experimental_add32=True, **options)
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted native"):
+                    build(self.checker, folder, experimental_add64=True, **options)
             with self.assertRaisesRegex(ValueError, "must be a bool"):
                 build(self.checker, folder, target="native", experimental_simd="false")
             self.assertFalse(list(Path(folder).iterdir()))
@@ -80,6 +94,7 @@ class NativeSimdTests(unittest.TestCase):
         self.check_variants(self.checker, "harness.c", {
             "experimental_simd": ("NARROW_ADD", 4),
             "experimental_add32": ("ADD32", 2),
+            "experimental_add64": ("ADD64", 2),
         })
 
     @unittest.skipUnless(shutil.which("clang") and (shutil.which("llvm-ar") or shutil.which("ar")),
@@ -145,10 +160,10 @@ class NativeSimdTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_native_oracle_and_wasm_fallback(self):
-        narrow, _ = self.generate(experimental_narrow_add=True, experimental_add32=True)
+        vector, _ = self.generate(experimental_narrow_add=True, experimental_add32=True, experimental_add64=True)
         with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / "narrow.c"
-            source.write_text(narrow, encoding="utf-8")
+            source = Path(folder) / "vector.c"
+            source.write_text(vector, encoding="utf-8")
             exe = Path(folder) / "probe.exe"
             subprocess.run(["clang", "-O2", "-std=c11", source, FIXTURE / "harness.c", "-o", exe],
                            check=True, timeout=60)

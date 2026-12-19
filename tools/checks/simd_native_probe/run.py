@@ -21,17 +21,12 @@ from crank_lang.ir.ir import lower
 LANES = {name: row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
 
 
-class ProbeBackend(CBackend):
-    """Retain the all-width comparison, including widths that regress."""
-    _native_vector_add_widths = (8, 16, 32, 64)
-
-
-def emit(backend_class, *, narrow=False, add32=False):
+def emit(widths):
     _, checker, diagnostics, _ = compile_path(HERE / 'integer.crk')
     if diagnostics:
         raise RuntimeError(diagnostics)
-    backend = backend_class(lower(checker), profile='freestanding', experimental_narrow_add=narrow,
-                            experimental_add32=add32)
+    backend = CBackend(lower(checker), profile='freestanding', experimental_narrow_add=8 in widths,
+                       experimental_add32=32 in widths, experimental_add64=64 in widths)
     source, _ = backend.generate()
     # Keep separate aggregate-ABI wrappers as disassembly boundaries. The
     # actual Crank export wrappers still use scalar slices for runtime tests.
@@ -89,15 +84,10 @@ def main():
     target = ['--target=' + args.target, '-ffreestanding'] if args.target else []
     report = {'compiler': execute([args.clang, '--version']).splitlines()[0],
               'target': args.target or arch, 'variants': {}}
-    variants = [
-        ('scalar', CBackend, {}, ()),
-        ('narrow', CBackend, {'narrow': True}, (8, 16)),
-        ('through32', CBackend, {'narrow': True, 'add32': True}, (8, 16, 32)),
-        ('vector', ProbeBackend, {}, (8, 16, 32, 64)),
-    ]
-    for name, backend, options, widths in variants:
+    variants = {'scalar': (), 'narrow': (8, 16), 'through32': (8, 16, 32), 'vector': (8, 16, 32, 64)}
+    for name, widths in variants.items():
         source = output / f'{name}.c'
-        source.write_text(emit(backend, **options), encoding='utf-8')
+        source.write_text(emit(widths), encoding='utf-8')
         obj = output / f'{name}.o'
         execute([args.clang, *target, *flags, '-c', str(source), '-o', str(obj)])
         disassembly = execute([args.objdump, '-d', '--no-show-raw-insn', str(obj)])
