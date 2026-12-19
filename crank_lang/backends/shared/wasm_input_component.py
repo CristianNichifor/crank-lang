@@ -381,8 +381,9 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
         finish = local_get(mask)
     module.define_function(run, ('i32',) * (6 if fill else 4), b''.join([
         check,
-        _i32(0) + acquire + local_tee(stream) + subscribe + store,
+        # Charge stream acquisition and subscription to the same deadline.
         _i32(4) + local_get(0) + timer + store,
+        _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(8) + cancel_handle + store if cancel else b'',
         b'' if fill else poll_once,
         consume,
