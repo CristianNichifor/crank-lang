@@ -414,8 +414,6 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_native_incremental.py::NativeIncrementalTests::test_staged_mixed_target_builds_reuse_the_persistent_native_cache":
-            "Mach-O debug maps record the staging directory on the first link and the published cache on reuse",
         # --link-library c looks for libc.so or libc.a; macOS has libSystem: 6 tests
         "tests/test_c_types.py::CTypesTests::test_a_byte_pointer_is_not_a_char_pointer": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
         "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "--link-library c looks for libc.so or libc.a; macOS has libSystem",

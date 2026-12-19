@@ -4403,13 +4403,38 @@ def _shared_link_options(native, emitter, manifest, *, require_defined, publishe
     return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
 
 
+def _macho_staged_objects(objects, staging, published):
+    """Give ld64 the final object paths in its debug map before cache publication.
+
+    ld64 records the link inputs in N_OSO for LLDB and dsymutil. Mirror the
+    final paths under a disposable root and strip just that root at link
+    time. Reused objects already have their published names.
+    """
+    root = staging / ".debug-map"
+    mirror = root / published.relative_to("/") / ".native-cache"
+    inputs = []
+    for path in objects:
+        if path.parent == staging / ".native-cache":
+            mirror.mkdir(parents=True, exist_ok=True)
+            alias = mirror / path.name
+            try:
+                os.link(path, alias)
+            except OSError:
+                shutil.copy2(path, alias)
+            path = alias
+        inputs.append(path)
+    # Pass paths containing commas intact. Leave the leading slash on the
+    # published name so debug tools can open it from any working directory.
+    return inputs, ["-Xlinker", "-oso_prefix", "-Xlinker", str(root)]
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
-    from crank_lang.backends.c.native_build import COFF, ELF, Hardening, build_objects, host_target, lto_link_options
+    from crank_lang.backends.c.native_build import COFF, ELF, MACHO, Hardening, build_objects, host_target, lto_link_options
     if hardening is None: hardening = Hardening()
     native = host_target()
     native_common = common.copy()
@@ -4473,6 +4498,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         _record_native_facts(emitter, output, native_common, [], hardening, native_artifact, optimize, native_lto)
         return [archive]
     links = []
+    if native == MACHO and debug_dir is not None:
+        objects, debug_options = _macho_staged_objects(objects, output, debug_dir)
+        link_options += debug_options
     objects = [*objects, *foreign_objects]
     # ThinLTO keeps per-module objects and still inlines across modules at
     # link time; LLD's persistent backend cache then skips optimizing and

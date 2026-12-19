@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import CBackend, _shared_link_options, build
+from crank_lang.backends.c.backend import CBackend, _macho_staged_objects, _shared_link_options, build
 from crank_lang.backends.c.native_build import MACHO
 from crank_lang.frontend.modules import compile_path
 from tests.test_stable_c_names import PROGRAM, write
@@ -55,15 +55,47 @@ class ReproducibleBuilds(unittest.TestCase):
             self.assertEqual(first[name], second[name], name + " depends on a folder")
             self.assertNotIn(str(self.root).encode(), first[name])
 
-    @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump required")
-    def test_macho_install_name_survives_staging(self):
-        # Cross-link without an Apple SDK. Exercise the same shared-library
-        # options as a hosted build, with no system libraries to resolve.
+    def macho_driver(self):
+        # Cross-link without an Apple SDK or any system libraries.
         driver = ["clang", "--target=arm64-apple-macos11"]
         linker = subprocess.run([*driver, "-print-prog-name=ld64.lld"], check=True,
                                 capture_output=True, text=True, timeout=30).stdout.strip()
         if not shutil.which(linker):
             self.skipTest("Mach-O cross-linking requires ld64.lld")
+        return driver
+
+    def test_macho_debug_map_names_published_objects_even_on_the_first_link(self):
+        driver = self.macho_driver()
+        published = self.root / "published, library"
+        staging = self.root / "temporary, build"
+        cached = published / ".native-cache" / "cached.o"
+        fresh = staging / ".native-cache" / "fresh.o"
+        for path, code in ((cached, "int value(void) { return 7; }"),
+                           (fresh, "int value(void); int main(void) { return value(); }")):
+            path.parent.mkdir(parents=True)
+            subprocess.run([*driver, "-g", "-c", "-x", "c", "-", "-o", path],
+                           input=code, text=True, check=True, timeout=30)
+
+        dest = published / "program"
+        def link(objects):
+            inputs, options = _macho_staged_objects(objects, staging, published)
+            subprocess.run([*driver, "-fuse-ld=lld", "-nostdlib", *options, *inputs, "-o", dest],
+                           check=True, timeout=30)
+            return dest.read_bytes()
+
+        first = link([cached, fresh])
+        final = cached.parent / fresh.name
+        self.assertFalse(final.exists())
+        self.assertNotIn(os.fsencode(staging), first)
+        for obj in (cached, final):
+            self.assertIn(os.fsencode(obj) + b"\0", first)
+        fresh.replace(final)
+        shutil.rmtree(staging)
+        self.assertEqual(link([cached, final]), first)
+
+    @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump required")
+    def test_macho_install_name_survives_staging(self):
+        driver = self.macho_driver()
         fixture = Path(__file__).parent / "fixtures/profiles/base-views.crk"
         _, checker, diagnostics, _ = compile_path(fixture)
         self.assertEqual(diagnostics, [])
