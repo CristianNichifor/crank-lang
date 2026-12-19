@@ -1,0 +1,14 @@
+import "core:host"
+import "core:io"
+
+// Write before the first read and respond to each chunk without waiting for EOF.
+fn main(system: host.Host) -> io.Error!void {
+    try io.write_stream(ref system.stdout, "ready\n")
+    mut buf = [4096]u8 { repeat 0 }
+    while true {
+        let n = try io.read(ref system.stdin, mut buf)
+        if n == 0 { break }
+        try io.write_stream(ref system.stdout, buf[0..n])
+    }
+    try io.write_stream(ref system.stdout, "done\n")
+}
