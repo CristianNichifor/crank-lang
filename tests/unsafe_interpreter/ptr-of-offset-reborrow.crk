@@ -1,0 +1,29 @@
+// expect: true 42 R035
+import "base:ptr"
+
+fn roundtrip(p: MutPtr(i32)) -> MutPtr(i32) {
+    unsafe {
+        let bits = ptr.address(p) as u64
+        return ptr.from_address(i32, bits as usize)
+    }
+}
+
+fn access(xs: mut [2]i32, older: MutPtr(i32)) {
+    unsafe {
+        let p = ptr.of_mut(mut xs)
+        let fresh = roundtrip(ptr.offset(p, 1))
+        let old = ptr.offset(roundtrip(older), 1)
+        print(ptr.address(old) == ptr.address(fresh))
+        ptr.write(fresh, 42)
+        print(xs[1])
+        print(ptr.read(old))
+    }
+}
+
+fn main() {
+    mut xs = [2]i32 { 4, 5 }
+    unsafe {
+        let p = ptr.of_mut(mut xs)
+        access(mut xs, p)
+    }
+}

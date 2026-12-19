@@ -415,7 +415,12 @@ is off the element alignment the checker records for `ptr.of`, R034 when a
 place holds no value, and R035 when a pointer taken before a call accesses
 storage the call holds as a `mut` parameter, or writes storage it holds as
 a `ref` parameter; a pointer re-derived through the parameter is that loan
-(A3). It also traps R035 for any raw access to the backing of a live
+(A3). The interpreter tracks the loan generation and read/write origin on
+each derived pointer. A fresh pointer can compare equal to an older one
+without giving the older pointer access. Copying, `ptr.offset` and
+value-preserving integer casts retain that origin. General integer arithmetic
+does not confer loan rights. Compiled address words are unchanged.
+The interpreter also traps R035 for any raw access to the backing of a live
 `arena_from_slice` region, which that arena holds `mut`.
 `ptr.write` evaluates the pointer, then the value, then the check:
 when both operands can have effects the checker binds the pointer to a

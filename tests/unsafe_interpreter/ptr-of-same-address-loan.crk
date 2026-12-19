@@ -1,0 +1,20 @@
+// expect: true 6 R035
+import "base:ptr"
+
+fn bump(x: mut i32, older: MutPtr(i32)) {
+    unsafe {
+        let fresh = ptr.of_mut(mut x)
+        print(ptr.equal(older, fresh))
+        ptr.write(fresh, 6)
+        print(ptr.read(fresh))
+        ptr.write(older, 9)
+    }
+}
+
+fn main() {
+    mut x = 1
+    unsafe {
+        let p = ptr.of_mut(mut x)
+        bump(mut x, p)
+    }
+}
