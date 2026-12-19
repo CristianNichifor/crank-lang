@@ -1,0 +1,147 @@
+module applications.json_service
+import "core:host"
+import "core:io"
+import "core:format_digits"
+import "core:json_number"
+
+error Failure { include io.Error, include format_digits.Error }
+error HeaderError { Invalid = "invalid request", TooLarge = "body too large" }
+enum Method { Get, Put, Delete }
+type Request { method: Method, id: usize, length: usize }
+
+// Accept one canonical spelling. Never guess message boundaries after an error.
+fn header(data: []u8) -> HeaderError!Request {
+    mut method = Method.Get
+    mut start: usize = 0
+    while start < data.len and data[start] != ' ' { start += 1 }
+    let verb = data[0..start]
+    if verb == view("PUT") {
+        method = Method.Put
+    } else if verb == view("DELETE") {
+        method = Method.Delete
+    } else if verb != view("GET") { fail HeaderError.Invalid }
+    let path = view(" /levels/")
+    let digit = start + path.len
+    if digit >= data.len or data[start..digit] != path { fail HeaderError.Invalid }
+    if data[digit] < '0' or data[digit] > '9' { fail HeaderError.Invalid }
+    let id = (data[digit] - '0') as usize
+    let prefix = view(" HTTP/1.1\r\nHost: local\r\n")
+    let at = digit + 1 + prefix.len
+    if at > data.len or data[digit + 1..at] != prefix { fail HeaderError.Invalid }
+    let rest = data[at..]
+    mut length: usize = 0
+    if verb == view("PUT") {
+        let fields = view("Content-Type: application/json\r\nContent-Length: ")
+        if rest.len < fields.len + 5 or rest[0..fields.len] != fields { fail HeaderError.Invalid }
+        let end = rest.len - 4
+        if rest[end..] != view("\r\n\r\n") or rest[fields.len] == '0' { fail HeaderError.Invalid }
+        for byte in rest[fields.len..end] {
+            if byte < '0' or byte > '9' { fail HeaderError.Invalid }
+            length = length * 10 + (byte - '0') as usize
+            if length > 32 { fail HeaderError.TooLarge }
+        }
+    } else if rest != view("\r\n") { fail HeaderError.Invalid }
+    return Request { method, id, length }
+}
+
+fn reply(output: ref host.Stream, status: []u8, body: []u8) -> Failure!void {
+    mut digits = [20]u8 { repeat 0 }
+    let n = try format_digits.decimal_u64(mut digits, 0, body.len as u64)
+    try io.write_stream(output, "HTTP/1.1 ")
+    try io.write_stream(output, status)
+    try io.write_stream(output, "\r\nContent-Type: application/json\r\nContent-Length: ")
+    try io.write_stream(output, digits[0..n])
+    try io.write_stream(output, "\r\n\r\n")
+    try io.write_stream(output, body)
+}
+
+fn invalid(output: ref host.Stream) -> Failure!void {
+    try reply(output, "400 Bad Request", "{\"error\":\"invalid_request\"}")
+}
+
+fn dispatch(output: ref host.Stream, levels: mut []u8, request: Request, body: []u8) -> Failure!void {
+    let previous = levels[request.id]
+    mut value = previous
+    match request.method {
+        Method.Put {
+            let number = json_number.read_u64(body) catch 101
+            if number > 100 {
+                try reply(output, "422 Unprocessable Content", "{\"error\":\"invalid_level\"}")
+                return
+            }
+            value = number as u8
+            levels[request.id] = value
+        }
+        Method.Get {}
+        Method.Delete { levels[request.id] = 101 }
+    }
+    if value == 101 {
+        try reply(output, "404 Not Found", "{\"error\":\"missing_level\"}")
+        return
+    }
+    mut digits = [3]u8 { repeat 0 }
+    let n = try format_digits.decimal_u64(mut digits, 0, value as u64)
+    if previous == 101 {
+        try reply(output, "201 Created", digits[0..n])
+    } else {
+        try reply(output, "200 OK", digits[0..n])
+    }
+}
+
+fn main(system: host.Host) -> Failure!void {
+    // Levels 0 through 100 are valid. 101 marks an absent resource.
+    mut levels = [10]u8 { repeat 101 }
+    mut chunk = [256]u8 { repeat 0 }
+    mut message = [160]u8 { repeat 0 }
+    mut used: usize = 0
+    mut head: usize = 0
+    mut request = Request { method: Method.Get, id: 0, length: 0 }
+    while true {
+        let count = try io.read(ref system.stdin, mut chunk)
+        if count == 0 {
+            if used != 0 { try invalid(ref system.stdout) }
+            return
+        }
+        for byte in chunk[0..count] {
+            message[used] = byte
+            used += 1
+            if head == 0 {
+                if used >= 4 and message[used - 4..used] == view("\r\n\r\n") {
+                    request = header(message[0..used]) catch |why| {
+                        if why == HeaderError.TooLarge {
+                            try reply(ref system.stdout, "413 Content Too Large", "{\"error\":\"body_too_large\"}")
+                        } else { try invalid(ref system.stdout) }
+                        return
+                    }
+                    head = used
+                } else if used == 128 {
+                    try reply(ref system.stdout, "431 Request Header Fields Too Large", "{\"error\":\"header_too_large\"}")
+                    return
+                }
+            }
+            if head != 0 and used == head + request.length {
+                try dispatch(ref system.stdout, mut levels, request, message[head..used])
+                head = 0
+                used = 0
+            }
+        }
+    }
+}
+
+test "parse a bounded update" {
+    let request = try header("PUT /levels/9 HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: 32\r\n\r\n")
+    assert_equal(request.id, 9)
+    assert_equal(request.length, 32)
+}
+
+fn rejected(data: []u8) -> bool {
+    let request = header(data) catch |why| { return true }
+    return false
+}
+
+test "only canonical paths and unambiguous lengths are accepted" {
+    assert(rejected("GET /levels/10 HTTP/1.1\r\nHost: local\r\n\r\n"))
+    assert(rejected("GET /levels/0 HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n"))
+    assert(rejected("PUT /levels/1 HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: 01\r\n\r\n"))
+    assert(rejected("PUT /levels/1 HTTP/1.1\r\nHost: local\r\nContent-Type: application/json\r\nContent-Length: 33\r\n\r\n"))
+}
