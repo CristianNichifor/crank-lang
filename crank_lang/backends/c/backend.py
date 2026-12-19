@@ -2939,12 +2939,6 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
-    def file_pair_candidate(self, n):
-        if not self.task_file_pair_experiment or self.memory_limit is not None or len(self.scopes) != 1:
-            return None
-        from crank_lang.semantics.task_file_candidates import native_file_read_pair
-        return native_file_read_pair(n, self.ir)
-
     def task_file_wait(self, frames):
         """Both source-order results become available before either implicit join."""
         (first, left, executor), (second, right, _) = frames
@@ -3082,7 +3076,7 @@ class CBackend(NativeBoundsFacts):
         elif k == "if" and n.attrs.get("match_scope"):
             latched = n.attrs.get("latched")
             if latched: self.loops[-1].latch = (len(self.scopes), self.fresh("loop_latch"))
-            self.block(n.attrs["body"], file_pair=self.file_pair_candidate(n))
+            self.block(n.attrs["body"], file_pair=self.file_pairs.get(id(n)) if self.file_pairs else None)
             if latched: self.line(f"{self.loops[-1].latch[1]}: ;")
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
@@ -3479,6 +3473,10 @@ class CBackend(NativeBoundsFacts):
                 self.current_signature = signature
                 header = self.lines[-1]
                 self.joined, self.joined_exit = self.joined_arm(fn.children), None
+                self.file_pairs = None
+                if self.task_file_pair_experiment and self.memory_limit is None:
+                    from crank_lang.semantics.task_file_candidates import native_file_read_pairs
+                    self.file_pairs = native_file_read_pairs(fn.children, self.ir)
                 self.block(fn.children)
                 if descriptors:
                     if self.debug_lines: descriptors = map(self.mark_line, descriptors)

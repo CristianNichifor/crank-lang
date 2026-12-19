@@ -1,7 +1,7 @@
 """Which spawns of a program can run at the same time, and why the others cannot: the tasks of crank effects."""
 
 from crank_lang.frontend.frontend import core_module_path
-from crank_lang.semantics.task_file_candidates import bundled_read, mut_name_binding, native_file_read_pair, read_parameters
+from crank_lang.semantics.task_file_candidates import bundled_read, mut_name_binding, native_file_read_pairs, read_parameters
 
 
 def report(ir, *, experimental_file_pairs=False):
@@ -15,15 +15,11 @@ def report(ir, *, experimental_file_pairs=False):
 
 
 def _file_companions(body, ir):
-    """Like the native emitter, consider only top-level statements in this function."""
     companions = {}
-    for scope in body:
-        pair = native_file_read_pair(scope, ir)
-        if pair is not None:
-            _, first, second = pair
-            # Handles are scoped, so different pairs may reuse the same names.
-            companions[first.attrs["binding"]] = second.value
-            companions[second.attrs["binding"]] = first.value
+    for _, first, second in native_file_read_pairs(body, ir).values():
+        # Handles are scoped, so different pairs may reuse the same names.
+        companions[first.attrs["binding"]] = second.value
+        companions[second.attrs["binding"]] = first.value
     return companions
 
 
