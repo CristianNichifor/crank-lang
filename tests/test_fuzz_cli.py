@@ -121,3 +121,71 @@ class FuzzCliTests(unittest.TestCase):
                 results = fuzz.execute(fuzz.generate(0), directory)
             self.assertIsNone(fuzz.divergence(results))
             self.assertEqual([call.kwargs['cwd'] for call in command.call_args_list], [directory, directory])
+
+    def test_minimize_requires_single_seed(self):
+        result = self.invoke('--minimize', '--count', '2')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--minimize requires --count 1', result.stderr)
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_minimize_only_runs_for_divergence(self, _):
+        groups = [['interpreter'], ['native']]
+        statuses = {'interpreter': 'exit:0', 'native': 'trap'}
+        finding = {'seed': 4, 'outcome': 'diverged', 'groups': groups,
+                   'results': {name: {'status': status} for name, status in statuses.items()}}
+        stdout = io.StringIO()
+        with patch.object(fuzz, 'check_seed', return_value=finding), patch.object(
+                fuzz, 'minimize', return_value='small\n') as reduce, redirect_stdout(stdout):
+            self.assertEqual(fuzz.run_cli(4, 1, 'elision', True, True, True), 1)
+        reduce.assert_called_once_with(fuzz.GENERATORS['elision'](4), True, trials=32, expected=groups,
+                                       expected_statuses=statuses)
+        entry = json.loads(stdout.getvalue())['entries'][0]
+        self.assertEqual(entry['reproducer'], 'small\n')
+        self.assertEqual(entry['groups'], groups)
+        with patch.object(fuzz, 'check_seed', return_value={'outcome': 'agreed'}), patch.object(
+                fuzz, 'minimize') as reduce, redirect_stdout(io.StringIO()):
+            self.assertEqual(fuzz.run_cli(4, 1, 'mixed', False, True, True), 0)
+        reduce.assert_not_called()
+
+    def test_reduction_budget_and_replay_stability(self):
+        results = {name: dict(status='exit:0', output=out)
+                   for name, out in [('interpreter', b'a'), ('native', b'b')]}
+        with patch.object(fuzz, 'execute', return_value=results) as run:
+            self.assertEqual(fuzz.minimize('a\nb\nc\n', trials=1), 'a\nb\n')
+            self.assertEqual(run.call_count, 2)
+            with self.assertRaisesRegex(ValueError, 'changed during replay'):
+                fuzz.minimize('a\n', expected=[['native', 'interpreter']])
+
+    def test_reducer_preserves_status_even_when_groups_match(self):
+        original = {'interpreter': {'status': 'exit:0', 'output': b'a'},
+                    'native': {'status': 'exit:0', 'output': b'b'}}
+        for status in ('trap', 'exit:1'):
+            changed = {**original, 'native': {'status': status, 'output': b'b'}}
+            with self.subTest(status=status), patch.object(fuzz, 'execute', side_effect=[original, changed]):
+                self.assertEqual(fuzz.minimize('a\nb\n', trials=1), 'a\nb\n')
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_changed_status_on_replay_keeps_original_finding(self, _):
+        original = {'interpreter': {'status': 'exit:0', 'output': b'a'},
+                    'native': {'status': 'exit:0', 'output': b'b'}}
+        replay = {**original, 'native': {'status': 'trap', 'output': b''}}
+        stdout = io.StringIO()
+        with patch.object(fuzz, 'execute', side_effect=[original, replay]), redirect_stdout(stdout):
+            self.assertEqual(fuzz.run_cli(4, 1, 'mixed', False, True, True), 1)
+        entry = json.loads(stdout.getvalue())['entries'][0]
+        self.assertIn('changed during replay', entry['reduction_error'])
+        self.assertEqual(entry['results']['native'], {'status': 'exit:0', 'output': 'b'})
+        self.assertNotIn('reproducer', entry)
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_unstable_replay_preserves_finding(self, _):
+        finding = {'seed': 0, 'outcome': 'diverged', 'groups': [['native'], ['interpreter']],
+                   'results': {'native': {'status': 'trap'}, 'interpreter': {'status': 'exit:0'}}}
+        stdout = io.StringIO()
+        with patch.object(fuzz, 'check_seed', return_value=finding), patch.object(
+                fuzz, 'minimize', side_effect=ValueError('unstable')), redirect_stdout(stdout):
+            self.assertEqual(fuzz.run_cli(0, 1, 'mixed', False, True, True), 1)
+        entry = json.loads(stdout.getvalue())['entries'][0]
+        self.assertEqual(entry['outcome'], 'diverged')
+        self.assertEqual(entry['reduction_error'], 'unstable')
+        self.assertIn('replay', entry)
