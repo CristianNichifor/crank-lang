@@ -452,6 +452,16 @@ def index(checker):
             _check_method_bounds(checker, fn)
         if (trait, ty.name) in checked: continue
         checked.add((trait, ty.name))
+        # Markers and default-only impls have no receiver signature to
+        # validate the type application. Check the resolved head itself,
+        # before specialization removes the templates. Buffer uses elem.
+        if trait in supers and (ty.args or ty.name in checker.data.templates):
+            try:
+                checker.data.application(ty, fn)
+            except Fault as error:
+                diagnostic = error.diagnostic
+                checker.diagnostics.append(Diagnostic(diagnostic.code, source_name(diagnostic.message), fn.token, ""))
+                continue
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.

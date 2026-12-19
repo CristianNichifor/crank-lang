@@ -326,6 +326,32 @@ fn main() {}
 """
         self.assertEqual(self.fault(source), "E229")
 
+    def test_impl_head_checks_generic_arity_without_a_receiver_signature(self):
+        declarations = """type Pair(comptime T: Type, comptime U: Type) { x: T, y: U }
+type Plain { x: i32 }
+"""
+        for trait in ("trait Key {}", "trait Key { fn active(self: ref Self) -> bool { return true } }"):
+            for head in ("impl Key for Pair", "impl(comptime T: Type) Key for Pair(T)",
+                         "impl(comptime T: Type) Key for Plain(T)", "impl(comptime T: Type) Key for i32(T)"):
+                with self.subTest(trait=trait, head=head):
+                    source = declarations + head + " {}\nfn main() {}\n"
+                    self.assertEqual(self.fault(trait + "\n" + source), "E130")
+        imported = {"data.crk": "pub " + declarations}
+        source = """import data.{Pair}
+trait Key {}
+trait Tagged: Key {}
+impl(comptime T: Type) Key for Pair(T) {}
+impl(comptime T: Type, comptime U: Type) Tagged for Pair(T, U) {}
+fn main() {}
+"""
+        with self.assertRaises(Fault) as raised:
+            compile_source(source, imported)
+        self.assertEqual(raised.exception.diagnostic.code, "E130")
+        self.assertIn("Pair expects 2 type arguments, found 1", raised.exception.diagnostic.message)
+        valid = source.replace("impl(comptime T: Type) Key for Pair(T)",
+                               "impl(comptime T: Type, comptime U: Type) Key for Pair(U, T)")
+        compile_source(valid + "impl(comptime T: Type) Key for Buffer(T) {}\n", imported)
+
     def test_generic_impl_methods_cannot_strengthen_the_impl_bounds(self):
         traits = """trait Key {}
 trait Strong: Key {}
