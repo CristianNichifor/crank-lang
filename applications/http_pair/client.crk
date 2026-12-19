@@ -1,0 +1,23 @@
+import "core:host"
+import wire.{Problem, receive, send}
+
+fn validate(body: []u8) -> Problem!void {
+    if body != view("HELLO CRANK!") { fail Problem.Invalid }
+}
+
+fn exchange(system: ref host.Host) -> Problem!i32 {
+    try send(ref system.stdout, "POST /upper HTTP/1.1\r\nHost: crank.local\r\nContent-Length: ", "Hello Crank!")
+    mut body = [1024]u8 { repeat 0 }
+    let size = try receive(ref system.stdin, "HTTP/1.1 200 OK\r\nContent-Length: ", mut body)
+    try validate(body[0..size])
+    return 0
+}
+
+// A propagated main error would print its message into the HTTP stream.
+fn main(system: host.Host) -> i32 {
+    return exchange(ref system) catch 1
+}
+
+test "validate the complete reply" {
+    try validate(view("HELLO CRANK!"))
+}
