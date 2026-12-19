@@ -452,6 +452,7 @@ class CancelFileReadTests(unittest.TestCase):
                     self.assertNotIn('probe_pair(', part)
                     self.assertNotIn('uni_cancel_file_read(', part)
                     self.assertNotIn('uni_cancel_file_read_until(', part)
+                    self.assertNotIn('uni_cancel_file_input_until(', part)
                     self.assertNotIn('eventfd(', part)
                     self.assertNotIn('UNI_CANCEL_FILE_READ_SUPPORTED', part)
                 self.assertNotIn(HEADER.name, emitter.runtime_headers)

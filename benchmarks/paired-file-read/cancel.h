@@ -8,6 +8,8 @@ typedef struct {
     int file;
     uint8_t *into;
     uint32_t capacity;
+    int positioned;
+    uint64_t offset;
 } probe_read;
 
 typedef struct {
@@ -21,7 +23,8 @@ static inline int probe_join(probe_results results) {
 
 static inline int probe_one(const uni_cancel_read_wake *wake, const struct timespec *deadline,
                             probe_read input) {
-    return uni_cancel_file_read_until(wake, input.file, input.into, input.capacity, deadline);
+    return uni_cancel_file_input_until(wake, input.file, input.into, input.capacity,
+                                       input.positioned ? &input.offset : NULL, deadline);
 }
 
 #if UNI_THREADS

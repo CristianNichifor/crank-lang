@@ -108,6 +108,12 @@ the second read on the sequential path. Both result slots survive until the
 group joins. Errors are selected in source order without discarding a
 successful byte count from either read.
 
+Each frame can carry a positioned read. A regular file uses `pread` with
+the captured offset, preserving the cursor even on a shared description.
+An unrepresentable offset or a nonregular file fails that task without
+waiting for input. A pair mixing an ordinary and a positioned read uses
+the same held-file identity guard and caller fallback as two ordinary reads.
+
 The harness signals cancellation during the identity query, between
 sequential reads, while a worker is about to check its wake, and after the
 worker's syscall has returned bytes but before it publishes them. It also
