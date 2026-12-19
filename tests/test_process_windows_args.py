@@ -14,6 +14,15 @@ HARNESS = r"""
 #include <stdlib.h>
 #include "c_process_windows_args.h"
 
+static FILE *open_file(const char *name, const char *mode) {
+#ifdef _MSC_VER
+    FILE *file = NULL;
+    return fopen_s(&file, name, mode) == 0 ? file : NULL;
+#else
+    return fopen(name, mode);
+#endif
+}
+
 static uint8_t raw[3*UNI_PROCESS_LINE_UNITS+1];
 static uint16_t words[32769], line[32769];
 int main(int argc, char **argv) {
@@ -22,7 +31,7 @@ int main(int argc, char **argv) {
     assert(capacity <= 32768);
     size_t room = strtoul(argv[1], NULL, 10);
     assert(room <= 32768);
-    FILE *input = fopen("words", "rb");
+    FILE *input = open_file("words", "rb");
     assert(input);
     size_t count = fread(raw, 1, sizeof raw, input);
     assert(!ferror(input) && !fclose(input));
@@ -36,7 +45,7 @@ int main(int argc, char **argv) {
         return 42;
     }
     assert(!line[used-1]);
-    FILE *output = fopen("line", "wb");
+    FILE *output = open_file("line", "wb");
     assert(output && fwrite(line, sizeof *line, used, output) == used);
     assert(!fclose(output));
 }
