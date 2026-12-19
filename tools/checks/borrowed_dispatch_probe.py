@@ -1,4 +1,4 @@
-"""Private interpreter probe for scalar arguments over borrowed G3 tables.
+"""Private interpreter and compiled adapter probe for scalar arguments over borrowed G3 tables.
 
 The Python context manager models lexical loans on a root place, inline
 record fields, fixed-array elements and subslice arguments of a named array.
@@ -7,6 +7,7 @@ buffers and dereferences remain outside the probe.
 """
 from contextlib import contextmanager
 
+from crank_lang.frontend._borrowed_dispatch import _Layouts
 from crank_lang.frontend.frontend import Fault, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
 from crank_lang.integer_types import INTEGER_RANGES
@@ -63,6 +64,72 @@ def _validate_target(table, slot):
     for ty, mutable, readonly, comptime in params[1:]:
         if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
             raise ValueError("probe requires by-value scalar arguments")
+
+
+def _scalar_adapters(table, *others):
+    """Emit Crank function tables for concrete records with one scalar field.
+
+    Function values cannot take a borrowed receiver. Pass its scalar state by
+    value and return the new state from a mutating void method. This exercises
+    indirect signatures and table order without claiming an erased address ABI.
+    """
+    checker = table.checker
+    layouts = _Layouts(checker)
+    if not table.slots:
+        raise ValueError("adapter needs at least one method")
+    fields, functions, emitted = [], [], set()
+    for layout in (table, *others):
+        if layout.checker is not checker or layout.trait != table.trait:
+            raise ValueError("expected one checked trait")
+        if layout != layouts.table(table.trait, layout.concrete):
+            raise ValueError("invalid dispatch layout")
+        ty = layout.concrete
+        if ty in emitted:
+            continue
+        emitted.add(ty)
+        record = checker.records.get(ty.name)
+        if (ty.args or record is None or record.kind != "type" or len(record.children) != 1
+                or record.children[0].attrs["type"].name not in _PLAIN_SCALARS):
+            raise ValueError("expected a single scalar field")
+        field, = record.children
+        state = field.attrs["type"]
+        entries = []
+        for i, slot in enumerate(layout.slots):
+            _validate_target(layout, slot)
+            method = checker.trait_dispatch[slot.method]
+            result = method.attrs["return"]
+            if result.name == "error":
+                raise ValueError("function values cannot return error unions")
+            if slot.requires_mut and result != VOID:
+                raise ValueError("cannot return both state and a result")
+            if slot.requires_mut:
+                result = state
+            args = [p.attrs["type"] for p in method.attrs["params"][2:]]
+            signature = ", ".join(map(str, [state, *args]))
+            suffix = "" if result == VOID else f" -> {result}"
+            declaration = f"slot{i}: fn({signature}){suffix}"
+            if layout is table:
+                fields.append(declaration)
+            elif declaration != fields[i]:
+                raise ValueError("incompatible receiver state")
+            name = f"invoke{ty}_{i}"
+            entries.append(f"slot{i}: {name}")
+            mode, binding = ("mut", "mut") if slot.requires_mut else ("ref", "let")
+            params = [f"x: {state}"]
+            arguments = [f"{mode} item"]
+            for j, arg in enumerate(args):
+                params.append(f"arg{j}: {arg}")
+                arguments.append(f"arg{j}")
+            call = f"{'.'.join(slot.method)}({', '.join(arguments)})"
+            functions.append(f"fn {name}({', '.join(params)}){suffix} {{")
+            functions.append(f"    {binding} item = {ty} {{ {field.value}: x }}")
+            if slot.requires_mut:
+                functions.extend([f"    {call}", f"    return item.{field.value}"])
+            else:
+                functions.append(f"    {call}" if result == VOID else f"    return {call}")
+            functions.append("}")
+        functions.append(f"fn make{ty}() -> Dispatch {{ return Dispatch {{ {', '.join(entries)} }} }}")
+    return f"type Dispatch {{ {', '.join(fields)} }}\n" + "\n".join(functions) + "\n"
 
 
 def _scalar(vm, param, value):

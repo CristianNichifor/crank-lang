@@ -1,6 +1,7 @@
 """Private borrowed dispatch layout and execution. No public dyn syntax."""
 from copy import copy
 from dataclasses import replace
+from pathlib import Path
 import shutil
 import tempfile
 import unittest
@@ -8,8 +9,9 @@ import unittest
 from crank_lang.frontend._borrowed_dispatch import _Layouts
 from crank_lang.frontend.frontend import Ty, compile_source
 from crank_lang.interpreter.runtime import EnumValue, Result
-from tools.checks.borrowed_dispatch_probe import _DispatchVM, _Place
+from tools.checks.borrowed_dispatch_probe import _DispatchVM, _Place, _scalar_adapters
 from tools.checks.fuzz_differential import execute
+from tools.profiling.wasm_instruction_profile import run_main
 
 
 PROGRAM = """
@@ -146,6 +148,8 @@ impl Writer for Item {
 """)
         table = _Layouts(checker).table("Writer", Ty("Item"))
         vm = _DispatchVM(table)
+        with self.assertRaisesRegex(ValueError, "error unions"):
+            _scalar_adapters(table)
         place = _Place(table.concrete, {"value": 3})
         # Propagation remaps Input.Negative (1) into Write.Negative (2).
         negative = Result(error=EnumValue(2))
@@ -509,27 +513,7 @@ impl(comptime T: Type) Read for Box(T) {
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_indirect_slots_on_every_backend(self):
-        # Ordinary Crank function values accept numeric arguments only. For
-        # these one-i32 records, adapt each target to i32 -> i32. A mutating
-        # thunk returns the updated state, and the caller writes it back.
-        fields = ", ".join(f"slot{i}: fn(i32) -> i32" for i in range(len(self.single.slots)))
-        source = PROGRAM + f"type Dispatch {{ {fields} }}\n"
-        for table in (self.single, self.double):
-            ty = table.concrete.name
-            entries = []
-            for index, slot in enumerate(table.slots):
-                name = f"invoke{ty}{index}"
-                entries.append(f"slot{index}: {name}")
-                types = "".join(f"{bound}, " for _, bound in slot.bindings)
-                source += f"fn {name}(x: i32) -> i32 {{\n"
-                if slot.requires_mut:
-                    source += f"    mut item = {ty} {{ value: x }}\n"
-                    source += f"    {slot.function}({types}mut item)\n    return item.value\n"
-                else:
-                    source += f"    let item = {ty} {{ value: x }}\n"
-                    source += f"    return {slot.function}({types}ref item)\n"
-                source += "}\n"
-            source += f"fn make{ty}() -> Dispatch {{ return Dispatch {{ {', '.join(entries)} }} }}\n"
+        source = PROGRAM + _scalar_adapters(self.single, self.double)
         get = self.single.index("Read", "get", mutable=False)
         step = self.single.index("Counter", "step", mutable=True)
         limit = self.single.index("Counter", "limit", mutable=False)
@@ -562,3 +546,78 @@ fn main() {{
         for backend, result in results.items():
             with self.subTest(backend=backend):
                 self.assertEqual(result, {"status": "exit:0", "output": b"7 100\n8 100\n16 100\n20 100\n10 0\n"})
+
+    def test_adapter_rejects_mismatched_and_lossy_tables(self):
+        self.assertEqual(_scalar_adapters(self.single, self.single), _scalar_adapters(self.single))
+        swapped = replace(self.single, slots=self.single.slots[::-1])
+        with self.assertRaisesRegex(ValueError, "invalid dispatch layout"):
+            _scalar_adapters(swapped)
+        with self.assertRaisesRegex(ValueError, "one checked trait"):
+            _scalar_adapters(self.single, self.layouts.table("Read", Ty("Double")))
+        checker = self.checked("""
+trait Update { fn step(self: mut Self) -> i32 }
+type Item { value: i32 }
+impl Update for Item {
+    fn step(self: mut Self) -> i32 { self.value += 1 return self.value }
+}
+""")
+        with self.assertRaisesRegex(ValueError, "both state and a result"):
+            _scalar_adapters(_Layouts(checker).table("Update", Ty("Item")))
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_mixed_indirect_signatures_match_dispatch_vm(self):
+        source = ARGUMENTS + """
+type Other { count: i32 }
+impl Left for Other { fn adjust(self: ref Self, amount: i32) -> i32 { return self.count - amount } }
+impl Right for Other { fn adjust(self: ref Self, amount: i32) -> i32 { return self.count + amount } }
+impl Scale for Other {
+    fn apply(self: mut Self, delta: i32, twice: bool) {
+        self.count -= delta
+        if twice { self.count -= delta }
+    }
+    fn narrow(self: ref Self, n: u8) -> u8 { return n - 1 }
+}
+"""
+        layouts = _Layouts(self.checked(source))
+        first = layouts.table("Scale", Ty("Item"))
+        second = layouts.table("Scale", Ty("Other"))
+        vm = _DispatchVM(first, second)
+        expected = []
+        for table, field, twice in [(first, "value", True), (second, "count", False)]:
+            place = _Place(table.concrete, {field: 7})
+            with place.borrow(table, mutable=True) as view:
+                view.call(vm, "Scale", "apply", 3, twice)
+                values = (place.cell.get()[field], view.call(vm, "Left", "adjust", 4),
+                          view.call(vm, "Right", "adjust", 4), view.call(vm, "Scale", "narrow", 255),
+                          int(view.call(vm, "Scale", "rounded", 16777217.0)))
+                expected.append(" ".join(map(str, values)))
+        output = ("\n".join(expected) + "\n0\n").encode()
+        source += _scalar_adapters(first, second)
+        source += f"""
+fn run(table: ref Dispatch, twice: bool) {{
+    let apply = table.slot{first.index("Scale", "apply", mutable=True)}
+    let left = table.slot{first.index("Left", "adjust", mutable=False)}
+    let right = table.slot{first.index("Right", "adjust", mutable=False)}
+    let narrow = table.slot{first.index("Scale", "narrow", mutable=False)}
+    let rounded = table.slot{first.index("Scale", "rounded", mutable=False)}
+    let value = apply(7, 3, twice)
+    print(value, left(value, 4), right(value, 4), narrow(value, 255), rounded(value, 16777217.0) as i32)
+}}
+fn main() {{
+    let choices = [2]Dispatch {{ makeItem(), makeOther() }}
+    for i in 0..2 {{ run(ref choices[i], i == 0) }}
+    print(live_allocations())
+}}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            results = execute(source, directory)
+            profile = run_main((Path(directory) / "direct/module.wasm").read_bytes())
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        for backend, result in results.items():
+            with self.subTest(backend=backend):
+                self.assertEqual(result, {"status": "exit:0", "output": output})
+        self.assertEqual(profile["stdout"], output)
+        # The profiler records direct calls by callee. The remaining calls
+        # are call_indirect, one for each slot on each receiver.
+        indirect = sum(f["classes"]["call"] - sum(f["callees"].values()) for f in profile["functions"].values())
+        self.assertEqual(indirect, 2 * len(first.slots))
