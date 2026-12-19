@@ -5,20 +5,18 @@ record fields, fixed-array elements and subslice arguments of a named array.
 It does not expose a Crank constructor or change checking. Stored slices,
 buffers and dereferences remain outside the probe.
 
-_erased_program tests an alternative to the copying _record_adapters baseline.
+compile_borrowed tests an alternative to the copying _record_adapters baseline.
 One internal environment pointer and a typed function value travel together
 for the duration of a checked loan. Different record layouts share the same
 indirect caller per slot. This does not model storing a vtable or escaping
 the loan. The private fixture supports infallible methods on plain records.
 """
 from contextlib import contextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from crank_lang.frontend._borrowed_dispatch import _Layouts
-from crank_lang.frontend.frontend import Fault, Node, Parser, Ty, VOID, _PLAIN_SCALARS, function_type
+from crank_lang.frontend._borrowed_dispatch import _Layouts, _validate_target
+from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS, function_type
 from crank_lang.frontend.modules import compile_path
-from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
+from crank_lang.ir.borrowed_dispatch import lower_borrowed
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 from crank_lang.interpreter.runtime import Cell, InlineRef, Interpreter, Ref, view_of
 from crank_lang.ir.ir import Lowerer
@@ -37,42 +35,6 @@ class _DispatchVM(Interpreter):
             for slot in layout.slots:
                 self.targets[slot] = lowerer.specialize(slot.function, dict(slot.bindings))
         super().__init__(lowerer.lower())
-
-
-def _validate_target(table, slot):
-    """Check the target against its declaring trait before binding any cells."""
-    checker = table.checker
-    dispatcher = checker.trait_dispatch.get(slot.method)
-    if dispatcher is None or slot.method[0] not in implied(checker, [table.trait]):
-        raise ValueError("method outside borrowed trait")
-    # Use static resolution so a matching default cannot bypass an override.
-    try:
-        target, bindings = impl_for(checker, slot.method, table.concrete, dispatcher.token)
-    except Fault as error:
-        raise ValueError("wrong slot target") from error
-    fn = checker.functions.get(target)
-    if fn is None or slot.function != target:
-        raise ValueError("wrong slot target")
-    if fn is not dispatcher and fn.attrs.get("trait_impl") != slot.method:
-        raise ValueError("wrong slot target")
-    head = table.concrete if fn is dispatcher else impl_self_type(fn)
-    # The trait dispatcher has a leading comptime Self. A generic impl
-    # instead has one leading parameter for each bound type argument.
-    expected = _shape(dispatcher, head, skip=1)
-    if slot.bindings != tuple(bindings.items()) or _shape(fn, head, skip=len(bindings)) != expected:
-        raise ValueError("slot signature mismatch")
-    params, result, using = expected
-    if params[0][1] != slot.requires_mut:
-        raise ValueError("receiver mode mismatch")
-    # Inspect the payload only. The lowered method retains every typed
-    # result boundary, including outer successes wrapping inner failures.
-    while result.name == "error":
-        result = result.elem
-    if using or (result != VOID and result.name not in _PLAIN_SCALARS):
-        raise ValueError("probe requires a scalar or void payload without capabilities")
-    for ty, mutable, readonly, comptime in params[1:]:
-        if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
-            raise ValueError("probe requires by-value scalar arguments")
 
 
 def _fallible_adapter(layout, index, field, params, arguments, call):
@@ -290,123 +252,13 @@ def _bind_record_slots(ir):
         ref.value = target
 
 
-def _erased_adapters(table, *others):
-    """Generate typed one-field storage, checked loans and a common slot caller.
-
-    Storage owns the actual record in place. The outer field lets a mutable
-    method replace the entire record. No receiver crosses a raw pointer API.
-    """
-    checker = table.checker
-    layouts = _Layouts(checker)
-    lines = []
-    for layout in (table, *others):
-        ty = layout.concrete
-        if (layout.checker is not checker or layout.trait != table.trait or not layout.slots
-                or layout != layouts.table(table.trait, ty)):
-            raise ValueError("invalid dispatch layout")
-        record = checker.records.get(ty.name)
-        if ty.args or not record or record.kind != "type" or not checker.plain_value(ty):
-            raise ValueError("expected a plain concrete record")
-        lines.append(f"type Storage{ty} {{ value: {ty} }}")
-        for i, slot in enumerate(layout.slots):
-            _validate_target(layout, slot)
-            method = checker.trait_dispatch[slot.method]
-            result = method.attrs["return"]
-            if result.name == "error":
-                raise ValueError("expected an infallible result")
-            suffix = "" if result == VOID else f" -> {result}"
-            args = [p.attrs["type"] for p in method.attrs["params"][2:]]
-            extra = "".join(f", arg{j}: {arg}" for j, arg in enumerate(args))
-            values = "".join(f", arg{j}" for j in range(len(args)))
-            if layout is table:
-                signature = ", ".join(["usize", *map(str, args)])
-                # A checked placeholder for the private environment word.
-                lines.append(f"fn route{i}(invoke: fn({signature}){suffix}, address: usize{extra}){suffix}"
-                             f" {{ return invoke(address{values}) }}")
-            mode = "mut" if slot.requires_mut else "ref"
-            params = f"(item: {mode} Storage{ty}{extra}){suffix}"
-            lines.append(f"fn thunk{ty}{i}{params} {{ return {'.'.join(slot.method)}({mode} item.value{values}) }}")
-            lines.append(f"fn dispatch{ty}{i}{params} {{ return thunk{ty}{i}({mode} item{values}) }}")
-    return "\n".join(lines) + "\n"
-
-
-def _bind_erased_slots(ir, table, *others):
-    """Use the existing environment-word ABI only within checked forwarding calls."""
-    env = Ty("EnvPtr")
-
-    def parameter(fn, index, ty):
-        p = fn.attrs["params"][index]
-        p.attrs.update(type=ty, mutable=False, readonly=False)
-        ir.binding_info[p.attrs["binding"]].update(type=ty, mutable=False)
-
-    def convert(value, ty):
-        # The existing closure intrinsic preserves an address across a change
-        # of its static pointer type. The loan is held by the typed caller.
-        return Node("call", value.token, None, [Node("name", value.token, "closure_env_read"), value],
-                    dict(resolved=ty, callee="closure_env_read"))
-
-    def body(fn):
-        return fn.children[0].children[0]
-
-    for i, slot in enumerate(table.slots):
-        route = ir.functions[f"route{i}"]
-        ftype = route.attrs["params"][0].attrs["type"]
-        signature = function_type((env, *ftype.args[1:]), ftype.elem)
-        parameter(route, 0, signature)
-        parameter(route, 1, env)
-        body(route).children[0].attrs["resolved"] = signature
-        body(route).children[1].attrs["resolved"] = env
-        for layout in (table, *others):
-            ty = layout.concrete
-            storage = Ty(f"Storage{ty}")
-            thunk = ir.functions[f"thunk{ty}{i}"]
-            call = body(ir.functions[f"dispatch{ty}{i}"])
-            actual = call.children[1]
-            if not slot.requires_mut:
-                actual = actual.children[0]
-            actual.value = "ref"
-            actual.attrs.update(resolved=Ty("ref", storage), mut_place=slot.requires_mut)
-            route_name = route.value
-            target = Node("function_ref", call.token, thunk.value, attrs=dict(resolved=signature))
-            call.children[0].value = call.attrs["callee"] = route_name
-            call.children[1:2] = [target, convert(actual, env)]
-
-            parameter(thunk, 0, env)
-            receiver = body(thunk).children[1]
-            while receiver.kind != "member":
-                receiver = receiver.children[0]
-            item = receiver.children[0]
-            item.attrs["resolved"] = env
-            receiver.children[0] = Node("deref", item.token, None, [convert(item, Ty("ref", storage))],
-                                        dict(resolved=storage, borrowed_projection=True, mut_through=slot.requires_mut))
-
-
-def _erased_program(declarations, driver, trait, *records):
-    """Compile a private fixture. Only typed dispatch wrappers are callable."""
-    def check(source):
-        with TemporaryDirectory() as work:
-            path = Path(work) / "main.crk"
-            path.write_text(source, encoding="utf-8")
-            _, checker, diagnostics, _ = compile_path(path)
-        if diagnostics:
-            d = diagnostics[0]
-            raise Fault(d.code, d.message, d.token, d.hint)
-        return checker
-
-    if not records or len(set(records)) != len(records):
-        raise ValueError("expected distinct concrete record names")
-    layouts = _Layouts(check(declarations + "\nfn main() {}"))
-    tables = [layouts.table(trait, Ty(name)) for name in records]
-    generated = _erased_adapters(*tables)
-    # No handwritten code may refer to a function whose signature changes
-    # after checking, even by taking a function value.
-    hidden = {f"route{i}" for i in range(len(tables[0].slots))}
-    hidden.update(f"thunk{t.concrete}{i}" for t in tables for i in range(len(t.slots)))
-    if any(t.kind == "id" and t.text in hidden for t in Parser(declarations + "\n" + driver).tokens):
-        raise ValueError("private dispatch helper referenced by fixture")
-    ir = Lowerer(check(declarations + "\n" + generated + driver)).lower()
-    _bind_erased_slots(ir, *tables)
-    return ir
+def compile_borrowed(path, trait, *records):
+    """Check a regular Crank entry point and opt in to erased trait calls."""
+    _, checker, diagnostics, _ = compile_path(path)
+    if diagnostics:
+        d = diagnostics[0]
+        raise Fault(d.code, d.message, d.token, d.hint)
+    return lower_borrowed(checker, trait, *records)
 
 
 def _scalar(vm, param, value):

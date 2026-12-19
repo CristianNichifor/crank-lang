@@ -1,8 +1,8 @@
-"""Private G3 layout experiment. No parser or lowering path calls this module."""
+"""Private G3 layout experiment. Used by the opt-in borrowed dispatch lowering."""
 from dataclasses import dataclass, field
 
-from crank_lang.frontend.frontend import Ty
-from crank_lang.frontend.traits import _borrowed_view_methods, impl_for, implements
+from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS
+from crank_lang.frontend.traits import _borrowed_view_methods, _shape, impl_for, impl_self_type, implements, implied
 
 
 @dataclass(frozen=True)
@@ -73,3 +73,40 @@ class _Layouts:
         table = _Table(trait, concrete, tuple(slots), checker)
         self._tables[key] = table
         return table
+
+
+def _validate_target(table, slot):
+    """Check the target against its declaring trait before binding any cells."""
+    checker = table.checker
+    dispatcher = checker.trait_dispatch.get(slot.method)
+    if dispatcher is None or slot.method[0] not in implied(checker, [table.trait]):
+        raise ValueError("method outside borrowed trait")
+    # Use static resolution so a matching default cannot bypass an override.
+    try:
+        target, bindings = impl_for(checker, slot.method, table.concrete, dispatcher.token)
+    except Fault as error:
+        raise ValueError("wrong slot target") from error
+    fn = checker.functions.get(target)
+    if fn is None or slot.function != target:
+        raise ValueError("wrong slot target")
+    if fn is not dispatcher and fn.attrs.get("trait_impl") != slot.method:
+        raise ValueError("wrong slot target")
+    head = table.concrete if fn is dispatcher else impl_self_type(fn)
+    # The trait dispatcher has a leading comptime Self. A generic impl
+    # instead has one leading parameter for each bound type argument.
+    expected = _shape(dispatcher, head, skip=1)
+    if slot.bindings != tuple(bindings.items()) or _shape(fn, head, skip=len(bindings)) != expected:
+        raise ValueError("slot signature mismatch")
+    params, result, using = expected
+    if params[0][1] != slot.requires_mut:
+        raise ValueError("receiver mode mismatch")
+    # Inspect the payload only. The lowered method retains every typed
+    # result boundary, including outer successes wrapping inner failures.
+    while result.name == "error":
+        result = result.elem
+    if using or (result != VOID and result.name not in _PLAIN_SCALARS):
+        raise ValueError("probe requires a scalar or void payload without capabilities")
+    for ty, mutable, readonly, comptime in params[1:]:
+        if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
+            raise ValueError("probe requires by-value scalar arguments")
+    return expected
