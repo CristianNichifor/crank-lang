@@ -1,0 +1,35 @@
+import "core:host"
+import "core:io"
+
+const REQUEST: [8]u8 = [8]u8 { 'C', 'r', 'a', 'n', 'k', 0, 255, 42 }
+
+fn status(reply: []u8) -> i32 {
+    if reply.len != REQUEST.len { return 2 }
+    if reply != view(REQUEST) { return 3 }
+    return 0
+}
+
+// The harness supplies both directions of one already checked stream.
+fn echo(input: ref host.Stream, output: ref host.Stream) -> io.Error!i32 {
+    try io.write_stream(ref output, REQUEST)
+    mut reply = [8]u8 { repeat 0 }
+    mut at: usize = 0
+    while at < reply.len {
+        let n = try io.read(ref input, mut reply[at..])
+        if n == 0 { break }
+        at += n
+    }
+    return status(reply[0..at])
+}
+
+fn main(system: host.Host) -> i32 {
+    return echo(ref system.stdin, ref system.stdout) catch 1
+}
+
+test "echo requires a complete binary frame" {
+    assert_equal(status(REQUEST), 0)
+    assert_equal(status(REQUEST[0..7]), 2)
+    mut altered = REQUEST
+    altered[7] = 0
+    assert_equal(status(altered), 3)
+}
