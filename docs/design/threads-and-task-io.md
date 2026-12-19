@@ -448,6 +448,19 @@ token is cancelled or its deadline passes, and fail at their own `try` with
 - **Partial work.** A write that was cancelled after some bytes went out reports how many
   in the error payload (question 5), so no caller loses data silently.
 
+The private [read probe](../../runtime/c/c_cancel_file_read.h) uses Linux
+`eventfd` and experiments with a nonblocking pipe on macOS. Linux tests
+exercise both paths. Actual macOS behavior remains unverified. During pipe
+setup the host must exclude concurrent fork/exec until both descriptors are
+close-on-exec. Keep both ends open until every reader and signaller has
+joined. A regular-file syscall already in flight can still block.
+
+The isolated [clock fixture](../../tests/fixtures/wasi-pollable-clock.wat)
+subscribes to a one-millisecond duration through Wasmtime's WASI 0.2
+provider. It borrows the resulting pollable for block and ready, then drops
+the owner. A stale borrow traps. Waiting on both I/O and a deadline still
+requires a separate multi-pollable test. Neither probe changes scheduling.
+
 ### 3.5 Relation to WASI 0.2 (proposal)
 
 WASI 0.2 output is a phase D item. I/O inside tasks needs `wasi:io/streams`,

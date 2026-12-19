@@ -11,7 +11,7 @@ enum {
     UNI_LOCK_DENIED = -5,
 };
 
-#if defined(__linux__) || defined(__APPLE__)
+#if !defined(__wasm__) && !defined(_WIN32) && (defined(__linux__) || defined(__APPLE__))
 #include <errno.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -25,7 +25,7 @@ static int uni_lock_failure(int cause) {
 
 static int uni_file_try_lock(int file) {
     if (file<0) return UNI_LOCK_FAILED;
-#if defined(__linux__) || defined(__APPLE__)
+#if !defined(__wasm__) && !defined(_WIN32) && (defined(__linux__) || defined(__APPLE__))
     struct stat info;
     int failed;
     do failed=fstat(file,&info); while (failed && errno==EINTR);

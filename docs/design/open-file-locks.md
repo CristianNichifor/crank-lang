@@ -54,3 +54,9 @@ The adapters are intentionally not emitted by the compiler or exposed in
 contention before committing to a guest API, effects or a new import. A future
 API should express contention separately from denial and unavailability and
 should preserve the consuming close/discard rules of `FileAccess`.
+
+The private C fallback also builds as a freestanding wasm32 probe with zero
+imports. It returns failure for negative handles and unavailable otherwise.
+The POSIX test passes a locked descriptor to a child, closes the parent's
+copy and removes the original name. A separate native process opening a
+hard link observes contention until the child exits.

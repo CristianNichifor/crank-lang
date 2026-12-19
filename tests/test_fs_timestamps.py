@@ -145,6 +145,26 @@ for (const nanos of [-(1n << 63n), -1n, 0n, (1n << 63n) - 1n]) {
                 _, expected = held_file(root, requested)
                 self.run_ok(['node', '--input-type=module', '-e', script, NODE_FILES.as_uri(), str(expected)], root)
 
+    @unittest.skipIf(os.name == 'nt', 'requires pre-epoch file times')
+    def test_wasi_pre_epoch_provider_behavior(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            probe = self.compile_probe(folder, wasm=True)
+            command = wasi_command(probe, folder=folder)
+            for requested in (*TIMES[1:], 0):
+                with self.subTest(requested=requested, host=command[0]):
+                    _, expected = held_file(folder, requested)
+                    cause, raw, status, value = struct.unpack('<QQqq', self.run_ok(command, folder))
+                    if cause:
+                        self.assertLess(expected, 0)
+                        self.assertIn(status, (-1, -2, -5))
+                        self.assertEqual(value, 42)
+                    elif expected < 0 and raw:
+                        self.assertEqual((raw, status, value), (expected % (1 << 64), -2, 42))
+                    else:
+                        # Wasmtime 51 clamps negative mtimes to the epoch.
+                        self.assertEqual((raw, status, value), (max(0, expected), 0, max(0, expected)))
+
     def test_wasi_positive_and_wrapped_negative_timestamp(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
