@@ -40,6 +40,32 @@ without spaces and control characters, a value at most 1048576 bytes, and the fi
 most 64 MiB. The status is 0, or 1 when a key is not there, or 2 when the program stopped,
 with the reason on standard error.
 
+## Read-only checkpoint export
+
+Use `export.crk` to take a sorted snapshot without giving the program any
+file paths. It reads a complete store on standard input and writes a new
+store on standard output. Use a separate, fresh destination. Redirecting
+onto the source would truncate it before the program starts.
+
+```sh
+./crank build applications/kv/export.crk --target native -o outputs/kv-export
+./crank build applications/kv/main.crk --target native -o outputs/kv
+outputs/kv-export/program < applications/kv/sample/plants.kv > outputs/snapshot.kv &&
+    outputs/kv/program outputs/snapshot.kv list
+```
+
+The snapshot retains the last live record for each key, including binary
+values. Export validates the entire input before writing. A bad checksum,
+an unfinished write or a malformed key stops the export with status 2 and
+a diagnostic on standard error. Use the original store's recovery procedure
+if a writer was interrupted. Only use the output after a successful exit,
+since an output error can leave a partial snapshot.
+
+Memory must hold the input, a map of live keys to record offsets and a
+sorted array of offsets. Values are copied directly from the input to the
+output. `tests/test_kv_export.py` compares the bytes against the independent
+format model and exports the snapshot again on all four backends.
+
 ## The file
 
 The file starts with `crank-kv 1` and a new line. Then one record follows another, and the
