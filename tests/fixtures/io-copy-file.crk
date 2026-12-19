@@ -10,9 +10,7 @@ fn expect_error(outcome: io.CopyError!u64, expected: io.CopyError) {
     assert(false)
 }
 
-fn copy(system: ref host.Host) -> io.CopyError!void {
-    mut file = try fs.open_path(system.anywhere, "held")
-    defer fs.discard(move file)
+fn copy(system: ref host.Host, file: mut host.FileAccess) -> io.CopyError!void {
     mut block = [5]u8 { repeat '!' }
     let before = live_allocations()
     expect_error(io.copy_file_to_stream(mut file, system.stdin, mut block, 8), io.CopyError.NoOutputRight)
@@ -28,5 +26,10 @@ fn copy(system: ref host.Host) -> io.CopyError!void {
 }
 
 fn main(system: host.Host) {
-    copy(system) catch |why| { print(error_name(why)) }
+    mut file = fs.open_path(system.anywhere, "held") catch |why| {
+        print(error_name(why))
+        return
+    }
+    defer fs.discard(move file)
+    copy(system, mut file) catch |why| { print(error_name(why)) }
 }
