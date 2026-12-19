@@ -38,7 +38,7 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual(names, {0x6e: 'i8x16.add', 0x8e: 'i16x8.add'})
 
     @unittest.skipUnless(shutil.which('llvm-objdump') and shutil.which('node'), 'requires LLVM and Node')
-    def test_direct_integer_fixture_rejects_unpriced_adds(self):
+    def test_direct_fixture_rejects_unpriced_simd(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         scalar, vector = (Path(folder.name) / f'{name}.wasm' for name in ('scalar', 'vector'))
@@ -49,13 +49,14 @@ class PricingProbeTests(unittest.TestCase):
         self.assertIn('Unpriced SIMD instruction', on['enforcement'])
         # Per shape: two array inputs and one array output (load/store
         # each), plus two loads, one add and a store for wrapping_add.
-        # Two extra splat/store/load/signed-extract sequences.
-        self.assertEqual(on['candidate_simd_static_cost'], 8 * 10 + 2 * 4)
-        self.assertEqual(on['distinct_opcodes'], 10)
-        for key in ('0x15 i8x16.extract_lane_s', '0x18 i16x8.extract_lane_s'):
+        # Four extra splat/store/load/extract sequences.
+        self.assertEqual(on['candidate_simd_static_cost'], 8 * 10 + 4 * 4)
+        self.assertEqual(on['distinct_opcodes'], 14)
+        for key in ('0x15 i8x16.extract_lane_s', '0x18 i16x8.extract_lane_s',
+                    '0x1f f32x4.extract_lane', '0x21 f64x2.extract_lane'):
             self.assertEqual(on['opcodes'][key]['explicit'], 1)
         log = probe.run('node', str(probe.HERE / 'direct-smoke.mjs'), str(scalar), str(vector))
-        self.assertEqual(log.count('8 integer shapes passed'), 2)
+        self.assertEqual(log.count('8 integer and 2 float shapes passed'), 2)
         del prices[0x8e]
         partial = probe.direct_inventory(vector, True, prices)
         self.assertIsNone(partial['candidate_simd_static_cost'])

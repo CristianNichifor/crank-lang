@@ -134,7 +134,7 @@ def llvm_counts(disassembly, *, by_index=False):
 
 
 def direct_inventory(path, enabled, prices):
-    """Add signed narrow extraction to the native probe's integer fixture."""
+    """Add signed narrow and float extraction to the native probe's integer fixture."""
     from crank_lang.backends.direct_wasm.direct_wasm import build
     from crank_lang.frontend.modules import compile_path
 
@@ -149,11 +149,19 @@ export extern "C" fn extract_i8(x: i8) -> i8 {
 export extern "C" fn extract_i16(x: i16) -> i16 {
     return simd.extract(simd.splat(i16, 8, x), 7)
 }
+
+export extern "C" fn extract_f32(x: u32) -> u32 {
+    return f32_to_bits(simd.extract(simd.splat(f32, 4, f32_from_bits(x)), 3))
+}
+
+export extern "C" fn extract_f64(x: u64) -> u64 {
+    return f64_to_bits(simd.extract(simd.splat(f64, 2, f64_from_bits(x)), 1))
+}
 """)
         _, checker, diagnostics, _ = compile_path(source)
         if diagnostics:
             raise RuntimeError(diagnostics)
-        build(checker, folder, experimental_simd=enabled)
+        build(checker, folder, experimental_simd=enabled, experimental_float_v128=enabled)
         path.write_bytes((Path(folder) / 'module.wasm').read_bytes())
     return inventory(path, enabled, prices, by_index=True)
 
