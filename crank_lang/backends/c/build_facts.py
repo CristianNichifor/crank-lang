@@ -39,7 +39,8 @@ def portable_command(command, output):
     folder = str(output)
     words = [Path(command[0]).name]
     for word in command[1:]:
-        if word.startswith("-Wl,--thinlto-jobs="): continue  # the processors of this machine; no output depends on it
+        # The number of backend jobs depends on the machine, not the output.
+        if word.startswith(("-Wl,--thinlto-jobs=", "-Wl,/opt:lldltojobs=")): continue
         word = word.replace(folder + os.sep, "").replace(folder, ".")
         # A staged build names the objects it reused by the folder they came from.
         if os.sep + ".native-cache" + os.sep in word: word = word[word.index(".native-cache" + os.sep):]

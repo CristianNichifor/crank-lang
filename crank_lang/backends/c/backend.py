@@ -4323,11 +4323,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native_lto == "thin" and debug_dir is not None:
         seed_thinlto_cache(debug_dir, output)
     cache_options = thinlto_cache_options(native_lto, output)
-    if cache_options:
-        # Backend jobs honour the same bound as object compiles.
-        from crank_lang.backends.c.native_build import native_jobs
-        cache_options.append(f"-Wl,--thinlto-jobs={native_jobs()}")
     cached_before = thinlto_cache_entries(output) if cache_options else set()
+    # Explicit LTO already selects a linker, including lld-link for COFF.
+    driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
     library_options = [f"-l{item['name']}" for item in libraries]
@@ -4339,11 +4337,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         resident = ["-Wl,-z,nodelete"] if NATIVE_THREADS and native == ELF else []
         shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
                                       require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
+        links.append([*native_common,*driver_options,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/native.program_name
-        links.append([*native_common,*native.link_options(),*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
+        links.append([*native_common,*driver_options,*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
