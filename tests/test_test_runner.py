@@ -218,6 +218,21 @@ class CompiledRunnerTests(unittest.TestCase):
         self.assertIn("SKIP [direct-wasm] ", out.getvalue())
         self.assertIn("Direct Wasm: unsupported", out.getvalue())
 
+    @unittest.skipUnless(sys.platform in {"linux", "darwin"}, "Native test stack watch required")
+    def test_native_bad_pointer_does_not_pass_as_stack_overflow(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "main.crk"
+            source.write_text('import "base:ptr"\n'
+                              'test "bad pointer" traps stack_overflow {\n'
+                              '    unsafe {\n'
+                              '        let p = ptr.from_address(i32, 4096)\n'
+                              '        print(ptr.read(p))\n'
+                              '    }\n'
+                              '}\n')
+            status, out, err = crank_test("--backend", "native", source)
+            self.assertEqual(status, 1, out + err)
+            self.assertRegex(out, r"expected trap R011, got killed by SIG(SEGV|BUS) without a trap report")
+
     def test_debug_and_release_builds_have_the_test_hook(self):
         # Both name a stack overflow; only a static build has no watch.
         with tempfile.TemporaryDirectory() as temporary:

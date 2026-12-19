@@ -3650,7 +3650,7 @@ class CBackend(NativeBoundsFacts):
                               f"uni_u64 {reader}(void) {{ return {value}; }}")
         if self.watch_stack and self.ir.tests:
             # A test runs inside its host, not under main, and crank test asks for the same watch.
-            bodies.append("#ifndef __wasm__\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
+            bodies.append("#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
         header=self.runtime_text("c_runtime.h")
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
@@ -4433,9 +4433,14 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # A static library is always one unit: only its exports are global then, so
         # two of them link into one program.
         whole = native_artifact == "static" or (optimize and native_lto == "none")
+        watch = stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None
+        if emitter.watch_stack and emitter.ir.tests and sys.platform == "darwin":
+            # The isolated child installs its own hook. No signal handlers in macOS programs.
+            native_common.append("-DUNI_MACOS_TEST_WATCH=1")
+            watch = emitter.runtime_text("c_macos_test_stack.h")
         objects = build_objects(emitter, debug_dir or output, native_common,
                                 whole_program=source if whole else None,
-                                stack_watch=stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None,
+                                stack_watch=watch,
                                 cache_output=output if debug_dir is not None else None,
                                 link_options=link_options)
     if native_artifact == "static":

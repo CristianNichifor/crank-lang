@@ -460,10 +460,6 @@ PLATFORM_GAPS = {
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_no_trap_object_has_no_libc_symbol_and_no_trap": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_range_loop_step_is_proven_on_every_no_trap_target": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_wrapping_shift_kernel_builds_without_traps": "clang -shared -nostdlib cannot link a Mach-O shared object",
-        # native stack overflow is a SIGSEGV without an R011 report on macOS: 3 tests
-        "tests/test_test_runner.py::CompiledRunnerTests::test_direct_wasm_gap_is_a_visible_skip": "native stack overflow is a SIGSEGV without an R011 report on macOS",
-        "tests/test_test_runner.py::CompiledRunnerTests::test_expected_traps_pass_on_four_backends": "native stack overflow is a SIGSEGV without an R011 report on macOS",
-        "tests/test_test_runner.py::CompiledRunnerTests::test_filter_on_compiled_backends": "native stack overflow is a SIGSEGV without an R011 report on macOS",
         # cross-compiling to aarch64-linux-gnu needs Linux headers: 2 tests
         "tests/test_atomics.py::AArch64LoweringTest": "cross-compiling to aarch64-linux-gnu needs Linux headers",
         # go and zig are not installed on the macOS runner: 2 tests
