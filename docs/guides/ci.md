@@ -221,8 +221,18 @@ tests than they list as individual cases. Until the runner supplies evidence
 reconciling those totals, the verifier requires fresh tests even for successful
 jobs. A future step must run the collector in the
 actual jobs, verify its provenance against GitHub and compare shadow results
-against fresh execution before any job-skipping decision. The diagnostic has
-no API collector and requires no workflow permission changes.
+against fresh execution before any job-skipping decision. The offline comparison never
+contacts the API.
+
+For a separate read-only audit, authenticate `gh` with Actions read access
+and run `python3 scripts/ci_windows_audit.py RUN_ID`. The default repository
+is `CristianNichifor/crank-lang`. Use `--repo OWNER/REPO` to select another.
+The audit checks the five jobs and downloads matching archives to memory.
+It verifies their API digests before inspecting the reports, so a missing
+fingerprint and a JUnit count mismatch can appear together. The JSON always
+sets `reuse_authorized` to false. Even a clean audit cannot establish which
+job produced an archive or independently verify its claimed checkout.
+No workflow permission changes are required.
 
 ## Runner and tool contract
 

@@ -98,23 +98,32 @@ def check_report(name, report):
                 'corpus backends tested different files')
 
 
-def artifact_receipt(run, job, artifact, archive, commit, repository_id):
-    """Bind downloaded bytes to caller-authenticated Actions run, job and artifact metadata.
+def artifact_name(run, name):
+    part = 'units-' + name.split()[1].split('/')[0] if name.startswith('units ') else 'corpus-0'
+    return f"platform-{part}-windows-{run['id']}-1"
 
-    A digest alone cannot authenticate its own source. The caller must obtain
-    these records from the trusted repository and verify the job association.
-    """
+
+def check_archive(run, job, artifact, archive, repository_id):
     check_run(run, repository_id)
     name = job['name']
     require(name in JOBS and job['run_id'] == run['id'] and job['run_attempt'] == 1, 'job differs')
-    part = 'units-' + name.split()[1].split('/')[0] if name.startswith('units ') else 'corpus-0'
-    expected = f"platform-{part}-windows-{run['id']}-1"
+    expected = artifact_name(run, name)
     origin = artifact['workflow_run']
     require(artifact['name'] == expected and artifact['expired'] is False and
             origin['id'] == run['id'] and origin['head_sha'] == run['head_sha'] and
             origin['repository_id'] == origin['head_repository_id'] == repository_id,
             'artifact provenance differs')
     require(artifact['digest'] == 'sha256:' + hashlib.sha256(archive).hexdigest(), 'artifact digest differs')
+
+
+def artifact_receipt(run, job, artifact, archive, commit, repository_id):
+    """Bind downloaded bytes to caller-authenticated Actions run, job and artifact metadata.
+
+    A digest alone cannot authenticate its own source. The caller must obtain
+    these records from the trusted repository and verify the job association.
+    """
+    check_archive(run, job, artifact, archive, repository_id)
+    name = job['name']
     report = 'junit.xml' if name.startswith('units ') else 'corpus.log'
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
         require(sorted(bundle.namelist()) == sorted([report, 'fingerprint.json']), 'artifact entries differ')
@@ -130,6 +139,24 @@ def artifact_receipt(run, job, artifact, archive, commit, repository_id):
     return dict(job_id=job['id'], run_id=run['id'], attempt=1, commit=commit, tools=stamp['tools'], report=text)
 
 
+def check_job_inventory(page):
+    jobs = page['jobs']
+    require(page['total_count'] == len(jobs) == len(JOBS) and
+            {job['name'] for job in jobs} == set(JOBS) and
+            len({job['id'] for job in jobs}) == len(JOBS), 'incomplete or duplicate job inventory')
+
+
+def check_job(run, job):
+    name = job['name']
+    require(job['run_id'] == run['id'] and job['run_attempt'] == 1 and
+            job['status'] == 'completed' and job['conclusion'] == 'success', 'job did not succeed')
+    require(job['labels'] == ['windows-latest'], 'job runner label differs')
+    steps = [step for step in job['steps'] if step['name'] in (JOBS[name], 'Keep the report')]
+    require(len(steps) == 2 and {step['name'] for step in steps} == {JOBS[name], 'Keep the report'} and
+            all(step['status'] == 'completed' and step['conclusion'] == 'success' for step in steps),
+            'test or report step did not succeed')
+
+
 def verify(evidence, repository_id, trusted_commit):
     """Return a diagnostic eligibility verdict; uncertainty requires fresh tests."""
     try:
@@ -141,20 +168,11 @@ def verify(evidence, repository_id, trusted_commit):
                 'prior run did not succeed')
         require(checked_tree(prior['run'], prior['commit'], trusted_commit) ==
                 checked_tree(current['run'], current['commit'], trusted_commit), 'tracked tree differs')
-        jobs = prior['jobs']['jobs']
-        require(prior['jobs']['total_count'] == len(jobs) == len(JOBS) and
-                {job['name'] for job in jobs} == set(JOBS) and
-                len({job['id'] for job in jobs}) == len(JOBS), 'incomplete or duplicate job inventory')
+        check_job_inventory(prior['jobs'])
         require(set(prior['receipts']) == set(current['tools']) == set(JOBS), 'incomplete job evidence')
-        for job in jobs:
+        for job in prior['jobs']['jobs']:
             name = job['name']
-            require(job['run_id'] == prior['run']['id'] and job['run_attempt'] == 1 and
-                    job['status'] == 'completed' and job['conclusion'] == 'success', 'job did not succeed')
-            require(job['labels'] == ['windows-latest'], 'job runner label differs')
-            steps = [step for step in job['steps'] if step['name'] in (JOBS[name], 'Keep the report')]
-            require(len(steps) == 2 and {step['name'] for step in steps} == {JOBS[name], 'Keep the report'} and
-                    all(step['status'] == 'completed' and step['conclusion'] == 'success' for step in steps),
-                    'test or report step did not succeed')
+            check_job(prior['run'], job)
             receipt = prior['receipts'][name]
             require(receipt['run_id'] == job['run_id'] and receipt['job_id'] == job['id'] and
                     receipt['attempt'] == 1 and receipt['commit'] == prior['commit'], 'receipt provenance differs')

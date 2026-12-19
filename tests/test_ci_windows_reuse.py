@@ -7,6 +7,7 @@ import zipfile
 import unittest
 from unittest.mock import patch
 
+from scripts import ci_windows_audit as audit
 from scripts import ci_windows_reuse as reuse
 
 
@@ -86,6 +87,65 @@ class WindowsReuseTests(unittest.TestCase):
                                 dict(artifact, workflow_run=dict(artifact['workflow_run'], id=2))):
                     with self.assertRaisesRegex(ValueError, 'provenance'):
                         read(metadata=changed)
+
+    def audit_responses(self, *, fingerprints=True):
+        prior = self.evidence['prior']
+        path = 'repos/owner/repo/actions/runs/1'
+        files = []
+        responses = {'repos/owner/repo': {'id': 42}, path: prior['run'],
+                     path + '/jobs?per_page=100': prior['jobs'],
+                     path + '/artifacts?per_page=100': dict(total_count=5, artifacts=files)}
+        for aid, (name, receipt) in enumerate(prior['receipts'].items(), 1):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, 'w') as bundle:
+                if fingerprints:
+                    stamp = dict(format='crank.windows-fingerprint.v1', job=name, run_id=1,
+                                 attempt=1, commit=self.tested, tools=receipt['tools'])
+                    bundle.writestr('fingerprint.json', json.dumps(stamp))
+                bundle.writestr('junit.xml' if name.startswith('units') else 'corpus.log', receipt['report'])
+            archive = stream.getvalue()
+            responses[f'repos/owner/repo/actions/artifacts/{aid}/zip'] = archive
+            files.append(dict(id=aid, name=reuse.artifact_name(prior['run'], name), expired=False,
+                              size_in_bytes=len(archive), digest='sha256:' + hashlib.sha256(archive).hexdigest(),
+                              workflow_run=dict(id=1, head_sha=self.head, repository_id=42, head_repository_id=42)))
+        return responses
+
+    def audit(self, responses):
+        def gh(command, **kwargs):
+            self.assertEqual(command[:-1], ['gh', 'api', '--hostname', 'github.com', '--method', 'GET'])
+            value = responses[command[-1]]
+            return value if isinstance(value, bytes) else json.dumps(value).encode()
+
+        with patch.object(audit.subprocess, 'check_output', side_effect=gh):
+            return audit.audit('owner/repo', 1)
+
+    def test_audit_never_authorizes_reuse(self):
+        result = self.audit(self.audit_responses())
+        self.assertFalse(result['reuse_authorized'])
+        self.assertEqual(result['issues'], [])
+        self.assertEqual(set(result['jobs']), set(reuse.JOBS))
+        for row in result['jobs'].values():
+            self.assertTrue(row['digest_verified'] and row['report_verified'])
+            self.assertEqual(row['issues'], [])
+            self.assertEqual(row['claimed_commit'], self.tested)
+
+    def test_audit_reports_missing_stamp_and_bad_totals_together(self):
+        self.evidence['prior']['receipts'][self.unit_name]['report'] = (
+            '<testsuite tests="3" errors="0" failures="0"><testcase/></testsuite>')
+        rows = self.audit(self.audit_responses(fingerprints=False))['jobs']
+        self.assertEqual(rows[self.unit_name]['issues'],
+                         ['missing fingerprint.json', 'JUnit report declares 3 tests but lists 1 cases'])
+        self.assertTrue(all('missing fingerprint.json' in row['issues'] for row in rows.values()))
+
+    def test_audit_checks_inventory_and_digest_before_unzipping(self):
+        responses = self.audit_responses()
+        responses['repos/owner/repo/actions/artifacts/1/zip'] = b'changed'
+        row = self.audit(responses)['jobs'][self.unit_name]
+        self.assertFalse(row['digest_verified'])
+        self.assertEqual(row['issues'], ['artifact digest differs'])
+        self.evidence['prior']['jobs']['jobs'].pop()
+        with self.assertRaisesRegex(ValueError, 'job inventory'):
+            self.audit(responses)
 
     def test_exact_pr_to_dev_shadow_match(self):
         self.verdict(True, 'shadow only')
