@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a trusted local Crank task pair on scalar and experimental threaded Wasm."""
+"""Compare trusted local Crank task pairs on scalar and experimental threaded Wasm."""
 import argparse
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
@@ -26,7 +26,7 @@ class ProbeBackend(CBackend):
 
 
 def validate(ir):
-    """Restrict the bridge to one nonrecursive, allocation-free task pair site."""
+    """Restrict the bridge to nonrecursive, allocation-free task pairs."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
     if ir.foreign_functions or ir.native_providers or ir.exports:
@@ -35,9 +35,11 @@ def validate(ir):
     live = uses.reachable(['main'])
     graph = {}
     effects = set()
+    spawned = []
     for name in live:
         direct, edges = uses.direct(name)
         effects.update(direct)
+        spawned.extend(edge.target for edge in edges if edge.node.attrs.get('task_spawn'))
         graph[name] = {edge.target for edge in edges}
     if effects - {'threads'}:
         raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - {'threads'})))
@@ -49,8 +51,19 @@ def validate(ir):
         raise ValueError('recursive calls are unsupported on the fixed worker stack') from error
 
     tasks = [entry for entry in report(ir) if entry['function'] in live]
-    if len(tasks) != 2 or any(entry.get('runs') != 'pool' or len(entry['beside']) != 1 for entry in tasks):
-        raise ValueError('expected exactly two adjacent pool-eligible spawns at one reachable group site')
+    if not tasks or len(spawned) != len(tasks):
+        raise ValueError('expected complete pairs of direct task calls reachable from main')
+    # The single join word can be reused only after the previous group
+    # returns. Neither generated thunk may reach a group, even via helpers.
+    nested = uses.reachable(spawned) & {entry['function'] for entry in tasks}
+    if nested:
+        raise ValueError('nested task groups are unsupported in ' + ', '.join(sorted(nested)))
+    for entry in tasks:
+        if entry.get('runs') != 'pool' or len(entry['beside']) != 1:
+            raise ValueError(f"{entry['function']} line {entry['line']}: expected exactly two adjacent pool-eligible spawns")
+
+    if len(tasks) % 2:
+        raise ValueError('incomplete task pair')
 
     def check_type(ty):
         if ty is None:
@@ -82,6 +95,7 @@ def validate(ir):
             pending.extend(expression_children(node))
             for key in ('body', 'else'):
                 pending.extend(node.attrs.get(key, ()))
+    return len(tasks) // 2
 
 
 def command(*args):
@@ -96,10 +110,10 @@ def build(path, output, *, worker_only=False):
     if diagnostics:
         raise ValueError('\n'.join(f'{d.code} line {d.token.line}: {d.message}' for d in diagnostics))
     backend = ProbeBackend(checker)
-    validate(backend.ir)
+    sites = validate(backend.ir)
     source, _ = backend.generate()
-    if source.count('static void uni_task_run_') != 2 or source.count('uni_task_group(u_task_group_') != 1:
-        raise ValueError('expected two compiler-emitted task thunks and a group submission')
+    if source.count('static void uni_task_run_') != 2 * sites or source.count('uni_task_group(u_task_group_') != sites:
+        raise ValueError(f'expected two compiler-emitted task thunks per site and {sites} group submissions')
     c_file = output / 'tasks.c'
     c_file.write_text(source, encoding='utf-8')
     modes = ('threaded',) if worker_only else ('scalar', 'threaded')
