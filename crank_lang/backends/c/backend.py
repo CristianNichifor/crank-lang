@@ -259,15 +259,19 @@ class CBackend(NativeBoundsFacts):
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, whole=False, experimental_narrow_add=False,
-                 experimental_narrow_compare=False):
+                 experimental_narrow_compare=False, experimental_add32=False):
         if type(experimental_narrow_add) is not bool:
             raise ValueError("experimental_narrow_add must be a bool")
         if type(experimental_narrow_compare) is not bool:
             raise ValueError("experimental_narrow_compare must be a bool")
-        if (experimental_narrow_add or experimental_narrow_compare) and _function_emission_reuse is not None:
+        if type(experimental_add32) is not bool:
+            raise ValueError("experimental_add32 must be a bool")
+        if (experimental_narrow_add or experimental_narrow_compare or experimental_add32) and _function_emission_reuse is not None:
             raise ValueError("experimental SIMD requires uncached emission")
         if experimental_narrow_add:
             self._native_vector_add_widths = (8, 16)
+        if experimental_add32:
+            self._native_vector_add_widths += (32,)
         self._native_narrow_compare = experimental_narrow_compare
         if _function_emission_reuse is not None:
             from crank_lang.backends.c.emitted_c import _EmissionTransaction
@@ -3897,7 +3901,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          experimental_simd=False, experimental_narrow_compare=False):
+          experimental_simd=False, experimental_narrow_compare=False, experimental_add32=False):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -3910,7 +3914,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_simd must be a bool")
     if type(experimental_narrow_compare) is not bool:
         raise ValueError("experimental_narrow_compare must be a bool")
-    if (experimental_simd or experimental_narrow_compare) and (target != "native" or emit is not None or profile != "hosted"):
+    if type(experimental_add32) is not bool:
+        raise ValueError("experimental_add32 must be a bool")
+    if ((experimental_simd or experimental_narrow_compare or experimental_add32)
+            and (target != "native" or emit is not None or profile != "hosted")):
         raise ValueError("experimental SIMD requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
     outside = emit == "c" or native_artifact == "static"  # somebody else links the result
@@ -4002,7 +4009,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
     emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
                      experimental_narrow_add=experimental_simd,
-                     experimental_narrow_compare=experimental_narrow_compare)
+                     experimental_narrow_compare=experimental_narrow_compare, experimental_add32=experimental_add32)
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4298,8 +4305,10 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     native_common += target_cpu_option(target_cpu, target, optimize)
     # Include the experiment in the compile receipt and in every object key,
     # including units whose generated C happens to be identical.
-    if emitter._native_vector_add_widths:
+    if 8 in emitter._native_vector_add_widths:
         native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")
+    if 32 in emitter._native_vector_add_widths:
+        native_common.append("-DUNI_EXPERIMENTAL_SIMD_ADD32=1")
     if emitter._native_narrow_compare:
         native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_COMPARE=1")
     native_common += hardening.compile_options(program_only=native_artifact == "exe")
