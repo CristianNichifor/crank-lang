@@ -108,11 +108,13 @@ the [Windows handle list](https://learn.microsoft.com/en-us/windows/win32/api/pr
 It requires a caller that has checked the process right and resolved an absolute
 executable path. The [runtime](../../runtime/c/c_process_windows_runtime.h)
 creates two exclusive delete-on-close files. The child receives a duplicate
-of standard input and write-only duplicates of the captures. The parent
-waits for exit and rewinds both binary descriptors before handing them
-to `core:process`. A host embedding this code must supply valid standard
-input and avoid launching an unrelated process that inherits every handle
-while these temporary duplicates exist.
+of standard input and write-only duplicates of the captures. If standard
+input is closed, both Windows implementations give the child an empty
+input stream. The parent waits for exit and rewinds both binary descriptors
+before handing them to `core:process`. The descriptors stay above the three
+standard stream slots even if the host closed those streams. A host embedding
+this code must avoid launching an unrelated process that inherits every
+handle while the temporary duplicates exist.
 
 ## Separate pipe experiment
 
