@@ -4508,7 +4508,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # distinct files, so they run concurrently; errors surface in order.
     with phase("link"):
         def link(command):
-            return _link_reusing(command, output, reusable=not foreign_objects and not libraries)
+            return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
+                                 published=debug_dir if native == COFF else None)
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -4552,7 +4553,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable):
+def _link_reusing(command, output, *, reusable, published=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
@@ -4571,7 +4572,11 @@ def _link_reusing(command, output, *, reusable):
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     native = host_target()
     linker = shutil.which(native.system_linker)
-    key = content_key({"format": "unified.native-link.v1", "command": command,
+    keyed_command = command
+    if published is not None:
+        from crank_lang.backends.c.native_build import coff_published_command
+        keyed_command = coff_published_command(command, output, published)
+    key = content_key({"format": "unified.native-link.v1", "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
                        "environment": {name: os.environ.get(name) for name in TOOL_ENV}})
@@ -4582,12 +4587,22 @@ def _link_reusing(command, output, *, reusable):
         return record
 
     receipt_path = Path(output) / ".native-cache" / ("link-" + dest.name + ".json")
+    previous = receipt_path if published is None else Path(published) / ".native-cache" / receipt_path.name
     try:
-        receipt = json.loads(receipt_path.read_text())
-        if receipt["key"] == key and receipt == receipt_for_outputs():
-            return None
+        receipt = json.loads(previous.read_text())
+        if receipt["key"] == key:
+            if published is not None:
+                # Check the copies that will be published, not the originals.
+                # A failed build must never modify the last good image or PDB.
+                for path in (dest, dest.with_suffix(".pdb")):
+                    shutil.copyfile(Path(published) / path.name, path)
+            if receipt == receipt_for_outputs():
+                return None
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    if published is not None:
+        dest.unlink(missing_ok=True)
+        dest.with_suffix(".pdb").unlink(missing_ok=True)
     receipt_path.unlink(missing_ok=True)
     link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
