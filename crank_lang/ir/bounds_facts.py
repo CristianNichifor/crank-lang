@@ -680,7 +680,8 @@ def view_index_proven(proven, view, index):
     return None
 
 
-def _length_at_least(proven, view):
+def minimum_view_length(proven, view):
+    """Lower bound on this view's length from dominating literal comparisons."""
     return max((fact[0][1] for fact in proven if isinstance(fact[0], tuple) and fact[0][0] == "atleast" and fact[1] == view),
                default=0)
 
@@ -693,7 +694,7 @@ def _view_index_proven(proven, view, index):
     `i >= L` with L >= c also rules out the wrap of the subtraction. A literal, or
     `i + k` under `i < L`, is below a length known to be large enough."""
     if index.kind == "literal":
-        return (index, 0) if type(index.value) is int and 0 <= index.value < _length_at_least(proven, view) else None
+        return (index, 0) if type(index.value) is int and 0 <= index.value < minimum_view_length(proven, view) else None
     if (index.kind == "binary" and index.value == "-" and index.children[1].kind == "literal"
             and type(index.children[1].value) is int and index.children[1].value > 0):
         name, drop = index.children[0], index.children[1].value
@@ -708,7 +709,7 @@ def _view_index_proven(proven, view, index):
         return None
     if any(fact[0] == view and fact[1] == parsed[2] and fact[2] >= parsed[1] for fact in proven):
         return parsed[:2]
-    least = _length_at_least(proven, view)
+    least = minimum_view_length(proven, view)
     if least and any(fact[0][0] == "limit" and fact[1] == parsed[2] and fact[0][1] + parsed[1] <= least
                      for fact in proven if isinstance(fact[0], tuple)):
         return parsed[:2]

@@ -99,8 +99,10 @@ def _checked_range(node, integer):
     return (low, high) if integer.low <= low and high <= integer.high else None
 
 
-def proven_no_trap_array_index(index, size):
-    """Prove both bounds against a fixed array's declared element count."""
+def proven_no_trap_index(index, size):
+    """Prove both bounds against a fixed array size or a stable slice length floor."""
+    if size <= 0:
+        return False
     integer = INTEGER_TYPES.get(index.attrs["resolved"].name)
     if integer is None:
         return False

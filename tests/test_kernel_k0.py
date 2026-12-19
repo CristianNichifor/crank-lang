@@ -209,6 +209,27 @@ class NativeFreestandingTests(unittest.TestCase):
             f.argtypes, f.restype = [ctype], ctype
             self.assertEqual(f(x), expected, (name, x))
 
+    def test_guarded_slice_native(self):
+        from test_kernel_k0_integers import GUARDED_SLICE, SLICE_CASES
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            path = output / "guarded.crk"
+            path.write_text(GUARDED_SLICE)
+            result = build(path, output, "--no-trap")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            evidence = json.loads((output / "module.freestanding.json").read_text())
+            self.assertEqual(evidence["trap_instructions"], 0)
+            self.assertEqual(evidence["undefined_symbols"], [])
+            library = output / "module.so"
+            subprocess.run(["clang", "-shared", str(output / "module.o"), "-o", str(library)], check=True)
+            lib = ctypes.CDLL(str(library))
+            data = (ctypes.c_uint8 * 4)(11, 12, 13, 14)
+            for name, length, x, expected in SLICE_CASES:
+                f = getattr(lib, name)
+                f.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_int32]
+                f.restype = ctypes.c_uint8
+                self.assertEqual(f(data, length, x), expected, (name, length, x))
+
     def test_range_loop_step_is_proven_on_every_no_trap_target(self):
         expected = [4, 1, 1, 1, 0, 1, 1, 0]
         with tempfile.TemporaryDirectory() as directory:

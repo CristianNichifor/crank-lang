@@ -1117,8 +1117,8 @@ class CBackend(NativeBoundsFacts):
                 self.note_kept_check(n, base, index)
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
-            if fixed:
-                # A literal or a guard keeps the index below the array size.
+            if fixed or (self.no_trap and self.proven_slice_offset(base, index)):
+                # Evaluate the complete bounded expression, including any calls inside a mask.
                 return f"({value}).data[(uni_u64){self.expr(index)}]"
             if index.kind == "binary" and self.proven_element_index(base, index):
                 # `i + k < len` holds, so the addition cannot overflow either;
