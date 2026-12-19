@@ -10,7 +10,9 @@ import unittest
 
 from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
-from tools.checks.wasm_input_component import encode_chunk_reader, encode_fill_reader, encode_input, input_guest
+from tools.checks.wasm_input_component import (
+    encode_cancellable_reader, encode_chunk_reader, encode_fill_reader, encode_input, input_guest,
+)
 from tools.checks.wasm_pollable_component import encode_clock, encode_consumer
 
 
@@ -153,6 +155,8 @@ class WasiResourceImportTests(unittest.TestCase):
         fill = component.Component(engine, encode_fill_reader())
         self.assertEqual(set(chunks.type.imports(engine)), set(loaded.type.imports(engine)))
         self.assertEqual(set(fill.type.imports(engine)), set(loaded.type.imports(engine)))
+        cancellable = component.Component(engine, encode_cancellable_reader())
+        self.assertEqual(set(cancellable.type.imports(engine)), set(loaded.type.imports(engine)))
         self.assertEqual(set(loaded.type.imports(engine)), {
             'wasi:cli/stdin@0.2.3', 'wasi:clocks/monotonic-clock@0.2.3',
             'wasi:io/error@0.2.3', 'wasi:io/poll@0.2.3', 'wasi:io/streams@0.2.3',
@@ -247,6 +251,28 @@ class WasiResourceImportTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ['deadline:' + maximum[:300].hex()])
 
+    @unittest.skipUnless(sys.platform == 'linux' and importlib.util.find_spec('wasmtime'),
+                         'needs Linux pipes and Wasmtime Python bindings')
+    def test_fill_with_independent_cancellation_pollable(self):
+        helper = FIXTURE.parents[1] / 'support/wasi-pollable-input.py'
+        # Wasmtime supplies a second timer owned by the caller. Keep the
+        # pipe open, so an exhausted prefix cannot be mistaken for EOF.
+        prefix = bytes(range(256)) + b'xyz'
+        cases = [
+            (5_000_000_000, 500_000_000, 'cancelled'),
+            (500_000_000, 5_000_000_000, 'deadline'),
+        ]
+        for deadline, signal, status in cases:
+            with self.subTest(status=status):
+                rd, wr = os.pipe()
+                with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
+                    writer.write(prefix)
+                    command = [sys.executable, str(helper), str(deadline), '--cancel', str(signal), '0', '512', '32']
+                    result = subprocess.run(command, stdin=reader, text=True, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(),
+                                     ['invalid-length:', status + ':' + prefix.hex(), status + ':'])
+
     @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_fill_uses_one_timer_and_drops_children_first(self):
         import wasmtime
@@ -314,6 +340,31 @@ class WasiResourceImportTests(unittest.TestCase):
                 if status == 'last-operation-failed':
                     expected.append(('drop', 4))
                 self.assertEqual(events, expected + [('drop', 2), ('drop', 1), ('drop', 3)])
+
+        # Reuse the same host owner across lifted calls. Even simultaneous
+        # readiness cannot trigger another read after cancellation.
+        loaded = component.Component(engine, encode_cancellable_reader())
+        run = linker.instantiate(store, loaded).get_func(store, 'run')
+        owner = component.ResourceHost.own(5, pollable).to_any(store)
+        try:
+            events.clear()
+            readiness = iter([[0, 2]])
+            reads = iter([])
+            self.assertEqual(vars(run(store, 123, 32, owner)), {'status': 'cancelled', 'data': b''})
+            run.post_return(store)
+            self.assertEqual(events, [('timer', 123), ('poll', [1, 2, 5]),
+                                      ('drop', 2), ('drop', 1), ('drop', 3)])
+            for indices in ([2], [1, 0, 2], [2, 1, 0]):
+                with self.subTest(indices=indices):
+                    events.clear()
+                    readiness = iter([[0], indices])
+                    reads = iter([b'abc'])
+                    self.assertEqual(vars(run(store, 123, 32, owner)), {'status': 'cancelled', 'data': b'abc'})
+                    run.post_return(store)
+                    self.assertEqual(events, [('timer', 123), ('poll', [1, 2, 5]), ('read', 32),
+                                              ('poll', [1, 2, 5]), ('drop', 2), ('drop', 1), ('drop', 3)])
+        finally:
+            owner.drop(store)
 
     @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_input_stream_cannot_close_with_a_live_subscription(self):
