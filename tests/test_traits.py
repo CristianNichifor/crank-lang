@@ -283,6 +283,26 @@ class DefaultAssociatedSupertraitTests(unittest.TestCase):
         self.assertIn("Default__Uid__make", found)
         self.assertNotIn("Default__make", found)
 
+    def test_direct_generic_method_proves_transitive_supertrait_bounds(self):
+        source = """trait Key {}
+trait Parent {}
+trait Middle: Parent {}
+trait Child: Middle { fn read(self: ref Self) -> i32 }
+type Box(comptime T: Type) { value: T }
+impl Key for i32 {}
+impl(comptime T: Type) Parent for Box(T) where T: Key {}
+impl(comptime T: Type) Middle for Box(T) {}
+impl(comptime T: Type) Child for Box(T) {
+    fn read(self: ref Self) -> i32 { return 7 }
+}
+fn read_box(comptime T: Type, x: ref T) -> i32 where T: Child { return Child.read(x) }
+"""
+        for call in ("Child.read(v)", "read_box(v)"):
+            with self.subTest(call=call):
+                main = f"fn main() {{ let v = Box(i32) {{ value: 3 }}\n print({call}) }}\n"
+                self.assertEqual(run_main(compile_source(source + main)), ["7"])
+                self.assertEqual(self.fault(source + main.replace("Box(i32)", "Box(u8)")), "E223")
+
     def test_supertrait_bound_provides_its_methods_and_proves_its_bounds(self):
         ir = compile_source(DEFAULTS + "fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal { return Equal.equal(a, b) }\n"
                             "fn ordered(comptime T: Type, a: ref T, b: ref T) -> bool where T: Ordered {\n"

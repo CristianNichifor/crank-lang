@@ -702,6 +702,13 @@ def resolve_call(checker, n):
             return
         checker.fail("E223", f"{show(checker, actual)} does not implement {' or '.join(sorted(map(source_name, dispatch)))}", n)
     fn, found = matches[0]
+    # Direct calls bypass the dispatcher's Self bound. The impl function
+    # checks its own bounds, but a supertrait can constrain the same
+    # constructor more tightly than the selected impl.
+    if fn.attrs["trait_generic"]:
+        for required in checker.trait_supers.get(owner.value, ()):
+            if not implements(checker, required, actual):
+                checker.fail("E223", f"{show(checker, actual)} does not implement {source_name(required)}", n)
     # A generic impl is an ordinary generic function: pass its type arguments explicitly.
     types = [_type_node(found[name], callee.token, n) for name in impl_parameters(fn)]
     n.children = [Node("name", callee.token, fn.value), *types, *operands]
