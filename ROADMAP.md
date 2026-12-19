@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #248 (2026-12-19)
+## Status through #249 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -34,6 +34,10 @@ The latest merged changes on `dev` include the following.
   private tests for guarded native file reads, cancellation and deadlines.
   The [Wasm worker probe](tools/checks/wasm_thread_probe/README.md) exercises
   shared memory, worker startup, refusal and cancellation.
+- [#249](https://github.com/CristianNichifor/crank-lang/pull/249) tested
+  positioned reads with cancellation and separate Wasm worker stacks
+  during cooperative shutdown. Its private WASI input component reads
+  bounded byte lists.
 
 The scheduler still runs host effects on the caller. File timestamps,
 locking and dynamic trait dispatch remain experimental. Production vector lowering, reviewed
