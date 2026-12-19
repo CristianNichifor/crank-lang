@@ -18,8 +18,8 @@ def _file_companions(body, ir):
     companions = {}
     for _, first, second in native_file_read_pairs(body, ir).values():
         # Handles are scoped, so different pairs may reuse the same names.
-        companions[first.attrs["binding"]] = second.value
-        companions[second.attrs["binding"]] = first.value
+        companions[first.attrs["binding"]] = second
+        companions[second.attrs["binding"]] = first
     return companions
 
 
@@ -39,11 +39,14 @@ def _block(body, function, found, ir, companions):
             reads = _file_read(node.children[0], ir)
             if reads is not None: entry["file_read"] = reads
             if companions and node.attrs.get("binding") in companions:
+                peer = companions[node.attrs["binding"]]
                 entry["conditional"] = {
                     "kind": "guarded_file_read_pair",
-                    "companion": companions[node.attrs["binding"]],
-                    "condition": "experimental opt-in, supported native target, enabled threaded executor, "
-                                 "no memory limit, distinct regular held files",
+                    "companion": peer.value,
+                    "companion_line": peer.token.line,
+                    "condition": "experimental opt-in, hosted Linux or macOS with at least two threads, "
+                                 "enabled executor, no memory limit, read rights on both handles, "
+                                 "distinct regular held files verified by device and inode, available worker",
                 }
             found.append(entry)
             if "task_parallel" in node.attrs: pending[node.value] = entry

@@ -1,0 +1,60 @@
+/* Private Win32 prototype for synchronous CreatePipe read handles. The host
+   keeps the handle open and exclusively owns its read side (including any
+   duplicates) until return. No other synchronous calls may share this end.
+   A manual-reset event belongs to the cancellation scope and stays signalled
+   through reader teardown. Both handles are borrowed.
+
+   CreatePipe does not provide overlapped I/O. Wait on cancellation and check
+   for data every 8 ms, so the caller never issues an empty blocking read.
+   This does not cover sockets, message pipes, consoles or regular files. */
+#if defined(_WIN32) && !defined(UNI_CANCEL_WINDOWS_PIPE_H)
+#define UNI_CANCEL_WINDOWS_PIPE_H
+#include <windows.h>
+#include <stdint.h>
+
+enum { UNI_WIN_PIPE_FAILED = -1, UNI_WIN_PIPE_CANCELLED = -2, UNI_WIN_PIPE_DEADLINE = -3 };
+
+/* Absolute GetTickCount64 milliseconds, or NULL for no deadline. */
+static inline int uni_win_pipe_check(HANDLE wake, const uint64_t *deadline, DWORD *delay) {
+    DWORD ready = WaitForSingleObject(wake, 0);
+    if (ready == WAIT_OBJECT_0) return UNI_WIN_PIPE_CANCELLED;
+    if (ready != WAIT_TIMEOUT) return UNI_WIN_PIPE_FAILED;
+    *delay = 8;
+    if (deadline) {
+        uint64_t now = GetTickCount64();
+        if (now >= *deadline) return UNI_WIN_PIPE_DEADLINE;
+        if (*deadline - now < *delay) *delay = (DWORD)(*deadline - now);
+    }
+    return 0;
+}
+
+static inline int uni_win_pipe_read_until(HANDLE wake, HANDLE file, uint8_t *into,
+                                          uint32_t capacity, const uint64_t *deadline) {
+    if (!wake || wake == INVALID_HANDLE_VALUE || !file || file == INVALID_HANDLE_VALUE ||
+        wake == file || (capacity && !into)) return UNI_WIN_PIPE_FAILED;
+    DWORD delay;
+    int stopped = uni_win_pipe_check(wake, deadline, &delay);
+    if (stopped) return stopped;
+    if (GetFileType(file) != FILE_TYPE_PIPE) return UNI_WIN_PIPE_FAILED;
+    if (!capacity) return 0;
+    for (;;) {
+        DWORD available = 0;
+        BOOL ok = PeekNamedPipe(file, NULL, 0, NULL, &available, NULL);
+        DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+        stopped = uni_win_pipe_check(wake, deadline, &delay);
+        if (stopped) return stopped;
+        if (!ok) return error == ERROR_BROKEN_PIPE ? 0 : UNI_WIN_PIPE_FAILED;
+        if (available) {
+            DWORD count;
+            if (capacity > 0x40000000u) capacity = 0x40000000u;
+            if (available > capacity) available = capacity;
+            /* Once consumed, bytes win over a racing cancellation. */
+            if (ReadFile(file, into, available, &count, NULL)) return (int)count;
+            return GetLastError() == ERROR_BROKEN_PIPE ? 0 : UNI_WIN_PIPE_FAILED;
+        }
+        DWORD ready = WaitForSingleObject(wake, delay);
+        if (ready == WAIT_OBJECT_0) return UNI_WIN_PIPE_CANCELLED;
+        if (ready != WAIT_TIMEOUT) return UNI_WIN_PIPE_FAILED;
+    }
+}
+#endif

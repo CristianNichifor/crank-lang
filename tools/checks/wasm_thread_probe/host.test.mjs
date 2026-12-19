@@ -35,7 +35,7 @@ const scalar = new WebAssembly.Module(readFileSync(new URL('scalar.wasm', output
 // The four-page fixture reserves page 0 for the caller, page 1 for state
 // and observation words, and the final two pages for separate peer stacks.
 // The host owns reservations even when a guest has already reported success.
-function startPeer(memory, mode, token) {
+function startPeer(memory, mode, token, module = threaded) {
     const reservations = new Int32Array(memory.buffer, stateAddress + 64, 2);
     for (let index = 0; index < reservations.length; ++index) {
         if (Atomics.compareExchange(reservations, index, 0, 1) !== 0) continue;
@@ -43,7 +43,7 @@ function startPeer(memory, mode, token) {
         let worker;
         try {
             worker = new Worker(new URL('worker.mjs', import.meta.url), {
-                workerData: {module: threaded, memory, argument: stateAddress, workerStackTop: top, mode, token},
+                workerData: {module, memory, argument: stateAddress, workerStackTop: top, mode, token},
             });
         } catch (error) {
             // Construction failed synchronously. No instance can own this stack.
@@ -56,12 +56,12 @@ function startPeer(memory, mode, token) {
     return null;
 }
 
-async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
+async function runThreaded(mode, wait = timeout, memory = sharedMemory(), module = threaded) {
     const words = state(memory);
     const workers = [];
     const reports = [];
     const errors = [];
-    const guest = new WebAssembly.Instance(threaded, {
+    const guest = new WebAssembly.Instance(module, {
         env: {
             memory,
             start_worker(start, argument) {
@@ -70,7 +70,7 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                 if (mode === 'refused') return -1;
                 let worker;
                 try {
-                    worker = startPeer(memory, mode, guest.generation(argument));
+                    worker = startPeer(memory, mode, guest.generation(argument), module);
                     if (!worker) return -1;
                 } catch {
                     return -1;
@@ -78,10 +78,9 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                 worker.on('error', error => errors.push(error));
                 workers.push(worker);
                 if (mode !== 'stall') {
-                    reports.push(new Promise(resolve => {
+                    reports.push(new Promise((resolve, reject) => {
                         worker.once('message', resolve);
-                        worker.once('error', error => resolve({error: String(error)}));
-                        worker.once('exit', code => resolve({error: `Worker exited before report (${code})`}));
+                        worker.once('exit', code => reject(new Error(`Worker exited before report (${code})`)));
                     }));
                 }
                 if (mode === 'running' || mode === 'finishing' || mode === 'cancel-running') {
@@ -126,6 +125,8 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
                         timer = setTimeout(() => reject(new Error('Worker report timed out')), 5000);
                     }),
                 ]);
+            } catch (error) {
+                errors.push(error);
             } finally {
                 clearTimeout(timer);
             }
@@ -133,7 +134,6 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     } finally {
         await Promise.all(workers.map(worker => worker.terminate()));
     }
-    assert.deepEqual(errors, []);
     assert.ok(workers.every(worker => worker.threadId === -1));
     const terminal = [...words];
     assert.equal(guest.cancel_peer(stateAddress, guest.generation(stateAddress)), 0);
@@ -143,6 +143,9 @@ async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     // Only the owning host knows that worker termination has finished.
     assert.equal(guest.release_slot(stateAddress, guest.generation(stateAddress)), 1);
     assert.equal(guest.__stack_pointer.value, callerStack);
+    // A guest may already have published all effects when the host loses
+    // its report. Only surface failure after teardown and slot retirement.
+    if (errors.length) throw errors[0];
     return {result, state: snapshot(terminal), beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
 }
 
@@ -152,7 +155,6 @@ test('threaded module executes on a real worker and caller', async () => {
     assert.deepEqual(run.state, [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
     assert.equal(run.started, 1);
     assert.equal(run.workerReports.length, 1);
-    assert.equal(run.workerReports[0].error, undefined);
     assert.equal(run.workerReports[0].completed, 1);
     assert.ok(run.workerReports[0].threadId > 0);
     assert.equal(run.workerReports[0].stack, workerStackTop);
@@ -161,6 +163,44 @@ test('threaded module executes on a real worker and caller', async () => {
     assert.ok(run.workerReports[0].slot >= workerStackTop - 16384 &&
         run.workerReports[0].slot < workerStackTop);
     assert.ok(run.callerStack < workerStackTop - 16384);
+});
+
+test('compiled Crank contribution agrees on worker, caller and scalar paths', async () => {
+    const plain = new WebAssembly.Module(readFileSync(new URL('crank-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('crank-threaded.wasm', output)));
+    const scalarGuest = new WebAssembly.Instance(plain).exports;
+    // Independent sum of i*i + 1 over the inclusive range 1..1000.
+    const one = iterations * (iterations + 1) * (2 * iterations + 1) / 6 + iterations;
+    assert.equal(scalarGuest.contribution(7), 50);
+    assert.equal(scalarGuest.run_jobs(stateAddress, iterations, 0n), 2 * one);
+    const memory = sharedMemory();
+    const run = await runThreaded('normal', timeout, memory, module);
+    assert.equal(run.result, 2 * one);
+    assert.deepEqual(run.state, [2 * one, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
+    assert.ok(run.workerReports[0].threadId > 0);
+    assert.equal(run.workerReports[0].completed, 1);
+    const refused = await runThreaded('refused', timeout, memory, module);
+    assert.equal(refused.result, 2 * one);
+    assert.deepEqual(refused.state, [2 * one, iterations, 0, 2 * iterations, 0, phase.local, 0, 0]);
+
+    // The barrier isolates the peer's first Crank result (1*1 + 1).
+    const partial = await runThreaded('cancel-running', timeout, memory, module);
+    assert.equal(partial.result, -1);
+    assert.deepEqual(partial.state, [one + 2, iterations, 1, iterations, 2, phase.cancelled, 1, 1]);
+    assert.equal(partial.workerReports[0].completed, 0);
+});
+
+test('clean exit without a report fails after teardown without replay', async () => {
+    const memory = sharedMemory();
+    await assert.rejects(runThreaded('exit-before-report', timeout, memory), /Worker exited before report [(]0[)]/);
+    const words = state(memory);
+    assert.deepEqual(snapshot(words), [expected, iterations, iterations, iterations, 1, phase.idle, 0, 0]);
+    assert.deepEqual([...new Int32Array(memory.buffer, stateAddress + 64, 2)], [0, 0]);
+    // The failed submission is retired. A fresh generation may use its stack.
+    const next = await runThreaded('normal', timeout, memory);
+    assert.equal(next.result, expected);
+    assert.equal(words[phaseWord] >>> 3, 2);
+    assert.equal(next.workerReports[0].stack, workerStackTop);
 });
 
 test('refused worker startup replays both jobs on the caller', async () => {
@@ -438,5 +478,165 @@ test('two persistent peers reserve separate stacks until exit and claim each job
         assert.deepEqual(await Promise.all(exits), [[0], [0]]);
     } finally {
         await Promise.all(peers.map(peer => peer.terminate()));
+    }
+});
+
+test('shared growth preserves a paused frame, cancellation and stack ownership', async () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('growable.wasm', output)));
+    const memory = sharedMemory(6);
+    // Keep views of the original shared prefix across growth.
+    const words = state(memory);
+    const reservations = new Int32Array(memory.buffer, stateAddress + 64, 2);
+    const marker = new Uint32Array(memory.buffer, stateAddress + 80, 1);
+    const expectedPages = new Uint32Array(memory.buffer, stateAddress + 84, 1);
+    const liveSlots = [];
+    const peer = startPeer(memory, 'persistent', undefined, module);
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(_, address) {
+            const token = guest.generation(address);
+            peer.postMessage({token, pauseAfter: 1});
+            assert.notEqual(Atomics.wait(words, partialReady, 0, 5000), 'timed-out');
+            assert.equal(Atomics.load(words, partialReady), 1);
+            const slot = Atomics.load(marker, 0);
+            assert(slot >= workerStackTop - 16384 && slot < workerStackTop);
+            liveSlots.push(slot);
+            if (token <= 2) {
+                assert.equal(memory.grow(1), pages + token - 1);
+            } else {
+                assert.throws(() => memory.grow(1), RangeError);
+            }
+            // Existing views still point at the same bytes. Acquire a fresh
+            // view for the new extent and place a sentinel in its final word.
+            const extended = new Uint32Array(memory.buffer);
+            assert.equal(extended.byteLength, Math.min(6, pages + token) * 65536);
+            assert.equal(Atomics.load(extended, marker.byteOffset / 4), slot);
+            assert.deepEqual([...reservations], [1, 0]);
+            // The previous tail may already contain the next token, so
+            // validate the exact guest extent independently of its sentinel.
+            Atomics.store(expectedPages, 0, extended.byteLength / 65536);
+            Atomics.store(extended, extended.length - 1, token);
+            if (token === 2) {
+                assert.equal(guest.cancel_peer(address, token), 1);
+            } else {
+                Atomics.store(words, gate, 1);
+                Atomics.notify(words, gate);
+            }
+            return peer.threadId;
+        },
+    }}).exports;
+    try {
+        for (let token = 1; token <= 3; ++token) {
+            const report = once(peer, 'message', {signal: AbortSignal.timeout(10000)});
+            const result = guest.run_jobs(stateAddress, iterations, timeout);
+            const [reply] = await report;
+            const cancelled = token === 2;
+            assert.equal(reply.token, token);
+            assert.equal(reply.result, cancelled ? 0 : 1);
+            assert.equal(reply.stack, workerStackTop);
+            assert.equal(result, cancelled ? -1 : expected);
+            assert.equal(words[0], cancelled ? expected / 2 + 1 : expected);
+            assert.equal(new Uint32Array(memory.buffer).at(-1), token + 1);
+            assert.equal(guest.release_slot(stateAddress, token), 1);
+        }
+        assert.equal(new Set(liveSlots).size, 1);
+    } finally {
+        await peer.terminate();
+    }
+    assert.deepEqual([...new Int32Array(memory.buffer, reservations.byteOffset, 2)], [0, 0]);
+});
+
+test('two compiled Crank jobs borrow disjoint outputs across fallback and cancellation', async () => {
+    const plain = new WebAssembly.Module(readFileSync(new URL('buffers-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('buffers-threaded.wasm', output)));
+    const scalarGuest = new WebAssembly.Instance(plain).exports;
+    // Include the gap between slices and one guard word on each outer edge.
+    const left = 73728, right = 77824;
+    function prepare(memory) {
+        const words = new Uint32Array(memory.buffer, left - 4, (right - left) / 4 + iterations + 2);
+        words.fill(0x12345678);
+        const first = 1, second = first + (right - left) / 4;
+        for (let i = 0; i < iterations; ++i) {
+            words[first + i] = 10 + i;
+            words[second + i] = 20 + i;
+        }
+        return words;
+    }
+    const words = prepare(scalarGuest.memory);
+    function oracle(count) {
+        const output = words.slice();
+        let total = 0;
+        for (let i = 0; i < iterations; ++i) {
+            output[1 + i] = 11 + 2 * i;
+            total += output[1 + i];
+            if (i < count) {
+                output[1 + (right - left) / 4 + i] = 23 + 3 * i;
+                total += 23 + 3 * i;
+            }
+        }
+        return {total, output};
+    }
+    const full = oracle(iterations), partial = oracle(1), none = oracle(0);
+    const before = words.slice();
+    assert.equal(scalarGuest.run_jobs(stateAddress, iterations + 1, 0n), -4);
+    assert.equal(scalarGuest.run_jobs(left, iterations, 0n), -4);
+    assert.deepEqual(words, before);
+    assert.equal(scalarGuest.run_jobs(stateAddress, iterations, 0n), full.total);
+    assert.deepEqual(words, full.output);
+    const memory = sharedMemory();
+    for (const [mode, expected] of [['normal', full], ['refused', full], ['startup-failure', none],
+                                    ['cancel-running', partial], ['normal', full]]) {
+        const outputs = prepare(memory);
+        const run = await runThreaded(mode, timeout, memory, module);
+        assert.equal(run.result, expected === full ? full.total : -1);
+        assert.equal(run.state[0], expected.total);
+        assert.deepEqual(outputs, expected.output);
+        if (mode === 'normal') assert.equal(run.workerReports[0].completed, 1);
+        if (mode === 'refused') assert.equal(run.started, 0);
+    }
+});
+
+test('compiler-emitted spawn frames join on a worker and on startup refusal', async () => {
+    const plain = new WebAssembly.Module(readFileSync(new URL('spawn-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
+    assert.deepEqual(WebAssembly.Module.imports(plain), []);
+    const scalarGuest = new WebAssembly.Instance(plain).exports;
+    assert.equal(scalarGuest.uni_run(), 0);
+    for (const refuse of [true, false]) {
+        const memory = sharedMemory();
+        const join = new Int32Array(memory.buffer, stateAddress, 1);
+        let worker, workerId, report, submissions = 0;
+        const guest = new WebAssembly.Instance(module, {env: {
+            memory,
+            start_worker(selector, frame) {
+                ++submissions;
+                assert.equal(selector, 1);
+                assert.equal(Atomics.load(join, 0), frame);
+                assert(frame >= guest.__stack_pointer.value && frame < top);
+                if (refuse) return -1;
+                worker = startPeer(memory, 'spawn-group', frame, module);
+                workerId = worker.threadId;
+                report = once(worker, 'message', {signal: AbortSignal.timeout(10000)});
+                return worker.threadId;
+            },
+        }}).exports;
+        const top = guest.__stack_pointer.value;
+        try {
+            // The Crank program checks both joined results, the contents of
+            // both mutable slices and the untouched ends of the backing array.
+            assert.equal(guest.uni_run(), 0);
+            assert.equal(submissions, 1);
+            assert.equal(guest.__stack_pointer.value, top);
+            assert.equal(Atomics.load(join, 0), 2);
+            if (!refuse) {
+                const [reply] = await report;
+                assert.equal(reply.threadId, workerId);
+                assert.equal(reply.completed, 1);
+                assert.equal(reply.duplicate, 0);
+                assert.equal(reply.stack, workerStackTop);
+            }
+        } finally {
+            await worker?.terminate();
+        }
     }
 });

@@ -942,10 +942,10 @@ guests and rely on engine validation before linking. Production
 `--component` builds still reject core imports.
 
 The private [stdin adapter](../../tools/checks/wasm_input_component.py)
-encodes both a single-byte probe and a bounded chunk reader. They request
-stdin, a monotonic timer, streams, errors and polling. Each call borrows both
-subscriptions for one poll, checks the deadline before reading and drops both
-subscription owners before closing the stream. Linux pipe tests compare
+encodes a single-byte probe, a bounded chunk reader and a fill operation.
+They request stdin, a monotonic timer, streams, errors and polling. Each poll
+borrows both subscriptions. Each call checks readiness before reading and
+drops both subscription owners before closing the stream. Linux pipe tests compare
 the binary and WAT single-byte paths for readiness, deadlines, bytes and EOF.
 
 The chunk reader accepts a limit from 1 through 4096 bytes and performs one
@@ -955,6 +955,26 @@ limits fail before opening stdin. The poll indices and byte list use the
 same scratch area at different times. Calls are sequential and the canonical
 lift copies each result before scratch reuse. Tests retain earlier results
 through later reads, including a full 4096-byte transfer and EOF.
+
+The fill operation uses the same limit and one monotonic timer for all reads
+in a call. It polls the original subscriptions before each read of at most
+256 bytes. When input and timer are both ready, the timer wins. Before the
+next poll can overwrite scratch, the guest appends the bytes to a separate
+4096-byte region. The caller receives a record with the accumulated bytes
+and a terminal status, including partial data on timeout, EOF, an empty
+read or a host failure. Wasmtime tests check real pipe reads and use a
+controlled provider to observe timer creation and resource destruction.
+
+The separate [stdout probe](../../tools/checks/wasm_output_component.py)
+requests an output stream, two pollables and one monotonic deadline for
+the transfer. It polls before each `check-write`, sends at most the granted
+byte count and retries a zero grant once after polling again. It checks
+readiness and credit again after `flush`. The result reports the number of
+bytes accepted by successful writes even when a later operation fails or
+times out. Only `complete` confirms the flush for a nonempty transfer.
+The guest accepts up to 4096 bytes. Larger arguments return `invalid-length`
+if they fit the 65,472-byte argument area. A larger list traps during
+canonical lowering before the guest opens stdout.
 
 Diagnostics: **E217** WIT construct with no mapping (e.g. `flags` until
 implemented, `future`/`stream` before phase 4), reported by the ingestion tool and

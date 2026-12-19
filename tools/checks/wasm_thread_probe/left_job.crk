@@ -1,0 +1,4 @@
+export extern "C" fn add_index(out: mut []u32, index: u32) -> u32 {
+    out[index] += index + 1
+    return out[index]
+}

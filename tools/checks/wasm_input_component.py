@@ -1,13 +1,14 @@
 """Private WASI 0.2.3 adapter for a bounded stdin read with a monotonic timer.
 
-The guest may poll two subscriptions and read up to 4096 bytes per call. It shares
-scratch storage through core functions, never an ambient filesystem handle.
+The guest may poll input, a deadline and a caller-supplied cancellation
+source. It reads up to 4096 bytes per call and shares scratch storage through
+core functions, never an ambient filesystem handle.
 """
 from crank_lang.backends.direct_wasm.wasm_binary import (
-    Module, OP, call, const, local_get, local_set, local_tee, memory_op, sleb, uleb,
+    Module, OP, call, const, local_get, local_set, local_tee, memory_copy, memory_op, sleb, uleb,
 )
 from crank_lang.backends.shared.wasm_component import (
-    Enum, List, Result, _CORE_FUNC, _CORE_MEMORY, _FUNC, _TYPE, _name, _vec,
+    Enum, List, Record, Result, _CORE_FUNC, _CORE_MEMORY, _FUNC, _TYPE, _name, _vec,
 )
 from tools.checks.wasm_pollable_component import _PollableComponent, _export, _function
 
@@ -16,6 +17,14 @@ MAX_CHUNK = 4096
 _CHUNK_PAYLOAD = 48
 _SCALAR_PAYLOAD = 16
 _READ_ERROR = Enum('read-error', ('deadline', 'closed', 'would-block', 'last-operation-failed', 'invalid-length'))
+
+
+_FILL_STATUS = Enum('fill-status', _READ_ERROR.labels + ('complete',))
+_FILL_RESULT = Record('fill-result', (('data', List('u8')), ('status', _FILL_STATUS)))
+_CANCEL_STATUS = Enum('fill-status', _FILL_STATUS.labels + ('cancelled',))
+_CANCEL_RESULT = Record('fill-result', (('data', List('u8')), ('status', _CANCEL_STATUS)))
+_FILL_OUTPUT = _CHUNK_PAYLOAD + MAX_CHUNK
+_READ_STEP = 256
 
 
 class _Interface:
@@ -53,9 +62,10 @@ def _trap_if(condition):
     return condition + OP['if'] + b'\x40' + OP['unreachable'] + OP['end']
 
 
-def _scratch(capacity, payload):
-    # 0..7 handles, 8..15 poll list descriptor, 24..35 read result.
-    # Poll indices and input bytes reuse a payload disjoint from both results.
+def _scratch(capacity, payload, *, fill=False, incoming=False):
+    # Two or three handles at 0, poll list descriptor at 8 or 12, read result at 24.
+    # 36..47 hold the optional fill result descriptor. Poll indices and
+    # input bytes reuse a payload disjoint from all result descriptors.
     module = Module()
     module.declare_memory(1, 1, 'memory')
     alloc = module.declare_function(('i32',) * 4, 'i32', 'realloc')
@@ -66,10 +76,21 @@ def _scratch(capacity, payload):
         module.define_function(index, (), local_get(0) + memory_op(operation))
     store = module.declare_function(('i32', 'i32'), None, 'store')
     module.define_function(store, (), local_get(0) + local_get(1) + memory_op('i32.store'))
+    if incoming:
+        # Keep the caller's byte list disjoint from subsequent poll results.
+        # Requests exceeding the single scratch page trap before guest entry.
+        data = module.declare_function(('i32',) * 4, 'i32', 'incoming')
+        module.define_function(data, (), _trap_if(local_get(0) + local_get(3) + _i32(65536 - 64)
+                                                  + OP['i32.gt_u'] + OP['i32.or']) + _i32(64))
+    if fill:
+        # Keep the accumulated prefix outside the reusable poll/read area.
+        append = module.declare_function(('i32', 'i32'), None, 'append')
+        module.define_function(append, (), _i32(_FILL_OUTPUT) + local_get(0) + OP['i32.add']
+                               + _i32(payload) + local_get(1) + memory_copy())
     return module.encode()
 
 
-class _InputComponent(_PollableComponent):
+class _StreamComponent(_PollableComponent):
     def _poll_types(self, blocking):
         poll = _Interface()
         item = poll.export('pollable')
@@ -79,63 +100,86 @@ class _InputComponent(_PollableComponent):
         poll.function('poll', [('in', sleb(items, 33))], sleb(indices, 33))
         return poll.declarations
 
-    def streams(self):
+    def streams(self, direction):
         errors = self._interface('wasi:io/error@0.2.3', [_export('error', _TYPE, b'\x01')])
         self.error = self._resource(errors, 'error')
         streams = _Interface()
         item = streams.alias('pollable', self.pollable)
-        stream = streams.export('input-stream')
+        stream = streams.export(direction)
         failure = streams.alias('error', self.error)
         owned = streams.define(b'\x69' + uleb(failure))
         cases = [_name('last-operation-failed') + b'\x01' + sleb(owned, 33) + b'\0', _name('closed') + b'\0\0']
         reason = streams.export('stream-error', streams.define(b'\x71' + _vec(cases)))
         receiver = streams.define(b'\x68' + uleb(stream))
         data = streams.define(b'\x70' + self.valtype('u8'))
-        result = streams.define(b'\x6a\x01' + sleb(data, 33) + b'\x01' + sleb(reason, 33))
-        params = [('self', sleb(receiver, 33)), ('len', self.valtype('u64'))]
-        streams.function('[method]input-stream.read', params, sleb(result, 33))
+        self._methods(streams, receiver, data, reason)
         owner = streams.define(b'\x69' + uleb(item))
-        streams.function('[method]input-stream.subscribe', [('self', sleb(receiver, 33))], sleb(owner, 33))
+        streams.function(f'[method]{direction}.subscribe', [('self', sleb(receiver, 33))], sleb(owner, 33))
         index = self._interface('wasi:io/streams@0.2.3', streams.declarations)
-        self.stream = self._resource(index, 'input-stream')
+        self.stream = self._resource(index, direction)
         return index
 
-    def stdin(self):
-        stdin = _Interface()
-        stream = stdin.alias('input-stream', self.stream)
-        owner = stdin.define(b'\x69' + uleb(stream))
-        stdin.function('get-stdin', [], sleb(owner, 33))
-        return self._interface('wasi:cli/stdin@0.2.3', stdin.declarations)
+    def stdio(self, name, direction):
+        interface = _Interface()
+        stream = interface.alias(direction, self.stream)
+        owner = interface.define(b'\x69' + uleb(stream))
+        interface.function('get-' + name, [], sleb(owner, 33))
+        return self._interface(f'wasi:cli/{name}@0.2.3', interface.declarations)
 
-    def wrap_input(self, guest, *, chunks=False):
-        streams = self.streams()
-        self.bind(self.stdin(), 'get-stdin', 'open')
-        self.bind(streams, '[method]input-stream.subscribe', 'subscribe')
-        self.bind(self.clock(), 'subscribe-duration', 'timer')
-        self.bind(self.poll, 'poll', 'poll')
-        self.bind(streams, '[method]input-stream.read', 'read')
-        scratch = _scratch(MAX_CHUNK, _CHUNK_PAYLOAD) if chunks else _scratch(8, _SCALAR_PAYLOAD)
+
+    def _lower(self, scratch, *, fill=False, incoming=False):
         self.add('core module', scratch)
         self.add('core instance', b'\0\0\0')
         self.add('alias', _CORE_MEMORY + b'\x01\0' + _name('memory'))
         # Keep allocator private at core function 0. Only list-returning
         # imports get canonical memory and realloc options.
         helpers = ['realloc', 'load', 'byte', 'store']
+        if fill:
+            helpers.append('append')
+        if incoming:
+            self.incoming_allocator = len(helpers)
+            helpers.append('incoming')
         for name in helpers:
             self.add('alias', _CORE_FUNC + b'\x01\0' + _name(name))
-        names = [None] + helpers[1:]
+        names = [None if name in ('realloc', 'incoming') else name for name in helpers]
         for index, name in enumerate(self.bindings):
             options = [b'\x03\0', b'\x04\0'] if name in ('poll', 'read') else []
+            if name in ('check', 'write', 'flush'):
+                options = [b'\x03\0']
             self.add('canon', b'\x01\0' + uleb(index) + _vec(options))
             names.append(name)
         for name, resource in [('drop', self.pollable), ('close', self.stream), ('drop-error', self.error)]:
             self.add('canon', b'\x03' + uleb(resource))
             names.append(name)
+        return names
+
+
+class _InputComponent(_StreamComponent):
+    def _methods(self, streams, receiver, data, reason):
+        result = streams.define(b'\x6a\x01' + sleb(data, 33) + b'\x01' + sleb(reason, 33))
+        params = [('self', sleb(receiver, 33)), ('len', self.valtype('u64'))]
+        streams.function('[method]input-stream.read', params, sleb(result, 33))
+
+    def wrap_input(self, guest, *, chunks=False, fill=False, cancel=False):
+        streams = self.streams('input-stream')
+        self.bind(self.stdio('stdin', 'input-stream'), 'get-stdin', 'open')
+        self.bind(streams, '[method]input-stream.subscribe', 'subscribe')
+        self.bind(self.clock(), 'subscribe-duration', 'timer')
+        self.bind(self.poll, 'poll', 'poll')
+        self.bind(streams, '[method]input-stream.read', 'read')
+        scratch = (_scratch(MAX_CHUNK, _CHUNK_PAYLOAD, fill=fill) if chunks
+                   else _scratch(8, _SCALAR_PAYLOAD))
+        names = self._lower(scratch, fill=fill)
         if chunks:
             params = [('delay', self.valtype('u64')), ('limit', self.valtype('u32'))]
             # The guest returns the read result address. The lift copies its
             # list before the next call can reuse the scratch memory.
-            return self._lift(guest, 'host', 'run', params, Result(List('u8'), _READ_ERROR), names,
+            result = _FILL_RESULT if fill else Result(List('u8'), _READ_ERROR)
+            if cancel:
+                borrow = self.define(b'\x68' + uleb(self.pollable))
+                params.append(('cancel', sleb(borrow, 33)))
+                result = _CANCEL_RESULT
+            return self._lift(guest, 'host', 'run', params, result, names,
                               prior_modules=1, options=[b'\x03\0'])
         params = [('delay', self.valtype('u64')), ('consume', self.valtype('bool'))]
         return self._lift(guest, 'host', 'run', params, 'u32', names, prior_modules=1)
@@ -151,6 +195,22 @@ def encode_chunk_reader():
     return _InputComponent(blocking=False).wrap_input(_guest(chunks=True), chunks=True)
 
 
+def encode_fill_reader():
+    """Accumulate up to limit bytes using a single deadline for the whole call."""
+    guest = _guest(chunks=True, fill=True)
+    return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True)
+
+
+def encode_cancellable_reader():
+    """Lift run(delay, limit, cancel: borrow<pollable>) -> fill-result.
+
+    A reported cancellation wins over deadline and data, preserving the
+    prefix from earlier reads. The caller retains the cancellation owner.
+    """
+    guest = _guest(chunks=True, fill=True, cancel=True)
+    return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True, cancel=True)
+
+
 def _return_if(condition, value):
     return condition + OP['if'] + b'\x40' + _i32(value) + OP['return'] + OP['end']
 
@@ -160,7 +220,24 @@ def input_guest(*, leak_subscription=False):
     return _guest(chunks=False, leak_subscription=leak_subscription)
 
 
-def _guest(*, chunks, leak_subscription=False):
+def _poll_mask(poll, load, handles, descriptor, payload, count, index, mask):
+    """Poll handles stored at address zero and fold validated indices into a local bit mask."""
+    return b''.join([
+        _i32(0) + local_set(mask),
+        _i32(0) + _i32(handles) + _i32(descriptor) + poll,
+        _trap_if(_i32(descriptor) + load + _i32(payload) + OP['i32.ne']),
+        _i32(descriptor + 4) + load + local_set(count),
+        _trap_if(local_get(count) + _i32(1) + OP['i32.sub'] + _i32(handles) + OP['i32.ge_u']),
+        OP['loop'] + b'\x40',
+        local_get(count) + _i32(1) + OP['i32.sub'] + local_tee(count),
+        _i32(4) + OP['i32.mul'] + _i32(payload) + OP['i32.add'] + load + local_set(index),
+        _trap_if(local_get(index) + _i32(handles) + OP['i32.ge_u']),
+        local_get(mask) + _i32(1) + local_get(index) + OP['i32.shl'] + OP['i32.or'] + local_set(mask),
+        local_get(count) + OP['br_if'] + b'\0' + OP['end'],
+    ])
+
+
+def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False):
     payload = _CHUNK_PAYLOAD if chunks else _SCALAR_PAYLOAD
     module = Module()
 
@@ -178,6 +255,8 @@ def _guest(*, chunks, leak_subscription=False):
     drop = host('drop', ('i32',))
     close = host('close', ('i32',))
     drop_error = host('drop-error', ('i32',))
+    if fill:
+        append = host('append', ('i32', 'i32'))
 
     # A successful chunk is already in canonical list form at 24. Return
     # zero for that case, or the byte itself in the original scalar probe.
@@ -187,6 +266,9 @@ def _guest(*, chunks, leak_subscription=False):
 
     read_status = module.declare_function(('i32', 'i32', 'i32'), 'i32')
     module.define_function(read_status, (), b''.join([
+        # Cancellation takes priority over an expired timer and ready data.
+        _return_if(local_get(1) + _i32(4) + OP['i32.and'],
+                   256 + _CANCEL_STATUS.labels.index('cancelled')) if cancel else b'',
         _return_if(local_get(1) + _i32(2) + OP['i32.and'], status('deadline')),
         local_get(0) + local_get(2) + OP['i64.extend_i32_u'] + _i32(24) + read,
         _i32(24) + byte + OP['if'] + b'\x40',
@@ -198,14 +280,46 @@ def _guest(*, chunks, leak_subscription=False):
         _i32(0) if chunks else _i32(28) + load + byte,
     ]))
 
-    run = module.declare_function(('i64', 'i32'), 'i32', 'run')
-    stream, count, index, mask = 2, 3, 4, 5
-    if chunks:
+    params = ('i64', 'i32', 'i32') if cancel else ('i64', 'i32')
+    run = module.declare_function(params, 'i32', 'run')
+    stream, count, index, mask, total, length = range(len(params), len(params) + 6)
+    handles = 3 if cancel else 2
+    descriptor = 4 * handles
+    # resource.drop removes the guest borrow, leaving the host's owner alive.
+    release_borrow = local_get(2) + drop if cancel else b''
+    invalid_limit = local_get(1) + _i32(1) + OP['i32.sub'] + _i32(MAX_CHUNK) + OP['i32.ge_u']
+    poll_once = _poll_mask(poll, load, handles, descriptor, payload, count, index, mask)
+    if fill:
+        # Record at 36: list pointer, length and terminal status. Errors
+        # describe why the loop stopped, retaining every byte already read.
+        check = (_i32(36) + _i32(_FILL_OUTPUT) + store + _i32(40) + _i32(0) + store
+                 + invalid_limit + OP['if'] + b'\x40'
+                 + release_borrow + _i32(44) + _i32(_FILL_STATUS.labels.index('invalid-length')) + store
+                 + _i32(36) + OP['return'] + OP['end'])
+        consume = b''.join([
+            OP['block'] + b'\x40' + OP['loop'] + b'\x40',
+            poll_once,
+            # Clamp the next request to the unfilled suffix and one step.
+            local_get(1) + local_get(total) + OP['i32.sub'] + local_set(length),
+            local_get(stream) + local_get(mask),
+            local_get(length) + _i32(_READ_STEP),
+            local_get(length) + _i32(_READ_STEP) + OP['i32.lt_u'] + OP['select'],
+            call(read_status) + local_tee(mask) + OP['br_if'] + b'\x01',
+            # A successful read is strictly positive and bounded above by
+            # the request. Copy now, before the next poll reuses the bytes.
+            local_get(total) + _i32(32) + load + local_tee(length) + append,
+            local_get(total) + local_get(length) + OP['i32.add'] + local_tee(total),
+            local_get(1) + OP['i32.lt_u'] + OP['br_if'] + b'\0',
+            _i32(256 + _FILL_STATUS.labels.index('complete')) + local_set(mask),
+            OP['end'] + OP['end'],
+        ])
+        finish = (_i32(40) + local_get(total) + store
+                  + _i32(44) + local_get(mask) + _i32(256) + OP['i32.sub'] + store + _i32(36))
+    elif chunks:
         # Keep invalid arguments side-effect free, including no subscription.
         fail = (_i32(24) + _i32(1) + store
                 + _i32(28) + local_get(mask) + _i32(256) + OP['i32.sub'] + store)
-        check = (local_get(1) + _i32(1) + OP['i32.sub'] + _i32(MAX_CHUNK) + OP['i32.ge_u']
-                 + OP['if'] + b'\x40' + _i32(status('invalid-length')) + local_set(mask) + fail
+        check = (invalid_limit + OP['if'] + b'\x40' + _i32(status('invalid-length')) + local_set(mask) + fail
                  + _i32(24) + OP['return'] + OP['end'])
         consume = local_get(stream) + local_get(mask) + local_get(1) + call(read_status) + local_set(mask)
         finish = local_get(mask) + OP['if'] + b'\x40' + fail + OP['end'] + _i32(24)
@@ -214,21 +328,14 @@ def _guest(*, chunks, leak_subscription=False):
         consume = (local_get(1) + OP['if'] + b'\x40' + local_get(stream) + local_get(mask)
                    + _i32(1) + call(read_status) + local_set(mask) + OP['end'])
         finish = local_get(mask)
-    module.define_function(run, ('i32',) * 4, b''.join([
+    module.define_function(run, ('i32',) * (6 if fill else 4), b''.join([
         check,
         _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(4) + local_get(0) + timer + store,
-        _i32(0) + _i32(2) + _i32(8) + poll,
-        _trap_if(_i32(8) + load + _i32(payload) + OP['i32.ne']),
-        _i32(12) + load + local_set(count),
-        _trap_if(local_get(count) + _i32(1) + OP['i32.sub'] + _i32(1) + OP['i32.gt_u']),
-        OP['loop'] + b'\x40',
-        local_get(count) + _i32(1) + OP['i32.sub'] + local_tee(count),
-        _i32(4) + OP['i32.mul'] + _i32(payload) + OP['i32.add'] + load + local_set(index),
-        _trap_if(local_get(index) + _i32(1) + OP['i32.gt_u']),
-        local_get(mask) + _i32(1) + local_get(index) + OP['i32.shl'] + OP['i32.or'] + local_set(mask),
-        local_get(count) + OP['br_if'] + b'\0' + OP['end'],
+        _i32(8) + local_get(2) + store if cancel else b'',
+        b'' if fill else poll_once,
         consume,
+        release_borrow,
         _i32(4) + load + drop,
         b'' if leak_subscription else _i32(0) + load + drop,
         local_get(stream) + close + finish,

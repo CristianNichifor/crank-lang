@@ -426,24 +426,35 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
     for (unsigned i = 0; i < n; i++) { tasks[i]->batch = tasks; tasks[i]->index = i; tasks[i]->outer = uni_running; }
     UNI_POOL_LOCK();
     if (!uni_pool.started) {
-        uni_pool.started = 1;
+        uni_pool.started = -1; /* No queue consumer until a worker starts. */
 #ifdef _WIN32
         /* Reserved as large as the usual 8 MiB of a pthread; Windows guards every
            stack and probes each page of a larger frame, so no guard to add. */
         for (int i = 0; i < UNI_THREADS - 1; i++) {
             void *thread = CreateThread(0, UNI_WORKER_STACK, uni_pool_worker, 0, UNI_STACK_RESERVATION, 0);
-            if (thread) CloseHandle(thread);
+            if (thread) { uni_pool.started = 1; CloseHandle(thread); }
         }
 #else
         pthread_attr_t guarded;
-        int plain = pthread_attr_init(&guarded) || pthread_attr_setguardsize(&guarded, UNI_WORKER_GUARD);
+        int initialized = !pthread_attr_init(&guarded);
+        int plain = !initialized || pthread_attr_setguardsize(&guarded, UNI_WORKER_GUARD);
         for (int i = 0; i < UNI_THREADS - 1; i++) {
             pthread_t thread;
             /* A limit on address space can refuse the guard. */
             if ((!plain && !pthread_create(&thread, &guarded, uni_pool_worker, 0))
-                || !pthread_create(&thread, 0, uni_pool_worker, 0)) pthread_detach(thread);
+                || !pthread_create(&thread, 0, uni_pool_worker, 0)) {
+                uni_pool.started = 1;
+                pthread_detach(thread);
+            }
         }
+        if (initialized) pthread_attr_destroy(&guarded);
 #endif
+    }
+    if (uni_pool.started < 0) {
+        UNI_POOL_UNLOCK();
+        /* Preserve the task context for trap ordering and nested batches. */
+        for (unsigned i = 0; i < n; i++) uni_run_task(tasks[i]);
+        return;
     }
     for (unsigned i = 1; i < n && uni_pool.count < UNI_TASK_QUEUE; i++, queued++) {
         uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = tasks[i];
