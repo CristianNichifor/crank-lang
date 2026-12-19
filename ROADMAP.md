@@ -53,7 +53,7 @@ The latest merged changes on `dev` include the following.
 - [Native integer SIMD](docs/reference/simd-int.md) is opt-in. The default
   remains scalar. Wasm instruction prices still require review.
 - The [borrowed dispatch API](docs/reference/borrowed-dispatch.md) selects
-  indirect calls for checked trait implementations from Python. Crank source
+  indirect calls for checked trait implementations from Python or `crank build`. Crank source
   still uses static trait syntax.
 - [Wasm workers](docs/reference/wasm-workers.md) run eligible compute groups
   with one Node worker. The scheduler still runs host effects on the caller.

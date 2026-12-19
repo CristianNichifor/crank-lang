@@ -25,7 +25,8 @@ class BorrowedDispatchCliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for args, message in [((FLAG, "Track=Counter,"), "expects TRAIT"),
                                   ((FLAG, "Track=Counter,Counter"), "distinct"),
-                                  ((FLAG, "Track=Counter", FLAG, "Track=Ledger"), "one trait"),
+                                  ((FLAG, "Track=Counter", FLAG, "Track=Ledger"), "one selection per distinct trait"),
+                                  ((FLAG, "Track=Counter", FLAG, "Missing=Ledger"), "unknown trait"),
                                   ((FLAG, "Missing=Counter"), "unknown trait"),
                                   ((FLAG, "Track=Missing"), "plain concrete record")]:
                 with self.subTest(options=args):
@@ -37,6 +38,26 @@ class BorrowedDispatchCliTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("E172", result.stderr)
             self.assertFalse(list(Path(folder).iterdir()))
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_multiple_traits_across_compiled_backends(self):
+        source = PROGRAM.with_name("borrowed-dispatch-traits.crk")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            for backend in (("--target", "both"), DIRECT):
+                result = self.build(output, *backend, FLAG, "Increase=Meter,Counter",
+                                    FLAG, "Check=Meter", source=source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                facts = json.loads((output / "build.json").read_text())
+                self.assertEqual(facts["borrowed_dispatch"], [
+                    {"trait": "Increase", "records": ["Meter", "Counter"]},
+                    {"trait": "Check", "records": ["Meter"]},
+                ])
+                wasm = ["node", ROOT / "runtime/js/wasm-call.mjs", output]
+                self.assertEqual(subprocess.check_output(wasm, text=True, timeout=30), "31\n")
+                if backend != DIRECT:
+                    native = [output / host_target().program_name]
+                    self.assertEqual(subprocess.check_output(native, text=True, timeout=30), "31\n")
 
     def test_selection_is_per_build(self):
         with tempfile.TemporaryDirectory() as folder:

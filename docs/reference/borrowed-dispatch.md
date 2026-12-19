@@ -2,8 +2,8 @@
 
 Use `crank build --borrowed-dispatch TRAIT=RECORD[,RECORD...]` to lower
 selected trait calls through typed function values. Omit the option for
-ordinary static calls. Each build accepts one trait and a list of distinct
-plain record names. The source still uses ordinary trait calls.
+ordinary static calls. Repeat the flag for another trait. List all selected
+plain records for a trait together. The source still uses ordinary trait calls.
 
 ## Command line
 
@@ -20,15 +20,31 @@ node runtime/js/wasm-call.mjs outputs/track
 node runtime/js/wasm-call.mjs outputs/track-direct
 ```
 
-With `--build-facts`, the `borrowed_dispatch` field of `build.json` records
-the trait and records selected for this build. Selecting only `Track=Counter`
-leaves calls on `Ledger` static. The option applies only to `build`.
+Selecting only `Track=Counter` leaves calls on `Ledger` static. The option
+applies only to `build`. To select [two traits with a common parent](../../tests/fixtures/borrowed-dispatch-traits.crk),
+pass each trait once.
+
+```sh
+./crank build tests/fixtures/borrowed-dispatch-traits.crk --target wasm \
+  --wasm-backend direct --borrowed-dispatch Increase=Meter,Counter \
+  --borrowed-dispatch Check=Meter --build-facts -o outputs/multi
+node runtime/js/wasm-call.mjs outputs/multi
+```
+
+This prints `31`. Both selections inherit `Read.get` and share one indirect
+caller for it. Each trait declares its own `apply` method. Those methods
+have separate callers, preserving their different receiver modes and results.
+
+With `--build-facts`, `build.json` records a single selection in
+`borrowed_dispatch` as an object with `trait` and `records` fields.
+Multiple selections produce an array of those objects in command-line order.
 
 ## Python API
 
 The Python compiler API can lower ordinary trait calls through typed function
-values. Pass a `BorrowedDispatch` selection to `crank_lang.ir.ir.lower` or
-`lower_with_native_evidence`. Omitting the option keeps static dispatch. The
+values. Pass a `BorrowedDispatch` selection or a nonempty tuple of selections
+to `crank_lang.ir.ir.lower` or `lower_with_native_evidence`. Each trait may
+appear once. Omitting the option keeps static dispatch. The
 selection applies to one lowering of a checked program. It leaves the checker
 available for another lowering.
 

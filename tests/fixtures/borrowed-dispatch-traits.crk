@@ -1,0 +1,27 @@
+trait Read { fn get(self: ref Self) -> i32 }
+trait Label { fn id(self: ref Self) -> u32 }
+trait Increase: Read { fn apply(self: mut Self, n: i32) }
+trait Check: Label + Read { fn apply(self: ref Self, n: i32) -> bool }
+
+type Counter { value: i32 }
+type Meter { value: i32, serial: u32 }
+
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+impl Read for Meter { fn get(self: ref Self) -> i32 { return self.value } }
+impl Label for Meter { fn id(self: ref Self) -> u32 { return self.serial } }
+impl Increase for Counter { fn apply(self: mut Self, n: i32) { self.value += n } }
+impl Increase for Meter { fn apply(self: mut Self, n: i32) { self.value += n * 2 } }
+impl Check for Meter { fn apply(self: ref Self, n: i32) -> bool { return self.value == n } }
+
+fn run() -> i32 {
+    mut x = Counter { value: 1 }
+    mut y = Meter { value: 3, serial: 12 }
+    Increase.apply(mut x, 7)
+    Increase.apply(mut y, Read.get(ref x))
+    if !Check.apply(ref y, 19) { return -1 }
+    return Read.get(ref y) + Label.id(ref y) as i32
+}
+
+fn main() { print(run()) }
+
+test "shared parent and unrelated apply methods" { assert_equal(run(), 31) }

@@ -82,11 +82,8 @@ def _temporary(ir, i, token, ty, signature, route, thunk):
     return _forward(ir, f"__borrow_temp_{ty}_{i}", token, (ty, *signature.args[1:]), signature.elem, invoke)
 
 
-def apply_borrowed_dispatch(lowerer, selection):
-    """Rewrite only instantiated methods after normal checking and lowering."""
-    checker, ir = lowerer.checker, lowerer.ir
-    layouts = _Layouts(checker)
-    selected = {}
+def _select(lowerer, selection, layouts, slots, selected):
+    checker = lowerer.checker
     for name in selection.records:
         ty = Ty(name)
         record = checker.records.get(name)
@@ -95,14 +92,28 @@ def apply_borrowed_dispatch(lowerer, selection):
         table = layouts.table(selection.trait, ty)
         if not table.slots:
             raise ValueError(f"{selection.trait}: trait has no dispatchable methods")
-        for i, slot in enumerate(table.slots):
+        for slot in table.slots:
+            # One slot per declaring trait and method. Siblings can share
+            # inherited methods even when their local slot numbers differ.
+            i = slots.setdefault(slot.method, len(slots))
             params, result, _ = _validate_target(table, slot)
             signature = function_type((_ENV, *(p[0] for p in params[1:])), result)
             # A default method may never have been instantiated. Do not
             # introduce dead specializations or reorder existing diagnostics.
             key = lowerer.specializations.get((slot.function, slot.bindings))
             if key is not None:
-                selected[key] = i, ty, slot.requires_mut, signature
+                entry = i, ty, slot.requires_mut, signature
+                if selected.setdefault(key, entry) != entry:
+                    raise ValueError("conflicting borrowed dispatch targets")
+
+
+def apply_borrowed_dispatch(lowerer, selections):
+    """Resolve all selections before rewriting any checked calls."""
+    ir = lowerer.ir
+    layouts = _Layouts(lowerer.checker)
+    slots, selected = {}, {}
+    for selection in selections:
+        _select(lowerer, selection, layouts, slots, selected)
     # Check the final specialized ABI too, including defaults and inherited
     # implementations. The erased function type alone cannot distinguish
     # receiver modes or concrete layouts.
