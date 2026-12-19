@@ -322,10 +322,14 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
 - More test helpers import the POSIX `resource` module.
 - Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
   while the compiler reports the long one; paths print with backslashes and
-  output with CRLF; git checks text files out with CRLF, so file digests
-  differ; `sh` and `make` start WSL; `gh` has no token; some command
+  output with CRLF; `sh` and `make` start WSL; `gh` has no token; some command
   lines pass the length limit; `go` and `zig` are missing.
 - Entries marked "not yet traced" still need a look.
+
+Git keeps tracked `.crk` files at LF on every platform. The SBOM and semantic
+dependency tests write LF and CRLF fixtures as explicit bytes. Both suites
+check the exact on-disk digests. Source spans use decoded text, so a change
+from LF to CRLF changes the manifest key while preserving import positions.
 
 The `WINDOWS_*` names in `tests/conftest.py` hold these causes; the unit job
 runs as four shards (`PLATFORM_UNIT_SHARD`).

@@ -30,7 +30,6 @@ WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
 WINDOWS_LONGPATH = "a command line passes the Windows length limit"
 WINDOWS_CRLF = "prints CRLF line ends where the test expects LF"
 WINDOWS_RESOURCE = "imports the POSIX-only resource module, directly or through a helper"
-WINDOWS_DIGEST = "git checks text files out with CRLF on Windows, so file digests differ"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
@@ -207,10 +206,6 @@ PLATFORM_GAPS = {
         "tests/test_freestanding_profile.py": WINDOWS_SHORT,
         "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_graph_ordinals_import_occurrences_and_decoded_spans_match_loader":
             WINDOWS_SHORT,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_ordered_sources_edges_and_spans_are_deterministic":
-            WINDOWS_SHORT,
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_resolution_probes_are_ordered_frozen_and_detached":
-            WINDOWS_SHORT,
         "tests/test_trap_reports.py": WINDOWS_SHORT + "; also the native build, CRLF checkout digests",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
@@ -230,10 +225,6 @@ PLATFORM_GAPS = {
         "tests/test_direct_value_ranges.py": WINDOWS_LONGPATH,
         "tests/test_literal_shifts.py": WINDOWS_LONGPATH,
         "tests/test_numeric_intrinsics.py": WINDOWS_LONGPATH + "; also the native build",
-        # CRLF checkout digests: 2 entries, 4 failing tests
-        "tests/test_sbom.py": WINDOWS_DIGEST + "; also not yet traced",
-        "tests/test_semantic_dependencies.py::DependencyManifestTests::test_raw_newline_content_is_distinct_while_spans_use_decoded_text":
-            WINDOWS_DIGEST,
         # go and zig: 1 entries, 2 failing tests
         "tests/test_config_benchmarks.py": WINDOWS_TOOL,
         # shards 2 and 3 of run 50260339071

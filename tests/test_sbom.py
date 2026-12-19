@@ -26,9 +26,10 @@ class SbomTests(unittest.TestCase):
         self.root = Path(folder.name).resolve()
         (self.root / 'lib').mkdir()
         (self.root / 'app').mkdir()
-        (self.root / 'lib/lib.crk').write_text(LIB)
+        # The expected checksums below describe exactly these UTF-8 bytes.
+        (self.root / 'lib/lib.crk').write_bytes(LIB.encode('utf-8'))
         self.entry = self.root / 'app/main.crk'
-        self.entry.write_text(MAIN)
+        self.entry.write_bytes(MAIN.encode('utf-8'))
         (self.root / 'app/crank.toml').write_text('[package]\nname = "demo"\nallow-unsafe = ["lib"]\n[collections]\nlib = "../lib"\n')
 
     def lock(self):
@@ -212,6 +213,8 @@ class SbomTests(unittest.TestCase):
     def test_digests_are_of_the_bytes_on_disk(self):
         crlf = LIB.replace('\n', '\r\n').encode()
         marked = b'\xef\xbb\xbfpub fn idle() {}\r\n'
+        project = MAIN.replace('\n', '\r\n').encode()
+        self.entry.write_bytes(project)
         (self.root / 'lib/lib.crk').write_bytes(crlf)
         (self.root / 'lib/marked.crk').write_bytes(marked)
         lock = self.lock()
@@ -222,6 +225,21 @@ class SbomTests(unittest.TestCase):
                  for file in json.loads(sbom_text(self.root / 'app'))['files']}
         self.assertEqual(files['./lib/lib.crk'], {'SHA1': hashlib.sha1(crlf).hexdigest(), 'SHA256': hashlib.sha256(crlf).hexdigest()})
         self.assertEqual(files['./lib/marked.crk'], {'SHA1': hashlib.sha1(marked).hexdigest(), 'SHA256': hashlib.sha256(marked).hexdigest()})
+
+        self.assertEqual(files['./project/main.crk'], {'SHA1': hashlib.sha1(project).hexdigest(),
+                                                        'SHA256': hashlib.sha256(project).hexdigest()})
+        cyclone = json.loads(sbom_text(self.entry, 'cyclonedx'))
+        own, = cyclone['metadata']['component']['components']
+        lib_file, marked_file = cyclone['components'][1]['components']
+        for item, raw in ((own, project), (lib_file, crlf), (marked_file, marked)):
+            self.assertEqual(item['hashes'], [{'alg': 'SHA-1', 'content': hashlib.sha1(raw).hexdigest()},
+                                              {'alg': 'SHA-256', 'content': hashlib.sha256(raw).hexdigest()}])
+
+        # A newline-only edit keeps the decoded source but invalidates the lock.
+        (self.root / 'lib/lib.crk').write_bytes(LIB.encode('utf-8'))
+        for fmt in ('spdx', 'cyclonedx'):
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(ValueError, 'lib:lib.crk differs from crank.lock'):
+                sbom_text(self.entry, fmt)
 
     def test_bundled_files_the_program_reads_belong_to_the_compiler(self):
         from crank_lang.frontend.modules import BUNDLED_CORE
@@ -245,15 +263,16 @@ class SbomTests(unittest.TestCase):
     def test_a_root_inside_the_project_is_listed_once_under_its_name(self):
         inner = 'pub fn act() {}\n'
         (self.root / 'app/vendor/inner').mkdir(parents=True)
-        (self.root / 'app/vendor/inner/inner.crk').write_text(inner)
+        (self.root / 'app/vendor/inner/inner.crk').write_bytes(inner.encode('utf-8'))
         (self.root / 'app/crank.toml').write_text('[package]\nname = "demo"\n[collections]\ninner = "vendor/inner"\n')
-        self.entry.write_text('import "inner:inner"\nfn main() { inner.act() }\n')
+        main = 'import "inner:inner"\nfn main() { inner.act() }\n'
+        self.entry.write_bytes(main.encode('utf-8'))
         lock = self.lock()
         self.assertEqual(lock['inner']['files'], {'inner.crk': bytes_digest(inner.encode('utf-8'))})
         document = json.loads(sbom_text(self.root / 'app'))
         self.assertEqual([file['fileName'] for file in document['files']], ['./project/main.crk', './inner/inner.crk'])
         packages = {package['name']: package for package in document['packages']}
-        self.assertEqual(packages['demo']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(self.entry.read_text()))})
+        self.assertEqual(packages['demo']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(main))})
         self.assertEqual(packages['inner']['packageVerificationCode'], {'packageVerificationCodeValue': sha1(sha1(inner))})
         cyclone = json.loads(sbom_text(self.root / 'app', 'cyclonedx'))
         self.assertEqual([file['name'] for file in cyclone['metadata']['component']['components']], ['main.crk'])

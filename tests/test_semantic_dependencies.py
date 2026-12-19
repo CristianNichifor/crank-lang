@@ -26,7 +26,9 @@ class DependencyManifestTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        # Compare with the canonical path recorded by the loader even when
+        # Windows supplies an 8.3 alias for the temporary directory.
+        self.root = Path(temporary.name).resolve()
         self.cache = ParseCache()
 
     def write(self, name, source):
@@ -142,10 +144,19 @@ class DependencyManifestTests(unittest.TestCase):
         self.assertNotEqual(before.key, self.capture(link).key)
 
     def test_raw_newline_content_is_distinct_while_spans_use_decoded_text(self):
-        entry = self.write('main.crk', '// note\nfn main(){}\n')
+        self.write('lib.crk', 'export fn value()->i32{return 1}')
+        entry = self.root / 'main.crk'
+        lf = b'// note\nimport lib.{value}\nfn main()->i32{return value()}\n'
+        crlf = lf.replace(b'\n', b'\r\n')
+        entry.write_bytes(lf)
         before = self.capture(entry)
-        entry.write_bytes(entry.read_bytes().replace(b'\n', b'\r\n'))
+        entry.write_bytes(crlf)
         after = self.capture(entry)
+        for manifest, raw in ((before, lf), (after, crlf)):
+            self.assertEqual(manifest.sources[0].bytes_sha256, sha256(raw).hexdigest())
+            self.assertEqual(manifest.sources[0].text_sha256, sha256(lf).hexdigest())
+            edge, = manifest.imports
+            self.assertEqual((edge.start, edge.end, edge.line, edge.column), (8, 14, 2, 1))
         self.assertEqual(before.sources[0].text_sha256, after.sources[0].text_sha256)
         self.assertNotEqual(before.sources[0].bytes_sha256, after.sources[0].bytes_sha256)
         self.assertNotEqual(before.key, after.key)
