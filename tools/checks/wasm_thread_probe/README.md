@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The twenty-one Node handshake tests cover the following cases.
+The twenty-three Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -35,8 +35,11 @@ The twenty-one Node handshake tests cover the following cases.
   its result. A duplicate claim fails. The same program passes on startup
   refusal and with an ordinary scalar Wasm build.
 - Consecutive groups reuse one peer and the same frame addresses. Stale
-  requests cannot claim a later group. Exhausted generations trap before
-  another submission.
+  requests cannot claim a later group. After the last generation completes,
+  all later pairs execute in source order on the caller.
+- A claimed final ticket still prevents submission and serial fallback.
+- A complete counter cycle exercises 65,535 refusals, followed by 65,537
+  serial groups without resetting shared memory.
 - A worker exits cleanly after publishing completion but before sending its
   report. The host rejects the operation after teardown, preserves both
   participants' effects exactly once and allows a new generation to run.
@@ -159,9 +162,13 @@ worker, and one interleaves worker execution with 11 refusals. The host
 queues earlier tickets ahead of valid requests for reused addresses,
 checks the order of every reply and drains the worker before teardown.
 
-The bridge permits one outstanding group with two tasks. Exhaustion after
-65,535 submissions or a failed join traps and the host discards the
-memory after teardown. The fixture has no
+The bridge permits one outstanding group with two tasks. After the 65,535th
+ticket completes, the join word stays at its terminal value. Both tasks in
+every subsequent pair run on the caller in source order, including across
+later calls with the same memory. This holds whether the worker accepted
+the final ticket or the caller reclaimed it after refusal. A pending or
+claimed ticket cannot enable fallback. A failed join traps and the host
+discards the memory after teardown. The fixture has no
 allocation, guest cancellation, nested submission or host effects in the
 task bodies. It exercises compiler lowering with a dedicated test runtime.
 Production Wasm builds remain sequential.
