@@ -308,6 +308,12 @@ export fn children(data: []u8) -> Error!Children {
     return Children { raw }
 }
 
+/// Distinguish even empty containers without parsing the input again.
+pub fn container_kind(entries: ref Children) -> Kind {
+    if entries.raw[0] == '[' { return Kind.Array }
+    return Kind.Object
+}
+
 // A cursor holds both spans and the value kind. A zero end offset marks
 // exhaustion. Each advance starts at the end of the last child.
 type ChildCursor { private key: Span, private value: Span, private kind: Kind }

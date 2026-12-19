@@ -3407,6 +3407,8 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   Array keys are empty slices. The view and its items borrow the input.
   Each traversal scans forward in source order and preserves duplicate keys.
   Empty containers yield no items. Scalars fail with `InvalidSyntax`.
+  `container_kind(ref entries)` returns `Kind.Array` or `Kind.Object` in
+  constant time, including for empty containers.
   See [iterating JSON](docs/reference/json-children.md).
 - `visit(data, visitor)` validates a complete array or object, then calls
   `visitor(key, child)` for each immediate child in source order until it

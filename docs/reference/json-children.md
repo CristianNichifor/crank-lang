@@ -31,6 +31,11 @@ includes any nested container delimiters and internal whitespace. To walk
 a nested container, bind `try json.children(entry.value.raw)` to a new name.
 Keep the source bytes alive and unchanged while using any borrowed view.
 
+Call `json.container_kind(entries)` to distinguish arrays from objects even
+when they have no children. The [JSON Lines example](../../examples/json-lines.crk)
+splits a batch of sensor readings into lines, checks that each nonempty line
+contains an array and counts the readings at or above a threshold.
+
 The [count workload](../../benchmarks/json-children/main.crk) walks a
 validated object repeatedly. Each round sums nine bytes of quoted keys
 and ten bytes of values, including both occurrences of a duplicate key.

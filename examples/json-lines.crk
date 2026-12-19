@@ -1,0 +1,47 @@
+// Each nonempty line is a JSON array of unsigned sensor readings.
+// Borrow the lines and their values from one input without copying strings.
+import "core:json"
+import "core:json_number"
+import "core:regex"
+
+fn count_high(input: []u8, threshold: u64) -> json.Error!usize {
+    let newline = regex.compile("\\r?\\n") catch |why| { fail json.Error.InvalidSyntax }
+    let lines = regex.split(ref newline, input)
+    mut count: usize = 0
+    for line in lines {
+        if line.len == 0 { continue }
+        let readings = try json.children(line)
+        if json.container_kind(readings) != json.Kind.Array { fail json.Error.InvalidSyntax }
+        for reading in readings {
+            let value = try json_number.read_u64(reading.value.raw)
+            if value >= threshold { count += 1 }
+        }
+    }
+    return count
+}
+
+fn main() -> json.Error!void {
+    print(try count_high("[18,21,24]\n[20,19]\n", 20))
+}
+
+test "count readings across blank lines and mixed line endings" {
+    let input = "[18,21,24]\r\n\n[]\n[20,19]"
+    assert_equal(try count_high(view(input), 20), 3)
+    assert_equal(live_allocations(), 0)
+}
+
+test "a malformed final reading fails the whole report" {
+    let count = count_high("[21]\n[20,]", 20) catch |why| {
+        assert(why == json.Error.InvalidSyntax)
+        return
+    }
+    assert(false)
+}
+
+test "empty objects cannot stand in for empty reading arrays" {
+    let count = count_high("  {} ", 20) catch |why| {
+        assert(why == json.Error.InvalidSyntax)
+        return
+    }
+    assert(false)
+}
