@@ -1,10 +1,10 @@
 # Run Crank over a connected TCP stream
 
-This standalone POSIX host takes an inherited TCP descriptor and an explicit
-numeric peer grant. It checks the peer on the held socket before reading
-from it or running a program. It opens no listener, connects to no new peer
-and performs no DNS lookup. The guest sees two byte pipes through the
-existing `core:io` API. It never inherits the TCP descriptor.
+This standalone POSIX host takes an inherited connected TCP socket or
+an inherited TCP listener. It checks the peer on the accepted or supplied
+socket before reading from it or running a program. It performs no bind,
+listen, connect or DNS lookup. The guest sees two byte pipes through the
+existing `core:io` API. It never inherits a TCP descriptor.
 
 Run from the repository root. Replace the source path with your Crank
 entry file. The launching process must pass an open descriptor numbered
@@ -46,6 +46,51 @@ with socket.socket() as listener:
                 assert child.wait() == 0
 ```
 
+## Accept one connection
+
+Add `--accept-local` with the exact address and port of an already
+listening TCP socket. In this mode `--peer` is the allowed **source**
+address and port of the incoming connection. Both grants are required.
+The host checks the bound address before accepting. It checks both
+endpoints of the first accepted socket before compiling or starting
+the guest. A denied peer is closed and the command fails without taking
+a second connection.
+
+Here the trusted launcher allocates the client port before starting the
+host. Use a configured source port for a known peer. An address and port
+check alone cannot authenticate a remote user.
+
+```python
+import socket
+import subprocess
+import sys
+
+with socket.socket() as listener, socket.socket() as client:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    client.bind(("127.0.0.1", 0))
+    fd = listener.fileno()
+    args = [sys.executable, "tools/connected_stream/run.py",
+            "tools/connected_stream/reply.crk", "--fd", str(fd),
+            "--accept-local", f"127.0.0.1:{listener.getsockname()[1]}",
+            "--peer", f"127.0.0.1:{client.getsockname()[1]}"]
+    with subprocess.Popen(args, pass_fds=(fd,)) as child:
+        client.connect(listener.getsockname())
+        with client.makefile("rb") as responses:
+            assert responses.readline() == b"ready\n"
+            client.sendall(b"hello\n")
+            assert responses.readline() == b"hello\n"
+            client.shutdown(socket.SHUT_WR)
+            assert responses.readline() == b"done\n"
+        assert child.wait() == 0
+```
+
+Give the host exclusive use of the listener while it waits. A timed
+accept temporarily changes the shared descriptor's blocking mode. The
+host restores the original mode on success, refusal or timeout and closes
+its inherited copy before launching the guest. The caller retains its
+own listener.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -68,10 +113,12 @@ with socket.socket() as listener:
   kernel buffers. EOF from the peer closes guest input while output
   continues. The host closes its descriptor on exit. Other copies held
   by the launcher must also close before the peer can observe EOF.
-- `--timeout` sets the entire session budget in seconds (default 30,
-  maximum 86400), starting at guest launch. It includes interpreter
-  loading and excludes ahead-of-time builds. A timeout kills the guest.
-  A completed run returns the guest exit status.
+- `--timeout` sets a time limit in seconds (default 30, maximum 86400).
+  The optional accept wait and the guest session each have this budget.
+  The guest timer starts at launch and includes interpreter loading.
+  Ahead-of-time builds are excluded. An accept timeout starts no guest.
+  A session timeout kills the guest. A completed run returns the guest
+  exit status.
 
 Run the integration tests with
 `python3 -m unittest discover -s tests -p test_connected_stream.py`.
