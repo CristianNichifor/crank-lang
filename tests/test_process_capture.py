@@ -5,8 +5,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.backends.c.native_build import host_target
+from crank_lang.interpreter import os_process
+from crank_lang.interpreter.runtime import Interpreter
+from tools.checks.conformance import checked
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = r'''import "core:byte_builder"
@@ -37,6 +41,7 @@ fn main(host: Host) -> process.Error!void {
             assert_equal(output[2], 26)
             assert_equal(output[3], 255)
             assert_equal(errors[0], 69)
+            if limit == 4097 { assert_equal(errors[4096], 70) }
         }
         print(captured.status, output.len, errors.len, captured.stdout_truncated, captured.stderr_truncated)
     }
@@ -47,7 +52,7 @@ import sys
 assert sys.argv[1:] == ["", "literal %PATH% & café"]
 with Path("launches").open("ab") as log:
     log.write(b"x")
-sys.stderr.buffer.write(b"E" * 4097)
+sys.stderr.buffer.write(b"E" * 4096 + b"F")
 sys.stdout.buffer.write(b"\x00\x1a\xff")
 sys.exit(37)
 '''
@@ -59,6 +64,35 @@ EXPECTED = """37 1 0 true true
 
 
 class CaptureTests(unittest.TestCase):
+    def test_reads_at_most_the_limit_and_one_byte_per_stream(self):
+        def capture(words, handles):
+            handles[:] = (41).to_bytes(4, "little") + (42).to_bytes(4, "little")
+            pending.update({41: b"\x00\x1a\xff", 42: b"E" * 4096 + b"F"})
+            return 37
+
+        def read(handle, size):
+            prefix, pending[handle] = pending[handle][:size], pending[handle][size:]
+            return prefix
+
+        pending = {}
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "main.crk"
+            source.write_text(PROGRAM, encoding="utf-8")
+            lines = []
+            vm = Interpreter(checked(source), lines.append)
+            with (patch.object(os_process, "run", capture),
+                  patch.object(os, "read", side_effect=read) as reads,
+                  patch.object(os, "close")):
+                vm.run()
+
+        self.assertEqual(lines, EXPECTED.splitlines())
+        self.assertEqual([call.args for call in reads.call_args_list], [
+            (41, 1), (42, 1),                            # No retained bytes
+            (41, 4), (41, 1), (42, 4),                   # Exact stdout fit
+            (41, 4096), (41, 4094), (42, 4096), (42, 1),  # Exact chunk boundary
+            (41, 4096), (41, 4095), (42, 4096), (42, 2), (42, 1),
+        ])
+
     def test_limit_applies_to_each_new_prefix_and_capture_failure_never_launches(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)

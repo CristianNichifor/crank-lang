@@ -2265,9 +2265,9 @@ class CBackend(NativeBoundsFacts):
             self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
             return self.temporary(ty, f"uni_process_run({words}.data,{self.length(words,self.ty(args[0]))},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
-        # The captured output of a child is an open file (c_process_runtime.h); the chunk is a local array, read in place.
+        # The captured output of a child is an open file (c_process_runtime.h).
         if name == "host_process_read":
-            into=self.place(args[1].children[0])
+            into=self.expr(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
         if name in {"host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
