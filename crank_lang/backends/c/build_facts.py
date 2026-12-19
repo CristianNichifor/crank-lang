@@ -149,7 +149,10 @@ def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=Non
     record = {"format": FORMAT, "compiler": compiler_version(), **facts, "inputs": inputs,
               "outputs": {Path(path).name: digest_file(path) for path in artifacts if Path(path).is_file()}}
     if borrowed_dispatch is not None:
-        record["borrowed_dispatch"] = {"trait": borrowed_dispatch.trait, "records": borrowed_dispatch.records}
+        selections = borrowed_dispatch if isinstance(borrowed_dispatch, tuple) else (borrowed_dispatch,)
+        entries = [{"trait": s.trait, "records": s.records} for s in selections]
+        # Preserve the original single-trait build record.
+        record["borrowed_dispatch"] = entries[0] if len(entries) == 1 else entries
     path = Path(output) / BUILD_FACTS
     write_atomic(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
     return path

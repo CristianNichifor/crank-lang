@@ -35,6 +35,32 @@ class BorrowedDispatchAPITests(unittest.TestCase):
         self.assertIn("__borrow_thunk_Counter_0", selected.functions)
         self.assertNotIn("__borrow_thunk_Ledger_0", selected.functions)
 
+    def test_multiple_traits_share_inherited_slots_in_either_order(self):
+        checker = self.checked(SOURCE.with_name("borrowed-dispatch-traits.crk"))
+        increase = BorrowedDispatch("Increase", ("Meter", "Counter"))
+        check = BorrowedDispatch("Check", ("Meter",))
+        for selection in ((increase, check), (check, increase)):
+            with self.subTest(selection=selection):
+                ir, evidence = lower_with_native_evidence(checker, borrowed_dispatch=selection)
+                # Read.get (inherited twice), Label.id, and the two distinct
+                # apply methods with different receiver modes and result ABIs.
+                self.assertEqual(sum(name.startswith("__borrow_route_") for name in ir.functions), 4)
+                self.assertEqual(sum(name.startswith("__borrow_thunk_Meter_") for name in ir.functions), 4)
+                self.assertEqual(sum(name.startswith("__borrow_thunk_Counter_") for name in ir.functions), 2)
+                output = []
+                Interpreter(ir, output=output.append, native_evidence=evidence).run()
+                self.assertEqual(output, ["31"])
+        self.assertFalse(any(name.startswith("__borrow_") for name in lower(checker).functions))
+
+    def test_invalid_multi_selection_preserves_checker(self):
+        checker = self.checked()
+        for selection, error in (((), ValueError), ((SELECTION, SELECTION), ValueError),
+                                 ((SELECTION, None), TypeError), ([SELECTION], TypeError),
+                                 ((SELECTION, BorrowedDispatch("Unknown", ("Ledger",))), ValueError)):
+            with self.subTest(selection=selection), self.assertRaises(error):
+                lower(checker, borrowed_dispatch=selection)
+        self.assertFalse(any(name.startswith("__borrow_") for name in lower(checker).functions))
+
     def test_bad_selections(self):
         for records in ((), ("Counter", "Counter")):
             with self.assertRaisesRegex(ValueError, "distinct"):

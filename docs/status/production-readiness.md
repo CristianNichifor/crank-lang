@@ -23,8 +23,9 @@ python3 tools/checks/wasm_thread_probe/run.py
 
 [Selected trait calls](../reference/borrowed-dispatch.md) must agree across
 native, Clang Wasm and Direct Wasm. Invalid selections and escaping borrows
-must fail before producing artifacts. The build option covers one trait
-and a fixed list of records. General first-class trait objects remain open.
+must fail before producing artifacts. Repeat the build option for each trait
+and its fixed list of records. Shared parent methods use a single indirect caller.
+General first-class trait objects remain open.
 
 ```sh
 python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py

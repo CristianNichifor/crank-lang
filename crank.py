@@ -501,7 +501,7 @@ def run_command(folders):
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
-                   help="Use indirect borrowed trait calls for the selected plain records (one trait per build)")
+                   help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for 128-bit integer wrapping arithmetic and equality "
                         "(hosted --target native on x86-64 or AArch64)")
@@ -675,13 +675,14 @@ def run_command(folders):
             selection = None
             if args.borrowed_dispatch:
                 from crank_lang.ir.ir import BorrowedDispatch
-                if len(args.borrowed_dispatch) != 1:
-                    raise ValueError("--borrowed-dispatch selects one trait per build")
-                trait, _, names = args.borrowed_dispatch[0].partition("=")
-                records = tuple(names.split(","))
-                if not all(name.isidentifier() for name in (trait, *records)):
-                    raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
-                selection = BorrowedDispatch(trait, records)
+                selections = []
+                for item in args.borrowed_dispatch:
+                    trait, _, names = item.partition("=")
+                    records = tuple(names.split(","))
+                    if not all(name.isidentifier() for name in (trait, *records)):
+                        raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
+                    selections.append(BorrowedDispatch(trait, records))
+                selection = tuple(selections)
             if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
                 raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
