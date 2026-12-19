@@ -1,0 +1,37 @@
+import "core:framing"
+import "core:host"
+import "core:option"
+
+fn check_denied(system: ref host.Host) {
+    mut space = [9]u8 { repeat 91 }
+    // A denied output must leave the first input frame intact.
+    let denied = framing.forward(system.stdin, system.stdin, mut space, 1024) catch |why| {
+        assert_equal(error_name(why), "Error.NoOutputRight")
+        return
+    }
+    assert(false)
+}
+
+fn relay(system: ref host.Host) -> framing.Error!void {
+    check_denied(system)
+    mut space = [9]u8 { repeat 91 }
+    let before = live_allocations()
+    mut end: usize = 8
+    while true {
+        match try framing.forward(system.stdin, system.stdout, mut space[1..end], 1024) {
+            option.Option.None { break }
+            option.Option.Some(n) {
+                assert(n <= 1024)
+                // After an empty frame, exercise the next one with no scratch.
+                if n == 0 { end = 1 }
+            }
+        }
+        assert_equal(space[0], 91)
+        assert_equal(space[8], 91)
+        assert_equal(live_allocations(), before)
+    }
+}
+
+fn main(system: host.Host) {
+    relay(system) catch |why| { print(error_name(why)) }
+}
