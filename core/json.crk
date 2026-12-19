@@ -501,9 +501,11 @@ export fn decode_string(data: []u8, out: mut []u8) -> Error!usize {
     return decode_pass(value.raw, mut out, true)
 }
 
+enum KeyMatch { Different, Equal, InvalidUtf8 }
+
 // Finish decoding even after a mismatch so a malformed surrogate pair
 // cannot silently turn into a missing key.
-fn key_matches(raw: []u8, key: []u8) -> Error!bool {
+fn key_match(raw: []u8, key: []u8) -> KeyMatch {
     mut at: usize = 1
     mut used: usize = 0
     mut same = true
@@ -512,7 +514,7 @@ fn key_matches(raw: []u8, key: []u8) -> Error!bool {
         at += 1
         if byte == 92 {
             mut bytes = [4]u8 { repeat 0 }
-            let size = try escape_bytes(raw, mut at, mut bytes)
+            let size = escape_bytes(raw, mut at, mut bytes) catch return KeyMatch.InvalidUtf8
             for i in 0..size {
                 if used >= key.len or key[used] != bytes[i] { same = false }
                 used += 1
@@ -522,7 +524,8 @@ fn key_matches(raw: []u8, key: []u8) -> Error!bool {
             used += 1
         }
     }
-    return same and used == key.len
+    if same and used == key.len { return KeyMatch.Equal }
+    return KeyMatch.Different
 }
 
 /// Validate a complete object, then borrow the first immediate value whose
@@ -530,22 +533,42 @@ fn key_matches(raw: []u8, key: []u8) -> Error!bool {
 /// An unpaired surrogate in an examined key fails with InvalidUtf8.
 /// Missing keys yield None, while an explicit null yields Some.
 export fn lookup(data: []u8, key: []u8) -> Error!option.Option(Value) {
-    let parent = try parse(data)
-    if parent.kind != Kind.Object { fail Error.InvalidSyntax }
-    try utf8.validate(key)
-    let raw = parent.raw
-    mut at = skip(raw, 1)
-    while at < raw.len - 1 {
-        let end = try string_end(raw, at)
-        let start = skip(raw, try expect(raw, skip(raw, end), ':'))
-        let next = try value_end(raw, start, 63)
-        if try key_matches(raw[at..end], key) {
-            return option.Option(Value).Some(Value { kind: try classify(raw[start]), raw: raw[start..next] })
-        }
-        at = skip(raw, next)
-        if raw[at] == ',' { at = skip(raw, at + 1) }
+    let start = skip(data, 0)
+    if !at_byte(data, start, '{') {
+        try parse(data)
+        fail Error.InvalidSyntax
     }
-    return option.Option(Value).None
+    try utf8.validate(data)
+    let raw = data[start..data.len]
+    mut selected = Span { start: 0, end: 0 }
+    mut invalid_key = false
+    mut at = skip(raw, 1)
+    if !at_byte(raw, at, '}') {
+        while true {
+            let key_end = try string_end(raw, at)
+            let value_start = skip(raw, try expect(raw, skip(raw, key_end), ':'))
+            let end = try value_end(raw, value_start, 63)
+            if selected.end == 0 and !invalid_key {
+                match key_match(raw[at..key_end], key) {
+                    KeyMatch.Different {}
+                    KeyMatch.Equal { selected = Span { start: value_start, end } }
+                    KeyMatch.InvalidUtf8 { invalid_key = true }
+                }
+            }
+            at = skip(raw, end)
+            if at_byte(raw, at, '}') { break }
+            at = skip(raw, try expect(raw, at, ','))
+        }
+    }
+    // Complete document validation takes precedence over key decoding.
+    if skip(raw, at + 1) != raw.len { fail Error.InvalidSyntax }
+    try utf8.validate(key)
+    if invalid_key { fail Error.InvalidUtf8 }
+    if selected.end == 0 { return option.Option(Value).None }
+    return option.Option(Value).Some(Value {
+            kind: try classify(raw[selected.start]),
+            raw: raw[selected.start..selected.end],
+    })
 }
 
 /// Borrow the zero-based immediate element of a complete array. Scan past

@@ -124,7 +124,13 @@ def cases():
     yield from seeds
     for limit in (-(1 << 63), 0, 1 << 63, 1 << 64):
         for delta in range(-2, 3):
-            yield str(limit + delta).encode()
+            whole = str(limit + delta).encode()
+            for suffix in (b'', b'.0', b'e+00'):
+                yield whole + suffix
+    for digits in (19, 20, 21, 64):
+        whole = b'9' * digits
+        for sign, suffix in itertools.product((b'', b'-'), (b'', b'.5', b'E-10', b'.', b'e+')):
+            yield sign + whole + suffix
     yield b'-0'
     yield b'{"a":1,"\\u0061":2,"a":3, "a:b\\\"":-1.30e-02}'
     yield '{"é":[1,2], "🙂": "é🙂"}'.encode()
@@ -140,6 +146,15 @@ def cases():
     for byte in range(256):
         yield b'"' + bytes([byte]) + b'"'
         yield b'"\\' + bytes([byte]) + b'"'
+
+    # Sweep multibyte sequences across the UTF-8 validator's word boundaries.
+    # Bad continuations, truncated sequences and out-of-range scalars never
+    # qualify as JSON syntax errors, even when the JSON prefix is invalid.
+    for offset in range(16):
+        for sequence in (b'\xc2\x80', b'\xe0\xa0\x80', b'\xf4\x8f\xbf\xbf',
+                         b'\xc2A', b'\xe0\xa0', b'\xed\xa0\x80', b'\xf4\x90\x80\x80'):
+            yield b'"' + b'x' * offset + sequence + b'"'
+            yield b'?' + b' ' * offset + sequence
 
     # Products expose interactions among sign, leading zero, decimal point,
     # and incomplete or repeated exponent signs.
@@ -238,7 +253,12 @@ class JsonDifferentialTests(unittest.TestCase):
                     message = f'case {index}: {data[:200]!r}'
                     line = output.readline()
                     if result is None:
-                        self.assertEqual(line, b'invalid\n', message)
+                        try:
+                            data.decode('utf-8')
+                        except UnicodeDecodeError:
+                            self.assertEqual(line, b'Error.InvalidUtf8\n', message)
+                        else:
+                            self.assertEqual(line, b'invalid\n', message)
                     else:
                         kind, raw = result
                         self.assertEqual(line, f'Kind.{kind} {len(raw)}\n'.encode(), message)
