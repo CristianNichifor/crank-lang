@@ -455,12 +455,6 @@ PLATFORM_GAPS = {
         "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": MACOS_NODE_DIR,
         "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
         "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
-        # the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes): 14 tests
-        "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_artifact_only_worker_matches_full_fresh_bundle_without_ir_claim": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_exact_generator_worker_matches_full_ir_and_emitted_bundle": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_emitted_c_comparison.py::EmittedCComparisonTests::test_exact_split_worker_cache_seeding_and_mock_clock_boundaries": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_function_reuse_benchmark.py::FunctionReuseBenchmarkTests::test_real_untimed_workers_match_and_report_skipped_work": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
-        "tests/test_semantic_session_benchmark.py::SemanticSessionWorkerTests": "the benchmark needs Linux peak RSS in KiB (macOS ru_maxrss is in bytes)",
         # bindgen knows integer sizes only for 64-bit Linux: 9 tests
         "tests/test_bindgen.py::BindgenTest": "bindgen knows integer sizes only for 64-bit Linux",
         # native executables differ between two builds on macOS (ld64 output, not yet traced): 8 tests

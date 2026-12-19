@@ -337,8 +337,9 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
   operations require Linux's `/proc/self/fd`. Direct file reads remain available
   on macOS. Opening or creating a file beneath a directory capability is
   unavailable because Node has no `openat`.
-- Linux-only host tools: peak RSS in KiB, `linux/perf_event.h`,
-  `os.sched_getaffinity`, `gcc` (Apple Clang on macOS), `go` and `zig`.
+- Some tests require Linux interfaces such as `linux/perf_event.h` and
+  `os.sched_getaffinity`. Others need GNU GCC (the macOS `gcc` command runs
+  Apple Clang), Go or Zig.
 
 Remove an entry in the same change that makes it pass.
 

@@ -50,6 +50,19 @@ EMITTED_C_ARTIFACT_RSS_SCOPE = (
     'compile and C emission; timed workers exclude canonical IR and emitted-bundle hashing.')
 
 
+def _worker_peak_rss(scope):
+    """Report one high-water mark in KiB, rounding partial KiB up."""
+    import resource
+    value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if type(value) is not int or value < 0:
+        raise ValueError('Invalid worker peak RSS')
+    if sys.platform == 'darwin':
+        value = (value + 1023) // 1024
+    elif not sys.platform.startswith('linux'):
+        raise ValueError(f'Unknown peak RSS unit on {sys.platform}')
+    return {'value': value, 'unit': 'KiB', 'scope': scope}
+
+
 def expected_workload_lines(requested_lines, modules):
     """Return the generator's newline-count for its exact arithmetic source shape."""
     rows = max(1, (requested_lines - 12 - modules * 8) // (modules * 3))
@@ -292,10 +305,7 @@ def run_worker(config):
             raise ValueError('Complete IR differs from fresh checked reference')
     runtime.validate()
     result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
-    import resource
-    result['peak_rss'] = {'value': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                          'unit': 'KiB' if sys.platform.startswith('linux') else 'platform-dependent',
-                          'scope': RSS_SCOPE if config.get('fingerprint_ir', True) else QUICK_RSS_SCOPE}
+    result['peak_rss'] = _worker_peak_rss(RSS_SCOPE if config.get('fingerprint_ir', True) else QUICK_RSS_SCOPE)
     result['verification_scope'] = config.get('verification_scope', 'full')
     validate_worker(result, config.get('reference'))
     if session:
@@ -425,10 +435,7 @@ def run_emitted_c_worker(config):
     runtime.validate()
     result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
     rss_scope = EMITTED_C_ARTIFACT_RSS_SCOPE if artifact_only else EMITTED_C_RSS_SCOPE
-    import resource
-    result['peak_rss'] = {'value': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                          'unit': 'KiB' if sys.platform.startswith('linux') else 'platform-dependent',
-                          'scope': rss_scope}
+    result['peak_rss'] = _worker_peak_rss(rss_scope)
     validate_emitted_worker(result, config.get('reference'))
     if emission_session is not None:
         emission_session.close()
@@ -590,7 +597,7 @@ def _validate_worker(record, reference=None):
         raise ValueError('Missing, duplicate or reordered scenario')
     if (record['peak_rss']['unit'] != 'KiB' or type(record['peak_rss']['value']) is not int
             or record['peak_rss']['value'] < 0):
-        raise ValueError('Benchmark requires Linux KiB process peak RSS')
+        raise ValueError('Benchmark requires process peak RSS in KiB')
     verification_scope = record.get('verification_scope', 'full')
     expected_rss_scope = QUICK_RSS_SCOPE if verification_scope == 'preflight-only' and record['phase'] == 'measured' else RSS_SCOPE
     if record['peak_rss']['scope'] != expected_rss_scope:
