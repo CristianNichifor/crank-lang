@@ -287,6 +287,22 @@ def _slice(element, value, mutable):
 '''
 
 
+_PY_SLICE_CHECK = '''
+
+def _check_slices(*slices):
+    """Check the byte ranges actually borrowed by C after any input copies."""
+    ranges = []
+    for array, count, mutable in slices:
+        if not count: continue
+        start = ctypes.addressof(array)
+        end = start + count * ctypes.sizeof(array._type_)
+        for other, limit, writable in ranges:
+            if (mutable or writable) and start < limit and other < end:
+                raise ValueError("overlapping mutable slice arguments")
+        ranges.append((start, end, mutable))
+'''
+
+
 def _py_name(name):
     """A name that Python can bind: a keyword gets a trailing underscore."""
     from keyword import iskeyword
@@ -303,6 +319,12 @@ def python_binding(surface):
     """
     from crank_lang.frontend.c_interop import C_CHAR, is_c_function, is_c_pointer
     own = {"ctypes", "Path", "CrankError", "_find", "_library", "_slice", "on_trap", "_TrapHook", "_on_trap", "_trap_hook"}
+    def needs_slice_check(function):
+        slices = [p for p in function.params if p.type.name == "slice"]
+        return len(slices) > 1 and any(p.mutable for p in slices)
+
+    checked = {f.symbol for f in surface.functions if needs_slice_check(f)}
+    if checked: own.add("_check_slices")
     taken = {}
     def claim(name, item, what):
         """One module holds the records, the error enums and the functions, which C keeps in separate name spaces.
@@ -334,6 +356,7 @@ def python_binding(surface):
         if ty.name in classes: return classes[ty.name]
         raise ValueError(f"{ty} has no ctypes spelling")
     lines = [_PY_PRELUDE.format(library=surface.library)]
+    if checked: lines.append(_PY_SLICE_CHECK)
     for record in records:  # every class before any field: a pointer may name a record that comes later
         lines += ["", f"class {classes[record.tag]}(ctypes.Structure):", f"    # {record.file}:{record.line}", "    pass", ""]
     for record in records:
@@ -364,6 +387,8 @@ def python_binding(surface):
         taken[raw] = f"the C function of the export {function.symbol}"
         argtypes, prepare, arguments = [], [], []
         local = {"out", "code", raw}
+        slices = []
+        if function.symbol in checked: local.add("_check_slices")
         if function.fallible:
             local.add(enums.get(function.error, "CrankError"))
             if value: local.update(("ctypes", value))
@@ -383,9 +408,12 @@ def python_binding(surface):
                 count = fresh(f"{name}_len")
                 prepare.append(f"    {name}, {count} = _slice({element}, {name}, {bool(param.mutable)})")
                 arguments += [name, count]
+                slices.append(f"({name}, {count}, {bool(param.mutable)})")
             else:
                 argtypes.append(typed(param.type))
                 arguments.append(name)
+        if function.symbol in checked:
+            prepare.append(f"    _check_slices({', '.join(slices)})")
         if function.fallible and value: argtypes.append(f"ctypes.POINTER({value})")
         restype = "ctypes.c_int32" if function.fallible else value
         lines += ["", f'{raw} = getattr(_library, "{function.symbol}")', f"{raw}.argtypes = [{', '.join(argtypes)}]", f"{raw}.restype = {restype}",

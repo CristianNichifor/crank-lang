@@ -139,6 +139,37 @@ except module.Bad as error: print(error.name)
             "99 [11, 72, 13, 14]", "42", "ValueError", "ValueError", "TypeError",
             "[11, 72, 13, 14] False", "Empty"])
 
+    def test_mutable_slice_ranges_are_exclusive_at_the_native_boundary(self):
+        library = """export extern "C" fn mark(a: mut []u8, b: mut []u8) {
+    for mut x in a { x = 1 }
+    for mut x in b { x = 2 }
+}
+export extern "C" fn copy_first(src: []i32, _check_slices: mut []u8) {
+    _check_slices[0] = src[0] as u8
+}
+export extern "C" fn twice(a: []i32, b: []i32) -> i32 { return a[0] + b[0] }
+"""
+        host = """import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+data = bytearray(6)
+view = memoryview(data)
+words = (ctypes.c_int32 * 2)(3, 5)
+tail = (ctypes.c_uint8 * 2).from_buffer(words, 6)
+for call, a, b in ((module.mark, data, data),
+                   (module.mark, view[3:], view[:4]),
+                   (module.copy_first, words, tail)):
+    try: call(a, b)
+    except ValueError as error: print(error)
+print(list(data), list(words), module.twice(words, words))
+module.mark(view[:3], view[3:])
+module.mark(view[1:1], view[4:])
+print(list(data))
+"""
+        self.assertEqual(self.call(library, host), [
+            "overlapping mutable slice arguments"] * 3 + [
+            "[0, 0, 0, 0, 0, 0] [3, 5] 6", "[1, 1, 1, 2, 2, 2]"])
+
     def test_a_failed_call_raises_the_class_of_its_error_enum(self):
         self.assertEqual(self.call(SOURCE, ERRORS_HOST), [
             '420 None True', '3 104 0.5',
