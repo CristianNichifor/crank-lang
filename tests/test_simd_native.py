@@ -243,6 +243,41 @@ fn main() {
             self.assertNotIn(b"u_vector_", wasm.stdout)
 
 
+class IntegerArithmeticProbeTests(unittest.TestCase):
+    def test_packed_opcode_must_match_each_specialization_and_lane_width(self):
+        from tools.checks.simd_native_probe.arithmetic import check_specializations
+
+        asm = """0000 <signed_word>:
+  00: psubd %xmm0, %xmm1
+0008 <unsigned_word>:
+  08: psubd %xmm0, %xmm1
+"""
+        symbols = {"i32": "signed_word", "u32": "unsigned_word"}
+        check_specializations(asm, symbols, "x86_64", "sub", True)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected packed sub in i32"):
+            check_specializations(asm, symbols, "x86_64", "sub", False)
+        with self.assertRaisesRegex(RuntimeError, "Missing packed sub in u32"):
+            check_specializations(asm.replace("08: psubd", "08: psubq"), symbols, "x86_64", "sub", True)
+
+    def test_arm64_wide_multiply_checks_both_scalar_lanes(self):
+        from tools.checks.simd_native_probe.arithmetic import check_specializations
+
+        asm = """0000 <wide>:
+  00: mul x1, x3, x1
+  04: mul x0, x2, x0
+  08: ret
+"""
+        symbols = {"u64": "wide"}
+        report = check_specializations(asm, symbols, "aarch64", "mul", True)
+        self.assertEqual(len(report["u64"]["scalar_fallback"]), 2)
+        self.assertEqual(report["u64"]["packed"], [])
+        with self.assertRaisesRegex(RuntimeError, "Expected two scalar multiplies in u64"):
+            check_specializations(asm.replace("04: mul", "04: mov"), symbols, "aarch64", "mul", True)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected packed mul in u64"):
+            check_specializations(asm.replace("08: ret", "08: mul v0.2s, v1.2s, v0.2s"),
+                                  symbols, "aarch64", "mul", True)
+
+
 class Arm64FloatProbeTests(unittest.TestCase):
     def test_packed_instructions_must_belong_to_the_right_specialization(self):
         from tools.checks.simd_native_probe.arm64 import check_float_ops

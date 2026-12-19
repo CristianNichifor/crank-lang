@@ -134,9 +134,19 @@ python3 tools/checks/simd_native_probe/arithmetic.py --target aarch64-linux-gnu
 
 The probe substitutes each core call in the addition fixture while
 retaining its export names. It checks all eight shapes against an
-independent unsigned C oracle with UBSan on the host. The table shows
-scalar and vector wrapper instruction counts with Clang 22.1.8 at
-`-O2`. Arm64 results cover cross-disassembly only.
+independent unsigned C oracle with UBSan on the host. A second build
+disables inlining and automatic vectorization so the probe can verify
+the instructions in each signed and unsigned specialization. It rejects
+packed arithmetic in scalar builds, requires packed instructions in the
+opt-in builds and checks for two scalar multiplies in each opt-in
+AArch64 64-bit multiplication specialization. A differential executable
+calls both modes and compares them lane by lane with the oracle. The
+inputs rotate extrema, borrows across half-lanes and multiplication
+cross terms through each lane alongside deterministic generated cases.
+
+The table shows scalar and vector aggregate wrapper instruction counts
+with Clang 22.1.8 at `-O2`. The probe writes these counts and the
+per-specialization disassembly results to `arithmetic-report.json`.
 
 | Target | Operation | 8-bit | 16-bit | 32-bit | 64-bit |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -178,9 +188,11 @@ the Clang elementwise square root builtin.
 The runner also cross-compiles all eight integer shapes in both modes
 for addition, subtraction, multiplication, comparison and mask operations.
 It verifies the instructions in the slice exports for the arithmetic
-and whole-vector comparisons and in the bundled mask specializations.
-It links the inspected objects with Zig's static musl toolchain. Each
-arithmetic operation checks 256 runtime input pairs per shape.
+and whole-vector comparisons and in the bundled arithmetic and mask
+specializations. It links the inspected objects with Zig's static musl
+toolchain. Each arithmetic operation checks 256 runtime input pairs
+per shape. Subtraction and multiplication also run the differential
+executable with both inspected specialization objects.
 Comparisons check equality and each of 128 single-bit differences.
 A guest must exit successfully and print a completion marker.
 Results and disassemblies are under

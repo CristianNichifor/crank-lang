@@ -37,7 +37,7 @@ def check_exports(path, operation):
             raise RuntimeError(f"Missing {opcode} in {name} ({path})")
 
 
-def execute(qemu, obj, driver, flags=()):
+def execute(qemu, obj, driver, flags=(), *, other_objects=()):
     # A missing assertion or an emulator that exits without running the
     # guest must never be reported as a successful oracle comparison.
     wrapper = obj.with_suffix(".driver.c")
@@ -57,7 +57,7 @@ int main(void) {{
     exe = obj.with_suffix(".elf")
     run("zig", "cc", "-target", TARGET, "-static", "-O2", "-UNDEBUG",
         "-fno-vectorize", "-fno-slp-vectorize", *flags, "-I", driver.parent,
-        wrapper, obj, "-o", exe)
+        wrapper, obj, *other_objects, "-o", exe)
     guest = run(qemu, exe, stdout=subprocess.PIPE)
     if not guest.stdout.endswith("guest checks passed\n"):
         raise RuntimeError(f"No guest completion for {exe}")
@@ -185,6 +185,13 @@ def main():
                 execute(args.qemu, folder / f"{stem}.o", driver, flags)
                 passed.append(f"{op}-{mode}")
                 print(f"{op} {mode} passed")
+            if arithmetic:
+                scalar = folder / f"{op}-scalar-specializations.o"
+                vector = folder / f"{op}-vector-specializations.o"
+                execute(args.qemu, scalar, driver, [*flags, "-DPROBE_DIFFERENTIAL"],
+                        other_objects=[vector])
+                passed.append(f"{op}-differential")
+                print(f"{op} differential passed")
     report.write_text(json.dumps({"target": TARGET, "versions": versions, "executed": passed, "float": floats,
                                   "corners": ["four backends", "scalar", "vector"]}, indent=2) + "\n")
 
