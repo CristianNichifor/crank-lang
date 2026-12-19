@@ -31,14 +31,23 @@ with [#257](https://github.com/CristianNichifor/crank-lang/pull/257), merged as
   fields of shared flat records containing numeric and boolean scalars.
   Nested records and mutable records still lack typed field locations.
 - A [private Direct Wasm probe](../../tools/checks/wasm_thread_probe/README.md)
-  runs compiled work on a caller and one worker. It checks stack isolation,
-  stale dispatch, cancellation and traps without retrying effects.
+  runs recursive Crank functions on a caller and one worker. It checks
+  stack isolation, typed errors, cancellation and traps without retrying
+  effects. Ordinary Direct Wasm task groups still run sequentially.
+- A [private channel fixture](../../tests/fixtures/sync-channel-records.crk)
+  checks one record layout with no owners or views. Its concurrent stress
+  test runs on native. The public channel API still takes scalar payloads.
+- [WASI held streams](../guides/wasi-held-streams.md) retain partial input
+  across backpressure and release stream borrows before the transform runs.
+  A short frame reaches the transform only at EOF.
 - The [AArch64 probe](../../tools/checks/simd_native_probe/README.md) checks
-  packed floating-point instructions and integer mask selection per specialization under QEMU.
+  floating-point operations, integer mask selection, subtraction and
+  multiplication for each supported specialization under QEMU.
   Native hardware measurements remain open.
 - macOS libc imports link through the selected SDK's libSystem stub. Five
   libc tests and two freestanding ARM64 ordering tests now run in macOS CI.
-  Windows coverage now includes native paths and line-ending digests.
+  Windows tests now cover native paths, line-ending digests and Wasm
+  exports. Semantic session benchmarks can read peak memory on Windows.
   Hosted validation of these changes is pending.
 
 ## Running the checks
@@ -64,6 +73,7 @@ closed, full and empty channels.
 ```sh
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
+python3 -m unittest discover -s tests -p 'test_task_scope.py' -k private_record_channel
 ./crank test tests/pass/sync-channel.crk --backend all
 ./crank test tests/pass/sync-channel-typed.crk --backend all
 ./crank test tests/pass/sync-channel-tasks.crk --backend all
