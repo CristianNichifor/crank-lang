@@ -39,17 +39,30 @@ typedef struct {
     unsigned partial_ready;
 } State;
 
-#ifdef CRANK_JOB
-/* Link the freestanding Crank export as a separate C translation unit. */
+/* Each freestanding Crank export is compiled in its own translation unit. */
+#ifdef BUFFER_JOBS
+extern unsigned uni_export_add_index(unsigned *out, unsigned length, unsigned index);
+extern unsigned uni_export_add_odd(unsigned *out, unsigned length, unsigned index);
+#elif defined(CRANK_JOB)
 extern unsigned uni_export_contribution(unsigned index);
-#define CONTRIBUTION(index) uni_export_contribution(index)
-#else
-#define CONTRIBUTION(index) (index)
 #endif
 
-static void job(State *state) {
+static unsigned element(State *state, int peer, unsigned index) {
+#ifdef BUFFER_JOBS
+    /* Fixed loans in page 1. Leave a gap between the outputs for canaries. */
+    if (peer)
+        return uni_export_add_odd((unsigned *)77824, state->iterations, index);
+    return uni_export_add_index((unsigned *)73728, state->iterations, index);
+#elif defined(CRANK_JOB)
+    return uni_export_contribution(index + 1);
+#else
+    return index + 1;
+#endif
+}
+
+static void job(State *state, int peer) {
     for (unsigned i = 0; i < state->iterations; ++i)
-        ADD(&state->total, CONTRIBUTION(i + 1));
+        ADD(&state->total, element(state, peer, i));
 }
 
 /* Record an actual live C stack slot as an integer, without dereferencing
@@ -92,7 +105,8 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned token, unsigned pau
         return 0;
     unsigned count = 0;
     while (count < state->iterations && LOAD(&state->phase) == ((token << PHASE_BITS) | RUNNING)) {
-        ADD(&state->total, CONTRIBUTION(++count));
+        ADD(&state->total, element(state, 1, count));
+        ++count;
         STORE(&state->worker_count, count);
         if (pause_after && count == pause_after) {
 #ifdef GROWABLE
@@ -153,6 +167,10 @@ static int completed_or_cancel(State *state, unsigned token) {
 #endif
 
 EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeout_ns) {
+#ifdef BUFFER_JOBS
+    if ((unsigned)state != 65536 || iterations > 1000)
+        return -4;
+#endif
 #ifdef THREADED
     unsigned previous = LOAD(&state->phase);
     if (previous & PHASE_MASK)
@@ -184,10 +202,10 @@ EXPORT(run_jobs) int run_jobs(State *state, unsigned iterations, long long timeo
     STORE(&state->phase, LOCAL);
     (void)timeout_ns;
 #endif
-    job(state);
+    job(state, 0);
     STORE(&state->caller_count, iterations);
     if (local) {
-        job(state);
+        job(state, 1);
         STORE(&state->caller_count, 2 * iterations);
     }
 #ifdef THREADED

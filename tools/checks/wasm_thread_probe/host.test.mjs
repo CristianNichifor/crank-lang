@@ -541,3 +541,53 @@ test('shared growth preserves a paused frame, cancellation and stack ownership',
     }
     assert.deepEqual([...new Int32Array(memory.buffer, reservations.byteOffset, 2)], [0, 0]);
 });
+
+test('two compiled Crank jobs borrow disjoint outputs across fallback and cancellation', async () => {
+    const plain = new WebAssembly.Module(readFileSync(new URL('buffers-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('buffers-threaded.wasm', output)));
+    const scalarGuest = new WebAssembly.Instance(plain).exports;
+    // Include the gap between slices and one guard word on each outer edge.
+    const left = 73728, right = 77824;
+    function prepare(memory) {
+        const words = new Uint32Array(memory.buffer, left - 4, (right - left) / 4 + iterations + 2);
+        words.fill(0x12345678);
+        const first = 1, second = first + (right - left) / 4;
+        for (let i = 0; i < iterations; ++i) {
+            words[first + i] = 10 + i;
+            words[second + i] = 20 + i;
+        }
+        return words;
+    }
+    const words = prepare(scalarGuest.memory);
+    function oracle(count) {
+        const output = words.slice();
+        let total = 0;
+        for (let i = 0; i < iterations; ++i) {
+            output[1 + i] = 11 + 2 * i;
+            total += output[1 + i];
+            if (i < count) {
+                output[1 + (right - left) / 4 + i] = 23 + 3 * i;
+                total += 23 + 3 * i;
+            }
+        }
+        return {total, output};
+    }
+    const full = oracle(iterations), partial = oracle(1), none = oracle(0);
+    const before = words.slice();
+    assert.equal(scalarGuest.run_jobs(stateAddress, iterations + 1, 0n), -4);
+    assert.equal(scalarGuest.run_jobs(left, iterations, 0n), -4);
+    assert.deepEqual(words, before);
+    assert.equal(scalarGuest.run_jobs(stateAddress, iterations, 0n), full.total);
+    assert.deepEqual(words, full.output);
+    const memory = sharedMemory();
+    for (const [mode, expected] of [['normal', full], ['refused', full], ['startup-failure', none],
+                                    ['cancel-running', partial], ['normal', full]]) {
+        const outputs = prepare(memory);
+        const run = await runThreaded(mode, timeout, memory, module);
+        assert.equal(run.result, expected === full ? full.total : -1);
+        assert.equal(run.state[0], expected.total);
+        assert.deepEqual(outputs, expected.output);
+        if (mode === 'normal') assert.equal(run.workerReports[0].completed, 1);
+        if (mode === 'refused') assert.equal(run.started, 0);
+    }
+});

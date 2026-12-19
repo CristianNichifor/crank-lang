@@ -8,6 +8,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 OUTPUT = ROOT / 'outputs' / 'wave2' / 'wasm-thread-probe'
+sys.path.insert(0, str(ROOT))
 
 
 def run(*args, timeout=30):
@@ -19,16 +20,15 @@ def run(*args, timeout=30):
     return completed.stdout
 
 
-def emit_contribution():
-    sys.path.insert(0, str(ROOT))
+def emit_job(name):
     from crank_lang.backends.c.backend import CBackend
     from crank_lang.frontend.modules import compile_path
 
-    _, checker, diagnostics, _ = compile_path(HERE / 'contribution.crk')
+    _, checker, diagnostics, _ = compile_path(HERE / f'{name}.crk')
     if diagnostics:
         raise RuntimeError(diagnostics)
     source, _ = CBackend(checker, profile='freestanding').generate()
-    path = OUTPUT / 'contribution.c'
+    path = OUTPUT / f'{name}.c'
     path.write_text(source, encoding='utf-8')
     return str(path)
 
@@ -41,17 +41,30 @@ def main():
     versions = '\n'.join(run(command, '--version') for command in
                          ('clang', 'wasm-ld', 'llvm-objdump', 'node'))
     (OUTPUT / 'tool-versions.txt').write_text(versions)
-    common = ['--target=wasm32', '-std=c11', '-O2', '-Wall', '-Werror',
-              '-ffreestanding', '-nostdlib', '-Wl,--no-entry',
+    compile_flags = ['--target=wasm32', '-std=c11', '-O2', '-Wall', '-Werror', '-ffreestanding']
+    common = [*compile_flags, '-nostdlib', '-Wl,--no-entry',
               '-Wl,--initial-memory=262144',
               '-Wl,-z,stack-size=16384', '-Wl,--export=__stack_pointer']
-    shared = ['-matomics', '-mbulk-memory', '-Wl,--shared-memory', '-Wl,--import-memory']
-    contribution = emit_contribution()
+    atomics = ['-matomics', '-mbulk-memory']
+    shared = [*atomics, '-Wl,--shared-memory', '-Wl,--import-memory']
+    contribution = emit_job('contribution')
+    left, right = emit_job('left_job'), emit_job('right_job')
+
+    def buffer_jobs(name, features):
+        # Both freestanding translation units define the same three libc
+        # helpers. Namespace only the second copy, keeping linker checks on.
+        obj = OUTPUT / f'{name}-right.o'
+        rename = [f'-D{fn}=probe_right_{fn}' for fn in ('memcpy', 'memcmp', 'memset')]
+        run('clang', *compile_flags, *features, *rename, '-c', right, '-o', str(obj))
+        return ['-DBUFFER_JOBS', left, str(obj)]
+
     variants = {
         'scalar': ['-Wl,--export-memory'],
         'threaded': ['-DTHREADED', *shared],
         'crank-scalar': ['-DCRANK_JOB', '-Wl,--export-memory', contribution],
         'crank-threaded': ['-DCRANK_JOB', '-DTHREADED', *shared, contribution],
+        'buffers-scalar': ['-Wl,--export-memory', *buffer_jobs('scalar', [])],
+        'buffers-threaded': ['-DTHREADED', *shared, *buffer_jobs('threaded', atomics)],
         'growable': ['-DTHREADED', '-DGROWABLE', *shared],
     }
     for name, flags in variants.items():

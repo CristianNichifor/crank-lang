@@ -15,7 +15,7 @@ The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
 legacy WASI runs require separate executables and remain local checks.
 
-The eighteen Node handshake tests cover the following cases.
+The nineteen Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -27,6 +27,9 @@ The eighteen Node handshake tests cover the following cases.
   in each job. A real worker, caller-only fallback and a scalar module all
   agree with an independent sum. Cancellation after the first peer effect
   isolates the worker's first Crank result.
+- Two separately compiled Crank jobs update disjoint borrowed slices.
+  A scalar oracle checks every word and surrounding guards during fallback,
+  cancellation before entry, partial completion and reuse.
 - A worker exits cleanly after publishing completion but before sending its
   report. The host rejects the operation after teardown, preserves both
   participants' effects exactly once and allows a new generation to run.
@@ -104,9 +107,24 @@ the worker. The fixture's own four-backend check can also run separately.
 ./crank test tools/checks/wasm_thread_probe/contribution.crk --backend all
 ```
 
-This tests a pure scalar Crank export on a worker. The C harness still
-owns dispatch, synchronization and cancellation. The test does not run
-Crank task lowering or share an allocator between instances.
+The buffer variants compile [left_job.crk](left_job.crk) and
+[right_job.crk](right_job.crk) independently. Each freestanding C unit
+defines three libc helpers. The probe gives the second copy distinct
+names at compile time. The caller and peer each borrow up to 1,000
+mutable u32 values at fixed offsets 73,728 and 77,824. The harness
+rejects an oversized count or a different state address before dispatch.
+It keeps the loans until worker teardown. Each job adds an index-dependent
+value to its own slice so duplicate execution changes the result. A Node
+test verifies every word, including untouched gap and edge guards.
+
+The four-backend fixture submits the same functions through sequential
+Crank tasks on adjacent slices. In the threaded Wasm probe the C harness
+still owns dispatch, synchronization and cancellation. A production
+threaded Crank scheduler and a shared allocator remain open.
+
+```sh
+./crank test tools/checks/wasm_thread_probe/buffer_pair.crk --backend all
+```
 
 ## Node peer stacks and shutdown
 
