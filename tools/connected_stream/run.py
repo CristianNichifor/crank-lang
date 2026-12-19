@@ -1,5 +1,6 @@
-"""Run a Crank stream program over one explicitly granted, connected POSIX TCP descriptor."""
+"""Run a Crank stream program on a granted TCP connection or accept once on an inherited listener."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import ipaddress
 import math
 import os
@@ -24,36 +25,84 @@ from crank_lang.semantics.host_uses import HostUses
 CHUNK = 65536
 
 
-def peer_grant(text):
+def endpoint(text):
     host, sep, port = text.rpartition(':')
     if (not sep or not port.isascii() or not port.isdecimal() or port.startswith('0')
             or len(port) > 5 or int(port) > 65535):
-        raise ValueError('expected a numeric peer with a port from 1 to 65535')
+        raise ValueError('expected a numeric endpoint with a port from 1 to 65535')
     if '%' in host:
-        raise ValueError('scoped peers are unsupported')
+        raise ValueError('scoped endpoints are unsupported')
     if host.startswith('[') and host.endswith(']'):
         address = ipaddress.IPv6Address(host[1:-1])
         if address.ipv4_mapped is not None:
-            raise ValueError('mapped IPv6 peers require separate IPv4 authority')
+            raise ValueError('mapped IPv6 endpoints require separate IPv4 authority')
     else:
         address = ipaddress.IPv4Address(host)
-    wire = address.packed + int(port).to_bytes(2, 'big')
-    return _NetworkPolicy(outbound=[wire])
+    if address.is_unspecified:
+        raise ValueError('wildcard addresses are unsupported')
+    return address.packed + int(port).to_bytes(2, 'big')
 
 
-def check_peer(stream, policy):
+def peer_grant(text):
+    return _NetworkPolicy(outbound=[endpoint(text)])
+
+
+def check_tcp(stream):
     if (stream.family not in (socket.AF_INET, socket.AF_INET6)
             or stream.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM):
-        raise ValueError('expected a connected Internet TCP socket')
+        raise ValueError('expected an Internet TCP socket')
     # Also refuse non-TCP stream protocols on hosts with protocol introspection.
     if (hasattr(socket, 'SO_PROTOCOL')
             and stream.getsockopt(socket.SOL_SOCKET, socket.SO_PROTOCOL) != socket.IPPROTO_TCP):
         raise ValueError('expected TCP')
     stream.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
-    host, port, *extra = stream.getpeername()
+
+
+def wire(stream, address):
+    host, port, *extra = address
     if extra and extra != [0, 0]:
-        raise PermissionError('scoped or flow-labelled peer')
-    policy.connect(socket.inet_pton(stream.family, host) + port.to_bytes(2, 'big'))
+        raise PermissionError('scoped or flow-labelled endpoint')
+    return socket.inet_pton(stream.family, host) + port.to_bytes(2, 'big')
+
+
+def check_peer(stream, policy):
+    check_tcp(stream)
+    policy.connect(wire(stream, stream.getpeername()))
+
+
+@contextmanager
+def granted_stream(fd, peer, accept_local, timeout):
+    with socket.socket(fileno=fd) as inherited:
+        inherited.set_inheritable(False)
+        if accept_local is None:
+            check_peer(inherited, peer_grant(peer))
+            yield inherited
+            return
+
+        local, remote = endpoint(accept_local), endpoint(peer)
+        if len(local) != len(remote):
+            raise ValueError('listener and peer must use the same address family')
+        check_tcp(inherited)
+        if not inherited.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            raise ValueError('expected a listening TCP socket')
+        policy = _NetworkPolicy(local=[local], peers=[remote])
+        listener = policy.listener(local, wire(inherited, inherited.getsockname()))
+        # Socket timeouts set O_NONBLOCK on the shared open file description.
+        # Restore the passing process's mode even when no peer arrived.
+        with ExitStack() as resources:
+            blocking = os.get_blocking(fd)
+            try:
+                inherited.settimeout(timeout)
+                accepted, address = inherited.accept()
+                resources.enter_context(accepted)
+            finally:
+                os.set_blocking(fd, blocking)
+            inherited.close()
+            if wire(accepted, accepted.getsockname()) != listener.local:
+                raise PermissionError('accepted local endpoint differs')
+            listener.accept(wire(accepted, address))
+            listener.accept(wire(accepted, accepted.getpeername()))
+            yield accepted
 
 
 def program(path, target):
@@ -146,21 +195,18 @@ def relay(stream, child, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
-    parser.add_argument('--fd', type=int, required=True, help='inherited connected TCP descriptor (3 or higher)')
+    parser.add_argument('--fd', type=int, required=True, help='inherited TCP descriptor (3 or higher)')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
+    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
-    parser.add_argument('--timeout', type=float, default=30, help='session time limit in seconds')
+    parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for each of accept and guest execution')
     args = parser.parse_args()
     if os.name != 'posix' or not hasattr(select, 'poll') or not hasattr(socket, 'MSG_DONTWAIT'):
         parser.error('requires POSIX descriptor passing and poll')
     if args.fd < 3 or not 0 < args.timeout <= 86400:
         parser.error('use an fd >= 3 and timeout in (0, 86400]')
     try:
-        policy = peer_grant(args.peer)
-        # Take ownership of the inherited copy before spawning any tools.
-        with socket.socket(fileno=args.fd) as stream:
-            stream.set_inheritable(False)
-            check_peer(stream, policy)
+        with granted_stream(args.fd, args.peer, args.accept_local, args.timeout) as stream:
             with tempfile.TemporaryDirectory(prefix='crank-stream-') as tmp:
                 argv = command(args.source.resolve(), args.backend, Path(tmp))
                 with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
