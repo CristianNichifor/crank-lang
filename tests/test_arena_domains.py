@@ -24,15 +24,19 @@ def native_probes(directory):
         return [native_call(directory, 'probe', []) for _ in range(3)]
     # Windows locks a mapped DLL until the process exits. Run all three
     # calls in one child that exits before the temporary directory closes.
+    # Probes can print to stdout, so keep the return values separate.
+    results = Path(directory) / "probe-values.json"
     result = subprocess.run(
         [sys.executable, '-c', """
 import json, sys
+from pathlib import Path
 from crank_lang.backends.c.backend import native_call
-print(json.dumps([native_call(sys.argv[1], 'probe', []) for _ in range(3)]))
-""", directory], cwd=scalar.ROOT, capture_output=True, text=True, timeout=30)
+values = [native_call(sys.argv[1], 'probe', []) for _ in range(3)]
+Path(sys.argv[2]).write_text(json.dumps(values))
+""", directory, results], cwd=scalar.ROOT, capture_output=True, text=True, timeout=30)
     if result.returncode:
         raise AssertionError(f"Native probe exited with {result.returncode}: {result.stderr}")
-    return json.loads(result.stdout)
+    return json.loads(results.read_text())
 
 
 class ArenaDomainTests(unittest.TestCase):
