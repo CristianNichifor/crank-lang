@@ -21,18 +21,19 @@ from tools.checks.conformance import checked
 
 
 REQUEST = b'Crank\0\xff*'
-LOCAL = b'\x7f\0\0\x01\0\0'
+LOOPBACK = {socket.AF_INET: loopback._LOOPBACK, socket.AF_INET6: loopback._LOOPBACK6}
 
 
-def fixture_policy():
-    # Use only 127.0.0.1. The fixture narrows outbound to the assigned port.
-    addresses = [LOCAL[:4] + port.to_bytes(2, 'big') for port in range(65536)]
+def fixture_policy(family):
+    # Each run grants only one family and narrows outbound to the assigned port.
+    addresses = [LOOPBACK[family] + port.to_bytes(2, 'big') for port in range(65536)]
     return _NetworkPolicy(local=addresses, peers=addresses, outbound=addresses)
 
 
 @contextmanager
-def pair(policy):
-    with loopback._bound(policy, LOCAL, socket.SOCK_STREAM) as (server, listener):
+def pair(policy, family):
+    local = LOOPBACK[family] + bytes(2)
+    with loopback._bound(policy, local, socket.SOCK_STREAM) as (server, listener):
         outbound = policy.restrict(_NetworkPolicy(outbound=[listener.local]))
         with loopback._connect(outbound, listener.local) as client, loopback._accept(server, listener) as peer:
             yield client, peer
@@ -116,19 +117,23 @@ def run(folder, modes=('echo',)):
     node = ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri()]
     commands = {'interpreter': None, 'native': [clang / host_target().program_name],
                 'clang-wasm': [*node, clang], 'direct-wasm': [*node, direct]}
-    policy = fixture_policy()
+    modes = tuple(modes)
     results = {}
-    for mode in modes:
-        results[mode] = {}
-        for backend, command in commands.items():
-            with pair(policy) as (client, peer):
-                results[mode][backend] = (_interpret(typed, client, peer, mode) if command is None
-                                          else _compiled(command, client, peer, mode))
+    for family in LOOPBACK:
+        policy = fixture_policy(family)
+        results[family] = {}
+        for mode in modes:
+            statuses = results[family][mode] = {}
+            for backend, command in commands.items():
+                with pair(policy, family) as (client, peer):
+                    statuses[backend] = (_interpret(typed, client, peer, mode) if command is None
+                                         else _compiled(command, client, peer, mode))
     return results
 
 
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as folder:
-        statuses = run(folder)['echo']
-        print(statuses)
-        sys.exit(int(any(statuses.values())))
+        results = run(folder)
+        for family, modes in results.items():
+            print(family.name, modes['echo'])
+        sys.exit(int(any(status for modes in results.values() for status in modes['echo'].values())))
