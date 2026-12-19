@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.backends.c.backend import build as clang_build
 from crank_lang.backends.c.native_build import digest_file
@@ -75,6 +76,34 @@ class WasmFeatureTests(unittest.TestCase):
         with self.assertRaises(OSError):
             build(self.checker, self.output, experimental_simd=True)
         self.assertEqual(self.binary.read_bytes(), previous)
+
+    def test_failed_binary_replace_keeps_previous_requirements(self):
+        replace = Path.replace
+
+        def refuse_binary(source, target):
+            if target == self.binary:
+                raise PermissionError("module in use")
+            return replace(source, target)
+
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                build(self.checker, self.output, experimental_simd=previous)
+                original = self.binary.read_bytes()
+                with patch.object(Path, "replace", refuse_binary), self.assertRaisesRegex(
+                        PermissionError, "module in use"):
+                    build(self.checker, self.output, experimental_float_v128=True)
+                self.assertEqual(self.binary.read_bytes(), original)
+                self.assertEqual(self.features.exists(), previous)
+
+    def test_later_manifest_failure_does_not_leave_scalar_module_marked(self):
+        build(self.checker, self.output, experimental_simd=True)
+        manifest = self.output / "module.json"
+        manifest.unlink()
+        manifest.mkdir()
+        with self.assertRaises(OSError):
+            build(self.checker, self.output)
+        self.assertNotIn(b"target_features", self.binary.read_bytes())
+        self.assertFalse(self.features.exists())
 
     @unittest.skipUnless(shutil.which("clang"), "Clang required")
     def test_clang_clears_requirements_only_when_replacing_wasm(self):
