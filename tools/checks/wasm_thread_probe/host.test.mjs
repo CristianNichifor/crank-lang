@@ -25,8 +25,7 @@ function sharedMemory(maximum = pages) {
 const threaded = new WebAssembly.Module(readFileSync(new URL('threaded.wasm', output)));
 const scalar = new WebAssembly.Module(readFileSync(new URL('scalar.wasm', output)));
 
-async function runThreaded(mode, wait = timeout) {
-    const memory = sharedMemory();
+async function runThreaded(mode, wait = timeout, memory = sharedMemory()) {
     const words = state(memory);
     const workers = [];
     const reports = [];
@@ -60,6 +59,8 @@ async function runThreaded(mode, wait = timeout) {
                     // timing out its accepted job. The barrier is test-only.
                     assert.notEqual(Atomics.wait(words, partialReady, 0, 5000), 'timed-out');
                     assert.equal(Atomics.load(words, partialReady), 1);
+                    // A second entry cannot claim an in-progress job.
+                    assert.equal(guest.worker_entry(argument, 0), 0);
                 }
                 return worker.threadId;
             },
@@ -99,6 +100,11 @@ async function runThreaded(mode, wait = timeout) {
     }
     assert.deepEqual(errors, []);
     assert.ok(workers.every(worker => worker.threadId === -1));
+    if (workers.length) {
+        const terminal = [...words];
+        assert.equal(guest.worker_entry(stateAddress, 0), 0);
+        assert.deepEqual([...words], terminal);
+    }
     assert.equal(guest.__stack_pointer.value, callerStack);
     return {result, state: [...words], beforeRelease, workerReports, started: workers.length, callerStack, callerSlot};
 }
@@ -162,6 +168,17 @@ test('cancellation wins against delayed completion publication', async () => {
     assert.equal(run.started, 1);
     assert.equal(run.workerReports[0].completed, 0);
     assert.ok(run.workerReports[0].threadId > 0);
+});
+
+test('reuse a cancelled job slot only after worker teardown', async () => {
+    const memory = sharedMemory();
+    const cancelled = await runThreaded('running', 0n, memory);
+    assert.equal(cancelled.result, -1);
+    assert.equal(cancelled.workerReports[0].completed, 0);
+    const fresh = await runThreaded('normal', timeout, memory);
+    assert.equal(fresh.result, expected);
+    assert.equal(fresh.workerReports[0].completed, 1);
+    assert.deepEqual(fresh.state, [expected, iterations, iterations, iterations, 1, phase.completed, 0, 0]);
 });
 
 test('shared memory compatibility and scalar fallback', () => {

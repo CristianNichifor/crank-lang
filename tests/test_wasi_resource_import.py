@@ -67,6 +67,31 @@ def embedded_core(component):
 
 
 class WasiResourceImportTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
+    def test_real_clock_pollable(self):
+        import wasmtime
+        from wasmtime import component
+
+        engine = wasmtime.Engine()
+        linker = component.Linker(engine)
+        linker.add_wasip2()
+        store = wasmtime.Store(engine)
+        store.set_wasi(wasmtime.WasiConfig())
+        wat = FIXTURE.with_name('wasi-pollable-clock.wat').read_text(encoding='utf-8')
+        loaded = component.Component(engine, wasmtime.wat2wasm(wat))
+        run = linker.instantiate(store, loaded).get_func(store, 'run')
+        for _ in range(3):
+            self.assertIs(run(store), True)
+            run.post_return(store)
+
+        # The real provider must not receive another borrow after the drop.
+        stale = wat.replace('call $drop))', 'call $drop local.get $owner call $check drop))')
+        self.assertNotEqual(stale, wat)
+        invalid = component.Component(engine, wasmtime.wat2wasm(stale))
+        run = linker.instantiate(store, invalid).get_func(store, 'run')
+        with self.assertRaisesRegex(wasmtime.WasmtimeError, 'unknown handle index'):
+            run(store)
+
     def run_guest(self, binary):
         with tempfile.TemporaryDirectory() as directory:
             module = Path(directory) / 'guest.wasm'
