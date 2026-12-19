@@ -1,6 +1,6 @@
 // Every warmup and call is checked. Verification never consults a clock.
 import {readFileSync} from 'node:fs';
-import {instantiate} from '../../runtime/js/wasm-runtime.mjs';
+import {instantiate, nodeRandomFill} from '../../runtime/js/wasm-runtime.mjs';
 const [filename,symbol,roundsText,warmupsText,callsText,timedText,expectedText] = process.argv.slice(2);
 const rounds=BigInt(roundsText), warmups=Number(warmupsText), calls=Number(callsText);
 const timed=timedText==='1', expected=BigInt(expectedText);
@@ -13,6 +13,7 @@ const module=new WebAssembly.Module(binary);
 const compiled=tick?.();
 let reads=0;
 const guest=await instantiate(module,text=>output.push(text),{
+  randomFill: nodeRandomFill,
   read(){reads++;throw new Error('Borrowing workload must not read stdin');},
   write(){throw new Error('Borrowing workload has unexpected byte output');}
 });

@@ -2,7 +2,7 @@
 // guest are bytes; stdout of this driver is one JSON measurement record.
 const nodeEntry = performance.now();
 const {readFileSync, writeSync} = await import('node:fs');
-const {instantiate} = await import('../../runtime/js/wasm-runtime.mjs');
+const {instantiate, nodeRandomFill} = await import('../../runtime/js/wasm-runtime.mjs');
 const binary = readFileSync(process.argv[2]);
 const input = readFileSync(0);
 let offset = 0;
@@ -11,6 +11,7 @@ const start = performance.now();
 const module = new WebAssembly.Module(binary);
 const compiled = performance.now();
 const instance = await instantiate(module, text => { output.push(Buffer.from(text)); }, {
+    randomFill: nodeRandomFill,
     read(target) {
         const count = Math.min(input.length - offset, target.length);
         target.set(input.subarray(offset, offset + count));

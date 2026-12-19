@@ -1,0 +1,123 @@
+"""The public fuzz command validates bounded campaigns and reports failures."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tools.checks import fuzz_differential as fuzz
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FuzzCliTests(unittest.TestCase):
+    def invoke(self, *args, env=None):
+        return subprocess.run([sys.executable, ROOT / 'crank', 'fuzz', *args],
+                              capture_output=True, text=True, timeout=30, env=env)
+
+    def test_help_and_invalid_arguments(self):
+        help_result = self.invoke('--help')
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        for option in ('--seed', '--count', '--profile', '--release', '--json'):
+            self.assertIn(option, help_result.stdout)
+        for args in [('--count', '0'), ('--count', '101'), ('--seed', '-1'),
+                     ('--seed', str(1 << 64)), ('--seed', str((1 << 64) - 1), '--count', '2'),
+                     ('--profile', 'external'), ('user.crk',)]:
+            with self.subTest(args=args):
+                result = self.invoke(*args, env={**os.environ, 'PATH': ''})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertNotIn('node and clang are required', result.stderr)
+
+    def test_missing_toolchain_is_reported(self):
+        result = self.invoke(env={**os.environ, 'PATH': ''})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('node and clang are required', result.stderr)
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_json_campaign_orders_seeds_and_reports_every_non_agreement(self, _):
+        entries = [
+            {'seed': 17, 'outcome': 'agreed', 'status': 'trap'},
+            {'seed': 18, 'outcome': 'diverged', 'groups': [['native'], ['interpreter', 'clang-wasm', 'direct-wasm']]},
+            {'seed': 19, 'outcome': 'error', 'detail': 'compiler failed'},
+            {'seed': 20, 'outcome': 'inconclusive', 'detail': 'step limit'},
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(fuzz, 'check_seed', side_effect=entries) as check, redirect_stdout(stdout), redirect_stderr(stderr):
+            result = fuzz.run_cli(17, 4, 'elision', True, True)
+        self.assertEqual(result, 1)
+        report = json.loads(stdout.getvalue())
+        self.assertFalse(report['ok'])
+        self.assertTrue(report['release'])
+        self.assertEqual(report['profile'], 'elision')
+        self.assertEqual([entry['seed'] for entry in report['entries']], [17, 18, 19, 20])
+        self.assertNotIn('replay', report['entries'][0])
+        for entry in report['entries'][1:]:
+            self.assertEqual(entry['replay'], f"crank fuzz --seed {entry['seed']} --profile elision --release")
+        self.assertEqual([item.args for item in check.call_args_list], [(n, True) for n in range(17, 21)])
+        self.assertTrue(all(item.kwargs == {'profile': 'elision'} for item in check.call_args_list))
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_success_and_diagnostics_are_separate_from_json(self, _):
+        def agreed(seed, release, profile):
+            print('backend diagnostic')
+            return {'seed': seed, 'outcome': 'agreed', 'status': 'exit:0'}
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(fuzz, 'check_seed', side_effect=agreed), redirect_stdout(stdout), redirect_stderr(stderr):
+            result = fuzz.run_cli(0, 1, 'mixed', False, True)
+        self.assertEqual(result, 0)
+        self.assertTrue(json.loads(stdout.getvalue())['ok'])
+        self.assertEqual(stderr.getvalue(), 'backend diagnostic\n')
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_text_failure_has_replay(self, _):
+        stdout = io.StringIO()
+        with patch.object(fuzz, 'check_seed', return_value={'seed': 8, 'outcome': 'error', 'detail': 'bad'}), redirect_stdout(stdout):
+            self.assertEqual(fuzz.run_cli(8, 1, 'mixed', False, False), 1)
+        self.assertIn('seed 8: error (bad)', stdout.getvalue())
+        self.assertIn('Replay: crank fuzz --seed 8 --profile mixed', stdout.getvalue())
+
+    def test_seed_directories_are_cleaned_and_generation_failures_reported(self):
+        workdirs = []
+
+        def fail(source, workdir, release):
+            workdirs.append(workdir)
+            workdir.mkdir()
+            (workdir / 'artifact').touch()
+            raise subprocess.CalledProcessError(1, ['clang'], stderr=b'compiler diagnostic')
+
+        with patch.object(fuzz, 'execute', side_effect=fail):
+            result = fuzz.check_seed(7)
+        self.assertEqual(result['outcome'], 'error')
+        self.assertIn('compiler diagnostic', result['detail'])
+        self.assertEqual(len(workdirs), 1)
+        self.assertFalse(workdirs[0].parent.exists())
+        def fail_generation(seed):
+            raise ValueError('generator error')
+
+        with patch.dict(fuzz.GENERATORS, {'mixed': fail_generation}):
+            result = fuzz.check_seed(7)
+        self.assertEqual(result['outcome'], 'error')
+        self.assertIn('generator error', result['detail'])
+
+    def test_guest_processes_run_in_the_seed_directory(self):
+        native = subprocess.CompletedProcess(['program'], 0, stdout=b'', stderr=b'')
+        wasm = subprocess.CompletedProcess(['node'], 0, stdout=json.dumps([
+            {'status': 'exit:0', 'output': ''}, {'status': 'exit:0', 'output': ''},
+        ]).encode(), stderr=b'')
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp).resolve() / 'seed'
+            with patch('tools.checks.conformance.checked'), \
+                    patch('crank_lang.backends.c.backend.build'), \
+                    patch('crank_lang.backends.direct_wasm.direct_wasm.build'), \
+                    patch.object(fuzz, 'interpret', return_value={'status': 'exit:0', 'output': b''}), \
+                    patch('tools.checks.conformance.command', side_effect=[native, wasm]) as command:
+                results = fuzz.execute(fuzz.generate(0), directory)
+            self.assertIsNone(fuzz.divergence(results))
+            self.assertEqual([call.kwargs['cwd'] for call in command.call_args_list], [directory, directory])

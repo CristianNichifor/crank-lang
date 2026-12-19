@@ -41,7 +41,7 @@ LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill'}
 
 
 def source_path(workload: str) -> Path:
@@ -406,6 +406,13 @@ def random_workload():
     cases = [Case(name, f'{n}\n'.encode(), random_output(n))
              for name, n in [*zip(SIZES, (10000, 200000, 2000000)), ('tiny', 3), ('zero', 0)]]
     return cases + count_failures(9, b'100000001')
+
+
+def random_fill_workload():
+    """Host entropy into a reused 4 KiB slice, counted by successful bytes."""
+    cases = [Case(name, f'{n}\n'.encode(), f'{4096 * n}\n'.encode())
+             for name, n in [*zip(SIZES, (16, 256, 2048)), ('tiny', 3), ('zero', 0)]]
+    return cases + count_failures(4, b'2049')
 
 
 def read_input():
@@ -841,7 +848,8 @@ GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'json': json_workload, 'sort': sort_workload, 'group-by': group_by,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
               'log-summary': log_summary, 'config-check': config_check, 'kv': kv,
-              'typed-errors': typed_errors, 'random': random_workload, 'split-once': split_once_workload}
+              'typed-errors': typed_errors, 'random': random_workload, 'split-once': split_once_workload,
+              'random-fill': random_fill_workload}
 
 
 # Two Crank frames per JSON level exhaust the tree-walking interpreter's

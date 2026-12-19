@@ -1,0 +1,43 @@
+import "core:host" as core_host
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+error Error { include task.Error, include fs.Error, include path.Error }
+
+fn reads(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read(mut right, mut b)
+    }
+}
+
+fn positioned(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8, offset: u64) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read_at(mut right, mut b, offset)
+    }
+}
+
+fn failures(host: ref Host) -> Error!void {
+    mut heap = system_allocator()
+    let name = try path.parse(mut heap, "write-only")
+    mut left = try dir.create(host.files, name)
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let first = reads(host, mut left, mut right, mut a, mut b)
+    first catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+    let both = positioned(host, mut left, mut right, mut a, mut b, 18446744073709551615)
+    both catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+}
+
+fn main(host: Host) -> Error!void {
+    try failures(host)
+}

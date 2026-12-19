@@ -1,0 +1,33 @@
+import "core:bytes"
+import "core:host"
+import "core:io"
+import "core:json"
+
+// The input is a sequence of little-endian u32 lengths and raw JSON bytes.
+// An output record is either "invalid" or a kind, raw length and raw bytes.
+fn report(data: []u8, output: ref host.Stream) -> io.Error!void {
+    let before = live_allocations()
+    let value = json.parse(data) catch |why| {
+        assert_equal(live_allocations(), before)
+        print("invalid")
+        return
+    }
+    assert_equal(live_allocations(), before)
+    print(value.kind, value.raw.len)
+    try io.write_stream(output, value.raw)
+    try io.write_stream(output, "\n")
+}
+
+fn main(system: host.Host) -> io.Error!void {
+    mut heap = system_allocator()
+    let input = try io.read_stream(system.stdin, mut heap)
+    mut at: usize = 0
+    while at < input.len {
+        assert(input.len - at >= 4)
+        let count = bytes.read_le(u32, view(input), at) as usize
+        at += 4
+        assert(count <= input.len - at)
+        try report(input[at..at + count], system.stdout)
+        at += count
+    }
+}

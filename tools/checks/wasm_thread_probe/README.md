@@ -1,0 +1,86 @@
+# Wasm worker handshake probe
+
+This standalone prototype exercises the `env.start_worker(start, argument)`
+proposal from [threads and task I/O, section 2](../../../docs/design/threads-and-task-io.md#2-wasm-threads).
+Run it offline with Python, Clang, LLD, LLVM objdump and Node available.
+
+```sh
+python3 tools/checks/wasm_thread_probe/run.py
+```
+
+The script builds one plain and one shared-memory wasm32 module from the same
+C fixture. It records compiler versions, disassemblies and test results in
+`outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
+There are no language, runtime, CLI or build-default changes.
+
+The seven focused tests cover the following cases.
+
+- A positive start result creates a real Node worker. Both instances use the
+  same imported shared memory. Each performs 1,000 atomic additions and the
+  worker signals completion with `memory.atomic.notify`. The caller verifies
+  the expected sum and a per-participant count. The worker reports its Node
+  thread ID, instance stack pointer and address of a live C stack slot.
+  The caller checks that the stack slots lie in separate reserved regions.
+- A negative start result means startup was refused. The guest runs both jobs
+  on the caller, with the same sum and no worker participation.
+- An accepted worker deliberately stalls. The caller waits on the completion
+  word for at most 200 ms and reports failure with only its own job in the
+  shared counter. The host terminates the worker and verifies that it has
+  exited. Accepted work may have observable effects, so replay is unsafe.
+- A deliberately delayed worker is released only after the guest's timeout.
+  The atomic pending-to-running transition fails on the cancelled job, and
+  the late worker reports rejection without changing the job counter.
+- A worker paused after one atomic addition races with caller cancellation.
+  Its partial effect remains visible, and releasing the barrier after the
+  timeout produces no additional effects in this test.
+- A worker paused after all additions but before publishing completion is
+  released after cancellation. Its completion transition fails, preserving
+  the cancelled state even though all additions have happened.
+- Import checks verify rejection of unshared memory and a shared memory with
+  an incompatible maximum. The scalar module has no imports, a plain memory
+  and the same result. LLVM disassembly confirms that atomics are emitted only
+  for the threaded fixture.
+
+The local run passed on Linux x86-64 with Clang/LLVM/LLD 22.1.8 and Node
+25.1.0. The evidence establishes the Node handshake and shared-memory
+compatibility of this fixture. It uses a fixed start selector, fixed memory
+and stack regions, a single worker, and bounded synchronous guest waits.
+The job protocol uses one-shot pending, running, completed and cancelled
+states, with atomic compare-exchange for ownership and terminal transitions.
+The caller and worker can independently observe completion, but the host
+retains shared memory and both stack regions until worker exit. A separate
+bounded report wait and termination in `finally` protect host teardown.
+An in-flight atomic effect can race with the cancellation check, so the
+cancelled state cannot by itself authorize memory reuse or replay. The
+partial-effect tests use controlled barriers rather than assuming a worker
+will start at a particular time.
+
+The sum measures correctness and worker participation. No speed or scheduling
+claim follows from the test.
+
+## Remaining W1–W3 work
+
+- Specify the production entry selector, import return semantics, and stack
+  bounds and reservation, including memory growth, publication and module
+  initialization with several instances. Define worker startup, completion,
+  shutdown and failure propagation for the actual task pool. An accepted
+  startup failure must preserve task effects and resource invariants. The
+  real pool still needs cooperative shutdown and resource cleanup, including
+  workers holding allocator locks. The probe has no such locks and uses a
+  one-shot job, so it does not establish safe production forced termination
+  or reusable job-slot lifetime.
+- Implement the opt-in threaded compiler/runtime path, atomic operations,
+  allocator locking and per-instance reentry protection. Verify all four
+  backends and unchanged non-threaded production artifacts. Run allocator
+  stress and actual platform tests in CI.
+- Verify the design's separate `wasi.thread-spawn`/`wasi_thread_start`
+  contract with a compatible Wasmtime. The local probe only exercises Node
+  and the `env` spelling. No Wasmtime executable was available locally.
+- W2 proposes browser workers, cross-origin isolation and guest entry outside
+  the page main thread. This prototype does not exercise a browser or its host
+  requirements. Blocking the Node caller here is possible because completion
+  is signalled directly in shared memory, independent of host event-loop
+  callbacks. A production event-loop integration needs its own design.
+- W3 still needs Direct Wasm shared-memory imports, atomic instructions,
+  stack handling and a synchronized allocator. The probe compiles C with
+  Clang and makes no Direct Wasm or Crank code generation claim.

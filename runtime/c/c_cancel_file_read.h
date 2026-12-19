@@ -1,0 +1,131 @@
+/* Private Linux prototype for a cancellation-aware read. A wake descriptor
+   belongs to a cancellation lifetime, not to the borrowed file descriptor.
+   Readers and the signalling thread must finish before the wake is closed.
+   The file descriptor must stay open with exclusive read access until the
+   call returns. Readiness is dependable for a pipe with a single reader;
+   a regular-file read may still block after poll and cannot be interrupted
+   by this prototype. No compiler lowering currently includes this header. */
+#if defined(__linux__) && !defined(__wasm__) && !defined(_WIN32)
+#define UNI_CANCEL_FILE_READ_SUPPORTED 1
+#include <errno.h>
+#include <limits.h>
+#include <poll.h>
+#include <stdint.h>
+#include <sys/eventfd.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/* Private outcomes; these are not part of HOST-ABI.md. */
+enum { UNI_CANCEL_READ_FAILED = -1, UNI_CANCEL_READ_CANCELLED = -2, UNI_CANCEL_READ_DEADLINE = -3 };
+typedef struct { int descriptor; } uni_cancel_read_wake;
+
+static inline int uni_cancel_read_open(uni_cancel_read_wake *wake) {
+    wake->descriptor = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    return wake->descriptor < 0 ? -1 : 0;
+}
+
+/* The wake stays readable once cancellation is requested. In particular,
+   one reader cannot consume the signal intended for another reader. */
+static inline int uni_cancel_read_signal(const uni_cancel_read_wake *wake) {
+    int result;
+    do result = eventfd_write(wake->descriptor, 1); while (result < 0 && errno == EINTR);
+    return result < 0 && errno != EAGAIN ? -1 : 0;
+}
+
+static inline void uni_cancel_read_close(uni_cancel_read_wake *wake) {
+    if (wake->descriptor >= 0) {
+        close(wake->descriptor);
+        wake->descriptor = -1;
+    }
+}
+
+/* A private absolute CLOCK_MONOTONIC deadline, NULL for an unlimited wait.
+   Round up fractional milliseconds so poll cannot choose an early expiry.
+   Long waits fit poll's int timeout by rechecking after each bounded wait. */
+static inline int uni_cancel_read_remaining(const struct timespec *deadline, int *timeout) {
+    if (!deadline) { *timeout = -1; return 0; }
+    if (deadline->tv_sec < 0 || deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L)
+        return -1;
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;
+    if (deadline->tv_sec < now.tv_sec ||
+            (deadline->tv_sec == now.tv_sec && deadline->tv_nsec <= now.tv_nsec)) {
+        *timeout = 0;
+        return 0;
+    }
+    time_t seconds = deadline->tv_sec - now.tv_sec;
+    long nanos = deadline->tv_nsec - now.tv_nsec;
+    if (nanos < 0) { --seconds; nanos += 1000000000L; }
+    if (seconds > INT_MAX / 1000) { *timeout = INT_MAX; return 0; }
+    int64_t millis = (int64_t)seconds * 1000 + (nanos + 999999) / 1000000;
+    *timeout = millis > INT_MAX ? INT_MAX : (int)millis;
+    return 0;
+}
+
+/* Check the wake and deadline before a separate host call checks the file.
+   A signal that interrupts this zero-timeout poll cannot extend the deadline. */
+static inline int uni_cancel_read_check(const uni_cancel_read_wake *wake,
+                                       const struct timespec *deadline) {
+    struct pollfd cancellation = {wake->descriptor, POLLIN, 0};
+    for (;;) {
+        int ready = poll(&cancellation, 1, 0);
+        if (ready > 0 && (cancellation.revents & POLLIN)) return UNI_CANCEL_READ_CANCELLED;
+        if (ready < 0 ? errno != EINTR : cancellation.revents != 0) return UNI_CANCEL_READ_FAILED;
+        int timeout;
+        if (uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
+        if (!timeout) return UNI_CANCEL_READ_DEADLINE;
+        if (ready >= 0) return 0;
+    }
+}
+
+/* The result is a byte count (0 at EOF) or a private negative outcome.
+   Prefer an observed cancellation, then an expired deadline, even when the
+   file is also ready. A signal or expiry after the readiness decision may
+   race a successful read; bytes already read must still be reported. */
+static inline int uni_cancel_file_read_until(const uni_cancel_read_wake *wake, int file,
+                                            uint8_t *into, uint32_t capacity,
+                                            const struct timespec *deadline) {
+    if (wake->descriptor < 0 || file < 0 || file == wake->descriptor)
+        return UNI_CANCEL_READ_FAILED;
+    struct stat status;
+    for (;;) {
+        int stopped = uni_cancel_read_check(wake, deadline);
+        if (stopped) return stopped;
+        if (fstat(file, &status) == 0) break;
+        if (errno != EINTR) return UNI_CANCEL_READ_FAILED;
+    }
+    if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
+    if (capacity > 0x40000000u) capacity = 0x40000000u;
+    struct pollfd waits[2] = {{wake->descriptor, POLLIN, 0}, {file, POLLIN, 0}};
+    for (;;) {
+        int timeout;
+        if (uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
+        int ready = poll(waits, 2, capacity ? timeout : 0);
+        if (ready < 0) {
+            if (errno == EINTR) {
+                int stopped = uni_cancel_read_check(wake, deadline);
+                if (stopped) return stopped;
+                continue;
+            }
+            return UNI_CANCEL_READ_FAILED;
+        }
+        if (waits[0].revents & POLLIN) return UNI_CANCEL_READ_CANCELLED;
+        if (waits[0].revents || (waits[1].revents & POLLNVAL)) return UNI_CANCEL_READ_FAILED;
+        if (uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
+        if (!timeout) return UNI_CANCEL_READ_DEADLINE;
+        if (capacity && !(waits[1].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        ssize_t count = read(file, into, capacity);
+        if (count < 0 && errno == EINTR) continue;
+        return count < 0 ? UNI_CANCEL_READ_FAILED : (int)count;
+    }
+}
+
+static inline int uni_cancel_file_read(const uni_cancel_read_wake *wake, int file,
+                                       uint8_t *into, uint32_t capacity) {
+    return uni_cancel_file_read_until(wake, file, into, capacity, NULL);
+}
+
+#else
+#define UNI_CANCEL_FILE_READ_SUPPORTED 0
+#endif

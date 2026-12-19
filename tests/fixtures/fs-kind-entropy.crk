@@ -1,0 +1,23 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+import "core:random"
+
+error Failure { include fs.Error, include path.Error }
+
+fn main(system: host.Host) -> Failure!void {
+    let source = random.access(ref system)
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, "held")
+    mut file = try dir.open_read(system.files, at)
+    defer fs.discard(move file)
+    mut bytes = [3]u8 { 1, 0, 3 }
+    assert_equal(try fs.kind(ref file), fs.Kind.Regular)
+    random.fill(ref source, mut bytes[1..2]) catch { assert(false) }
+    assert_equal(bytes[0], 1)
+    assert_equal(bytes[2], 3)
+    assert_equal(try fs.kind(ref file), fs.Kind.Regular)
+    assert_equal(try fs.read(mut file, mut bytes), 3)
+    assert(bytes == "abc")
+}

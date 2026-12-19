@@ -13,7 +13,7 @@ from crank_lang.frontend.frontend import Node, expression_children
 from crank_lang.semantics.drop_calls import DropCalls
 from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES as _EFFECT_NODES
 
-NAMES = ("files", "anywhere", "process", "input", "output", "args", "env", "clock", "threads", "extern", "unsafe")
+NAMES = ("files", "anywhere", "process", "random", "input", "output", "args", "env", "clock", "threads", "extern", "unsafe")
 # A builtin or syntax this module has no entry for. No list can allow it.
 UNKNOWN = "unknown"
 # The library of a source file whose owner is not certain. No table can name it, so nothing is allowed to it.
@@ -22,8 +22,9 @@ _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
     "host_path_open": "anywhere", "host_process_run": "process", "host_process_read": "process", "host_process_close": "process",
-    "host_file_read": "files", "host_file_read_at": "files", "host_file_write": "files", "host_file_sync": "files", "host_file_size": "files", "host_file_truncate": "files", "host_file_close": "files",
+    "host_file_read": "files", "host_file_read_at": "files", "host_file_write": "files", "host_file_sync": "files", "host_file_size": "files", "host_file_kind": "files", "host_file_truncate": "files", "host_file_close": "files",
     "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_mode": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
+    "host_random_fill": "random",
     "read_stdin": "input", "host_stdin_read": "input", "allocator_read_stdin": "input",
     "print": "output", "write_stdout": "output", "write_stderr": "output",
     "os.args": "args", "os.env": "env", "__time_monotonic_ns": "clock", "__time_wall_ns": "clock", "__time_sleep_ns": "clock",

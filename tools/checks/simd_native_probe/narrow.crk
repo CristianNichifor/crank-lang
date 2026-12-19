@@ -1,0 +1,45 @@
+import "base:simd"
+
+fn lane_add_i8(a: simd.Vector(i8, 16), b: simd.Vector(i8, 16)) -> simd.Vector(i8, 16) {
+    return simd.wrapping_add(a, b)
+}
+
+export extern "C" fn add_i8(a: []i8, b: []i8, out: mut []i8) {
+    let x = simd.from_array([16]i8 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15] })
+    let y = simd.from_array([16]i8 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15] })
+    let sum = simd.to_array(lane_add_i8(x, y))
+    for i in 0..16 { out[i] = sum[i] }
+}
+
+fn lane_add_u8(a: simd.Vector(u8, 16), b: simd.Vector(u8, 16)) -> simd.Vector(u8, 16) {
+    return simd.wrapping_add(a, b)
+}
+
+export extern "C" fn add_u8(a: []u8, b: []u8, out: mut []u8) {
+    let x = simd.from_array([16]u8 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15] })
+    let y = simd.from_array([16]u8 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15] })
+    let sum = simd.to_array(lane_add_u8(x, y))
+    for i in 0..16 { out[i] = sum[i] }
+}
+
+fn lane_add_i16(a: simd.Vector(i16, 8), b: simd.Vector(i16, 8)) -> simd.Vector(i16, 8) {
+    return simd.wrapping_add(a, b)
+}
+
+export extern "C" fn add_i16(a: []i16, b: []i16, out: mut []i16) {
+    let x = simd.from_array([8]i16 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] })
+    let y = simd.from_array([8]i16 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7] })
+    let sum = simd.to_array(lane_add_i16(x, y))
+    for i in 0..8 { out[i] = sum[i] }
+}
+
+fn lane_add_u16(a: simd.Vector(u16, 8), b: simd.Vector(u16, 8)) -> simd.Vector(u16, 8) {
+    return simd.wrapping_add(a, b)
+}
+
+export extern "C" fn add_u16(a: []u16, b: []u16, out: mut []u16) {
+    let x = simd.from_array([8]u16 { a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7] })
+    let y = simd.from_array([8]u16 { b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7] })
+    let sum = simd.to_array(lane_add_u16(x, y))
+    for i in 0..8 { out[i] = sum[i] }
+}

@@ -1,0 +1,50 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+error Failure { include fs.Error, include path.Error }
+
+fn make(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
+    mut file = try dir.create(root, at)
+    defer fs.discard(move file)
+    try fs.write(mut file, "ab")
+    assert_equal(try fs.kind(ref file), fs.Kind.Regular)
+    try fs.write(mut file, "cd")
+    assert_equal(try fs.size(ref file), 4)
+    try fs.resize(mut file, 3)
+    assert_equal(try fs.size(ref file), 3)
+}
+
+fn extend(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
+    mut file = try dir.append(root, at)
+    defer fs.discard(move file)
+    assert_equal(try fs.kind(ref file), fs.Kind.Regular)
+    try fs.write(mut file, "d")
+    assert_equal(try fs.kind(ref file), fs.Kind.Regular)
+    try fs.write(mut file, "e")
+}
+
+fn read_back(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
+    mut file = try dir.open_read(root, at)
+    defer fs.discard(move file)
+    mut first = [1]u8 { 0 }
+    mut rest = [4]u8 { 0, 0, 0, 0 }
+    assert_equal(try fs.read(mut file, mut first), 1)
+    let before = live_allocations()
+    assert_equal(try fs.kind(ref file), fs.Kind.Regular)
+    assert_equal(live_allocations(), before)
+    assert_equal(try fs.read(mut file, mut rest), 4)
+    assert(first == "a")
+    assert(rest == "bcde")
+}
+
+fn main(system: host.Host) -> Failure!void {
+    mut heap = system_allocator()
+    let at = try path.parse(mut heap, "kind.txt")
+    try make(system.files, at)
+    try extend(system.files, at)
+    try read_back(system.files, at)
+    try dir.delete_file(system.files, at)
+    print("ok")
+}

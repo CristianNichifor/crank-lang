@@ -1,0 +1,62 @@
+"""Review-only pricing checks, with no production weight changes."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools.profiling.simd_pricing_probe import run as probe
+
+
+class PricingProbeTests(unittest.TestCase):
+    def prices(self, rows, header='subopcode\tmnemonic\tclass\tweight\n'):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'candidate.tsv'
+            path.write_text(header + rows)
+            return probe.candidate_prices(path)
+
+    def test_candidate_policy_matches_existing_scalar_division_prices(self):
+        production = probe.profile.OP_WEIGHTS.copy()
+        prices = probe.candidate_prices()
+        self.assertEqual(prices[0xe7], ('f32x4.div', 'arithmetic', 4 * production[0x95]))
+        self.assertEqual(prices[0xf3], ('f64x2.div', 'arithmetic', 2 * production[0xa3]))
+        self.assertTrue(all(weight == 1 for opcode, (_, _, weight) in prices.items()
+                            if opcode not in probe.DIVISION_LANES))
+        self.assertEqual(probe.profile.OP_WEIGHTS, production)
+        self.assertFalse(any((0xfd, opcode) in production for opcode in prices))
+
+    def test_invalid_candidate_rows_are_refused(self):
+        load = '0x00\tv128.load\tload\t1\n'
+        cases = {
+            'empty': '',
+            'duplicate opcode': load + '0x00\tother\tload\t1\n',
+            'duplicate mnemonic': load + '0x07\tv128.load\tload\t1\n',
+            'wrong class': '0x00\tv128.load\tstore\t1\n',
+            'zero price': '0x00\tv128.load\tload\t0\n',
+            'nonunit price': '0x00\tv128.load\tload\t2\n',
+            'division discount': '0xe7\tf32x4.div\tarithmetic\t1\n',
+            'reserved subopcode': '0x9a\treserved\tarithmetic\t1\n',
+            'relaxed SIMD': '0x100\trelaxed\tarithmetic\t1\n',
+            'negative opcode': '-1\tinvalid\tload\t1\n',
+            'truncated row': '0x00\tv128.load\tload\n',
+            'extra cell': '0x00\tv128.load\tload\t1\textra\n',
+        }
+        for case, rows in cases.items():
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.prices(rows)
+        with self.assertRaisesRegex(ValueError, 'header'):
+            self.prices(load, header='wrong-header\n')
+
+    def test_coverage_accounts_for_every_build_and_reports_unobserved_candidates(self):
+        prices = self.prices('0x00\tv128.load\tload\t1\n0x0b\tv128.store\tstore\t1\n')
+        reports = {
+            'debug-off': {'opcodes': {}},
+            'debug-on': {'opcodes': {'0x00 v128.load': {}}},
+            'release-on': {'opcodes': {'0xe7 f32x4.div': {}, '0x00 v128.load': {}}},
+        }
+        self.assertEqual(probe.coverage(reports, prices),
+                         (['0xe7 f32x4.div'], ['0x0b v128.store']))
+        reports['release-on']['opcodes'] = {'0x0b v128.store': {}}
+        self.assertEqual(probe.coverage(reports, prices), ([], []))
+
+
+if __name__ == '__main__':
+    unittest.main()

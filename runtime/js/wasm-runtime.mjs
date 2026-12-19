@@ -303,6 +303,20 @@ function reportedTrap(error, exports, module) {
   return trap;
 }
 
+// The Node runners opt in explicitly. No provider is accessed until a fill.
+export function nodeRandomFill(destination) {
+  try {
+    const provider = globalThis.crypto;
+    if (typeof provider?.getRandomValues !== 'function') return -2;
+    provider.getRandomValues(destination);
+    return 0;
+  } catch (error) {
+    if (error?.name === 'NotAllowedError' || error?.name === 'SecurityError') return -5;
+    if (error?.name === 'NotSupportedError') return -2;
+    return -1;
+  }
+}
+
 export async function instantiate(bytes, write = text => console.log(text), io = {}) {
   let memory;
   const view = (ptr, len) => new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
@@ -312,6 +326,18 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       const count = status(io.read(view(ptr, capacity)));
       if (count > (capacity >>> 0)) throw new WebAssembly.RuntimeError('Read count exceeds capacity');
       return count;
+    },
+    random_fill(ptr, length) {
+      const offset = ptr >>> 0, count = length >>> 0;
+      const buffer = memory.buffer, size = buffer.byteLength;
+      if (count > 65536 || offset > size || count > size - offset)
+        throw new WebAssembly.RuntimeError('Random fill range exceeds memory or chunk limit');
+      if (!count) return 0;
+      if (!io.randomFill) return -2;
+      const result = status(io.randomFill(new Uint8Array(buffer, offset, count)));
+      if (memory.buffer !== buffer || memory.buffer.byteLength !== size)
+        throw new WebAssembly.RuntimeError('Wasm memory grew during random fill');
+      return result === 0 || result === -2 || result === -5 ? result : -1;
     },
     write_bytes(ptr, length) {
       return io.write ? status(io.write(view(ptr, length))) : -1;
@@ -363,6 +389,10 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     // Optional io.files.size(handle), a size or a negative status, and truncate(handle, size as a BigInt).
     file_size(handle) {
       return io.files?.size ? BigInt(io.files.size(handle)) : -1n;
+    },
+    file_kind(handle) {
+      if (handle < 0) return -1;
+      return io.files?.kind ? status(io.files.kind(handle)) : -2;
     },
     file_truncate(handle, size) {
       return io.files?.truncate ? status(io.files.truncate(handle, BigInt.asUintN(64, size))) : -1;

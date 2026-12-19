@@ -1,0 +1,71 @@
+module core.net_address
+
+// Pure numeric network addresses. These values carry no host authority.
+import "core:bytes"
+import "core:option"
+
+pub error Error {
+    InvalidAddress = "invalid IPv4 address",
+    InvalidEndpoint = "missing IPv4 endpoint separator",
+    InvalidPort = "invalid port",
+    InvalidEncoding = "invalid IPv4 endpoint encoding",
+}
+
+pub type IPv4Address { octets: [4]u8 }
+pub type IPv4Endpoint { address: IPv4Address, port: u16 }
+
+fn decimal(data: []u8, limit: u32, invalid: Error) -> Error!u32 {
+    if data.len == 0 { fail invalid }
+    if data.len > 1 and data[0] == '0' { fail invalid }
+    mut value: u32 = 0
+    for byte in data {
+        if byte < '0' or byte > '9' { fail invalid }
+        value = value * 10 + (byte - '0') as u32
+        if value > limit { fail invalid }
+    }
+    return value
+}
+
+/// Parses exactly four decimal octets separated by dots. Each octet is
+/// 0..255, with no leading zero except the single digit zero.
+pub fn parse_ipv4(data: []u8) -> Error!IPv4Address {
+    mut octets = [4]u8 { repeat 0 }
+    let parts = bytes.split(data, '.')
+    mut count: usize = 0
+    for part in parts {
+        if count == 4 { fail Error.InvalidAddress }
+        octets[count] = (try decimal(part, 255, Error.InvalidAddress)) as u8
+        count += 1
+    }
+    if count != 4 { fail Error.InvalidAddress }
+    return IPv4Address { octets }
+}
+
+/// Parses an IPv4 address followed by a colon and a decimal port (0..65535).
+/// Whitespace, signs, leading zeroes, hostnames and IPv6 are refused.
+pub fn parse_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint {
+    match bytes.split_once(data, ':') {
+        option.Option.Some(parts) {
+            let address = try parse_ipv4(parts.left)
+            let port = (try decimal(parts.right, 65535, Error.InvalidPort)) as u16
+            return IPv4Endpoint { address, port }
+        }
+        option.Option.None { fail Error.InvalidEndpoint }
+    }
+}
+
+/// Four address octets followed by the port in big-endian order.
+/// This is a fixed six-byte value encoding, independent of OS socket layouts.
+pub fn encode_ipv4_endpoint(endpoint: IPv4Endpoint) -> [6]u8 {
+    let octets = endpoint.address.octets
+    mut wire = [6]u8 { octets[0], octets[1], octets[2], octets[3], 0, 0 }
+    bytes.write_be(u16, mut wire, 4, endpoint.port)
+    return wire
+}
+
+/// Requires exactly six bytes. Every six-byte sequence is a valid numeric endpoint.
+pub fn decode_ipv4_endpoint(data: []u8) -> Error!IPv4Endpoint {
+    if data.len != 6 { fail Error.InvalidEncoding }
+    let address = IPv4Address { octets: [4]u8 { data[0], data[1], data[2], data[3] } }
+    return IPv4Endpoint { address, port: bytes.read_be(u16, data, 4) }
+}

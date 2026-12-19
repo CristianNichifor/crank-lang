@@ -11,7 +11,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import resource
 import shutil
 import statistics
 import subprocess
@@ -293,6 +292,7 @@ def run_worker(config):
             raise ValueError('Complete IR differs from fresh checked reference')
     runtime.validate()
     result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
+    import resource
     result['peak_rss'] = {'value': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                           'unit': 'KiB' if sys.platform.startswith('linux') else 'platform-dependent',
                           'scope': RSS_SCOPE if config.get('fingerprint_ir', True) else QUICK_RSS_SCOPE}
@@ -425,6 +425,7 @@ def run_emitted_c_worker(config):
     runtime.validate()
     result['phase'] = 'measured' if config['mode'] == 'measure' else 'verified'
     rss_scope = EMITTED_C_ARTIFACT_RSS_SCOPE if artifact_only else EMITTED_C_RSS_SCOPE
+    import resource
     result['peak_rss'] = {'value': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                           'unit': 'KiB' if sys.platform.startswith('linux') else 'platform-dependent',
                           'scope': rss_scope}

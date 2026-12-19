@@ -1,0 +1,170 @@
+module core.regex
+
+pub error Error {
+    Malformed = "malformed regular expression",
+    Unsupported = "unsupported regular expression syntax",
+    TooLarge = "regular expression exceeds limits",
+}
+
+type Atom {
+    members: [4]u64,
+    optional: bool,
+    repeatable: bool,
+}
+
+/// A compiled byte pattern. Construct it with compile.
+pub type Pattern {
+    private atoms: [64]Atom,
+    private len: usize,
+    private start: bool,
+    private end: bool,
+}
+
+fn include_byte(atom: mut Atom, byte: u8) {
+    let index = (byte as usize) / 64
+    atom.members[index] = atom.members[index] | ((1 as u64) << ((byte as u64) % 64))
+}
+
+fn includes(atom: ref Atom, byte: u8) -> bool {
+    let index = (byte as usize) / 64
+    return (atom.members[index] & ((1 as u64) << ((byte as u64) % 64))) != 0
+}
+
+// Escapes represent individual bytes. Unknown escapes may have semantics
+// in other regex dialects and must not silently become literals here.
+fn escaped(raw: []u8, at: mut usize) -> Error!u8 {
+    if at == raw.len { fail Error.Malformed }
+    let byte = raw[at]
+    at += 1
+    if byte == 'n' { return 10 }
+    if byte == 'r' { return 13 }
+    if byte == 't' { return 9 }
+    for literal in view("\\.*+?[]^$()|{}-") {
+        if byte == literal { return byte }
+    }
+    fail Error.Unsupported
+}
+
+fn class_byte(raw: []u8, at: mut usize) -> Error!u8 {
+    if at == raw.len { fail Error.Malformed }
+    let byte = raw[at]
+    at += 1
+    if byte == 92 { return try escaped(raw, mut at) }
+    if byte == ']' or byte == '-' { fail Error.Malformed }
+    if byte == '[' { fail Error.Unsupported }
+    return byte
+}
+
+fn read_class(raw: []u8, at: mut usize, atom: mut Atom) -> Error!void {
+    let negated = at < raw.len and raw[at] == '^'
+    if negated { at += 1 }
+    if at == raw.len or raw[at] == ']' { fail Error.Malformed }
+    while at < raw.len and raw[at] != ']' {
+        let first = try class_byte(raw, mut at)
+        if at < raw.len and raw[at] == '-' {
+            at += 1
+            let last = try class_byte(raw, mut at)
+            if last < first { fail Error.Malformed }
+            for byte in (first as u32)..((last as u32) + 1) {
+                include_byte(mut atom, byte as u8)
+            }
+        } else {
+            include_byte(mut atom, first)
+        }
+    }
+    if at == raw.len { fail Error.Malformed }
+    at += 1
+    if negated {
+        for i in 0..4 {
+            atom.members[i] = atom.members[i] ^ 0xFFFFFFFFFFFFFFFF
+        }
+    }
+}
+
+/// Compile at most 1024 pattern bytes and 64 consuming atoms. Supports literals,
+/// dot (any byte except LF), byte classes and ranges, ?, *, +, and the optional
+/// outer anchors ^ and $. Matching operates on bytes, with no Unicode decoding.
+export fn compile(raw: []u8) -> Error!Pattern {
+    if raw.len > 1024 { fail Error.TooLarge }
+    let empty = Atom { members: [4]u64 { repeat 0 }, optional: false, repeatable: false }
+    mut result = Pattern { atoms: [64]Atom { repeat empty }, len: 0, start: false, end: false }
+    mut at: usize = 0
+    if raw.len > 0 and raw[0] == '^' {
+        result.start = true
+        at += 1
+    }
+    while at < raw.len {
+        let byte = raw[at]
+        at += 1
+        if byte == '$' and at == raw.len {
+            result.end = true
+            break
+        }
+        if byte == '*' or byte == '+' or byte == '?' or byte == '^' or byte == '$' or byte == ']' {
+            fail Error.Malformed
+        }
+        if byte == '(' or byte == ')' or byte == '|' or byte == '{' or byte == '}' {
+            fail Error.Unsupported
+        }
+        if result.len == 64 { fail Error.TooLarge }
+        mut atom = empty
+        if byte == '.' {
+            for i in 0..4 { atom.members[i] = 0xFFFFFFFFFFFFFFFF }
+            atom.members[0] = atom.members[0] ^ ((1 as u64) << 10)
+        } else if byte == '[' {
+            try read_class(raw, mut at, mut atom)
+        } else if byte == 92 {
+            include_byte(mut atom, try escaped(raw, mut at))
+        } else {
+            include_byte(mut atom, byte)
+        }
+        if at < raw.len {
+            let quantifier = raw[at]
+            if quantifier == '?' or quantifier == '*' or quantifier == '+' {
+                atom.optional = quantifier != '+'
+                atom.repeatable = quantifier != '?'
+                at += 1
+            }
+        }
+        result.atoms[result.len] = atom
+        result.len += 1
+    }
+    return result
+}
+
+// states[i] means the first i atoms can consume a prefix ending at the current
+// input boundary. Scan left to right to propagate zero-width transitions.
+// Carry the old previous state while replacing this row in place: consuming
+// transitions use the old row and optional transitions use the new row.
+fn run(pattern: ref Pattern, input: []u8, anchored: bool) -> bool {
+    mut states = [65]bool { repeat false }
+    states[0] = true
+    for i in 0..pattern.len {
+        states[i + 1] = states[i] and pattern.atoms[i].optional
+    }
+    let require_end = anchored or pattern.end
+    let require_start = anchored or pattern.start
+    if states[pattern.len] and !require_end { return true }
+    for byte in input {
+        mut previous = states[0]
+        states[0] = !require_start
+        for i in 0..pattern.len {
+            let old = states[i + 1]
+            let consumed = includes(ref pattern.atoms[i], byte) and (previous or (pattern.atoms[i].repeatable and old))
+            states[i + 1] = consumed or (pattern.atoms[i].optional and states[i])
+            previous = old
+        }
+        if states[pattern.len] and !require_end { return true }
+    }
+    return states[pattern.len]
+}
+
+/// True if the pattern matches any contiguous substring, including an empty one.
+export fn is_match(pattern: ref Pattern, input: []u8) -> bool {
+    return run(ref pattern, input, false)
+}
+
+/// True if the pattern matches the entire input.
+export fn full_match(pattern: ref Pattern, input: []u8) -> bool {
+    return run(ref pattern, input, true)
+}

@@ -145,6 +145,74 @@ Limits: the tool versions come from a probe that runs before the jobs, so a
 package published between the probe and a job's install is not in the key.
 Markers last 14 days.
 
+### Windows shadow comparison
+
+`scripts/ci_windows_reuse.py` is an offline comparison of two runs. It prints
+a JSON diagnostic, `shadow_eligible`, and never controls job execution. The
+Windows workflow continues to run all five jobs.
+
+The comparison requires the repository ID and an independently trusted commit
+whose Windows workflow file defines the existing read-only permissions and
+pinned actions. Both runs must use that exact workflow file, belong to the same
+repository and be first-attempt pull requests or pushes to `dev`. The tested
+commit and API head must resolve to the same complete Git tree in both runs,
+including documentation. A pull request's tested commit must have the API
+head as its second parent. All commits must already be available locally.
+
+The input JSON contains `prior` and `current` objects, each with `run` (the
+Actions run API object) and `commit` (the actual checked-out commit). `prior`
+also contains `jobs` (the complete run jobs API object) and `receipts` keyed by
+exact Windows job names. Each receipt contains `run_id`, `job_id`, `attempt`,
+`commit`, `report` (JUnit XML or corpus log text) and `tools`. `current.tools`
+maps the same five job names to their tool records. The verifier checks the
+exact job inventory, actual test and artifact step success, receipt identity,
+nonempty passing test reports, and equality of every job's tool record.
+
+Tool records contain runner image OS and version, architecture, Windows
+version, Python, Node, the compiler and linker identities
+(`clang`, `wasm_ld`, `lld_link`), Git, Bash, installed Python packages
+(`pip_freeze`), an environment digest and a checked-out file digest. Tool
+identities are strings containing the executable's SHA-256, a space and its
+version output's SHA-256. These are per-job post-setup fingerprints, so a
+probe on a different runner cannot substitute for them.
+
+`scripts/ci_windows_fingerprint.py` is the offline collector prototype. On a
+Windows runner after setup, in the same environment as an actual unit or
+corpus test step, it can collect a job's fingerprint:
+
+```bash
+python scripts/ci_windows_fingerprint.py --job 'units 0/4 (windows-latest)' \
+  --output outputs/platform/fingerprint.json
+```
+
+The caller supplies the matrix job name and a fresh output path. The collector
+validates the run commit, image, architecture, attempt, shard and fixed test
+environment. It reads the actual tracked bytes, including CRLF, and refuses a
+dirty checkout, missing executable or redirected tracked path. Its subprocesses
+use an explicit environment allowlist with optional Git index writes disabled.
+Only digests of the allowed environment values (including CPU count), tool
+version output and installed package names and versions are retained. The
+`pip_freeze` field contains the SHA-256 of sorted package metadata, never pip's
+raw output or direct package URLs. The collector does not enumerate or print
+the entire process environment and emits a generic failure on incomplete
+collection. It records run, attempt, commit and job name; the caller must
+associate that record with the authenticated REST job ID and report.
+
+The collector covers the explicit test settings, known compiler environment
+variables, runner paths and executable contents. It does not inventory system
+SDK contents, DLL dependencies, installed package file contents, or every
+possible test input. The existing pinned requirements, trusted workflow and
+image identity remain part of the proof. Fingerprints have been tested with
+mocked Windows commands only, and real Windows validation is pending.
+
+This diagnostic assumes its caller has authenticated the run metadata and
+associated the artifacts and fingerprints with the actual jobs. The existing
+Windows workflow does not emit these fingerprints, so historical reports alone
+cannot establish eligibility. A future step must run the collector in the
+actual jobs, verify its provenance against GitHub and compare shadow results
+against fresh execution before any job-skipping decision. The diagnostic has
+no API collector and requires no workflow permission changes.
+
 ## Runner and tool contract
 
 

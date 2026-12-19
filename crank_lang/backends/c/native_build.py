@@ -100,6 +100,9 @@ class NativeTarget:
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]
 
+    def random_library(self):
+        return ["-lbcrypt"] if self.format == "coff" else []
+
     def thread_options(self, threads):
         """The Windows task pool uses Win32 calls, so its driver needs no -pthread."""
         options = [f"-DUNI_THREADS={threads}"]

@@ -37,6 +37,40 @@ C_LONG_LONG_TYPES = {C_INTRINSIC_PREFIX + "LongLong": ("i64", "long long"),
 C_MODULE_TYPES = {"Opaque": "Opaque"} | {name.removeprefix(C_INTRINSIC_PREFIX): name for name in (C_CHAR, *C_LONG_LONG_TYPES)}
 
 
+def contains_vector(ty, records):
+    """Whether a type or one of its component types is a SIMD vector."""
+    seen, pending = set(), [ty]
+    while pending:
+        part = pending.pop()
+        if not isinstance(part, Ty) or part in seen:
+            continue
+        seen.add(part)
+        record = records.get(part.name)
+        if part.name == "@simd.Vector" or (record is not None and record.attrs.get("simd_shape") is not None):
+            return True
+        pending.extend(part.args)
+        pending.append(part.elem)
+        if record is not None:
+            pending.extend(field.attrs.get("type") for field in record.children)
+    return False
+
+
+def validate_vector_boundaries(checker):
+    """E389 covers foreign and C-export signatures, including nested fields and views."""
+    for fn in checker.functions.values():
+        if fn.attrs.get("foreign") or fn.attrs.get("c_export"):
+            for param in fn.attrs["params"]:
+                if contains_vector(param.attrs["type"], checker.records):
+                    checker.fail("E389", "A SIMD vector cannot cross the C ABI", param)
+            if contains_vector(fn.attrs["return"], checker.records):
+                checker.fail("E389", "A SIMD vector cannot cross the C ABI", fn)
+    for record in checker.records.values():
+        if record.attrs.get("c_layout"):
+            for field in record.children:
+                if contains_vector(field.attrs["type"], checker.records):
+                    checker.fail("E389", "A SIMD vector cannot occur in a C-layout type", field)
+
+
 def nullable_form(name):
     """The nullable spelling of a pointer type name (itself when already nullable)."""
     return {"Ptr": "NullablePtr", "MutPtr": "NullableMutPtr"}.get(name, name)

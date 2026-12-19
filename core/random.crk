@@ -3,7 +3,9 @@ module core.random
 // Vigna 2018) seeded through splitmix64. Pure code: no OS, no allocation and
 // no hidden global state; the caller owns the generator value and passes it
 // as `mut`. The same seed gives the same sequence on every backend. Not for
-// cryptography. Entropy from the OS is a later slice behind a Host capability.
+// cryptography. Host-provided random bytes use a separate capability below.
+
+import "core:host"
 
 /// The generator state; make one with `random.from_seed`.
 pub type Random { s0: u64, s1: u64, s2: u64, s3: u64 }
@@ -67,5 +69,33 @@ pub fn shuffle(comptime T: Type, rng: mut Random, items: mut []T) {
         let held = items[i]
         items[i] = items[j]
         items[j] = held
+    }
+}
+
+/// The reason a host random fill failed.
+pub error Error {
+    PermissionDenied = "permission denied",
+    Unavailable = "host random unavailable",
+    Failed = "random fill failed",
+}
+
+/// Derive authority from the root without contacting the host.
+pub fn access(system: ref host.Host) -> host.RandomAccess {
+    return host.random_access(system)
+}
+
+/// Fill the caller's entire slice with host-provided random bytes.
+/// On failure, the contents of the requested slice are unspecified.
+export fn fill(source: ref host.RandomAccess, into: mut []u8) -> Error!void {
+    if !host.random_can_fill(source) { fail Error.PermissionDenied }
+    mut at: usize = 0
+    while at < into.len {
+        mut length = into.len - at
+        if length > 65536 { length = 65536 }
+        let status = host_random_fill(mut into[at..at + length])
+        if status == -2 { fail Error.Unavailable }
+        if status == -5 { fail Error.PermissionDenied }
+        if status != 0 { fail Error.Failed }
+        at += length
     }
 }

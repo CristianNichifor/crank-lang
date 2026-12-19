@@ -13,6 +13,7 @@ IMPORTS = {
     "number": (("f64", "i32"), None),
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
+    "random_fill": (("i32", "i32"), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
     "monotonic_ns": ((), "i64"),
     "wall_ns": ((), "i64"),
@@ -25,6 +26,7 @@ IMPORTS = {
     "file_close": (("i32",), "i32"),
     "file_sync": (("i32",), "i32"),
     "file_size": (("i32",), "i64"),
+    "file_kind": (("i32",), "i32"),
     "file_truncate": (("i32", "i64"), "i32"),
     "dir_create": (("i32", "i32", "i32", "i32"), "i32"),
     "dir_change": (("i32", "i32", "i32", "i32"), "i32"),
@@ -45,6 +47,7 @@ FILE_IMPORTS = {
     "host_file_close": "file_close",
     "host_file_sync": "file_sync",
     "host_file_size": "file_size",
+    "host_file_kind": "file_kind",
     "host_file_truncate": "file_truncate",
     "host_dir_create": "dir_create",
     "host_dir_change": "dir_change",
@@ -99,6 +102,8 @@ def install_io_imports(backend):
                 visit(arg.attrs["resolved"], node)
         elif name in {"read_stdin", "allocator_read_stdin"}:
             needed.add("read")
+        elif name == "host_random_fill":
+            needed.add("random_fill")
         elif name == "__time_monotonic_ns":
             needed.add("monotonic_ns")
         elif name == "__time_wall_ns":
@@ -480,7 +485,7 @@ def emit_file(emitter, name, args):
         part, directory = emitter.capture(emitter.expr(args[1]), Ty("i32"))
         return code + part + path + local_get(directory) + request
     code, handle = emitter.capture(emitter.expr(args[0]), Ty("i32"))
-    if name in {"host_file_close", "host_file_sync", "host_file_size"}:
+    if name in {"host_file_close", "host_file_sync", "host_file_size", "host_file_kind"}:
         return code + local_get(handle) + request
     if name in {"host_file_read", "host_dir_list"}:
         part, into = emit_into(emitter, args[1].children[0])
@@ -539,6 +544,9 @@ def emit_io(emitter, node, into=None):
     """into: where a read of READ_ALL_INTRINSICS builds its result, instead of a slot of this frame."""
     backend = emitter.backend
     name, args = backend.ir.call_parts(node)
+    if name == "host_random_fill":
+        code, destination = emit_into(emitter, args[0].children[0])
+        return code + destination + call(backend.io_imports["random_fill"])
     if name == "__time_monotonic_ns":
         return call(backend.io_imports["monotonic_ns"])
     if name == "__time_wall_ns":

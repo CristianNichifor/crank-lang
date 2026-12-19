@@ -1,0 +1,99 @@
+# Network capabilities, first slices
+
+The numeric IPv4 foundation is implemented in [core:net_address](../../core/net_address.crk).
+The socket API below is a design proposal. It follows the host token rules in
+[SPEC.md](../../SPEC.md) and the [thread and I/O plan](threads-and-task-io.md).
+There are no new host capabilities, permissions or socket imports in the
+numeric slice.
+
+## 1. Pure address values
+
+The `core:net_address` module holds numeric addresses and endpoints. Parsing
+uses strict dotted decimal IPv4 and decimal port text, with no allocation
+or retained input views. The fixed six-octet endpoint encoding carries the
+four IPv4 octets and the big-endian port. Use the same typed endpoint at the
+authority check and the OS adapter boundary. The adapter constructs the
+target's socket address layout explicitly from its fields.
+
+Every address octet and port bit pattern is valid as a value, including
+the unspecified address and port zero. Whether an endpoint can be used
+for a particular socket operation is decided by that operation's policy.
+Parsing or decoding an endpoint grants no authority.
+
+IPv6, address scopes and DNS name resolution are separate extensions. Each
+will need defined normalization and policy comparison before it can enter
+the capability-bearing socket API.
+
+The portable module is separate from the proposed `core:net` socket API.
+Programs that only inspect or encode numeric addresses remain usable on
+the interpreter, native, Clang Wasm and Direct Wasm, including WASI preview 1.
+The proposed socket API requires WASI 0.2 for Wasm, as the thread and I/O
+plan specifies.
+
+## 2. Host authority (proposal)
+
+- A network authority descends from an explicit `Host` leaf. The host can
+  supply separate outbound and listening rights. Network access is
+  unavailable in the freestanding profile. Add the `network` manifest
+  permission when the first actual network operation lands, through the
+  same effect analysis and permission enforcement used for other host
+  effects. Numeric address operations remain pure.
+- Derive a `net.Connector` from the outbound authority. An attenuation
+  operation restricts it to the intersection of its existing allowed
+  numeric endpoints and the requested restriction. The constructor and
+  access to private capability state stay inside the trusted host layer.
+  Public code can construct endpoints, but cannot construct connectors
+  or enlarge their rights. Connect checks the normalized numeric endpoint
+  against that authority before invoking the host, using the checked
+  value itself as the destination.
+- Binding and listening draw on separate explicitly restricted listening
+  authority. A listener binds one permitted local endpoint. The policy
+  must explicitly grant wildcard binds and ephemeral-port requests.
+  After an ephemeral bind the assigned local endpoint is checked against
+  the policy before the listener is exposed. Acceptance derives a
+  connection from the existing listener, with any accepted-peer rules
+  enforced before returning that connection.
+- `net.Connection` owns its resource and stream position. Consuming
+  close/discard, failure cleanup, and non-forgeable tokens follow the
+  `MustConsume` pattern used by `FileAccess`. The caller lends a mutable
+  connection for reading and writing into caller-owned slices. The
+  connector and listener follow the proposed sharing rules in the
+  thread and I/O plan, with their resource lifetimes checked. An owned
+  connection can be moved to one task. Socket effects remain ordered on
+  the caller until their task scheduling contracts are approved.
+- Connecting and accepting return typed errors. Failed connection
+  establishment and rejected peers release temporary resources before
+  returning. The API distinguishes refusal by authority, an unsupported
+  target, peer closure and host I/O failure. Reads and writes report
+  their actual byte counts. Cancellation and partial-write behavior
+  need the decisions in the thread and I/O plan.
+
+No implicit resolver, reconnect, fallback address, background resource
+or ambient socket operation is part of the proposal.
+
+## 3. Implementation order and evidence
+
+1. Pure numeric values, strict parser and endpoint codec. The current
+   [network address fixture](../../tests/pass/net-address.crk) checks
+   accepted and rejected forms, wire bytes, bounds and allocation
+   neutrality across four backends.
+2. Review native and WASI 0.2 socket resource lifetimes and permission
+   mappings. Decide the concrete token and restriction representations
+   with the checker, including the sharing and consumption rules.
+3. Implement outbound numeric TCP connection, explicit close and bounded
+   byte-slice reads/writes. Add a host adapter for the interpreter and
+   native runtime, and the resource import path for both Wasm backends.
+   Preview 1 rejects the capability-bearing socket API at compile time.
+   Keep the pure address module on every target.
+4. Implement listening and acceptance with the separate bind authority.
+   Test local fixtures using isolated loopback endpoints and dynamically
+   assigned ports, including permission refusal before host calls,
+   ownership and cleanup on every error path. Exercise actual platform
+   runtimes in CI. The fixtures need no external connections.
+5. Introduce task-aware blocking calls, then suspension and cancellation
+   under the existing concurrency design. Add address families and
+   separately authorized DNS resolution after their policy reviews.
+
+The numeric slice does not establish socket availability, concurrency,
+TLS, address-family portability or networking speed. Those remain exits
+of the corresponding later implementation and measurement slices.

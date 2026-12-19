@@ -148,7 +148,9 @@ def bundled_root(collection, module_path):
 
 # Modules the compiler provides without a source file. Each member maps to an
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
-COMPILER_MODULES = {"base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
+from crank_lang.frontend.simd import OPERATIONS as SIMD_OPERATIONS
+COMPILER_MODULES = {"base:simd": {name: "@simd." + name for name in ("Vector", *SIMD_OPERATIONS)},
+                    "base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
                     "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS} | C_MODULE_TYPES}
 # The error enums of task.* and base:c, names the compiler knows; a module that
 # uses the namespace reads them from here.
@@ -661,6 +663,7 @@ class ModuleLoader:
             if n.kind != "import": continue
             module_name, names, namespace = parse_import(n, self.named_collections)
             if module_name in COMPILER_MODULES:
+                if module_name == "base:simd": self.has_simd = True
                 # Compiler-provided module: its members are intrinsics, not source.
                 symbols, package_only, scope = COMPILER_MODULES[module_name], frozenset(), "base: modules"
             else:
@@ -829,6 +832,9 @@ class ModuleLoader:
                         qualified(*symbol.split(".", 1), context.token)
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
+            if t.name == "@simd.Vector":
+                return Ty(t.name, ty(t.elem, context, parameters, strict, argument=True),
+                          ty(t.size, context, parameters, strict))
             if t.name in alias_imports and t.name not in parameters and t.elem is None and t.size is None and not t.args:
                 return alias_imports[t.name]
             if "." in t.name and t.name.split(".")[0] not in parameters:
@@ -845,13 +851,52 @@ class ModuleLoader:
             if not known and (strict or argument or t.args):
                 code = "E130" if argument or t.args else "E102"
                 self.error(code, f"Unknown type {t.name} in this module", context.token)
+            if name == "@simd.Vector":
+                if len(t.args) != 2 or t.size is None:
+                    self.error("E385", "Vector expects an element type and a comptime lane count", context.token)
+                return Ty(name, ty(t.args[0], context, parameters, strict, argument=True),
+                          ty(t.size, context, parameters, strict))
+            if t.name.endswith(".Vector") and Ty("@simd.count") in t.args:
+                self.error("E130", "Generic data arguments must be types", context.token)
             element = ty(t.elem, context, parameters, strict, argument)
             args = tuple(ty(arg, context, parameters, strict, argument=True) for arg in t.args)
-            return Ty(name, element, ty(t.size, context, parameters, strict), args)
+            return Ty(name, element, None if t.name.endswith(".Vector") else ty(t.size, context, parameters, strict), args)
+        vector_aliases = {name: target for name, target in alias_imports.items()
+                          if target.name == "@simd.Vector"}
+        for namespace, (_, symbols, _, _) in namespaces.items():
+            for member, symbol in symbols.items():
+                target = vector_aliases.get(f"{namespace}.{member}")
+                if target is not None:
+                    vector_aliases[symbol] = target
+        if any(module_name == "base:simd" for module_name, *_ in namespaces.values()):
+            from crank_lang.frontend.generic_data import _SIMD_LANES
+
+            def validate_vector_alias(target):
+                if target.name == "@simd.Vector":
+                    if _SIMD_LANES.get(target.elem) != target.size:
+                        self.error("E385", f"Unsupported SIMD shape {target}", program.token)
+                if target.elem is not None:
+                    validate_vector_alias(target.elem)
+                for argument in target.args:
+                    validate_vector_alias(argument)
+
+            for alias, target in program.attrs.get("vector_aliases", {}).items():
+                target = substitute_constant_sizes(target, constant_imports, program.token)
+                target = ty(target, program, frozenset())
+                validate_vector_alias(target)
+                if target.name == "@simd.Vector":
+                    vector_aliases[alias] = target
         # An exported alias names its target in this module's spelling.
-        self.exported_aliases[path] = {name: ty(target, program, frozenset())
+        self.exported_aliases[path] = {name: ty(substitute_constant_sizes(target, constant_imports, program.token)
+                                                 if target.name.endswith(".Vector") else target,
+                                                 program, frozenset())
                                        for name, target in program.attrs.get("exported_aliases", {}).items()}
+        def check_vector_operand(operand, parameters):
+            if operand.kind == "name" and operand.value not in parameters and operand.value in vector_aliases:
+                operand.attrs["simd_type_operand"] = vector_aliases[operand.value]
+
         def check_applied_operand(operand, parameters):
+            check_vector_operand(operand, parameters)
             if operand.kind == "call":
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
@@ -871,6 +916,7 @@ class ModuleLoader:
             for index in operands:
                 if index < len(arguments):
                     operand = arguments[index]
+                    check_vector_operand(operand, parameters)
                     ty(type_operand(operand), operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
@@ -1103,6 +1149,7 @@ class ModuleLoader:
             try: check_pinned(self._entry, self.imports, self._named_collections, self.sources, self.byte_digests)
             except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
+        if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
         if any(node.attrs.get("type_params") for node in self.units):
             program.attrs["type_spellings"] = self.type_spellings
         if any(node.attrs.get("c_export") for node in self.units):
