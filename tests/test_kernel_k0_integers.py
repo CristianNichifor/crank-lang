@@ -42,15 +42,22 @@ def operations(bits, signed, high, values):
     quotients = [(-1 if x < 0 else 1) * (abs(x) // d) for x, d in zip(values, divisors)]
     yield "masked_div", f"x / ({divisor} | 1)", quotients
     yield "masked_rem", f"x % (1 | {divisor})", [x - q * d for x, q, d in zip(values, quotients, divisors)]
+    yield "floor_div_masked", f"int.floor_div(x, {divisor} | 1)", [x // d for x, d in zip(values, divisors)]
+    yield "floor_rem_masked", f"int.floor_rem(x, 1 | {divisor})", [x % d for x, d in zip(values, divisors)]
     divisors = [1, 3, high]
     if signed:
         # The two most negative divisors differ by one. At MIN the
         # corresponding remainders must be -1 and 0, respectively.
         divisors.extend([-2, -3, -high, -high - 1])
+        # MIN floor_rem -1 is zero even though MIN floor_div -1 would overflow.
+        yield "floor_rem_neg1", "int.floor_rem(x, -1)", [0] * len(values)
     for d in divisors:
         # Crank truncates towards zero. Avoid Python's floor division on negatives.
         quotients = [(-1 if (x < 0) != (d < 0) else 1) * (abs(x) // abs(d)) for x in values]
         suffix = f"neg{-d}" if d < 0 else str(d)
+        # Python's // and % follow Crank's floor operations, including the sign of the divisor.
+        yield f"floor_div{suffix}", f"int.floor_div(x, {d})", [x // d for x in values]
+        yield f"floor_rem{suffix}", f"int.floor_rem(x, {d})", [x % d for x in values]
         yield f"div{suffix}", f"x / {d}", quotients
         yield f"mod{suffix}", f"x % {d}", [x - q * d for x, q in zip(values, quotients)]
 
@@ -118,7 +125,8 @@ class KernelIntegerTests(unittest.TestCase):
     def test_unproven_operands(self):
         expressions = ("int.wrapping_shift_left(x, y)", "int.rotate_left(x, y)", "int.rotate_right(x, y)",
                        "x >> y", "x << y", "x << 1", "x / y", "x % y", "x / 0", "x % 0",
-                       "int.floor_div(x, y)", "int.floor_rem(x, y)")
+                       "int.floor_div(x, y)", "int.floor_rem(x, y)", "int.floor_div(x, y & 1)",
+                       "int.floor_rem(x, y | 0)", "int.floor_div(x, (y + 1) | 1)")
         with tempfile.TemporaryDirectory() as directory:
             for target in TARGETS:
                 for ty, ctype in TYPES.items():
@@ -131,7 +139,8 @@ class KernelIntegerTests(unittest.TestCase):
                     if ty.startswith("i"):
                         edges += ("x >> -1", "x << -1", "x / -1", "x % -1",
                                   "x / -0", "x % -0", "x / -y", "x % -y",
-                                  "x / (y | 1)", "x % (1 | y)", "x / ((y & -1) | 1)")
+                                  "x / (y | 1)", "x % (1 | y)", "x / ((y & -1) | 1)",
+                                  "int.floor_div(x, -1)", "int.floor_div(x, y | 1)")
                     for expr in expressions + edges:
                         with self.subTest(target=target, ty=ty, expr=expr):
                             source = f'export extern "C" fn f(x: {ty}, y: {ty}) -> {ty} {{ return {expr} }}'

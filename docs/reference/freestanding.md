@@ -59,6 +59,10 @@ compiler accepts these cases.
   a set bit. For signed operands the compiler also requires the sign bit
   to be clear, as in `x % ((d & 127) | 1)` for `i8`. Both masks must be
   literals, with a positive OR mask and a nonnegative AND mask.
+  These proofs also apply to `int.floor_div` and `int.floor_rem`. For signed
+  values, `int.floor_rem(x, -1)` is always zero, even at the minimum value.
+  The corresponding `int.floor_div(x, -1)` still requires an overflow check
+  and is rejected with E720 when `x` is an unknown signed input.
 - An `int.wrapping_shift_left`, `int.rotate_left` or `int.rotate_right` count
   given as a valid literal or masked with one. For example,
   `int.rotate_left(x, n & 15)` keeps the low four bits of the count for a

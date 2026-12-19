@@ -35,7 +35,7 @@ from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merg
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
-from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count,
+from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
                                                        no_trap_wasm_evidence, proven_no_trap_operator, proven_operator)
 from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
@@ -1206,7 +1206,8 @@ class FunctionEmitter:
         minimum = -(1 << (bits - 1)) if signed else 0
         if name in {"int.floor_div", "int.floor_rem"}:
             code, (a, b) = self.eager_slots(args)
-            if self.backend.trap_reports:
+            proven = self.backend.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if self.backend.trap_reports and not proven:
                 check = wasm_numeric.explicit_division(wasm_numeric.Helper((carrier, carrier), carrier, (), b""),
                                                        "/" if name == "int.floor_div" else "%", ty.name)
                 code += self.reported(wasm_numeric.inline(check, (a, b), None),
@@ -1220,7 +1221,7 @@ class FunctionEmitter:
                 code += local_get(a) + local_get(b) + op("div_s")
                 code += local_get(a) + local_get(b) + op("rem_s") + local_set(r) + adjust
                 code += (OP["i64.extend_i32_u"] if carrier == "i64" else b"") + op("sub")
-                if bits >= 32: return code
+                if bits >= 32 or proven: return code
                 # MIN / -1 is one above the range, which the i32 division returns without a trap.
                 return (code + local_tee(r) + c(maximum + 1) + op("eq") + OP["if"] + BLOCK_VOID
                         + self.backend.trap(node, "R002", f"Integer overflow for {ty.name}") + OP["end"] + local_get(r))

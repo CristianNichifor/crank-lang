@@ -37,7 +37,7 @@ from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.shared.backend_ops import CheckKind, OperationKind, plan_arithmetic, plan_cast, report_path
 from crank_lang.ir.float_facts import never_negative, record_binding
 from crank_lang.tooling.compiler_profile import phase
-from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count,
+from crank_lang.backends.c.native_freestanding import (build_freestanding_native, literal_count, masked_count, proven_floor_divisor,
                                  proven_no_trap_operator, reject_trap_site, reject_kernel_atomics, reject_kernel_providers)
 from crank_lang.backends.shared.build_files import release_source_name
 from crank_lang.backends.c.c_memory_limit import apply_memory_limit
@@ -2002,10 +2002,13 @@ class CBackend(NativeBoundsFacts):
             return result
         if name in {"int.floor_div", "int.floor_rem"}:
             x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
-            self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
+            proven = self.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if not proven:
+                self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
             if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
             if name == "int.floor_div":
-                self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) {self.trap('R002', f'Integer overflow for {ty.name}')};")
+                if not proven:
+                    self.line(f"if ({x} == ({ctype})(-{maximum} - 1) && {y} == -1) {self.trap('R002', f'Integer overflow for {ty.name}')};")
                 quotient = self.temporary(ty, f"{x} / {y}")
                 self.line(f"if ({x} % {y} != 0 && (({x} ^ {y}) < 0)) {quotient} -= 1;")
                 return quotient
