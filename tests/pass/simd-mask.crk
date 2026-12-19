@@ -18,6 +18,14 @@ fn ordered(comptime T: Type, comptime N: usize, low: simd.Vector(T, N), high: si
     let matches = simd_mask.equal(low, low)
     assert_equal(simd_mask.bitmask(matches), full)
     assert(simd_mask.all(matches))
+    let none = simd_mask.bit_not(matches)
+    assert_equal(none.bits, 0)
+    assert_equal(simd_mask.count(none), 0)
+    assert_equal(simd_mask.count(matches), N)
+    assert_equal(simd_mask.bit_not(none).bits, full)
+    assert_equal(simd_mask.bit_and(matches, none).bits, 0)
+    assert_equal(simd_mask.bit_or(matches, none).bits, full)
+    assert_equal(simd_mask.bit_xor(matches, matches).bits, 0)
     assert(!simd_mask.any(simd_mask.less(low, low)))
     assert(simd_mask.all(simd_mask.less_equal(low, low)))
     assert(simd_mask.all(simd_mask.less(low, high)))
@@ -48,6 +56,9 @@ test "float comparisons leave unordered lanes false and select copies exact bits
     assert_equal(simd_mask.bitmask(simd_mask.equal(a, b)), 2)
     assert_equal(simd_mask.bitmask(simd_mask.less(a, b)), 4)
     assert_equal(simd_mask.bitmask(simd_mask.less_equal(a, b)), 6)
+    let unordered = simd_mask.bit_not(simd_mask.bit_or(simd_mask.less_equal(a, b), simd_mask.less(b, a)))
+    assert_equal(unordered.bits, 1)
+    assert_equal(simd_mask.count(unordered), 1)
     let selected = simd_mask.select(simd_mask.less(a, b), b, a)
     assert_equal(f32_to_bits(simd.extract(selected, 0)), 0x7fc0002a)
     assert_equal(f32_to_bits(simd.extract(selected, 1)), 0x80000000)
@@ -68,4 +79,17 @@ test "packed masks cover lane fifteen and ignore inactive bits" {
     assert(!simd_mask.any(upper))
     assert(!simd_mask.all(upper))
     assert(simd_mask.select(upper, edge, zeros) == zeros)
+}
+
+test "mask combinations clear unused bits before selection" {
+    let a = simd_mask.Mask(Bytes) { bits: 0xffff8003 }
+    let b = simd_mask.Mask(Bytes) { bits: 0xaaaa8005 }
+    assert_equal(simd_mask.bit_and(a, b).bits, 0x8001)
+    assert_equal(simd_mask.bit_or(a, b).bits, 0x8007)
+    assert_equal(simd_mask.bit_xor(a, b).bits, 6)
+    assert_equal(simd_mask.bit_not(a).bits, 0x7ffc)
+    assert_equal(simd_mask.count(a), 3)
+    assert_equal(simd_mask.count(simd_mask.bit_not(a)), 13)
+    let lanes = simd_mask.select(simd_mask.bit_xor(a, b), simd.splat(u8, 16, 1), simd.splat(u8, 16, 0))
+    assert_equal(simd.to_array(lanes), [16]u8 { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 })
 }

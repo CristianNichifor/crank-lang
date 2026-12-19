@@ -43,6 +43,26 @@ export fn bitmask(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T,
     return mask.bits & (flag(N) - 1)
 }
 
+export fn bit_and(comptime T: Type, comptime N: usize, a: Mask(simd.Vector(T, N)), b: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
+    return make(simd.Vector(T, N), bitmask(a) & bitmask(b))
+}
+
+export fn bit_or(comptime T: Type, comptime N: usize, a: Mask(simd.Vector(T, N)), b: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
+    return make(simd.Vector(T, N), bitmask(a) | bitmask(b))
+}
+
+export fn bit_xor(comptime T: Type, comptime N: usize, a: Mask(simd.Vector(T, N)), b: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
+    return make(simd.Vector(T, N), bitmask(a) ^ bitmask(b))
+}
+
+export fn bit_not(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> Mask(simd.Vector(T, N)) {
+    return make(simd.Vector(T, N), bitmask(mask) ^ (flag(N) - 1))
+}
+
+export fn count(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> usize {
+    return int.count_ones(bitmask(mask)) as usize
+}
+
 export fn any(comptime T: Type, comptime N: usize, mask: Mask(simd.Vector(T, N))) -> bool {
     return bitmask(mask) != 0
 }
