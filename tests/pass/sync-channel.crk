@@ -1,0 +1,103 @@
+import "base:mem"
+import "core:sync"
+
+fn refused_send(tx: ref sync.Sender, expected: sync.Error) -> bool {
+    sync.send(tx, 999) catch |why| { return why == expected }
+    return false
+}
+
+fn refused_receive(rx: ref sync.Receiver, expected: sync.Error) -> bool {
+    let value = sync.receive(rx) catch |why| { return why == expected }
+    return false
+}
+
+fn refused_sender(ch: ref sync.Channel) -> bool {
+    let tx = sync.sender(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_sender(tx) catch |why| { return false }
+    return false
+}
+
+fn refused_receiver(ch: ref sync.Channel) -> bool {
+    let rx = sync.receiver(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_receiver(rx) catch |why| { return false }
+    return false
+}
+
+fn refused_capacity(allocator: mut Allocator, n: usize, expected: sync.Error) -> bool {
+    let ch = sync.channel(n, mut allocator) catch |why| { return why == expected }
+    return false
+}
+
+test "checked capacity and allocation failure" {
+    mut heap = system_allocator()
+    assert(refused_capacity(mut heap, 0, sync.Error.InvalidCapacity))
+    assert(refused_capacity(mut heap, 18446744073709551615, sync.Error.InvalidCapacity))
+    mut small = try arena(mut heap, 128)
+    assert(refused_capacity(mut small, 256, sync.Error.OutOfMemory))
+}
+
+test "one end each, bounded FIFO wraparound, and no allocation after construction" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
+    let ch = try sync.channel(3, mut space)
+    let live = live_allocations()
+    let tx = try sync.sender(ch)
+    let rx = try sync.receiver(ch)
+    assert(refused_sender(ch))
+    assert(refused_receiver(ch))
+    assert(refused_receive(rx, sync.Error.Empty))
+    for cycle in 0..53 {
+        let start = (cycle as u64) * 3
+        try sync.send(tx, start)
+        try sync.send(tx, start + 1)
+        try sync.send(tx, start + 2)
+        assert(refused_send(tx, sync.Error.Full))
+        assert_equal(try sync.receive(rx), start)
+        assert_equal(try sync.receive(rx), start + 1)
+        assert_equal(try sync.receive(rx), start + 2)
+        assert(refused_receive(rx, sync.Error.Empty))
+    }
+    assert_equal(live_allocations(), live)
+    try sync.close_sender(tx)
+    try sync.close_receiver(rx)
+}
+
+test "sender drop closes only after the buffered message" {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let rx = try sync.receiver(ch)
+    if true {
+        let tx = try sync.sender(ch)
+        try sync.send(tx, 18446744073709551615)
+        assert(refused_send(tx, sync.Error.Full))
+    }
+    assert(refused_sender(ch))
+    assert_equal(try sync.receive(rx), 18446744073709551615)
+    assert(refused_receive(rx, sync.Error.Closed))
+}
+
+test "receiver drop prevents further sends" {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let tx = try sync.sender(ch)
+    if true {
+        let rx = try sync.receiver(ch)
+        assert(refused_receive(rx, sync.Error.Empty))
+    }
+    assert(refused_receiver(ch))
+    assert(refused_send(tx, sync.Error.Closed))
+}
+
+test "explicit close prevents new messages and allows draining" {
+    mut heap = system_allocator()
+    let ch = try sync.channel(2, mut heap)
+    let tx = try sync.sender(ch)
+    try sync.send(tx, 42)
+    try sync.close_sender(tx)
+    assert(refused_send(tx, sync.Error.Closed))
+    let rx = try sync.receiver(ch)
+    assert_equal(try sync.receive(rx), 42)
+    assert(refused_receive(rx, sync.Error.Closed))
+    try sync.close_receiver(rx)
+    assert(refused_receive(rx, sync.Error.Closed))
+}

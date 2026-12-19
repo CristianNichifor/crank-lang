@@ -1,0 +1,50 @@
+// expect: 2016
+import "core:sync"
+
+error Error { include task.Error, include sync.Error }
+
+fn produce(tx: ref sync.Sender, n: u64) -> Error!void {
+    for i in 0..n { try sync.send(tx, n + i) }
+}
+
+fn consume(rx: ref sync.Receiver, n: u64) -> Error!u64 {
+    mut sum: u64 = 0
+    for i in 0..n {
+        let value = try sync.receive(rx)
+        assert_equal(value, i)
+        sum += value
+    }
+    return sum
+}
+
+// Preload half of the ring. Both tasks can complete in either order,
+// including when the sequential executor runs the producer to completion.
+fn exercise(executor: task.Executor, n: u64) -> Error!u64 {
+    mut heap = system_allocator()
+    let ch = try sync.channel((2 * n) as usize, mut heap)
+    let tx = try sync.sender(ch)
+    let rx = try sync.receiver(ch)
+    for i in 0..n { try sync.send(tx, i) }
+    mut sum: u64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let producer = try spawn tasks, produce(tx, n)
+        let consumer = try spawn tasks, consume(rx, n)
+        try task.join(move producer)
+        sum = try task.join(move consumer)
+    }
+    try sync.close_sender(tx)
+    for i in 0..n {
+        let value = try sync.receive(rx)
+        assert_equal(value, n + i)
+        sum += value
+    }
+    return sum
+}
+
+fn main(host: Host) -> Error!void {
+    print(try exercise(task.parallel(host), 32))
+}
+
+test "sequential producer and consumer" {
+    assert_equal(try exercise(task.sequential(), 32), 2016)
+}
