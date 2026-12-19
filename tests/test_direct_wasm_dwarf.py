@@ -2,6 +2,7 @@
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -75,7 +76,7 @@ class DirectWasmDwarfTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid function name'):
             append_debug_line(module.encode())
 
-    def test_only_unchanged_named_parameter_slots_have_locations(self):
+    def test_only_unchanged_named_parameter_slots_have_whole_body_locations(self):
         module = Module()
         module.import_function('host', 'read', (), None)
         body = module.declare_function(('i32',) * 129, None)
@@ -88,11 +89,46 @@ class DirectWasmDwarfTests(unittest.TestCase):
         binary = append_debug_line(module.encode())
         info = sections(binary)[-1][1]
         self.assertIn(b'stable\0\x05\xed\x00\x80\x01\x9f', info)
-        for omitted in (b'overwritten', b'reused', b'temporary'):
-            self.assertNotIn(omitted, info)
+        self.assertNotIn(b'temporary', info)
+        # Each prefix starts after the three-byte local declarations. Stop
+        # before local.set and local.tee, at offsets 2 and 6 into the code.
+        self.assertIn(b'\x05overwritten\0' + struct.pack('<I', 0), info)
+        self.assertIn(b'\x05reused\0' + struct.pack('<I', 22), info)
+        loc = sections(binary)[-2][1]
+        self.assertEqual(loc, b'\x0a.debug_loc'
+                         + struct.pack('<IIH', 3, 5, 4) + b'\xed\0\x01\x9f' + bytes(8)
+                         + struct.pack('<IIH', 3, 9, 4) + b'\xed\0\x02\x9f' + bytes(8))
         module.set_debug_data({body: 'entry'}, {body: {1: 'bad\0name'}})
         with self.assertRaisesRegex(ValueError, 'invalid local name'):
             append_debug_line(module.encode())
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_location_stops_before_outer_loop_and_respects_cu_base(self):
+        module = Module()
+        first = module.declare_function(('i32',), None)
+        second = module.declare_function(('i32', 'i32'), None)
+        # A first-instruction loop leaves no safe prefix for this parameter.
+        loop = bytes.fromhex('03 40 41 00 21 00 0b')
+        module.define_function(first, (), loop, [(0, 'main.crk', 2)])
+        # nop, loop, block, nested loop writing slot 0, end block,
+        # br_if back to the outer loop, end loop, write slot 1.
+        code = b'\x01\x03\x40\x02\x40' + loop + bytes.fromhex('0b 20 01 0d 00 0b 41 00 21 01')
+        module.define_function(second, (), code, [(0, 'main.crk', 6)])
+        module.set_debug_data({first: 'first', second: 'second'},
+                              {first: {0: 'no_prefix'}, second: {0: 'inside', 1: 'after'}})
+        self.probe.write_bytes(append_debug_line(module.encode()))
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertNotIn('no_prefix', info)
+        # Code payload starts with one count byte. The first body has a
+        # length byte, zero locals byte, loop and final end. The second body
+        # contributes a length byte and a zero locals byte before its code.
+        start = 1 + (1 + 1 + len(loop) + 1) + 2
+        locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): '
+                               r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_stack_value', info)
+        self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations],
+                         [(start, start + 1, 0), (start, start + len(code) - 2, 1)])
 
     def test_undecodable_body_keeps_lines_without_guessing_locations(self):
         module = Module()

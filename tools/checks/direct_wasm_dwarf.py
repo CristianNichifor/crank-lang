@@ -2,10 +2,10 @@
 
 Run from the root after a build with --target wasm --wasm-backend direct --line-table:
     python -m tools.checks.direct_wasm_dwarf OUT/module.wasm OUT/lines.wasm
-    llvm-dwarfdump-22 --debug-line --debug-info OUT/lines.wasm
+    llvm-dwarfdump-22 --debug-line --debug-info --debug-loc OUT/lines.wasm
 
-Named bodies with statement rows get subprogram entries. Named, unchanged
-parameter slots get locations for their raw Wasm values. An indirect argument
+Named bodies with statement rows get subprogram entries. Named parameters
+expose raw Wasm values until the first possible overwrite. An indirect argument
 therefore shows its address. No source types, lexical locals or inline stacks
 are inferred from the Wasm name section.
 """
@@ -14,7 +14,9 @@ from pathlib import Path
 import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
-from crank_lang.backends.direct_wasm.wasm_code import LOCAL_SET, LOCAL_TEE, Unsupported, decode
+from crank_lang.backends.direct_wasm.wasm_code import (
+    BLOCK, END, IF, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
+)
 from crank_lang.backends.shared.resource_profile import _Reader
 
 
@@ -54,13 +56,27 @@ def _parameter_slots(body, arity, names):
     for _ in range(reader.leb()):
         reader.leb()  # local count
         reader.byte()  # value type
+    # A branch can only jump backwards to an enclosing loop. A write in
+    # such a loop can be observed on the next iteration even before that
+    # write's PC. Stop at the outermost enclosing loop in that case.
+    pc = reader.pos
+    limits, blocks = {}, []
     try:
-        for opcode, index, _ in decode(body[reader.pos:]):
-            if opcode in (LOCAL_SET, LOCAL_TEE):
-                slots.pop(index, None)  # cannot prove a whole-body location
+        for opcode, index, raw in decode(body[reader.pos:]):
+            if opcode in (BLOCK, IF, LOOP):
+                outer = blocks[-1] if blocks else None
+                blocks.append(pc if opcode == LOOP and outer is None else outer)
+            elif opcode == END and blocks:
+                blocks.pop()
+            elif opcode in (LOCAL_SET, LOCAL_TEE) and index in slots:
+                limit = blocks[-1] if blocks and blocks[-1] is not None else pc
+                limits[index] = min(limits.get(index, limit), limit)
+            pc += len(raw)
     except Unsupported:
         return {}
-    return slots
+    # Relative to the body start. None denotes a whole-body location.
+    return {i: (name, (reader.pos, limits[i]) if i in limits else None)
+            for i, name in slots.items() if limits.get(i, pc) > reader.pos}
 
 
 def _sections(binary):
@@ -110,7 +126,7 @@ def _sections(binary):
             code = start, payload
         elif kind == 0:
             name = payload.take(payload.leb())
-            if name in (b'.debug_line', b'.debug_info', b'.debug_abbrev'):
+            if name in (b'.debug_line', b'.debug_info', b'.debug_abbrev', b'.debug_loc'):
                 raise ValueError(f'module already has {bytes(name).decode()}')
             if name == b'name':
                 _read_names(payload, names, locals_by_function)
@@ -201,23 +217,39 @@ def _debug_info(subprograms):
         4, 0x05, 0,  # DW_TAG_formal_parameter
         0x03, 0x08,  # DW_AT_name, DW_FORM_string
         0x02, 0x18,  # DW_AT_location, DW_FORM_exprloc
+        0, 0,
+        5, 0x05, 0,  # DW_TAG_formal_parameter with a location list
+        0x03, 0x08,  # DW_AT_name, DW_FORM_string
+        0x02, 0x17,  # DW_AT_location, DW_FORM_sec_offset
         0, 0, 0,
     ])
+    locations = bytearray()
+    base = subprograms[0][1]
     info = bytearray(struct.pack('<HIB', 4, 0, 4))
-    info += b'\x01' + struct.pack('<III', 0, subprograms[0][1], subprograms[-1][2])
+    info += b'\x01' + struct.pack('<III', 0, base, subprograms[-1][2])
     for name, start, end, slots in subprograms:
         if not name:
             continue
         info.append(3 if slots else 2)
         info += name + b'\0' + struct.pack('<II', start, end)
-        for index, parameter in sorted(slots.items()):
+        for index, (parameter, span) in sorted(slots.items()):
             # DW_OP_WASM_location (local, index), DW_OP_stack_value
             location = b'\xed\x00' + uleb(index) + b'\x9f'
-            info += b'\x04' + parameter + b'\0' + uleb(len(location)) + location
+            if span is None:
+                info += b'\x04' + parameter + b'\0' + uleb(len(location)) + location
+            else:
+                info += b'\x05' + parameter + b'\0' + struct.pack('<I', len(locations))
+                # DWARF 4 location list offsets are relative to the CU low_pc.
+                low, high = span
+                locations += struct.pack('<IIH', start - base + low, start - base + high, len(location))
+                locations += location + bytes(8)  # end of list
         if slots:
             info += b'\0'
     info += b'\0'
-    return _custom(b'.debug_abbrev', abbrev) + _custom(b'.debug_info', _unit(info))
+    sections = _custom(b'.debug_abbrev', abbrev)
+    if locations:
+        sections += _custom(b'.debug_loc', locations)
+    return sections + _custom(b'.debug_info', _unit(info))
 
 
 def append_debug_line(binary):
