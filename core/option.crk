@@ -40,3 +40,27 @@ export fn unwrap_or(comptime T: Type, value: Option(T), fallback: T) -> T {
         }
     }
 }
+
+/// Compute a fallback only for None.
+pub fn unwrap_or_else(comptime T: Type, value: Option(T), fallback: ref fn() -> T) -> T {
+    match move value {
+        Option.None { return fallback() }
+        Option.Some(inner) { return move inner }
+    }
+}
+
+/// Transform a present payload exactly once.
+pub fn map(comptime T: Type, comptime U: Type, value: Option(T), transform: ref fn(T) -> U) -> Option(U) {
+    match move value {
+        Option.None { return Option.None }
+        Option.Some(inner) { return Option.Some(transform(move inner)) }
+    }
+}
+
+/// Chain a lookup without nesting optional results.
+pub fn and_then(comptime T: Type, comptime U: Type, value: Option(T), lookup: ref fn(T) -> Option(U)) -> Option(U) {
+    match move value {
+        Option.None { return Option.None }
+        Option.Some(inner) { return lookup(move inner) }
+    }
+}
