@@ -2,13 +2,14 @@
 import base64
 from collections import Counter
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm_memory import v128_wrapping_add
-from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build
 from crank_lang.backends.direct_wasm.wasm_binary import Module, local_get
 from crank_lang.frontend.modules import compile_path
 from tools.profiling import wasm_instruction_profile as profile
@@ -132,7 +133,10 @@ RUN_CRANK = r'''
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const binary = fs.readFileSync(0);
-const {instance} = await WebAssembly.instantiate(binary);
+const {instance, module} = await WebAssembly.instantiate(binary);
+const features = WebAssembly.Module.customSections(module, 'target_features');
+assert.deepEqual(features.map(data => Buffer.from(data)), process.argv[1] === 'vector'
+    ? [Buffer.from('\x01+\x07simd128')] : []);
 for (const bits of [8, 16, 32, 64]) {
     for (const prefix of ['i', 'u']) {
         const name = 'check_' + prefix + bits;
@@ -152,13 +156,43 @@ class V128ProbeTests(unittest.TestCase):
             self.assertEqual(diagnostics, [])
         return checker
 
+    def test_build_rejects_unsupported_modes_and_omits_unused_feature(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "main.crk"
+            path.write_text("fn main() {}\n")
+            _, checker, diagnostics, _ = compile_path(path)
+            self.assertEqual(diagnostics, [])
+            output = path.parent / "out"
+            for options in ({"wasi": True}, {"component": True}, {"profile": "freestanding"}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted core"):
+                    build(checker, output, experimental_simd=True, **options)
+            with self.assertRaisesRegex(ValueError, "must be a bool"):
+                build(checker, output, experimental_simd="false")
+            self.assertFalse(output.exists())
+            build(checker, output)
+            scalar = (output / "module.wasm").read_bytes()
+            build(checker, output, experimental_simd=True, build_facts=True)
+            self.assertEqual(scalar, (output / "module.wasm").read_bytes())
+            facts = json.loads((output / "build.json").read_text())["wasm"]
+            self.assertTrue(facts["experimental_simd"])
+            self.assertFalse(facts["simd128"])
+
     @unittest.skipUnless(shutil.which("node"), "Node is not installed")
     def test_integer_operations(self):
         checker = self.compile_cases()
-        vector, manifest = DirectWasmBackend(checker, experimental_v128=True).generate()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "module.wasm"
+            _, manifest = build(checker, folder, experimental_simd=True, build_facts=True)
+            vector = path.read_bytes()
+            self.assertIn(b"target_features", vector)
+            self.assertTrue(json.loads((path.parent / "build.json").read_text())["wasm"]["simd128"])
+            _, original = build(checker, folder)
+            scalar = path.read_bytes()
+            self.assertNotIn(b"target_features", scalar)
+            build(checker, folder, experimental_simd=False)
+            self.assertEqual(path.read_bytes(), scalar)
         with self.assertRaisesRegex(ValueError, "experimental_v128"):
             DirectWasmBackend(checker, experimental_v128="false")
-        scalar, original = DirectWasmBackend(checker).generate()
         self.assertEqual(manifest, original)
         with self.assertRaisesRegex(ValueError, "Unpriced SIMD instruction"):
             profile.instrument(vector)
@@ -177,7 +211,7 @@ class V128ProbeTests(unittest.TestCase):
         for binary, counts in ((scalar, Counter()), (vector, expected)):
             self.assertEqual(sum((ops for _, ops in body_counts(binary)), Counter()), counts)
             result = subprocess.run(
-                ["node", "--input-type=module", "-e", RUN_CRANK],
+                ["node", "--input-type=module", "-e", RUN_CRANK, "vector" if counts else "scalar"],
                 input=binary, capture_output=True, timeout=20,
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -191,9 +225,8 @@ class V128ProbeTests(unittest.TestCase):
             prices = candidate_prices()
             report = inventory(path, True, prices, by_index=True)
         self.assertIn("Unpriced SIMD instruction", report["enforcement"])
-        self.assertIsNone(report["candidate_simd_static_cost"])
-        self.assertEqual(coverage({"integer": report}, prices)[0],
-                         ["0x15 i8x16.extract_lane_s", "0x18 i16x8.extract_lane_s"])
+        self.assertEqual(report["candidate_simd_static_cost"], report["static_occurrences"])
+        self.assertEqual(coverage({"integer": report}, prices)[0], [])
         expected = {"v128.load", "v128.store", "v128.any_true"}
         for bits in ADD:
             shape = f"i{bits}x{128 // bits}"

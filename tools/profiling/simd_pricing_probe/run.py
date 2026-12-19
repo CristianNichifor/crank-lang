@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -133,15 +134,27 @@ def llvm_counts(disassembly, *, by_index=False):
 
 
 def direct_inventory(path, enabled, prices):
-    """Review the same integer fixture as the native probe, without installing weights."""
-    from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+    """Add signed narrow extraction to the native probe's integer fixture."""
+    from crank_lang.backends.direct_wasm.direct_wasm import build
     from crank_lang.frontend.modules import compile_path
 
-    _, checker, diagnostics, _ = compile_path(ROOT / 'tools/checks/simd_native_probe/integer.crk')
-    if diagnostics:
-        raise RuntimeError(diagnostics)
-    binary, _ = DirectWasmBackend(checker, experimental_v128=enabled).generate()
-    path.write_bytes(binary)
+    fixture = ROOT / 'tools/checks/simd_native_probe/integer.crk'
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / 'integer.crk'
+        source.write_text(fixture.read_text() + """
+export extern "C" fn extract_i8(x: i8) -> i8 {
+    return simd.extract(simd.splat(i8, 16, x), 15)
+}
+
+export extern "C" fn extract_i16(x: i16) -> i16 {
+    return simd.extract(simd.splat(i16, 8, x), 7)
+}
+""")
+        _, checker, diagnostics, _ = compile_path(source)
+        if diagnostics:
+            raise RuntimeError(diagnostics)
+        build(checker, folder, experimental_simd=enabled)
+        path.write_bytes((Path(folder) / 'module.wasm').read_bytes())
     return inventory(path, enabled, prices, by_index=True)
 
 

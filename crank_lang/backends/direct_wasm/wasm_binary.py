@@ -242,6 +242,7 @@ class Module:
     passive_segment(); only memory.init reads it, so it takes no memory.
     """
     def __init__(self):
+        self.uses_simd128 = False
         self._signatures = []
         self._signature_indices = {}
         self._functions = []
@@ -618,4 +619,8 @@ class Module:
             if self._passive is not None:
                 segments.append(b'\x01' + _u32(len(self._passive)) + self._passive)
             data += _section(11, _vector(segments))
+        if self.uses_simd128:
+            # LLVM target_features convention: one used (+) feature.
+            name = b'target_features'
+            data += _section(0, _u32(len(name)) + name + _vector([b'+' + _u32(7) + b'simd128']))
         return data + self._debug_sections(starts)

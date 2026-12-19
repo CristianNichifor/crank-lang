@@ -11,8 +11,10 @@ subopcode	mnemonic	class	weight
 0x12	i64x2.splat	other	1
 0x13	f32x4.splat	other	1
 0x14	f64x2.splat	other	1
+0x15	i8x16.extract_lane_s	other	1
 0x16	i8x16.extract_lane_u	other	1
 0x17	i8x16.replace_lane	other	1
+0x18	i16x8.extract_lane_s	other	1
 0x19	i16x8.extract_lane_u	other	1
 0x1a	i16x8.replace_lane	other	1
 0x1b	i32x4.extract_lane	other	1
