@@ -7,7 +7,7 @@ implementation. Neither value can be stored or named in the input program.
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _validate_target
 from crank_lang.frontend.frontend import Node, Ty, function_type
 from crank_lang.ir.ir import Lowerer
-from crank_lang.ir.ir_verify import verify_ir
+from crank_lang.ir.ir_verify import addressable, verify_ir
 
 _ENV = Ty("EnvPtr")
 
@@ -62,6 +62,26 @@ def _thunk(ir, i, target, concrete, mutable, signature):
     return thunk
 
 
+def _dispatch(call, route, thunk, signature, ty, mutable):
+    receiver = call.children[1].children[0] if mutable else call.children[1]
+    loan = Node("prefix", call.token, "ref", [receiver], dict(resolved=Ty("ref", ty), mut_place=mutable))
+    ref = Node("function_ref", call.token, thunk, attrs=dict(resolved=signature))
+    call.children[0].value = call.attrs["callee"] = route
+    call.children[1:2] = [ref, _convert(loan, _ENV, mutable)]
+
+
+def _temporary(ir, i, token, ty, signature, route, thunk):
+    # A shared method may accept a temporary, e.g. Trait.read(make_record()).
+    # Materialize it in a parameter exactly once before borrowing its address.
+    def invoke(receiver, *args):
+        call = Node("call", token, None, [Node("name", token, route), receiver, *args],
+                    dict(resolved=signature.elem, callee=route))
+        _dispatch(call, route, thunk, signature, ty, False)
+        return call
+
+    return _forward(ir, f"__borrow_temp_{ty}_{i}", token, (ty, *signature.args[1:]), signature.elem, invoke)
+
+
 def apply_borrowed_dispatch(lowerer, selection):
     """Rewrite only instantiated methods after normal checking and lowering."""
     checker, ir = lowerer.checker, lowerer.ir
@@ -95,7 +115,7 @@ def apply_borrowed_dispatch(lowerer, selection):
         if (actual != expected or fn.attrs["return"] != signature.elem or fn.attrs["using"]
                 or signatures.setdefault(i, signature) != signature):
             raise ValueError("specialized dispatch signature mismatch")
-    routes, thunks = {}, {}
+    routes, thunks, temporaries = {}, {}, {}
     for fn in list(ir.functions.values()):
         for call in Lowerer._source_nodes(fn):
             if call.kind != "call" or call.attrs.get("callee") not in selected:
@@ -113,8 +133,10 @@ def apply_borrowed_dispatch(lowerer, selection):
                 routes[i] = _route(ir, i, call.token, signature)
             if target not in thunks:
                 thunks[target] = _thunk(ir, i, target, ty, mutable, signature)
-            loan = Node("prefix", call.token, "ref", [receiver], dict(resolved=Ty("ref", ty), mut_place=mutable))
-            ref = Node("function_ref", call.token, thunks[target], attrs=dict(resolved=signature))
-            call.children[0].value = call.attrs["callee"] = routes[i]
-            call.children[1:2] = [ref, _convert(loan, _ENV, mutable)]
+            if not mutable and not addressable(receiver):
+                if target not in temporaries:
+                    temporaries[target] = _temporary(ir, i, call.token, ty, signature, routes[i], thunks[target])
+                call.children[0].value = call.attrs["callee"] = temporaries[target]
+            else:
+                _dispatch(call, routes[i], thunks[target], signature, ty, mutable)
     verify_ir(ir)
