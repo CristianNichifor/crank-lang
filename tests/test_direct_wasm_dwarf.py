@@ -12,7 +12,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
-from crank_lang.backends.direct_wasm.wasm_dwarf import _slots, append_dwarf
+from crank_lang.backends.direct_wasm.wasm_dwarf import FrameSlot, _slots, append_dwarf
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
@@ -375,7 +375,7 @@ export extern "C" fn branch(x: u64) -> u64 {
         # Equal opcode paths in separate branches still have distinct PCs.
         self.assertFalse(variables(first + ' 41 01 04 40 ' + first + ' 0b', [(4,), (4, 4)]))
 
-    def debugger_locations(self, source, block_count):
+    def debugger_locations(self, source, block_count, frame_offsets=None):
         build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
         subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
         info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
@@ -386,13 +386,18 @@ export extern "C" fn branch(x: u64) -> u64 {
             name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', variable)[1]
             match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
             locations[name] = tuple(int(v, 16) for v in match.groups())
+            offset = re.search(r'DW_OP_plus_uconst (0x[0-9a-f]+)', variable)
+            if offset:
+                self.assertNotIn('DW_OP_stack_value', variable)
+                frame_offsets[name] = int(offset[1], 16)
         return locations
 
-    def debugger_values(self, locations, pcs, inputs):
+    def debugger_values(self, locations, pcs, inputs, frame_offsets=None):
         script = """
 import {Session} from 'node:inspector';
 import {readFileSync} from 'node:fs';
-const [path, pcs, inputs] = process.argv.slice(1);
+const [path, pcs, inputs, frameData] = process.argv.slice(1);
+const addresses = JSON.parse(frameData);
 const session = new Session();
 session.connect();
 session.post('Debugger.enable');
@@ -410,20 +415,29 @@ session.on('Debugger.paused', ({params: {callFrames: [frame]}}) => {
     const {objectId} = frame.scopeChain.find(s => s.type === 'local').object;
     const functionDeclaration = 'function(){ return Object.values(this).map(local => local.value); }';
     session.post('Runtime.callFunctionOn', {objectId, functionDeclaration, returnByValue: true},
-                 (_, {result}) => snapshots.push([frame.location.columnNumber - base, result.value]));
+                 (_, {result}) => {
+                     const pc = frame.location.columnNumber - base;
+                     const vars = {};
+                     for (const [name, [lo, hi, slot, offset]] of Object.entries(addresses)) {
+                         if (lo <= pc && pc < hi)
+                             vars[name] = new DataView(memory.buffer).getInt32(result.value[slot] + offset, true);
+                     }
+                     snapshots.push([pc, result.value, vars]);
+                 });
     session.post('Debugger.resume');
 });
-const {score} = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path))).exports;
+const {score, memory} = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path))).exports;
 console.log(JSON.stringify([JSON.parse(inputs).map(x => score(x)), snapshots]));
 session.disconnect();
 """
+        addresses = {name: (*locations[name], offset) for name, offset in (frame_offsets or {}).items()}
         result = subprocess.run(['node', '--input-type=module', '-e', script, self.original,
-                                 json.dumps(pcs), json.dumps(inputs)],
+                                 json.dumps(pcs), json.dumps(inputs), json.dumps(addresses)],
                                 capture_output=True, text=True, check=True, timeout=20)
         results, snapshots = json.loads(result.stdout)
         visible = [{name: slots[index] for name, (low, high, index) in locations.items() if low <= pc < high}
-                   for pc, slots in snapshots]
-        return results, [pc for pc, _ in snapshots], visible
+                   | frame_values for pc, slots, frame_values in snapshots]
+        return results, [pc for pc, _, _ in snapshots], visible
 
     def test_range_index_requires_a_guard_read_and_exactly_two_stores(self):
         def indices(guard, extra=''):
@@ -689,6 +703,56 @@ export extern "C" fn score(x: i32) -> i32 {
                 self.assertEqual(code[start - 2:start], bytes([0x22, index]))
             previous = high
 
+    def test_frame_locations_require_unique_initializer_base_and_restore(self):
+        init = bytes.fromhex('20 00 41 07 36 00 00')
+        slot = FrameSlot(0, 1, 0, (init,))
+        bindings = {slot: (b'value', 'i32', [()], False)}
+        setup = bytes.fromhex('01 01 7f 41 10 22 00 24 01')
+        restore = bytes.fromhex('41 20 24 01 0b')
+
+        def variables(code, tail=restore):
+            return _slots(setup + code + tail, 0, {}, False, bindings)[2]
+
+        self.assertEqual(variables(init), {slot: (b'value', (b'i32', 5, 4), (16, 18))})
+        self.assertFalse(variables(init + init))
+        self.assertFalse(variables(init + bytes.fromhex('41 01 21 00')))
+        self.assertFalse(variables(init, bytes.fromhex('0b')))
+        self.assertFalse(variables(bytes.fromhex('41 01 04 40') + init + bytes.fromhex('0b')))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_address_taken_scalars_from_live_frame(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn read(x: ref i32) -> i32 { return x }
+
+export extern "C" fn score(x: i32) -> i32 {
+    let a = x
+    mut b = int.wrapping_add(x, 2)
+    let start = int.wrapping_add(read(ref a), read(ref b))
+    b = int.wrapping_add(b, 5)
+    let after = read(ref b)
+    return int.wrapping_add(start, after)
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 0, offsets)
+        self.assertEqual(offsets, {'a': 0, 'b': 4})
+        first, end, frame = locations['a']
+        second, stop, base = locations['b']
+        self.assertEqual((end, frame), (stop, base))
+        self.assertLess(first, second)
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[end], 0x24)  # stack pointer restore
+        self.assertEqual(code[first - 3:first], bytes([0x36, 0, 0]))
+        self.assertEqual(code[second - 3:second], bytes([0x36, 0, 4]))
+        pcs = [first, second, locations['after'][0], end]
+        results, stops, visible = self.debugger_values(locations, pcs, [7, -3], offsets)
+        self.assertEqual(results, [30, 0])
+        self.assertEqual(stops, pcs * 2)
+        self.assertEqual(visible, [
+            {'a': 7}, {'a': 7, 'b': 9}, {'a': 7, 'b': 14, 'start': 16, 'after': 14}, {'start': 16, 'after': 14},
+            {'a': -3}, {'a': -3, 'b': -1}, {'a': -3, 'b': 4, 'start': -4, 'after': 4}, {'start': -4, 'after': 4},
+        ])
+
     def memory_probe(self):
         source = self.root / 'main.crk'
         source.write_text(MEMORY)
@@ -701,12 +765,12 @@ export extern "C" fn score(x: i32) -> i32 {
         self.probe.write_bytes(extended)
         return binary, extended
 
-    def test_memory_module_omits_frame_storage_and_address_taken_scalars(self):
+    def test_memory_module_shows_address_taken_scalars_but_omits_aggregates(self):
         _, extended = self.memory_probe()
         info = sections(extended)[-1][1]
-        for name in (b'total', b'twice'):
+        for name in (b'total', b'twice', b'pinned'):
             self.assertIn(b'\x08' + name + b'\0', info)
-        for name in (b'pinned', b'data', b'wasm.local['):
+        for name in (b'data', b'wasm.local['):
             self.assertNotIn(name, info)
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
@@ -721,8 +785,9 @@ export extern "C" fn score(x: i32) -> i32 {
         for function, (name, ty, count) in zip(functions, [('total', 'i32', 2), ('twice', 'i64', 1)]):
             low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
             high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
-            _, variable = function.split('DW_TAG_variable')
-            self.assertIn(f'"{name}"', variable)
+            variables = function.split('DW_TAG_variable')[1:]
+            self.assertEqual(len(variables), 2 if name == 'total' else 1)
+            variable, = [v for v in variables if f'"{name}"' in v]
             self.assertIn(f'"{ty}"', variable)
             # Slot 0 is x. Frame base and saved SP reserve 1 and 2 even
             # when the frame prologue and epilogue have been optimized out.

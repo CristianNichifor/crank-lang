@@ -3213,11 +3213,22 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
+            if self.backend.dwarf_slots is not None and ty.name in SCALARS:
+                # The initializer can reserve more storage. Capture this slot now.
+                frame_offset = self.frame_size - self.layout(ty).size
             if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
                 # A binding's new slot is not reachable from its initializer.
                 code = self.write_into(address, init, ty)
             else:
                 code = self.transfer(address, init, ty)
+            if self.backend.dwarf_slots is not None and ty.name in SCALARS:
+                from crank_lang.backends.direct_wasm.wasm_dwarf import FrameSlot
+                # A rewrite can fold the address addition into the store.
+                if code.startswith(address) and code.endswith(store(ty)):
+                    value = code[len(address):-len(store(ty))]
+                    folded = local_get(self.frame) + value + store(ty, frame_offset)
+                    self.backend.dwarf_slots[id(n)] = FrameSlot(
+                        self.frame, self.backend.stack_global, frame_offset, (bytes(code), bytes(folded)))
             # Generate initializer before shadowing its name.
             self.env[n.value] = address
             if self.owns(ty):
