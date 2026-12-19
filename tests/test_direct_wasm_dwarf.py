@@ -1,5 +1,7 @@
-"""Private Direct Wasm DWARF line-table probe against compiled Crank."""
+"""Direct Wasm DWARF compiler and standalone probe against compiled Crank."""
 from pathlib import Path
+import hashlib
+import json
 import re
 import shutil
 import struct
@@ -10,8 +12,9 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
+from crank_lang.backends.direct_wasm.wasm_dwarf import _slots
 from tools.checks.conformance import checked
-from tools.checks.direct_wasm_dwarf import _slots, append_debug_line
+from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
 
 DUMP = shutil.which('llvm-dwarfdump-22') or shutil.which('llvm-dwarfdump')
@@ -80,6 +83,61 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.binary = self.original.read_bytes()
         self.probe = self.root / 'lines.wasm'
         self.probe.write_bytes(append_debug_line(self.binary))
+
+    def test_compiler_dwarf_uses_the_checked_revision_without_recompiling(self):
+        source = self.root / 'main.crk'
+        checker = checked(source)
+        # Renaming a binding leaves code and crank.lines unchanged. A
+        # second compilation could silently use the wrong source name.
+        source.write_text(SOURCE.replace('let n =', 'let renamed =').replace('twice(n)', 'twice(renamed)'))
+        options = dict(trap_reports=True, line_table=True, dwarf=True)
+        build(checker, self.root / 'out', **options)
+        original = self.original.read_bytes()
+        self.assertTrue(original.startswith(self.binary))
+        self.assertIn(b'\x08n\0', sections(original)[-1][1])
+        self.assertNotIn(b'renamed', original)
+        build(checked(source), self.root / 'out', **options)
+        renamed = self.original.read_bytes()
+        self.assertTrue(renamed.startswith(self.binary))
+        self.assertIn(b'\x08renamed\0', sections(renamed)[-1][1])
+
+    def test_compiler_dwarf_matches_probe_and_tracks_rebuilds(self):
+        source = self.root / 'main.crk'
+        output = self.root / 'out'
+        for fixture in (SOURCE, MEMORY, MUTABLE):
+            source.write_text(fixture)
+            options = dict(trap_reports=True, line_table=True, build_facts=True)
+            build(checked(source), output, **options)
+            plain = self.original.read_bytes()
+            expected = append_debug_line(plain, source=source)
+            for enabled in (True, False):
+                with self.subTest(fixture=fixture[:25], enabled=enabled):
+                    build(checked(source), output, dwarf=enabled, **options)
+                    actual = self.original.read_bytes()
+                    self.assertEqual(actual, expected if enabled else plain)
+                    facts = json.loads((output / 'build.json').read_text())
+                    self.assertEqual(facts['wasm'].get('dwarf'), True if enabled else None)
+                    self.assertEqual(facts['outputs']['module.wasm'], hashlib.sha256(actual).hexdigest())
+
+    def test_compiler_empty_body_has_no_invented_statements(self):
+        source = self.root / 'main.crk'
+        source.write_text('export extern "C" fn empty() {}\n')
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        names = [Reader(data).name() for kind, data in sections(self.original.read_bytes()) if kind == 0]
+        self.assertIn('.debug_line', names)
+        self.assertNotIn('.debug_info', names)
+        if DUMP:
+            subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+
+    def test_compiler_rejects_incompatible_dwarf_requests_before_writing(self):
+        checker = checked(self.root / 'main.crk')
+        output = self.root / 'unsupported'
+        debug = dict(trap_reports=True, line_table=True, dwarf=True)
+        for override in ({'trap_reports': False}, {'line_table': False}, {'no_trap': True},
+                         {'profile': 'freestanding'}, {'component': True}, {'dwarf': 'yes'}):
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, 'dwarf'):
+                build(checker, output, **(debug | override))
+            self.assertFalse(output.exists())
 
     def test_only_debug_sections_are_appended(self):
         extended = self.probe.read_bytes()
@@ -249,7 +307,9 @@ export extern "C" fn branch(x: u64) -> u64 {
         source.write_text(MEMORY)
         build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
         binary = self.original.read_bytes()
-        extended = append_debug_line(binary, source=source)
+        build(checked(source), self.root / 'dwarf', trap_reports=True, line_table=True, dwarf=True)
+        extended = (self.root / 'dwarf/module.wasm').read_bytes()
+        self.assertEqual(extended, append_debug_line(binary, source=source))
         self.assertTrue(extended.startswith(binary))
         self.probe.write_bytes(extended)
         return binary, extended

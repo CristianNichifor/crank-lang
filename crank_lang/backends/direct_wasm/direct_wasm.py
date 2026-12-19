@@ -146,6 +146,8 @@ class DirectWasmBackend:
     trap_reports = False
     # Debug modules with "crank.lines" (build(line_table=True)).
     line_table = False
+    # Only the optional DWARF build records source binding to local mappings.
+    dwarf_slots = None
     # A hosted release module with a stack: trap_report tells an exhausted stack and nothing else.
     stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
@@ -1553,6 +1555,10 @@ class FunctionEmitter:
             found = None if n.attrs.get("mutable") else self.value_range(n.children[0])
             slot = self.local(n.attrs["resolved"])
             self.env[n.value] = slot
+            if self.backend.dwarf_slots is not None:
+                # The memory emitter delegates promoted scalar bindings here.
+                # Frame storage and borrowed aliases never take this path.
+                self.backend.dwarf_slots[id(n)] = slot
             record_binding(n, self.nonnegative_bindings)
             if found is not None:
                 # A fresh local written only here: its range is the initializer's.
@@ -1646,13 +1652,18 @@ class FunctionEmitter:
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
           _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False,
-          line_table=False, build_facts=False, experimental_simd=False, experimental_float_v128=False):
+          line_table=False, build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
     their code and source line. line_table adds "crank.lines" to a debug
-    module; it is left out by default, since it makes emission slower. build_facts
-    writes build.json, which a release build asks for."""
+    module. dwarf adds DWARF 4 statements, functions and supported source
+    locals to a hosted debug module with a line table. build_facts writes
+    build.json, which a release build asks for."""
+    if type(dwarf) is not bool:
+        raise ValueError("dwarf must be a bool")
+    if dwarf and (not line_table or not trap_reports or no_trap or profile != "hosted" or component):
+        raise ValueError("dwarf requires a hosted core debug module with a line table")
     if type(experimental_simd) is not bool:
         raise ValueError("experimental_simd must be a bool")
     if type(experimental_float_v128) is not bool:
@@ -1664,7 +1675,7 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
                       can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component,
                       line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
-                      experimental_float_v128=experimental_float_v128)
+                      experimental_float_v128=experimental_float_v128, dwarf=dwarf)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
@@ -1673,12 +1684,12 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
                       _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component,
                       line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
-                      experimental_float_v128=experimental_float_v128)
+                      experimental_float_v128=experimental_float_v128, dwarf=dwarf)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
            memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False, line_table=False,
-           build_facts=False, experimental_simd=False, experimental_float_v128=False):
+           build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False):
     if line_table and not trap_reports:
         raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
@@ -1704,6 +1715,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter.component = component
     emitter.trap_reports = trap_reports and profile == "hosted" and not no_trap
     emitter.line_table = line_table and emitter.trap_reports
+    if dwarf:
+        emitter.dwarf_slots = {}
+        # A module of empty functions still has a valid (empty) line table.
+        emitter.module.emit_empty_lines = True
     emitter.stack_report = not trap_reports and profile == "hosted" and not no_trap
     emitter.can_recompile = can_recompile
     if component:
@@ -1713,6 +1728,9 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
+        if dwarf:
+            from crank_lang.backends.direct_wasm.wasm_dwarf import append_dwarf, source_bindings
+            binary = append_dwarf(binary, source_bindings(emitter))
     wasm_memory_pages = emitter.wasm_memory_pages
     if wasi:
         from crank_lang.backends.shared.wasi_target import verify_wasi_imports
@@ -1765,6 +1783,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         artifacts.append(output / "module.wit")
     if build_facts:
         artifacts.append(_write_build_facts(output, checker, artifacts, roots, {
+            **({"dwarf": True} if dwarf else {}),
             **({"experimental_simd": True} if experimental_simd else {}),
             **({"experimental_float_v128": True} if experimental_float_v128 else {}),
             **({"simd128": emitter.module.uses_simd128} if experimental_simd or experimental_float_v128 else {}),
