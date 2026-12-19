@@ -65,9 +65,9 @@ optimizer, so instruction counts alone cannot establish throughput.
 
 The Clang Wasm vector experiment changes one guard in a temporary copy
 of emitted C to select the native vector addition under `-msimd128`.
-Regular Clang Wasm builds keep their scalar path. The probe leaves all
+Regular Clang Wasm builds keep their scalar path. The probe leaves production
 weights unchanged and lists missing candidates in
 `outputs/simd-checksum/narrow/report.json`. With Clang 22.1.8 this
-experiment emitted six operations beyond the initial 43 candidates:
+experiment added six operations to the review table:
 `v128.const`, `i8x16.shuffle`, `i32x4.extend_low_i16x8_u`, `i32x4.mul`,
 `i64x2.extend_low_i32x4_u` and `i64x2.mul`.

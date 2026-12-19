@@ -6,6 +6,7 @@ The candidate table is review data only. Production pricing is never modified.
 The probe writes tool versions, disassemblies, inventories and semantic smoke
 results under the repository's ignored outputs/simd-pricing-probe directory.
 """
+import argparse
 import csv
 import json
 import re
@@ -223,6 +224,10 @@ def report_inventory(path, binary, functions, mnemonics, enabled, prices):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--include-narrow', action='store_true',
+                        help='also run the Linux narrow checksum and include its Wasm inventories')
+    args = parser.parse_args()
     output = ROOT / 'outputs' / 'simd-pricing-probe'
     output.mkdir(parents=True, exist_ok=True)
     versions = '\n'.join(run(command, '--version') for command in
@@ -255,6 +260,13 @@ def main():
         direct.append(str(path))
     smoke = run('node', str(HERE / 'smoke.mjs'), *binaries)
     smoke += run('node', str(HERE / 'direct-smoke.mjs'), *direct)
+    if args.include_narrow:
+        # Always rebuild with this checkout and toolchain. Never count stale
+        # observations from a previous checksum run as opcode coverage.
+        smoke += run(sys.executable, str(ROOT / 'benchmarks/simd-checksum/check_narrow.py'))
+        narrow = ROOT / 'outputs/simd-checksum/narrow/report.json'
+        for name, report in json.loads(narrow.read_text())['wasm'].items():
+            reports['narrow/' + name] = report
     (output / 'smoke.log').write_text(smoke)
     (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
     missing, unobserved = coverage(reports, prices)
