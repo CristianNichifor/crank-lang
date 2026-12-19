@@ -38,6 +38,9 @@ NAMES = {
     'process': ('import "core:byte_builder"\nimport "core:host"\nimport "core:process"\npub fn act(access: ref host.ProcessAccess) -> process.Error!i32 {\nmut heap = system_allocator()\n'
                 'let command = try process.command(mut heap, "true")\nmut a = try byte_builder.new(mut heap)\nmut b = try byte_builder.new(mut heap)\nreturn try process.run(access, command, mut a, mut b)\n}\n',
                 'import "core:process"\nfn main(host: Host) -> process.Error!void {\nlet status = try lib.act(host.process)\n}\n', 'lib'),
+    'network': ('import "core:host"\nimport "core:net"\npub fn act(system: host.Host) -> net.Error!void {\n'
+                'let conn = try net.take(move system)\ntry net.close(move conn)\n}\n',
+                'import "core:net"\nfn main(system: Host) -> net.Error!void { try lib.act(move system) }\n', 'lib'),
     'random': ('import "core:random"\nimport "core:host"\npub fn act(access: ref host.RandomAccess) -> random.Error!void {\nmut data = [1]u8 { 0 }\ntry random.fill(access, mut data[0..1])\n}\n',
                'import "core:random"\nfn main(host: Host) -> random.Error!void {\nlet access = random.access(ref host)\ntry lib.act(ref access)\n}\n', 'lib'),
     'input': ('import "core:io"\npub error Error { include io.Error }\npub fn act() -> Error!void using IO {\nmut heap = system_allocator()\nlet t = try io.read_all(mut heap)\n}\n',
@@ -340,7 +343,7 @@ class PermissionsTests(unittest.TestCase):
     def test_bad_tables(self):
         self.program('pub fn act() {}\n', CALL)
         escaped = chr(92) + 'u0073'
-        for text, part in (('[permissions]\nlib = ["network"]\n', "unknown permission 'network'"),
+        for text, part in (('[permissions]\nlib = ["dns"]\n', "unknown permission 'dns'"),
                            ('[permissions]\nother = []\n', 'unknown library other'),
                            ('[permissions]\ncore = []\n', 'takes no permissions'),
                            ('[permissions]\nlib = ["files", "files"]\n', 'listed twice'),
@@ -350,7 +353,7 @@ class PermissionsTests(unittest.TestCase):
                            ('[permissions]\nlib = "files"\n', 'must be a list'),
                            ('[[permissions]]\nlib = []\n', 'must map'),
                            ('[permissions]\nlib = [\n', 'crank.toml'),
-                           ('["permi' + escaped + 'sions"]\nlib = ["network"]\n', 'unknown permission')):
+                           ('["permi' + escaped + 'sions"]\nlib = ["dns"]\n', 'unknown permission')):
             with self.subTest(text=text):
                 self.table(text)
                 with self.assertRaises(Fault) as caught: compile_path(self.entry)

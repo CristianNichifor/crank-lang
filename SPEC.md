@@ -1702,6 +1702,33 @@ Windows. On Windows, `core:process` accepts UTF-8 words and starts a
 `.exe` using Microsoft CRT argument quoting. A Wasm build of a program
 that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
+`core:net` provides one preconnected byte stream on the interpreter and
+hosted native builds. Its operations require the `network` permission
+when a permissions table is present. That permission alone supplies no
+connection. The host must explicitly grant one for this launch, as in
+[crank-stream](tools/connected_stream/README.md) with `--network`. Neither
+standard streams nor numeric addresses confer this grant. A Wasm build
+that imports `core:net` is **E209**, including WASI. Reachable network
+calls are unavailable under the freestanding profile (**P001**).
+
+- `net.take(move system) -> net.Error!net.Connection` consumes the Host
+  and claims the launch grant once. Without one it fails with
+  `NotGranted`. The caller cannot select a destination, open a socket,
+  bind, accept or request name resolution.
+- `net.read(mut conn, mut into) -> net.Error!usize` and
+  `net.write(mut conn, data) -> net.Error!usize` transfer bytes through
+  the dedicated host channel. The slice types are `mut []u8` and `[]u8`.
+  Each call transfers at most 65536 bytes, can return a short count and
+  returns zero immediately for an empty slice. A zero read into a nonempty
+  slice means EOF. A successful nonempty write reports progress into
+  the host channel. It gives no guarantee of delivery to the peer. The
+  caller advances by the returned count. Errors are `ReadFailed` and
+  `WriteFailed`, respectively.
+- A connection is affine, implements `MustConsume` and cannot be shared
+  between tasks. `net.close(move conn) -> net.Error!void` consumes it
+  even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
+  the status. The host retains responsibility for the TCP socket.
+
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
 a file outside the working directory, it needs the permission `anywhere`
@@ -2642,6 +2669,7 @@ codec = []
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `process` | `process.run`: starting another program of the host (`core:process`) |
+| `network` | Claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
