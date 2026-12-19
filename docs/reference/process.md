@@ -1,7 +1,7 @@
 # Child programs
 
 [core.process](../../core/process.crk) runs another program of the host to its end
-and captures what it writes. It is native only.
+and captures what it writes. It supports the interpreter and POSIX native builds.
 
 | Operation | Contract |
 | --- | --- |
@@ -11,8 +11,9 @@ and captures what it writes. It is native only.
 
 `output` and `errors` are `ByteBuilder`s of the caller, so the captured bytes stay in
 the caller's allocator. The child inherits standard input, the environment and the
-working directory. Its stdout and stderr go to unlinked temporary files in `TMPDIR`
-(or `/tmp`) that are read back after it ends, so a child that writes much to both
+working directory. Its stdout and stderr go to temporary files in `TMPDIR`
+that are read back after it ends. Without `TMPDIR`, POSIX uses `/tmp` and the
+Windows interpreter uses Python's temporary directory. A child that writes much to both
 never stalls on a full pipe. If the selected directory is unusable or either
 capture cannot be prepared, `run` returns `Failed` without starting the child.
 
@@ -39,10 +40,24 @@ fails with E410 (SPEC.md, "Permissions").
 
 ## Targets
 
-The interpreter and native builds run the program on POSIX. An explicit
-`--target windows-msvc` rejects the import with **E208**. Wasm and WASI
-start no other program: a Wasm build of a program that imports `core:process`, on
-either Wasm backend, is **E209** at that import.
+The interpreter runs children on POSIX and Windows. Native builds support
+POSIX. An explicit `--target windows-msvc` rejects the import with **E208**.
+Wasm and WASI cannot start child programs. Both Wasm backends report
+**E209** at the import of `core:process`.
+
+## Windows interpreter
+
+Program names and arguments must be valid UTF-8. Use a `.exe` file or omit
+the extension. For a bare name the interpreter searches nonempty `PATH`
+entries in order. To run a file in the current directory, give an explicit
+relative path such as `.\tool.exe`. The interpreter passes the absolute
+executable path to Windows and uses Microsoft C runtime argument quoting.
+It does not invoke a shell or accept batch files.
+
+A malformed argument or unsupported executable name returns `Failed`.
+An exit code above 2,147,483,647 also returns `Failed` after the child has
+run. Such a status cannot fit a nonnegative `i32`. The builders remain
+unchanged in this case.
 
 ## Example
 
@@ -63,7 +78,7 @@ fn main(host: Host) -> Error!void {
 }
 ```
 
-## Windows work in progress
+## Windows native work in progress
 
 The [private argument encoder](../../runtime/c/c_process_windows_args.h)
 converts a NUL-separated UTF-8 command to UTF-16 in caller storage. It rejects
@@ -102,6 +117,7 @@ The reap helper closes the handle after observing exit and reading the code.
 If reaping fails or times out, the caller retains ownership for another
 attempt. The capture error stays separate from the cleanup result.
 
-Windows execution still needs executable lookup, public exit status and
+The native path still needs executable lookup, public exit status and
 truncation rules, and coordination with concurrent launches that inherit
-all handles. The public `process.run` path does not use this experiment.
+all handles. The Windows interpreter uses Python's subprocess support
+independently of this experiment.
