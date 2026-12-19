@@ -1,0 +1,12 @@
+// expect: E171
+import "core:json"
+import "core:option"
+
+fn escape() -> json.Error!option.Option(json.Value) {
+    let source = [6]u8 { '{', '"', '"', ':', '1', '}' }
+    return json.lookup(view(source), "")
+}
+
+fn main() {
+    let found = escape() catch |why| { return }
+}

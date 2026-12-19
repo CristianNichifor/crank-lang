@@ -1,0 +1,29 @@
+import "core:json"
+import "core:option"
+
+// Alternate a decoded match with an exhaustive miss. The raw first match
+// has three bytes, the later duplicate has one, and a miss contributes one.
+export extern "C" fn verify(rounds: u64) -> u64 {
+    let input = "{\"other\":{\"name\":42},\"n\\u0061me\":123,\"name\":0}"
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut key = "name"
+        if i % 2 == 1 { key = "missing" }
+        let found = json.lookup(view(input), view(key)) catch |why| { return 0 }
+        match found {
+            option.Option.Some(child) { sum += child.raw.len as u64 }
+            option.Option.None { sum += 1 }
+        }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "alternating lookup checksum" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 3)
+    assert_equal(verify(2), 4)
+    assert_equal(verify(7), 15)
+    assert_equal(verify(16), 32)
+}

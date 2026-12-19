@@ -1,0 +1,60 @@
+import "core:json"
+import "core:option"
+
+fn found(data: []u8, key: []u8, expected: []u8, kind: json.Kind) -> json.Error!void {
+    match try json.lookup(data, key) {
+        option.Option.None { assert(false) }
+        option.Option.Some(child) {
+            assert_equal(child.kind, kind)
+            assert(child.raw == expected)
+        }
+    }
+}
+
+fn missing(data: []u8, key: []u8) -> json.Error!void {
+    match try json.lookup(data, key) {
+        option.Option.None {}
+        option.Option.Some(_) { assert(false) }
+    }
+}
+
+fn bad(data: []u8, key: []u8, expected: json.Error) {
+    let unused = json.lookup(data, key) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+fn main() -> json.Error!void {
+    try found(" { \"\\u0061\" : [ 1, 2 ], \"a\": false } ", "a", "[ 1, 2 ]", json.Kind.Array)
+    try found("{\"\":null}", "", "null", json.Kind.Null)
+    try missing("{\"nested\":{\"a\":1}}", "a")
+}
+
+test "lookup preserves the first matching value and distinguishes null from missing" {
+    try main()
+    try missing("{}", "")
+    try missing("{\"abc\":0}", "ab")
+    try missing("{\"ab\":0}", "abc")
+    try found("{\"ignored\":[{}],\"x\": -0.5E+2 }", "x", "-0.5E+2", json.Kind.Number)
+    assert_equal(live_allocations(), 0)
+}
+
+test "lookup compares decoded bytes without normalization" {
+    let key = [7]u8 { 0, 10, 47, 240, 159, 152, 128 }
+    try found("{\"\\u0000\\n\\/\\ud83d\\ude00\":true}", key, "true", json.Kind.Boolean)
+    try found("{\"é\":\"\\u0041\"}", [2]u8 { 195, 169 }, "\"\\u0041\"", json.Kind.String)
+    try missing("{\"\\u00e9\":0}", [3]u8 { 101, 204, 129 })
+    try missing("{\"\\u00e9\":0}", "")
+    assert_equal(live_allocations(), 0)
+}
+
+test "lookup validates the entire document and every key it examines" {
+    bad("{\"a\":1,}", "a", json.Error.InvalidSyntax)
+    bad("[]", "", json.Error.InvalidSyntax)
+    bad("{}", [1]u8 { 255 }, json.Error.InvalidUtf8)
+    bad("{\"x\\ud800\":0,\"a\":1}", "a", json.Error.InvalidUtf8)
+    bad("{\"\\udfff\":0}", "", json.Error.InvalidUtf8)
+    try found("{\"a\":1,\"\\ud800\":0}", "a", "1", json.Kind.Number)
+}

@@ -3310,6 +3310,14 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   returns false. The callback has type `ref fn([]u8, Value) -> bool`.
   Keys are borrowed quoted strings for objects and empty slices for arrays.
   Duplicate keys are visited individually. Scalars fail with `InvalidSyntax`.
+- `lookup(data, key) -> json.Error!option.Option(json.Value)` validates
+  a complete object and a UTF-8 search key. It returns the first immediate
+  member whose decoded name matches the key byte for byte, without Unicode
+  normalization. The value borrows its original spelling from `data`.
+  A missing key yields `None` and a JSON null yields `Some`. Non-objects
+  fail with `InvalidSyntax`. Unpaired surrogates in keys examined up to
+  the first match fail with `InvalidUtf8`. No key-sized scratch space is
+  required.
 - `decode_string(data, mut out)` validates one JSON string and returns the
   count of decoded UTF-8 bytes written. Escaped surrogate pairs combine into
   a single scalar. Unpaired surrogates fail with `InvalidUtf8`, non-strings

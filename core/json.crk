@@ -1,6 +1,7 @@
 module core.json
 
 import "core:utf8"
+import "core:option"
 import "core:format_digits"
 
 pub error Error {
@@ -328,41 +329,49 @@ fn code_unit(raw: []u8, at: usize) -> u32 {
     return value
 }
 
+// The quoted string has already passed string_end. Consume the byte after
+// a backslash and encode exactly one scalar in the caller's four-byte slot.
+fn escape_bytes(raw: []u8, at: mut usize, bytes: mut []u8) -> Error!usize {
+    mut byte = raw[at]
+    at += 1
+    if byte == 'u' {
+        mut scalar = code_unit(raw, at)
+        at += 4
+        if scalar >= 0xd800 and scalar <= 0xdbff {
+            if raw.len - at < 6 or raw[at] != 92 or raw[at + 1] != 'u' { fail Error.InvalidUtf8 }
+            let low = code_unit(raw, at + 2)
+            if low < 0xdc00 or low > 0xdfff { fail Error.InvalidUtf8 }
+            scalar = 0x10000 + (scalar - 0xd800) * 1024 + (low - 0xdc00)
+            at += 6
+        }
+        return format_digits.scalar_utf8(mut bytes, 0, scalar) catch |why| { fail Error.InvalidUtf8 }
+    }
+    if byte == 'b' { byte = 8 }
+    else if byte == 'f' { byte = 12 }
+    else if byte == 'n' { byte = 10 }
+    else if byte == 'r' { byte = 13 }
+    else if byte == 't' { byte = 9 }
+    bytes[0] = byte
+    return 1
+}
+
 fn decode_pass(raw: []u8, out: mut []u8, write: bool) -> Error!usize {
     mut at: usize = 1
     mut used: usize = 0
     while at < raw.len - 1 {
-        mut byte = raw[at]
+        let byte = raw[at]
         at += 1
         if byte == 92 {
-            byte = raw[at]
-            at += 1
-            if byte == 'u' {
-                mut scalar = code_unit(raw, at)
-                at += 4
-                if scalar >= 0xd800 and scalar <= 0xdbff {
-                    if raw.len - at < 6 or raw[at] != 92 or raw[at + 1] != 'u' { fail Error.InvalidUtf8 }
-                    let low = code_unit(raw, at + 2)
-                    if low < 0xdc00 or low > 0xdfff { fail Error.InvalidUtf8 }
-                    scalar = 0x10000 + (scalar - 0xd800) * 1024 + (low - 0xdc00)
-                    at += 6
-                }
-                mut bytes = [4]u8 { repeat 0 }
-                let size = format_digits.scalar_utf8(mut bytes, 0, scalar) catch |why| { fail Error.InvalidUtf8 }
-                if write {
-                    for i in 0..size { out[used + i] = bytes[i] }
-                }
-                used += size
-                continue
+            mut bytes = [4]u8 { repeat 0 }
+            let size = try escape_bytes(raw, mut at, mut bytes)
+            if write {
+                for i in 0..size { out[used + i] = bytes[i] }
             }
-            if byte == 'b' { byte = 8 }
-            else if byte == 'f' { byte = 12 }
-            else if byte == 'n' { byte = 10 }
-            else if byte == 'r' { byte = 13 }
-            else if byte == 't' { byte = 9 }
+            used += size
+        } else {
+            if write { out[used] = byte }
+            used += 1
         }
-        if write { out[used] = byte }
-        used += 1
     }
     return used
 }
@@ -375,4 +384,51 @@ export fn decode_string(data: []u8, out: mut []u8) -> Error!usize {
     let needed = try decode_pass(value.raw, mut out, false)
     if needed > out.len { fail Error.NoRoom }
     return decode_pass(value.raw, mut out, true)
+}
+
+// Finish decoding even after a mismatch so a malformed surrogate pair
+// cannot silently turn into a missing key.
+fn key_matches(raw: []u8, key: []u8) -> Error!bool {
+    mut at: usize = 1
+    mut used: usize = 0
+    mut same = true
+    while at < raw.len - 1 {
+        let byte = raw[at]
+        at += 1
+        if byte == 92 {
+            mut bytes = [4]u8 { repeat 0 }
+            let size = try escape_bytes(raw, mut at, mut bytes)
+            for i in 0..size {
+                if used >= key.len or key[used] != bytes[i] { same = false }
+                used += 1
+            }
+        } else {
+            if used >= key.len or key[used] != byte { same = false }
+            used += 1
+        }
+    }
+    return same and used == key.len
+}
+
+/// Validate a complete object, then borrow the first immediate value whose
+/// decoded key equals the supplied UTF-8 bytes. No Unicode normalization.
+/// An unpaired surrogate in an examined key fails with InvalidUtf8.
+/// Missing keys yield None, while an explicit null yields Some.
+export fn lookup(data: []u8, key: []u8) -> Error!option.Option(Value) {
+    let parent = try parse(data)
+    if parent.kind != Kind.Object { fail Error.InvalidSyntax }
+    try utf8.validate(key)
+    let raw = parent.raw
+    mut at = skip(raw, 1)
+    while at < raw.len - 1 {
+        let end = try string_end(raw, at)
+        let start = skip(raw, try expect(raw, skip(raw, end), ':'))
+        let next = try value_end(raw, start, 63)
+        if try key_matches(raw[at..end], key) {
+            return option.Option(Value).Some(Value { kind: try classify(raw[start]), raw: raw[start..next] })
+        }
+        at = skip(raw, next)
+        if raw[at] == ',' { at = skip(raw, at + 1) }
+    }
+    return option.Option(Value).None
 }
