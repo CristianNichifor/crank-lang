@@ -1,5 +1,7 @@
 """An isolated WASI 0.2 resource proof; production components still reject imports."""
 import importlib.util
+import os
+import sys
 from pathlib import Path
 import shutil
 import subprocess
@@ -91,6 +93,22 @@ class WasiResourceImportTests(unittest.TestCase):
         run = linker.instantiate(store, invalid).get_func(store, 'run')
         with self.assertRaisesRegex(wasmtime.WasmtimeError, 'unknown handle index'):
             run(store)
+
+    @unittest.skipUnless(sys.platform == 'linux' and importlib.util.find_spec('wasmtime'),
+                         'needs Linux pipes and Wasmtime Python bindings')
+    def test_real_input_and_deadline_poll(self):
+        helper = FIXTURE.parents[1] / 'support/wasi-pollable-input.py'
+        # Keep the writer open throughout. An empty pipe must wait for the
+        # timer, while data stays ready across polls because no read occurs.
+        for data, delay, mask in ((b'', 1_000_000, '2'), (b'x', 5_000_000_000, '1')):
+            rd, wr = os.pipe()
+            with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
+                with self.subTest(data=data):
+                    writer.write(data)
+                    result = subprocess.run([sys.executable, str(helper), str(delay)], stdin=reader,
+                                            text=True, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [mask] * 3)
 
     def run_guest(self, binary):
         with tempfile.TemporaryDirectory() as directory:
