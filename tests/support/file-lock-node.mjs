@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
-import {openLockedUpdate, openLockedEmpty} from '../../runtime/js/wasm-node-locks.mjs';
+import {openLockedUpdate, openLockedEmpty, openLockedAppend} from '../../runtime/js/wasm-node-locks.mjs';
 
 const path = Buffer.from('sub/file');
 const lock = fd => {
@@ -12,7 +12,7 @@ const lock = fd => {
   assert.match(run.stdout.toString(), /^(0|1)\n$/);
   return Number(run.stdout);
 };
-for (const open of [openLockedUpdate, openLockedEmpty]) {
+for (const open of [openLockedUpdate, openLockedEmpty, openLockedAppend]) {
   assert.deepEqual(open(3, 1, path, lock), {status: -5});
   assert.deepEqual(open(-1, 3, path, lock), {status: -1});
   assert.deepEqual(open(-1, 3, path), {status: -1});
@@ -22,6 +22,7 @@ for (const open of [openLockedUpdate, openLockedEmpty]) {
 if (process.platform !== 'linux' || !fs.existsSync('/proc/self/fd')) {
   assert.deepEqual(openLockedUpdate(3, 3, path, lock), {status: -2});
   assert.deepEqual(openLockedEmpty(3, 3, path, lock), {status: -2});
+  assert.deepEqual(openLockedAppend(3, 3, path, lock), {status: -2});
   process.exit(0);
 }
 
@@ -34,6 +35,7 @@ const dir = fs.openSync('.', fs.constants.O_DIRECTORY);
 const bytes = name => fs.readFileSync(name, 'utf8');
 for (const [name, status] of [['missing', -4], ['../file', -10], ['link/file', -3], ['leaf', -3]]) {
   assert.deepEqual(openLockedEmpty(dir, 3, Buffer.from(name), lock), {status});
+  assert.deepEqual(openLockedAppend(dir, 3, Buffer.from(name), lock), {status});
 }
 assert.equal(fs.existsSync('missing'), false);
 let attempted = false;
@@ -105,5 +107,14 @@ assert.equal(replaced.status, 0);
 fs.closeSync(replaced.handle);
 assert.equal(bytes('moved/file'), '');
 assert.equal(bytes(path), 'untouched');
+const append = openLockedAppend(dir, 3, path, lock);
+assert.equal(append.status, 0);
+assert.throws(() => fs.readSync(append.handle, first), {code: 'EBADF'});
+assert.deepEqual(openLockedEmpty(dir, 3, path, lock), {status: 1});
+assert.deepEqual(openLockedAppend(dir, 3, path, lock), {status: 1});
+fs.appendFileSync(path, '+');
+fs.writeSync(append.handle, 'tail');
+fs.closeSync(append.handle);
+assert.equal(bytes(path), 'untouched+tail');
 fs.closeSync(sub);
 fs.closeSync(dir);

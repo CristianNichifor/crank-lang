@@ -146,3 +146,21 @@ The [Node test](../../tests/support/file-lock-node.mjs) uses a native
 provider on an inherited descriptor. It exercises contention through a
 hard link, failures after locking, and replacement of both file and
 directory names while the original descriptors are held.
+
+## Appending under lock
+
+The private `_open_locked_append`, `uni_open_locked_append` and
+`openLockedAppend` helpers open an existing regular file for write-only
+append. They retain the update experiment's requirement for both directory
+rights. A missing file stays missing, so a failed lock attempt cannot leave
+a newly created file behind.
+
+The kernel applies `O_APPEND` on each write. Seeking to the start or having
+another writer extend the file before a write leaves existing bytes intact.
+The lock contends with separate appends, updates and truncations through
+the same locking mechanism. Cooperating writers must keep the descriptor
+open for the whole record, including any retries after short writes.
+
+The returned descriptor cannot read data. It still permits explicit
+truncation where the host allows it, so this experiment does not grant an
+append-only capability. It adds no guest API or import.

@@ -142,7 +142,8 @@ class FileLockPrototypeTests(unittest.TestCase):
                           'int update(int dir, int rights) { int fd=-1;\n'
                           '    int status=uni_open_locked_update(dir,rights,0,0,&fd);\n'
                           '    int other=uni_open_locked_empty(dir,rights,0,0,&fd);\n'
-                          '    return fd==-1 && status==other ? status : 0; }\n')
+                          '    int append=uni_open_locked_append(dir,rights,0,0,&fd);\n'
+                          '    return fd==-1 && status==other && status==append ? status : 0; }\n')
         wasm = self.root / 'lock.wasm'
         subprocess.run(['clang', '--target=wasm32', '-nostdlib', '-Wl,--no-entry', '-Wl,--export=probe', '-Wl,--export=update',
                         '-I' + str(ROOT / 'runtime/c'), str(source), '-o', str(wasm)], check=True, timeout=30)
@@ -492,3 +493,37 @@ class LockedUpdateTests(unittest.TestCase):
                     if recycled:
                         close(recycled[0])
                 self.assertEqual(self.file.read_bytes(), b'abc')
+
+    def test_locked_append_never_reads_or_overwrites_existing_bytes(self):
+        alias = self.root / 'alias'
+        alias.hardlink_to(self.file)
+        status, held = locks._open_locked_append(self.directory, 3, b'sub/file')
+        self.assertEqual(status, locks.ACQUIRED)
+        try:
+            self.assertFalse(os.get_inheritable(held))
+            with self.assertRaises(OSError) as refused:
+                os.read(held, 1)
+            self.assertEqual(refused.exception.errno, errno.EBADF)
+            for mode in ('append', 'empty', None):
+                self.assertEqual(self.native(b'alias', mode=mode), locks.BUSY)
+            self.assertEqual(self.file.read_bytes(), b'abc')
+            os.lseek(held, 0, os.SEEK_SET)
+            with alias.open('ab') as outsider:
+                outsider.write(b'd')
+            os.write(held, b'Y')
+            self.assertEqual(self.file.read_bytes(), b'abcdY')
+        finally:
+            os.close(held)
+        self.assertEqual(self.native(b'alias', mode='append'), locks.ACQUIRED)
+        self.assertEqual(self.file.read_bytes(), b'abcdYX')
+
+    def test_locked_append_requires_existing_file_and_full_directory_rights(self):
+        from crank_lang.interpreter import os_dirs
+        (self.root / 'link').symlink_to(self.file)
+        for rights, path, expected in ((1, b'sub/file', locks.DENIED), (2, b'sub/file', locks.DENIED),
+                                       (3, b'missing', os_dirs.NOT_FOUND), (3, b'link', os_dirs.LINK)):
+            with self.subTest(rights=rights, path=path):
+                self.assertEqual(locks._open_locked_append(self.directory, rights, path), (expected, None))
+                self.assertEqual(self.native(path, rights, mode='append'), expected)
+        self.assertFalse((self.root / 'missing').exists())
+        self.assertEqual(self.file.read_bytes(), b'abc')

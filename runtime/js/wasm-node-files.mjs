@@ -86,13 +86,14 @@ export function fileModifiedNs(handle, stat = fstatSync, platform = process.plat
 
 // Private helper for the lock probe. Keep the same component walk as core.dir,
 // without exposing a read/write open to the guest or truncating on open.
-export function openUpdateCandidate(directory, rights, path, lock) {
+export function openUpdateCandidate(directory, rights, path, lock, append) {
   if (rights !== 3) return -5;
   if (!Number.isInteger(directory) || directory < 0 || directory > 0x7fffffff) return FAILED;
   if (typeof lock !== 'function') return UNAVAILABLE;
   if (!(path instanceof Uint8Array)) return INVALID_PATH;
+  const access = append ? O_WRONLY | O_APPEND : constants.O_RDWR;
   return beneath(directory, path, (folder, name) =>
-    openName(folder, name, constants.O_RDWR | O_NONBLOCK | constants.O_NOCTTY));
+    openName(folder, name, access | O_NONBLOCK | constants.O_NOCTTY));
 }
 
 export const nodeFiles = {

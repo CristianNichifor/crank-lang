@@ -26,17 +26,23 @@ static int probe_truncate(int file, uni_u64 size) {
 int main(int argc, char **argv) {
     assert(argc==4 || argc==5);
     int directory=atoi(argv[1]), file=-42;
-    int empty=argc==5;
+    int append=argc==5 && !strcmp(argv[4],"append");
+    int empty=argc==5 && !append;
     fail_truncate=empty && !strcmp(argv[4],"deny");
     const unsigned char *path=(const unsigned char *)argv[3];
-    int status=(empty ? uni_open_locked_empty : uni_open_locked_update)(
+    int status=(append ? uni_open_locked_append : empty ? uni_open_locked_empty : uni_open_locked_update)(
         directory,atoi(argv[2]),path,strlen(argv[3]),&file);
     assert(fcntl(directory,F_GETFD)>=0);
     if (status==UNI_LOCK_ACQUIRED) {
         char first;
         assert(file>2 && (fcntl(file,F_GETFD)&FD_CLOEXEC));
-        assert(lseek(file,0,SEEK_CUR)==0);
-        if (empty) {
+        assert(lseek(file,0,append ? SEEK_SET : SEEK_CUR)==0);
+        if (append) {
+            assert(attempted==-1);
+            int flags=fcntl(file,F_GETFL);
+            assert(flags>=0 && (flags&O_ACCMODE)==O_WRONLY && (flags&O_APPEND));
+            assert(read(file,&first,1)==-1 && errno==EBADF);
+        } else if (empty) {
             assert(attempted==file && uni_file_size(file)==0);
         } else {
             assert(attempted==-1);

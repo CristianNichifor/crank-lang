@@ -63,7 +63,7 @@ def _discard_candidate(handle):
             pass
 
 
-def _open_locked_update(directory, rights, path):
+def _open_locked_existing(directory, rights, path, *, append):
     """Borrow a held directory and transfer an existing file only after locking."""
     from . import os_dirs
 
@@ -77,7 +77,8 @@ def _open_locked_update(directory, rights, path):
         return os_dirs.INVALID_PATH, None
 
     def open_existing(folder, name):
-        return os_dirs.open_name(folder, name, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+        access = os.O_WRONLY | os.O_APPEND if append else os.O_RDWR
+        return os_dirs.open_name(folder, name, access | os.O_NONBLOCK | os.O_NOCTTY)
 
     handle = os_dirs.beneath(directory, path, open_existing)
     if handle < 0:
@@ -103,6 +104,15 @@ def _open_locked_update(directory, rights, path):
         return ACQUIRED, owned
     finally:
         _discard_candidate(handle)
+
+
+def _open_locked_update(directory, rights, path):
+    return _open_locked_existing(directory, rights, path, append=False)
+
+
+def _open_locked_append(directory, rights, path):
+    """Lock an existing file for write-only append without creating it."""
+    return _open_locked_existing(directory, rights, path, append=True)
 
 
 def _open_locked_empty(directory, rights, path):

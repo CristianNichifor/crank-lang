@@ -3,8 +3,8 @@
    an owned handle only on success, never a descriptor in the status word. */
 #include "c_file_locks_runtime.h"
 
-static inline int uni_open_locked_update(int dir, unsigned rights, const unsigned char *path,
-                                         unsigned long long length, int *out) {
+static inline int uni_open_locked_existing(int dir, unsigned rights, const unsigned char *path,
+                                           unsigned long long length, int append, int *out) {
     if (rights!=3) return UNI_LOCK_DENIED;
     if (dir<0) return UNI_LOCK_FAILED; /* No implicit working directory. */
 #if !defined(__wasm__) && !defined(_WIN32) && (defined(__linux__) || defined(__APPLE__))
@@ -12,7 +12,8 @@ static inline int uni_open_locked_update(int dir, unsigned rights, const unsigne
     char name[UNI_DIR_NAME];
     int folder, status=uni_dir_walk(dir,path,(unsigned)length,&folder,name);
     if (status) return status;
-    int file=uni_dir_at(folder,name,O_RDWR|O_NONBLOCK|O_NOFOLLOW|O_NOCTTY);
+    int access=append ? O_WRONLY|O_APPEND : O_RDWR;
+    int file=uni_dir_at(folder,name,access|O_NONBLOCK|O_NOFOLLOW|O_NOCTTY);
     if (file<0) status=uni_dir_failure(folder,name,errno);
     uni_dir_leave(dir,folder);
     if (status) return status;
@@ -21,9 +22,19 @@ static inline int uni_open_locked_update(int dir, unsigned rights, const unsigne
     else *out=file;
     return status;
 #else
-    (void)path; (void)length; (void)out;
+    (void)path; (void)length; (void)append; (void)out;
     return UNI_LOCK_UNAVAILABLE;
 #endif
+}
+
+static inline int uni_open_locked_update(int dir, unsigned rights, const unsigned char *path,
+                                         unsigned long long length, int *out) {
+    return uni_open_locked_existing(dir,rights,path,length,0,out);
+}
+
+static inline int uni_open_locked_append(int dir, unsigned rights, const unsigned char *path,
+                                         unsigned long long length, int *out) {
+    return uni_open_locked_existing(dir,rights,path,length,1,out);
 }
 
 /* Never pass O_TRUNC to open. Only empty the description we already locked. */

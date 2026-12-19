@@ -37,8 +37,8 @@ export function tryFileLock(handle, lock) {
 
 // Only success transfers the descriptor. The trusted callback borrows it and
 // must leave it open and at the same position, whatever the lock outcome.
-function acquire(directory, rights, path, lock, empty) {
-  const handle = openUpdateCandidate(directory, rights, path, lock);
+function acquire(directory, rights, path, lock, mode) {
+  const handle = openUpdateCandidate(directory, rights, path, lock, mode === 'append');
   if (handle < 0) return {status: handle};
   let transfer = false;
   try {
@@ -46,7 +46,7 @@ function acquire(directory, rights, path, lock, empty) {
     if (handle <= 2) return {status: -2};
     const status = tryFileLock(handle, lock);
     if (status !== 0) return {status};
-    if (empty) retryInterrupted(fd => ftruncateSync(fd, 0), handle);
+    if (mode === 'empty') retryInterrupted(fd => ftruncateSync(fd, 0), handle);
     transfer = true;
     return {status: 0, handle};
   } catch (error) {
@@ -60,9 +60,13 @@ function acquire(directory, rights, path, lock, empty) {
 }
 
 export function openLockedUpdate(directory, rights, path, lock) {
-  return acquire(directory, rights, path, lock, false);
+  return acquire(directory, rights, path, lock, 'update');
 }
 
 export function openLockedEmpty(directory, rights, path, lock) {
-  return acquire(directory, rights, path, lock, true);
+  return acquire(directory, rights, path, lock, 'empty');
+}
+
+export function openLockedAppend(directory, rights, path, lock) {
+  return acquire(directory, rights, path, lock, 'append');
 }
