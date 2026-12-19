@@ -9,7 +9,14 @@ allocator, host capability or mutable pattern.
 | --- | --- |
 | `regex.compile(raw: []u8)` | `regex.Error!regex.Pattern` |
 | `regex.is_match(ref pattern, input)` | whether any contiguous substring matches |
+| `regex.find(ref pattern, input)` | `option.Option(regex.Match)` with half-open byte offsets |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
+
+`find` chooses the smallest start offset, then the longest match beginning
+there. For example, `a|aa` on `xaa` returns the range `1..3`. Use
+`input[hit.start..hit.end]` to borrow the selected bytes. An empty match has
+equal offsets. When iterating, advance at least one byte after an empty
+match and stop at the input end.
 
 A substring can be empty, including at the end of the input. The empty pattern
 matches every input in `is_match` and only an empty input in `full_match`.
@@ -69,14 +76,15 @@ non-UTF-8 data.
 - `Unsupported` rejects grouping, counted repetition, nested
   classes and unknown escapes (including shorthand classes and backreferences).
 
-Captures, match offsets, replacement, Unicode character classes and flags are
+Capturing groups, replacement, Unicode character classes and flags are
 outside the current API. No syntax for these features is accepted implicitly.
 
 The matcher maintains one reachability state per atom boundary. Each input
 byte visits at most 64 atoms, keeping competing matches in the same state set.
 Anchored and whole-input matches stop when all states become unreachable.
 For `m` atoms and `n` input bytes, matching takes O((m + 1)(n + 1)) time and
-uses a fixed array of 65 boolean states. Compilation takes linear time in the
+uses a fixed array of 65 boolean states for boolean queries. The offset
+query stores a live bit and the earliest start at each boundary instead. Compilation takes linear time in the
 raw pattern length (byte-range expansion is bounded by the 256-byte alphabet).
 Neither operation allocates or recurses. The compiled pattern's size is bounded
 by the fixed 64-atom representation.
