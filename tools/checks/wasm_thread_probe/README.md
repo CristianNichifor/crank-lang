@@ -13,7 +13,7 @@ C fixture. It records compiler versions, disassemblies and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 There are no language, runtime, CLI or build-default changes.
 
-The nine focused tests cover the following cases.
+The nine Node handshake tests cover the following cases.
 
 - A positive start result creates a real Node worker. Both instances use the
   same imported shared memory. Each performs 1,000 atomic additions and the
@@ -65,6 +65,41 @@ will start at a particular time.
 The sum measures correctness and worker participation. No speed or scheduling
 claim follows from the test.
 
+## Browser endpoint experiment
+
+[The page module](browser.mjs) accepts the scalar and threaded probe binaries
+as byte arrays. Run `run.py` first. From a secure same-origin page served at
+the repository root, an example module invocation is
+
+```js
+import {runBrowserProbe} from './tools/checks/wasm_thread_probe/browser.mjs';
+const binary = async name => {
+    const response = await fetch('./outputs/wave2/wasm-thread-probe/' + name + '.wasm');
+    if (!response.ok) throw new Error('Missing probe binary');
+    return response.arrayBuffer();
+};
+console.log(await runBrowserProbe(await binary('scalar'), await binary('threaded')));
+```
+
+For the threaded path, serve the page and module workers with cross-origin
+isolation enabled (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`). The page checks isolation
+and shared memory support before creating two dedicated module workers.
+Each worker independently checks isolation before instantiating the guest.
+Once both are ready, the caller worker enters Wasm and sends its peer the
+start request over a private message channel. Only the workers can block.
+The expected result is 1,001,000 in either mode.
+
+Setup refusal selects the scalar binary. After submission, timeout or worker
+failure rejects the operation without replay. The page requests termination
+of both workers and never reuses their memory. The guest waits at most five
+seconds and a separate ten-second host timer covers startup and reporting.
+
+`run.py` also runs eleven offline [browser adapter tests](browser.test.mjs)
+using Node workers, structured cloning and real message ports. The adapter
+simulates secure context and isolation flags. It cannot verify browser
+headers, browser worker loading or page responsiveness on an actual engine.
+
 ## Remaining W1–W3 work
 
 - Specify the production entry selector, import return semantics, and stack
@@ -83,11 +118,8 @@ claim follows from the test.
 - Verify the design's separate `wasi.thread-spawn`/`wasi_thread_start`
   contract with a compatible Wasmtime. The local probe only exercises Node
   and the `env` spelling. No Wasmtime executable was available locally.
-- W2 proposes browser workers, cross-origin isolation and guest entry outside
-  the page main thread. This prototype does not exercise a browser or its host
-  requirements. Blocking the Node caller here is possible because completion
-  is signalled directly in shared memory, independent of host event-loop
-  callbacks. A production event-loop integration needs its own design.
+- W2 still needs an actual browser run with and without isolation headers,
+  including refusal by worker policy, page responsiveness and teardown.
 - W3 still needs Direct Wasm shared-memory imports, atomic instructions,
   stack handling and a synchronized allocator. The probe compiles C with
   Clang and makes no Direct Wasm or Crank code generation claim.

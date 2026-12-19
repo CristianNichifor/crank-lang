@@ -44,6 +44,7 @@ def main():
         elif 'atomic.' in disassembly:
             raise ValueError(f'Unexpected atomic instructions in {path}')
     receipt = run('node', str(HERE / 'host.test.mjs'))
+    receipt += run('node', str(HERE / 'browser.test.mjs'))
     (OUTPUT / 'tests.log').write_text(receipt)
     print(receipt, end='')
 
