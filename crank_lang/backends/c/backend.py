@@ -1420,18 +1420,20 @@ class CBackend(NativeBoundsFacts):
         self.line(f"__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});")
         return x, y
 
-    def native_simd_int_body(self, fn):
-        """Specialize bundled integer operations, keeping the scalar body for Wasm."""
+    def native_simd_body(self, fn):
+        """Specialize bundled lane operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
             return False
-        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal)__ct_[0-9]+", fn.value)
+        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal|add|sub|mul|div)__ct_[0-9]+", fn.value)
         if not match:
             return False
         from crank_lang.frontend.frontend import core_module_path
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(match[1])
-        if comparison and not self._native_simd:
+        arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(match[1])
+        if (comparison or arithmetic) and not self._native_simd:
             return False
-        if core_module_path(fn.token) != ("simd_mask" if comparison else "simd_int"):
+        module = "simd_mask" if comparison else "simd_float" if arithmetic else "simd_int"
+        if core_module_path(fn.token) != module:
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
         if (len(params) != 2 or fn.attrs.get("using") or fn.value in self.external_functions
@@ -1442,7 +1444,13 @@ class CBackend(NativeBoundsFacts):
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
-        if not shape or shape.elem.name not in INTEGER_TYPES:
+        if not shape:
+            return False
+        floating = shape.elem.name in {"f32", "f64"}
+        if floating:
+            if module == "simd_int":
+                return False
+        elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
         a, b = (self.env[p.value] for p in params)
         self.line("#if defined(__clang__) && !defined(__wasm__)")
@@ -1456,10 +1464,16 @@ class CBackend(NativeBoundsFacts):
             bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
             self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
         else:
-            # Operate on unsigned bits even for signed lanes, then return the first copy.
-            width = INTEGER_TYPES[shape.elem.name].bits
-            x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
-            op = "-" if match[1] == "wrapping_sub" else "*"
+            if arithmetic:
+                # Clang applies the scalar IEEE operation at the original lane
+                # precision. Native builds disable contraction and fast math.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
+                op = arithmetic
+            else:
+                # Operate on unsigned bits even for signed integer lanes.
+                width = INTEGER_TYPES[shape.elem.name].bits
+                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
+                op = "-" if match[1] == "wrapping_sub" else "*"
             self.line(f"{x} {op}= {y};")
             self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
             self.line(f"return {a};")
@@ -1481,8 +1495,9 @@ class CBackend(NativeBoundsFacts):
                                       for lane in range(length))
             if operation == "not_equal":
                 comparison = f"!({comparison})"
-            if (element.name in INTEGER_TYPES
-                    and INTEGER_TYPES[element.name].bits in self._native_vector_compare_widths):
+            integer = INTEGER_TYPES.get(element.name)
+            if ((integer and integer.bits in self._native_vector_compare_widths)
+                    or (self._native_simd and element.name in {"f32", "f64"})):
                 result = self.temporary(ty, "0")
                 self.line("#if defined(__clang__) && !defined(__wasm__)")
                 self.line("#if __has_builtin(__builtin_reduce_and)")
@@ -3610,7 +3625,7 @@ class CBackend(NativeBoundsFacts):
                 if self.task_file_pair_experiment and self.memory_limit is None:
                     from crank_lang.semantics.task_file_candidates import native_file_read_pairs
                     self.file_pairs = native_file_read_pairs(fn.children, self.ir)
-                vector_body = self._native_simd_int and self.native_simd_int_body(fn)
+                vector_body = self._native_simd_int and self.native_simd_body(fn)
                 self.block(fn.children)
                 if vector_body:
                     self.line("#endif")

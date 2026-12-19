@@ -71,7 +71,8 @@ included Wasm runners use Node:
 ```
 
 Use [`--native-simd`](docs/reference/simd-int.md) with `--target native`
-to select integer vector arithmetic and comparisons on x86-64 or AArch64.
+to select integer and [floating-point](docs/reference/simd-float.md) vector
+arithmetic and comparisons on x86-64 or AArch64.
 For example, build the integer checksum workload with
 
 ```sh

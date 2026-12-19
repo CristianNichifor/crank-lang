@@ -31,6 +31,20 @@ arguments fail the floating-point bound (E223). Mismatched vector shapes
 give conflicting inferred arguments (E361). Generic callers can require
 `T: simd_float.Lane` to use all these operations.
 
+## Native floating-point SIMD
+
+On hosted x86-64 and AArch64 builds, `--target native --native-simd`
+selects Clang vectors for `add`, `sub`, `mul`, `div`, whole-vector
+`==` and `!=`, and the [mask comparisons](simd-mask.md) `equal`, `less`
+and `less_equal`. Each operation rounds at the original lane precision.
+Fast math and multiply-add contraction remain disabled. Signed zeros
+compare equal and comparisons with NaN are unordered.
+
+The compiler keeps the scalar implementation of reductions, extrema,
+`select_less`, `abs` and `square_root`. Clang may also scalarize vector
+operations. See the [build options](simd-int.md#native-integer-simd)
+for target restrictions and object cache behavior.
+
 The [checksum workload](../../benchmarks/simd-float/main.crk) computes a
 two-lane dot product per round. Round `i` contributes `i`, starting at one,
 so 64 rounds give 2080. The loop uses a runtime round count in the u32
