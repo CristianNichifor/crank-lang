@@ -15,6 +15,7 @@ PROGRAM = examples(ROOT / 'docs/reference/wasm-workers.md')[0].source
 TRIPLE = ROOT / 'tools/checks/wasm_thread_probe/spawn_three.crk'
 WIDE = TRIPLE.with_name('spawn_nine.crk')
 ATOMIC = TRIPLE.with_name('spawn_atomic.crk')
+RECORDS = TRIPLE.with_name('spawn_records.crk')
 TOOLCHAIN = all(shutil.which(name) for name in ('clang', 'wasm-ld', 'node'))
 
 
@@ -48,6 +49,24 @@ class WasmWorkersCliTests(unittest.TestCase):
             row = json.loads(result.stdout)
             self.assertEqual((row['result'], row['submissions']), (0, 8))
             self.assertEqual(len(set(row['threadIds'])), 3)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_record_messages_and_receipts_on_two_workers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = self.cli(folder, 'run-wasm-workers', RECORDS, '--workers', '2')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout)
+            self.assertEqual((row['result'], row['submissions']), (0, 16))
+            self.assertEqual(len(set(row['threadIds'])), 2)
+
+    def test_records_do_not_hide_unsupported_field_types(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'invalid.crk'
+            source.write_text(RECORDS.read_text().replace('ticket: u32 }', 'ticket: u32, weight: f32 }')
+                              .replace('Receipt { value, ticket }', 'Receipt { value, ticket, weight: 1.0 }'))
+            result = self.cli(folder, 'run-wasm-workers', source.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('unsupported task program type Receipt', result.stderr)
 
     def test_shared_cells_require_atomic_lowering(self):
         from crank_lang.backends.c import wasm_tasks

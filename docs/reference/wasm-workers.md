@@ -90,13 +90,24 @@ cell. The program returns zero after checking all 320,000 increments and
 one winner per group. Which task wins can vary. Avoid waiting for another
 task to run, since the caller can execute several tasks in sequence.
 
+## Passing records between tasks
+
+Move a local record into a spawn with `move` and collect its result with
+`task.join`. Each field must be an integer or boolean. Keep shared atomic
+cells in separate `ref` parameters. This [message and receipt example](../../tools/checks/wasm_thread_probe/spawn_records.crk)
+checks each reply and assigns 48 distinct tickets across 16 groups.
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_records.crk --workers 2
+```
+
 ## Which programs can run
 
 - Use `main(host: Host) -> i32` and `task.parallel(host)`. At least one
   parallel group must execute. Each group needs two or more adjacent
   pool-eligible spawns. Check the task report with `crank effects sum.crk --target wasm`.
 - Use direct, nonrecursive calls with integers, booleans, fixed arrays,
-  slices and `base:atomic` cells. The runner rejects allocation, foreign code, exports, nested task
+  slices, plain records as above and `base:atomic` cells. The runner rejects allocation, foreign code, exports, nested task
   groups and host effects other than thread selection, including output.
   It accepts a limited set of lowered instructions and checks task counts
   against the generated C.

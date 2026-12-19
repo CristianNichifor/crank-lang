@@ -1,0 +1,41 @@
+import "base:atomic"
+
+type Message { value: i32, negate: bool }
+type Receipt { value: i32, ticket: u32 }
+
+fn process(message: Message, counter: ref atomic.AtomicCell(u32)) -> Receipt {
+    let ticket = atomic.wrapping_add(counter, 1, atomic.MemoryOrder.relaxed)
+    mut value = 0
+    for i in 0..message.value { value += i + 1 }
+    if message.negate { value = -value }
+    return Receipt { value, ticket }
+}
+
+fn exchange(executor: task.Executor) -> task.Error!i32 {
+    let counter = atomic.cell(u32, 0)
+    for i in 0 as i32..16 {
+        let first = Message { value: i, negate: false }
+        let second = Message { value: i + 1, negate: true }
+        let third = Message { value: i + 2, negate: false }
+        mut status = 0
+        try task_scope group = task.scope(executor, task.Policy.join_all) {
+            let a = try spawn group, process(move first, counter)
+            let b = try spawn group, process(move second, counter)
+            let c = try spawn group, process(move third, counter)
+            let x = try task.join(move a)
+            let y = try task.join(move b)
+            let z = try task.join(move c)
+            let base = i * (i + 1) / 2
+            if x.value != base or y.value != -(base + i + 1) or z.value != base + 2 * i + 3 { status = 1 }
+            if x.ticket == y.ticket or y.ticket == z.ticket or z.ticket == x.ticket { status = 2 }
+            if x.ticket + y.ticket + z.ticket != (i as u32) * 9 + 3 { status = 3 }
+        }
+        if status != 0 { return status }
+    }
+    if atomic.load(counter, atomic.MemoryOrder.relaxed) != 48 { return 4 }
+    return 0
+}
+
+fn main(host: Host) -> i32 { return exchange(task.parallel(host)) catch 5 }
+
+test "each message gets a distinct ticket" { assert_equal(try exchange(task.sequential()), 0) }
