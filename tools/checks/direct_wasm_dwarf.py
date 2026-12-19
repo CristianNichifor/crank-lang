@@ -13,14 +13,15 @@ Pass --wasm-locals to inspect referenced scalar machine slots. These artificial
 variables show current storage, including zero initialization and slot reuse.
 Integer slots display unsigned bits because Wasm integer types lack signedness.
 
-Pass --source PATH.crk to recompile a matching scalar debug module and show
+Pass --source PATH.crk to recompile a matching debug module and show
 32/64-bit numeric bindings in straight-line function bodies. A mutable local
 becomes visible after initialization and tracks updates in its dedicated
 slot only if all expected stores survive as unconditional writes.
 The explicitly provided source supplies the local names and signedness.
 The rebuild must match byte for byte. Source-only changes such as renaming
 a binding can leave the binary unchanged, so use the same revision.
-Memory-backed modules and functions with nested statements omit source locals.
+Memory-backed modules expose only promoted scalar slots. Frame addresses,
+aliases and functions with nested statements omit source locals.
 """
 import argparse
 from bisect import bisect_right
@@ -28,7 +29,7 @@ from collections import Counter
 from pathlib import Path
 import struct
 
-from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
+from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_set, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode,
 )
@@ -80,11 +81,12 @@ _SOURCE_TYPES.update({'f32': (0x7d, 0x04), 'f64': (0x7c, 0x04)})
 
 def _source_bindings(source, binary):
     from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, FunctionEmitter
+    from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
     from tools.checks.conformance import checked
 
     class ProbeBackend(DirectWasmBackend):
         def drop_functions(self, indices):
-            # Scalar emission needs the callees that were later inlined away.
+            # Re-emission needs the callees that were later inlined away.
             self.original_functions = self.functions.copy()
             super().drop_functions(indices)
 
@@ -92,9 +94,21 @@ def _source_bindings(source, binary):
     backend.trap_reports = backend.line_table = True
     if backend.generate()[0] != binary:
         raise ValueError('source does not reproduce the Direct Wasm debug module')
-    if backend.memory:
-        # MemoryEmitter may put bindings in a frame or alias an existing slot.
-        return {}
+
+    class ProbeEmitter(MemoryEmitter if backend.memory else FunctionEmitter):
+        def statement(self, node):
+            before = len(self.locals)
+            code = super().statement(node)
+            if node.kind == 'bind' and len(self.locals) > before:
+                # A promoted scalar allocates its own final local after its
+                # initializer. Memory addresses are bytecode, not slot indices.
+                slot = self.env.get(node.value)
+                arity = self.param_count if backend.memory else len(self.params)
+                if (type(slot) is int and slot == arity + len(self.locals) - 1
+                        and code.endswith(local_set(slot))):
+                    self.allocated[id(node)] = slot
+            return code
+
     kept = tuple(backend.functions)
     backend.functions = getattr(backend, 'original_functions', backend.functions)
     bindings = {}
@@ -102,27 +116,36 @@ def _source_bindings(source, binary):
         fn = backend.ir.functions[name]
         if any(n.kind not in ('bind', 'assign', 'return') for n in fn.children):
             continue
+        if not any(n.kind == 'bind' and n.attrs['resolved'].name in _SOURCE_TYPES for n in fn.children):
+            continue
         targets = [n.children[0] for n in fn.children if n.kind == 'assign']
         if any(n.kind != 'name' or 'binding' not in n.attrs for n in targets):
             continue
         # Count assignments by source binding identity, never just spelling.
         updates = Counter(n.attrs['binding'] for n in targets)
-        # Run the same scalar statement allocator before inlining. The
-        # inliner and later rewrites append locals after the caller's slots.
-        emitter = FunctionEmitter(backend, fn)
+        # Observe allocations before inlining and frame rewrites append
+        # locals. MemoryEmitter.generate also reserves the saved stack pointer
+        # before the first source statement, even for an elided frame.
+        emitter = ProbeEmitter(backend, fn)
+        emitter.allocated = {}
+        if backend.memory:
+            emitter.elide_frame = name in backend.frameless
+            emitter.generate()
+        else:
+            emitter.block(fn.children)
         found = {}
         for node in fn.children:
             if node.kind == 'return':
                 break
-            emitter.statement(node)
-            emitter.learn_range(node)
-            if node.kind != 'bind':
+            if id(node) not in emitter.allocated:
                 continue
             ty = node.attrs['resolved'].name
             if (ty in _SOURCE_TYPES and 'binding' in node.attrs
                     and node.value == node.token.text and node.value != '_'):
+                if backend.memory and not emitter.can_promote(node, node.attrs['resolved']):
+                    continue
                 count = updates[node.attrs['binding']] if node.attrs.get('mutable') else 0
-                found[emitter.env[node.value]] = (node.value.encode(), ty, 1 + count)
+                found[emitter.allocated[id(node)]] = (node.value.encode(), ty, 1 + count)
         if found:
             bindings[name.encode()] = found
     return bindings

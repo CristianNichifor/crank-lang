@@ -50,6 +50,23 @@ export extern "C" fn count(x: usize) -> usize {
 """
 
 
+MEMORY = """fn read(x: ref i32) -> i32 { return x }
+
+export extern "C" fn step(x: i32) -> i32 {
+    let pinned = x
+    let data = [2]i32 { read(ref pinned), 2 }
+    mut total = int.wrapping_add(data[0], data[1])
+    total = int.wrapping_add(total, 2)
+    return total
+}
+
+export extern "C" fn doubled(x: i64) -> i64 {
+    let twice = int.wrapping_add(x, x)
+    return twice
+}
+"""
+
+
 class DirectWasmDwarfTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -226,6 +243,65 @@ export extern "C" fn branch(x: u64) -> u64 {
         self.assertIn(b'\x08changed\0', info)
         self.assertNotIn(b'nested', info)
         self.assertNotIn(b'conditional', info)
+
+    def memory_probe(self):
+        source = self.root / 'main.crk'
+        source.write_text(MEMORY)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True)
+        binary = self.original.read_bytes()
+        extended = append_debug_line(binary, source=source)
+        self.assertTrue(extended.startswith(binary))
+        self.probe.write_bytes(extended)
+        return binary, extended
+
+    def test_memory_module_omits_frame_storage_and_address_taken_scalars(self):
+        _, extended = self.memory_probe()
+        info = sections(extended)[-1][1]
+        for name in (b'total', b'twice'):
+            self.assertIn(b'\x08' + name + b'\0', info)
+        for name in (b'pinned', b'data', b'wasm.local['):
+            self.assertNotIn(name, info)
+
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_llvm_reads_promoted_slots_with_and_without_a_frame(self):
+        binary, _ = self.memory_probe()
+        subprocess.run([DUMP, '--verify', self.probe], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        code, = [bytes(payload) for kind, payload in sections(binary) if kind == 10]
+        functions = info.split('DW_TAG_subprogram')[1:]
+        self.assertEqual(len(functions), 2)
+        for function, (name, ty, count) in zip(functions, [('total', 'i32', 2), ('twice', 'i64', 1)]):
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            _, variable = function.split('DW_TAG_variable')
+            self.assertIn(f'"{name}"', variable)
+            self.assertIn(f'"{ty}"', variable)
+            # Slot 0 is x. Frame base and saved SP reserve 1 and 2 even
+            # when the frame prologue and epilogue have been optimized out.
+            self.assertEqual(code.count(b'\x22\x03', low, high), count)
+            start = code.index(b'\x22\x03', low, high) + 2
+            locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+            self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations], [(start, high, 3)])
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_memory_module_runs_with_source_locations(self):
+        self.memory_probe()
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+for (const path of process.argv.slice(1)) {
+    const {instance} = await WebAssembly.instantiate(readFileSync(path));
+    for (const x of [0, -7, 42, -2147483648, 2147483647]) {
+        assert.equal(instance.exports.step(x), (x + 4) | 0);
+    }
+    for (const x of [0n, -7n, 42n, -(1n << 63n), (1n << 63n) - 1n]) {
+        assert.equal(instance.exports.doubled(x), BigInt.asIntN(64, x * 2n));
+    }
+}
+"""
+        subprocess.run(['node', '--input-type=module', '-e', script, self.original, self.probe],
+                       check=True, timeout=20)
 
     def test_mutable_slots_and_usize_use_source_types(self):
         source = self.root / 'main.crk'
