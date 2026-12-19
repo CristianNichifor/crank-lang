@@ -1,6 +1,9 @@
 """Host adapter for a Crank byte filter over two borrowed WASI 0.2 streams."""
 from dataclasses import dataclass
 import json
+import os
+import select
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -65,12 +68,39 @@ def _call(store, instance, name, *args):
     return result
 
 
+def _pipe_waiter(fd):
+    """Bound Linux pipe backpressure without changing shared descriptor flags."""
+    if sys.platform != 'linux' or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+        return None
+    # The CLI must be the exclusive writer. With POLLOUT, one whole frame
+    # fits in the pipe even if the WASI provider uses a blocking write.
+    if MAX_CHUNK > select.PIPE_BUF:
+        raise ValueError('WASI frame size exceeds the pipe atomic write limit')
+    poller = select.poll()
+    poller.register(fd, select.POLLOUT)
+
+    def wait(deadline):
+        remaining = deadline - monotonic_ns()
+        if remaining <= 0:
+            return 'deadline'
+        events = poller.poll((remaining + 999_999) // 1_000_000)
+        if not events:
+            return 'deadline'
+        flags = events[0][1]
+        if flags & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+            return 'closed'
+        return None
+
+    return wait
+
+
 class HeldFilter:
     """The host owns the store, stream handles, deadline and execution budget."""
-    def __init__(self, engine, linker, store, binary):
+    def __init__(self, engine, linker, store, binary, *, wait_output=None):
         from wasmtime import component
 
         self.store = store
+        self.wait_output = wait_output
         self.reader = linker.instantiate(store, component.Component(engine, binary))
         params = self.reader.get_func(store, 'run').type(store).params
         self.cancellable = any(name == 'cancel' for name, _ in params)
@@ -120,6 +150,13 @@ class HeldFilter:
                 break
 
             if pending:
+                # Wasmtime's inherited stdout can advertise WASI credit even
+                # when the underlying pipe is full. Wait before borrowing.
+                if self.wait_output is not None:
+                    stopped = self.wait_output(deadline)
+                    if stopped:
+                        yield Progress(consumed, accepted, stopped)
+                        return
                 # A partially accepted frame must finish before another read.
                 # An empty suffix after backpressure checks only flush status.
                 offset = 0
@@ -189,7 +226,7 @@ def _transfer_stdio(wasmtime, component, binary, args):
         config.inherit_stdin()
         config.inherit_stdout()
         store.set_wasi(config)
-        adapter = HeldFilter(engine, linker, store, binary)
+        adapter = HeldFilter(engine, linker, store, binary, wait_output=_pipe_waiter(1))
         streams = linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(_STDIO)))
         source = _call(store, streams, 'input')
         destination = _call(store, streams, 'output')

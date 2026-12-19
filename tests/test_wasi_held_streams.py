@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -354,10 +355,41 @@ class HeldStreamTests(unittest.TestCase):
                         self.assertEqual(child.returncode, 0, report)
                         self.assertEqual(json.loads(report), {'consumed': 11, 'accepted': 11, 'status': 'eof'})
 
+    @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux pipe capacity and readiness contract')
+    def test_full_output_pipe_stops_at_deadline_before_accepting_or_reading_more(self):
+        import fcntl
+
+        for backend in ('direct', 'clang'):
+            if backend == 'clang' and not shutil.which('clang'):
+                continue
+            rd, wr = os.pipe()
+            with self.subTest(backend=backend), os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
+                full = b'x' * fcntl.fcntl(wr, fcntl.F_GETPIPE_SZ)
+                self.assertEqual(writer.write(full), len(full))
+                flags = fcntl.fcntl(wr, fcntl.F_GETFL)
+                command = [*CLI, str(FILTER), *GRANTS, '--wasm-backend', backend,
+                           '--limit', '3', '--frames', '2', '--timeout-ms', '500']
+                result = subprocess.run(command, cwd=ROOT, input=b'abcdef', stdout=writer,
+                                        stderr=subprocess.PIPE, timeout=15)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stderr), {'consumed': 3, 'accepted': 0, 'status': 'deadline'})
+                self.assertEqual(fcntl.fcntl(wr, fcntl.F_GETFL), flags)
+                writer.close()
+                self.assertEqual(reader.read(), full)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses Linux POLLERR on a pipe with no reader')
+    def test_closed_output_pipe_reports_no_accepted_bytes(self):
+        rd, wr = os.pipe()
+        os.close(rd)
+        with os.fdopen(wr, 'wb', buffering=0) as writer:
+            command = [*CLI, str(FILTER), *GRANTS, '--limit', '3', '--frames', '2']
+            result = subprocess.run(command, cwd=ROOT, input=b'abcdef', stdout=writer,
+                                    stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stderr), {'consumed': 3, 'accepted': 0, 'status': 'closed'})
+
     @unittest.skipUnless(sys.platform == 'linux', 'uses an open pipe with Wasmtime stdin')
     def test_partial_frame_timeout_does_not_send_a_reply(self):
-        import os
-
         rd, wr = os.pipe()
         with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
             writer.write(b'abc')
