@@ -175,7 +175,7 @@ assert.equal(tryFileLock(a), -2);
 assert.equal(tryFileLock(-1, lock), -1);
 assert.equal(tryFileLock(a, () => false), -1);
 assert.equal(tryFileLock(a, () => 17), -1);
-for (const [code, expected] of [['EACCES', -5], ['ENOSYS', -2], ['EIO', -1]]) {
+for (const [code, expected] of [['EACCES', -5], ['ENOSYS', -2], ['EIO', -1], ['EAGAIN', 1]]) {
     assert.equal(tryFileLock(a, () => { throw {code}; }), expected);
 }
 assert.equal(tryFileLock(a, lock), 0);

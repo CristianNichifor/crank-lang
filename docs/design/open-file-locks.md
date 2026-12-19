@@ -44,10 +44,11 @@ Linux and macOS use `flock(LOCK_EX | LOCK_NB)` and retry interruption.
 Contention (`EAGAIN` or `EWOULDBLOCK`) is distinct from other failures.
 Providers without this operation, including Windows in this prototype, return
 `Unavailable` for a nonnegative descriptor. A negative descriptor is always
-invalid. Neither adapter fabricates success. Node/private Wasm and WASI have
-no integrated lock route in this slice. A future provider callback must return
-`Unavailable` when missing or unsupported and must establish its own lock
-lifetime and interoperability guarantees before advertising support.
+invalid. Neither adapter fabricates success. The private [Node adapter](../../runtime/js/wasm-node-locks.mjs)
+requires an explicit synchronous callback operating on the held descriptor.
+A missing provider returns `Unavailable`. Tests use a native helper inheriting
+the same open description, then verify contention and final-close release.
+This subprocess is a test provider only. No Wasm or WASI import is installed.
 
 The adapters are intentionally not emitted by the compiler or exposed in
 `core:fs`. This permits testing the descriptor contract and cross-process
