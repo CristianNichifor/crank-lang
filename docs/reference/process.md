@@ -117,7 +117,18 @@ The reap helper closes the handle after observing exit and reading the code.
 If reaping fails or times out, the caller retains ownership for another
 attempt. The capture error stays separate from the cleanup result.
 
-The native path still needs executable lookup, public exit status and
-truncation rules, and coordination with concurrent launches that inherit
-all handles. The Windows interpreter uses Python's subprocess support
-independently of this experiment.
+An internal `CBackend(..., experimental_windows_process=True)` option
+connects the argument encoder and launcher to the ordinary
+[`process.run` host calls](../../runtime/c/c_process_windows_runtime.h).
+It requires a hosted, uncached, single-threaded build. It uses the existing
+process permission, selects an explicit executable from the given path or
+nonempty `PATH` entries and rejects scripts. It creates two exclusive,
+delete-on-close files and returns rewound binary descriptors for the
+existing builder drains. It waits for the child without a timeout and
+rejects exit codes above 2,147,483,647. Bounded pipe capture and cancellation
+remain separate experiments.
+
+The switch does not change `--target windows-msvc` or the public CLI.
+Native activation still needs Windows execution evidence and coordination
+with concurrent launches that inherit all handles. The Windows interpreter
+uses Python's subprocess support independently.
