@@ -5,7 +5,9 @@ Run from any directory with Python, Clang, LLD, llvm-objdump and Node available.
 The candidate table is review data only. Production pricing is never modified.
 In outputs/simd-pricing-probe, candidate-counts.json records exact dynamic
 counts on the all-opcode loop, alternating division branches and hosted Crank
-checksum builds. --include-narrow adds the isolated Clang vector experiment.
+checksum builds. Checksum rows include per-opcode executions and the SIMD
+share of raw and weighted counts. --include-narrow adds the isolated Clang
+vector experiment.
 Only compiler inventories contribute to coverage.json.
 """
 import argparse
@@ -252,7 +254,7 @@ def hosted_checksums(output, prices, review):
             reports[name] = inventory(path, enabled, prices, by_index=True)
             if enabled and '0x8e i16x8.add' not in reports[name]['opcodes']:
                 raise ValueError(f'No vector addition in {name}')
-            counts[name] = dynamic.measure(review, binary, checksum=True)
+            counts[name] = dynamic.measure_checksum(review, binary, reports[name], prices)
             modules.append(str(path))
 
     # Instrumentation strips custom sections. Load the original binaries too.
@@ -322,7 +324,7 @@ def main():
         for name, report in json.loads(narrow.read_text())['wasm'].items():
             reports['narrow/' + name] = report
             binary = (narrow.parent / name).read_bytes()
-            counts[name] = dynamic.measure(review, binary, checksum=True)
+            counts[name] = dynamic.measure_checksum(review, binary, report, prices)
     (output / 'candidate-counts.json').write_text(json.dumps(counts, indent=2) + '\n')
     (output / 'smoke.log').write_text(smoke)
     (output / 'observations.json').write_text(json.dumps(reports, indent=2) + '\n')
