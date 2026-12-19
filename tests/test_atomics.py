@@ -17,10 +17,10 @@ from crank_lang.frontend.modules import compile_path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def emitted_c(path):
+def emitted_c(path, *, profile="hosted"):
     _, checker, diagnostics, _ = compile_path(path)
     assert not diagnostics, diagnostics
-    source, _ = CBackend(lower(checker)).generate()
+    source, _ = CBackend(lower(checker), profile=profile).generate()
     return source
 
 
@@ -120,14 +120,16 @@ class OrderingLoweringTest(unittest.TestCase):
                 self.assertNotIn("__ATOMIC_ACQUIRE", line)
 
 
-def aarch64_disassembly(source, march):
+def aarch64_disassembly(march):
+    # Select the header-free Crank runtime too. Clang's -ffreestanding alone
+    # leaves the hosted runtime dependent on a Linux target SDK.
+    source = emitted_c(ORDERINGS, profile="freestanding")
     with tempfile.TemporaryDirectory() as folder:
         c_path, object_path = Path(folder) / "main.c", Path(folder) / "main.o"
         c_path.write_text(source)
-        # The atomic builtins need no target libc or host SDK headers.
         subprocess.run(["clang", "--target=aarch64-linux-gnu", f"-march={march}", "-O2", "-fno-inline", "-std=c11",
                         "-ffreestanding", "-nostdlibinc", "-I", str(ROOT / 'runtime/c'), "-c", str(c_path), "-o", str(object_path)],
-                       check=True, capture_output=True)
+                       check=True)
         return subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(object_path)],
                               check=True, capture_output=True, text=True).stdout
 
@@ -135,7 +137,7 @@ def aarch64_disassembly(source, march):
 @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-objdump"), "needs clang and llvm-objdump")
 class AArch64LoweringTest(unittest.TestCase):
     def test_armv8_uses_acquire_release_loads_stores_and_exclusives(self):
-        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8-a")
+        text = aarch64_disassembly("armv8-a")
         self.assertIn("ldar\tw", text)     # acquire load of Cell(u32)
         self.assertIn("stlr\tw", text)     # release store of Cell(u32)
         self.assertIn("ldaxr\t", text)     # acquire_release read-modify-write
@@ -144,7 +146,7 @@ class AArch64LoweringTest(unittest.TestCase):
         self.assertIn("stlxrb\t", text)
 
     def test_armv8_1_uses_lse_with_the_requested_ordering(self):
-        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8.1-a")
+        text = aarch64_disassembly("armv8.1-a")
         self.assertIn("ldaddal\t", text)   # acquire_release wrapping_add
         self.assertIn("casal\t", text)     # acquire_release compare_exchange
         self.assertIn("swplb\t", text)     # release swap of Cell(u8)
