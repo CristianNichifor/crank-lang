@@ -122,10 +122,11 @@ static inline int uni_cancel_read_check(const uni_cancel_read_wake *wake,
 /* The result is a byte count (0 at EOF) or a private negative outcome.
    Prefer an observed cancellation, then an expired deadline, even when the
    file is also ready. A signal or expiry after the readiness decision may
-   race a successful read; bytes already read must still be reported. */
-static inline int uni_cancel_file_read_until(const uni_cancel_read_wake *wake, int file,
-                                            uint8_t *into, uint32_t capacity,
-                                            const struct timespec *deadline) {
+   race a successful read; bytes already read must still be reported.
+   A non-null offset selects pread and never moves the shared cursor. */
+static inline int uni_cancel_file_input_until(const uni_cancel_read_wake *wake, int file,
+                                             uint8_t *into, uint32_t capacity, const uint64_t *at,
+                                             const struct timespec *deadline) {
     if (wake->descriptor < 0 || file < 0 || file == wake->descriptor)
         return UNI_CANCEL_READ_FAILED;
 #ifdef UNI_CANCEL_PIPE_WAKE
@@ -138,7 +139,13 @@ static inline int uni_cancel_file_read_until(const uni_cancel_read_wake *wake, i
         if (fstat(file, &status) == 0) break;
         if (errno != EINTR) return UNI_CANCEL_READ_FAILED;
     }
-    if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
+    /* A positioned read on a pipe must fail without waiting for input. */
+    off_t offset = 0;
+    if (at) {
+        if (!S_ISREG(status.st_mode) || *at > INT64_MAX) return UNI_CANCEL_READ_FAILED;
+        offset = (off_t)*at;
+        if ((uint64_t)offset != *at) return UNI_CANCEL_READ_FAILED;
+    } else if (!S_ISREG(status.st_mode) && !S_ISFIFO(status.st_mode)) return UNI_CANCEL_READ_FAILED;
     if (capacity > 0x40000000u) capacity = 0x40000000u;
     struct pollfd waits[2] = {{wake->descriptor, POLLIN, 0}, {file, POLLIN, 0}};
     for (;;) {
@@ -158,10 +165,16 @@ static inline int uni_cancel_file_read_until(const uni_cancel_read_wake *wake, i
         if (uni_cancel_read_remaining(deadline, &timeout) < 0) return UNI_CANCEL_READ_FAILED;
         if (!timeout) return UNI_CANCEL_READ_DEADLINE;
         if (capacity && !(waits[1].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-        ssize_t count = read(file, into, capacity);
+        ssize_t count = at ? pread(file, into, capacity, offset) : read(file, into, capacity);
         if (count < 0 && errno == EINTR) continue;
         return count < 0 ? UNI_CANCEL_READ_FAILED : (int)count;
     }
+}
+
+static inline int uni_cancel_file_read_until(const uni_cancel_read_wake *wake, int file,
+                                            uint8_t *into, uint32_t capacity,
+                                            const struct timespec *deadline) {
+    return uni_cancel_file_input_until(wake, file, into, capacity, NULL, deadline);
 }
 
 static inline int uni_cancel_file_read(const uni_cancel_read_wake *wake, int file,
