@@ -401,6 +401,46 @@ class LockedUpdateTests(unittest.TestCase):
                 os.fstat(self.directory)
                 self.assertEqual(self.file.read_bytes(), b'abc')
 
+    def test_walk_close_failure_preserves_candidate_and_lookup_results(self):
+        from crank_lang.interpreter import os_dirs
+
+        deep = self.root / 'sub/deep'
+        deep.mkdir()
+        (deep / 'file').hardlink_to(self.file)
+        close = os.close
+        recycled = []
+
+        def late_directory_error(fd):
+            if not os.path.isdir(fd):
+                return close(fd)
+            self.assertNotEqual(fd, self.directory)
+            close(fd)
+            # Simulate another opener reclaiming the slot before close reports EINTR.
+            recycled.append(os.dup2(self.directory, fd, inheritable=False))
+            raise InterruptedError(errno.EINTR, 'late close failure')
+
+        def locked_open(name):
+            try:
+                with mock.patch.object(os, 'close', side_effect=late_directory_error):
+                    result = locks._open_locked_update(self.directory, 3, name)
+                self.assertEqual(len(recycled), 2)
+                for fd in recycled:
+                    self.assertTrue(os.path.sameopenfile(self.directory, fd))
+                return result
+            finally:
+                for fd in set(recycled):
+                    close(fd)
+                recycled.clear()
+
+        status, held = locked_open(b'sub/deep/file')
+        self.assertEqual(status, locks.ACQUIRED)
+        with os.fdopen(held, 'r+b') as owner:
+            self.assertEqual(self.native(b'sub/deep/file'), locks.BUSY)
+            self.assertEqual(locked_open(b'sub/deep/file'), (locks.BUSY, None))
+            self.assertEqual(locked_open(b'sub/deep/missing'), (os_dirs.NOT_FOUND, None))
+            self.assertEqual(owner.read(), b'abc')
+        self.assertEqual(self.native(b'sub/deep/file'), locks.ACQUIRED)
+
     def test_locked_empty_contends_through_alias_before_truncating(self):
         alias = self.root / 'alias'
         alias.hardlink_to(self.file)
