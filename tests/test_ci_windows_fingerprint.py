@@ -32,6 +32,12 @@ class WindowsFingerprintTests(unittest.TestCase):
                             GITHUB_RUN_ID='21', GITHUB_RUN_ATTEMPT='1', PLATFORM_UNIT_SHARD='0/4',
                             PATH='synthetic path', GITHUB_TOKEN='sensitive-token',
                             SECRET_CUSTOM='sensitive-custom')
+        self.environ.update(WindowsSdkDir=str(self.root), SystemRoot=str(self.root))
+        for folder in ('Include', 'Lib', 'System32'):
+            (self.root / folder).mkdir()
+        for filename in ('Include/windows.h', 'Lib/kernel32.lib', 'clang.dll', 'module.py',
+                         'System32/kernel32.dll', 'System32/ntdll.dll', 'System32/ucrtbase.dll'):
+            (self.root / filename).write_bytes(b'original')
         self.job = 'units 0/4 (windows-latest)'
         self.status = b''
         self.version = b'example tool version (sensitive-output)'
@@ -55,7 +61,7 @@ class WindowsFingerprintTests(unittest.TestCase):
               patch.object(fingerprint, 'resolve_executable', side_effect=lambda name, env: self.executables[name]),
               patch.object(fingerprint, 'probe', side_effect=self.probe),
               patch.object(fingerprint.importlib.metadata, 'distributions', return_value=[
-                  SimpleNamespace(metadata={'Name': 'pytest'}, version='9.2.0')])):
+                  self.package('pytest', '9.2.0')])):
             return fingerprint.collect(self.root, self.job, self.environ)
 
     def test_receipt_identity_and_no_raw_secret_values(self):
@@ -132,9 +138,31 @@ class WindowsFingerprintTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'empty executable version'):
             self.collect()
 
+    def package(self, name, version):
+        return SimpleNamespace(metadata={'Name': name}, version=version, files=[Path('module.py')],
+                               locate_file=self.root.joinpath)
+
+    def test_content_changes_with_stable_names_and_versions(self):
+        for name in ('Include/windows.h', 'Lib/kernel32.lib', 'clang.dll', 'System32/ucrtbase.dll', 'module.py'):
+            with self.subTest(name=name):
+                tools = self.collect()['tools']
+                (self.root / name).write_bytes(b'changed')
+                key = 'pip_freeze' if name == 'module.py' else 'environment_digest'
+                self.assertNotEqual(tools[key], self.collect()['tools'][key])
+
+    def test_missing_inventory_fails_closed(self):
+        (self.root / 'Include/windows.h').unlink()
+        with self.assertRaisesRegex(ValueError, 'empty SDK'):
+            self.collect()
+        package = self.package('missing', '1')
+        package.files = None
+        with patch.object(fingerprint.importlib.metadata, 'distributions', return_value=[package]):
+            with self.assertRaisesRegex(ValueError, 'package inventory'):
+                fingerprint.package_fingerprint()
+
     def test_package_metadata_is_sorted_and_hashed(self):
-        packages = [SimpleNamespace(metadata={'Name': 'z'}, version='1'),
-                    SimpleNamespace(metadata={'Name': 'a'}, version='2')]
+        packages = [self.package('z', '1'),
+                    self.package('a', '2')]
         with patch.object(fingerprint.importlib.metadata, 'distributions', return_value=packages):
             first = fingerprint.package_fingerprint()
         with patch.object(fingerprint.importlib.metadata, 'distributions', return_value=packages[::-1]):
