@@ -122,8 +122,12 @@ EXPORT(worker_entry) int worker_entry(State *state, unsigned token, unsigned pau
             if (!LOAD(&state->gate))
                 return -1;  /* The test did not release its barrier. */
 #ifdef GROWABLE
+            /* The owner grew the shared backing store in a different
+               instance. Refresh this instance's extent before reading
+               the new tail, without requesting another page. */
+            unsigned extent = __builtin_wasm_memory_grow(0, 0);
             unsigned pages = __builtin_wasm_memory_size(0);
-            if (pages <= 4 || marker != token)
+            if (pages <= 4 || pages != extent || pages != LOAD((unsigned *)65620) || marker != token)
                 __builtin_trap();
             /* Exchange a sentinel with the host at the new upper bound. */
             unsigned *last = (unsigned *)(pages * 65536 - sizeof(unsigned));

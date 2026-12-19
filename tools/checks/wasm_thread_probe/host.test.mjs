@@ -488,6 +488,7 @@ test('shared growth preserves a paused frame, cancellation and stack ownership',
     const words = state(memory);
     const reservations = new Int32Array(memory.buffer, stateAddress + 64, 2);
     const marker = new Uint32Array(memory.buffer, stateAddress + 80, 1);
+    const expectedPages = new Uint32Array(memory.buffer, stateAddress + 84, 1);
     const liveSlots = [];
     const peer = startPeer(memory, 'persistent', undefined, module);
     const guest = new WebAssembly.Instance(module, {env: {
@@ -511,6 +512,9 @@ test('shared growth preserves a paused frame, cancellation and stack ownership',
             assert.equal(extended.byteLength, Math.min(6, pages + token) * 65536);
             assert.equal(Atomics.load(extended, marker.byteOffset / 4), slot);
             assert.deepEqual([...reservations], [1, 0]);
+            // The previous tail may already contain the next token, so
+            // validate the exact guest extent independently of its sentinel.
+            Atomics.store(expectedPages, 0, extended.byteLength / 65536);
             Atomics.store(extended, extended.length - 1, token);
             if (token === 2) {
                 assert.equal(guest.cancel_peer(address, token), 1);

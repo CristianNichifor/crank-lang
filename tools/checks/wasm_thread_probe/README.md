@@ -179,8 +179,12 @@ six-page maximum. The owner grows memory after the worker publishes the
 address of a local variable and reaches its first addition. Both instances
 retain the same stack reservations. The owner keeps the original shared
 views for synchronization and takes a fresh view for the new extent. The
-worker checks its live marker after the barrier and atomically increments
-a sentinel in the last word of memory. This also runs on the cancelled
+worker uses a zero-page `memory.grow` after the barrier to refresh its
+instance's view of shared growth. It checks the returned extent and
+`memory.size` against the page count the owner published before waking
+it. This covers a race observed in Node where the resumed instance still
+reported four pages after the owner grew to five. The worker checks its
+live marker and atomically increments a sentinel in the last word of memory. This also runs on the cancelled
 path as test instrumentation, independently of the job counter. The
 host verifies release of the original stack reservation through the enlarged
 view after worker exit. This covers host-driven growth with fixed stack
