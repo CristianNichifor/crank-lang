@@ -13,16 +13,22 @@ store = wasmtime.Store(engine)
 config = wasmtime.WasiConfig()
 config.inherit_stdin()
 store.set_wasi(config)
-if '--binary' in sys.argv or '--chunks' in sys.argv:
+mode = sys.argv[2]
+if mode in ('--binary', '--chunks', '--fill'):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from tools.checks.wasm_input_component import encode_chunk_reader, encode_input, input_guest
-    binary = encode_chunk_reader() if '--chunks' in sys.argv else encode_input(input_guest())
+    from tools.checks.wasm_input_component import encode_chunk_reader, encode_fill_reader, encode_input, input_guest
+    if mode == '--fill':
+        binary = encode_fill_reader()
+    elif mode == '--chunks':
+        binary = encode_chunk_reader()
+    else:
+        binary = encode_input(input_guest())
 else:
     fixture = Path(__file__).parents[1] / 'fixtures/wasi-pollable-input.wat'
     binary = wasmtime.wat2wasm(fixture.read_text(encoding='utf-8'))
 loaded = component.Component(engine, binary)
 run = linker.instantiate(store, loaded).get_func(store, 'run')
-if '--chunks' in sys.argv:
+if mode in ('--chunks', '--fill'):
     arguments = list(map(int, sys.argv[3:]))
 else:
     arguments = ['--read' in sys.argv] * 3
@@ -33,4 +39,7 @@ for argument in arguments:
     run.post_return(store)
 # Keep all returned lists alive until after the scratch area has been reused.
 for result in results:
-    print(result.hex() if isinstance(result, bytes) else result)
+    if mode == '--fill':
+        print(result.status, result.data.hex(), sep=':')
+    else:
+        print(result.hex() if isinstance(result, bytes) else result)
