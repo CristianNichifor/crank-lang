@@ -326,6 +326,37 @@ fn main() {}
 """
         self.assertEqual(self.fault(source), "E229")
 
+    def test_generic_impl_methods_cannot_strengthen_the_impl_bounds(self):
+        traits = """trait Key {}
+trait Strong: Key {}
+trait Read {
+    fn read(self: ref Self) -> i32
+    fn other(self: ref Self) -> i32
+    fn defaults(self: ref Self) -> i32 { return Read.other(self) }
+}
+"""
+        header = """type Box(comptime T: Type) { x: T }
+impl(comptime T: Type) Read for Box(T)"""
+        plain = "    fn read(self: ref Self) -> i32 { return 1 }\n"
+        extra = "    fn other(self: ref Self) -> i32 where T: Key { return 2 }\n"
+        caller = """fn checked(comptime T: Type, a: ref T) -> i32 where T: Read { return Read.other(a) }
+fn main() {
+    let v = Box(i32) { x: 2 }
+    print(checked(v))
+    print(Read.defaults(v))
+}
+"""
+        for methods in (plain + extra, extra + plain):
+            bad = header + " {\n" + methods + "}\n" + caller
+            with self.subTest(methods=methods):
+                self.assertEqual(self.fault(traits + bad), "E221")
+                library = {"lib.crk": traits.replace("trait ", "pub trait ")}
+                self.assertEqual(self.fault("import lib.{Read, Key}\n" + bad, library), "E221")
+        # A redundant bound can also follow from a supertrait of the impl bound.
+        valid = traits + "impl Key for i32 {}\nimpl Strong for i32 {}\n" + header
+        valid += " where T: Strong {\n" + plain + extra + "}\n" + caller
+        self.assertEqual(run_main(compile_source(valid)), ["2", "2"])
+
     def test_direct_generic_method_proves_transitive_supertrait_bounds(self):
         source = """trait Key {}
 trait Parent {}

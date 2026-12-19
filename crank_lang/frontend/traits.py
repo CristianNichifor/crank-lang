@@ -179,6 +179,10 @@ def _finish_method(m, impl, head):
     m.attrs["return"] = _subst(m.attrs["return"], head)
     m.attrs["params"] = [Node("param", g, g.text, attrs={"type": Ty("Type"), "mutable": False, "comptime": True})
                          for g in impl.attrs["generics"]] + m.attrs["params"]
+    # Module resolution rewrites trait names. Remember which bounds came
+    # from the method so we can compare resolved identities afterwards.
+    if m.attrs.get("bounds"):
+        m.attrs["method_bound_counts"] = {name: len(bounds) for name, bounds in m.attrs["bounds"].items()}
     if impl.attrs["bounds"]:
         merged = m.attrs.setdefault("bounds", {})
         for name, traits in impl.attrs["bounds"].items(): merged.setdefault(name, []).extend(traits)
@@ -443,6 +447,9 @@ def index(checker):
     checked = set()
     for fn in heads.values():
         trait, ty = fn.attrs["trait_impl"][0], impl_self_type(fn)
+        # Check before specializing, while trait declarations are still present.
+        if trait in supers and "method_bound_counts" in fn.attrs:
+            _check_method_bounds(checker, fn)
         if (trait, ty.name) in checked: continue
         checked.add((trait, ty.name))
         for required in supers.get(trait, []):
@@ -459,6 +466,20 @@ def index(checker):
                 checker.diagnostics.append(Diagnostic(
                     "E229", f"Impl of {source_name(trait)} for {show(checker, ty)} requires an impl of its supertrait {source_name(required)}", fn.token, ""))
     return methods, dispatch
+
+
+def _check_method_bounds(checker, fn):
+    """The impl bounds must suffice for every method, even via defaults."""
+    trait, method = fn.attrs["trait_impl"]
+    for name, count in fn.attrs["method_bound_counts"].items():
+        bounds = fn.attrs["bounds"][name]
+        provided = implied(checker, bounds[count:])
+        for bound in bounds[:count]:
+            if bound in provided: continue
+            checker.diagnostics.append(Diagnostic(
+                "E221", f"{method} requires {name}: {source_name(bound)} beyond the bounds of the impl of "
+                f"{source_name(trait)} for {show(checker, impl_self_type(fn))}", fn.token,
+                "Put the bound on the impl so it holds for every method."))
 
 
 def implied(checker, traits):
