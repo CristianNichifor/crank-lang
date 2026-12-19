@@ -243,9 +243,16 @@ equality and `wrapping_add` require the same vector shape (E388). Direct
 vector equality is supported in this slice. Conformance to the generic
 `Equal` trait is pending.
 
-The experimental implementation uses scalar lane operations on all backends.
-Hardware SIMD instruction emission and its Wasm instruction costs remain
-pending.
+[`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
+`equal`, `less` and `less_equal` comparisons for two vectors of the same
+shape `V`. Their result is a `Mask(V)`. Lane zero occupies the low bit.
+`bitmask`, `any` and `all` ignore bits beyond the lane count.
+`select(mask, a, b)` copies each lane from `a` when its bit is set and from
+`b` otherwise. Both inputs must have shape `V` and both are evaluated.
+
+Default builds use scalar lane operations on all backends. Hardware SIMD
+emission remains experimental pending target coverage and review of
+Wasm instruction costs.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
