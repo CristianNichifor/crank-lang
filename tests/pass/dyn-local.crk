@@ -1,0 +1,20 @@
+trait Read { fn get(self: ref Self) -> i32 }
+type Counter { value: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+
+fn read_twice(x: ref dyn Read) -> i32 { return Read.get(x) + Read.get(x) }
+
+fn run() -> i32 {
+    mut first = Counter { value: 4 }
+    let item: ref dyn Read = dyn(Read, ref first)
+    let before = Read.get(item)
+    let total = read_twice(item)
+    first.value += 1
+    return before + total + first.value
+}
+
+fn main() { print(run(), live_allocations()) }
+
+test "use the record again after the last dynamic read" {
+    assert_equal(run(), 17)
+}

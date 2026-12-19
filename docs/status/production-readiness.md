@@ -35,13 +35,16 @@ Source-level `ref dyn Trait` and `mut dyn Trait` parameters work without build o
 that forwarding preserves the loan and that capture or task transfer fails.
 Multi-method views keep a two-word layout and share one table per trait
 and concrete record. Exclusive views must reject live aliases and preserve
-receiver mutations after return. Stored views remain unsupported.
+receiver mutations after return. An immutable local `ref dyn` view must
+prevent writes to its receiver through its last use. Exclusive views are
+call-scoped.
 
 ```sh
 python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py tests/test_dyn_view*.py
 ./crank test tests/pass/traits-method-bounds.crk --backend all
 ./crank test tests/pass/dyn-methods.crk --backend all
 ./crank test tests/pass/dyn-mutable.crk --backend all
+./crank test tests/pass/dyn-local.crk --backend all
 ```
 
 ## Networking

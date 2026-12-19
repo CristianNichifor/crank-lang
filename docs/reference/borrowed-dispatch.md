@@ -24,9 +24,13 @@ fn evaluate(value: ref dyn Scale, n: i32) -> i32 {
 }
 
 test "one function, two receivers" {
-    let x = Product { factor: 7 }
+    mut x = Product { factor: 7 }
     let y = Offset { base: 22 }
-    assert_equal(evaluate(dyn(Scale, ref x), 3), 21)
+    let item: ref dyn Scale = dyn(Scale, ref x)
+    assert_equal(evaluate(item, 3), 21)
+    assert_equal(Scale.apply(item, 2), 14)
+    x.factor += 1
+    assert_equal(evaluate(dyn(Scale, ref x), 3), 24)
     assert_equal(evaluate(dyn(Scale, ref y), 3), 25)
 }
 ```
@@ -36,6 +40,12 @@ determines which record reaches the same function body. A view can be
 forwarded to another parameter of the same type. The receiver must be a
 named plain record. Bind other argument expressions first so each sibling
 of a `dyn(...)` argument is a literal or name.
+
+Use an immutable local with an explicit `ref dyn` type to reuse a shared
+view. Initialize it directly from the named record. The record stays
+read-only through the last use of the view, including any deferred call.
+In the test above, moving the increment before the second call through
+`item` would fail with E172.
 
 ## Multiple methods and supertraits
 
@@ -75,8 +85,9 @@ view needs no allocation or type test.
 Every method must be object-safe, take by-value scalar arguments after its
 receiver, return a scalar or void and require no capability. Each needs a
 concrete implementation, including overrides of defaults. The function
-receiving the view must be ordinary and non-generic. Neither shared nor
-exclusive views can be stored, returned, captured or sent to a task.
+receiving the view must be ordinary and non-generic. Exclusive views are call-scoped.
+Neither kind can be copied into another binding, stored in a container,
+returned, captured or sent to a task.
 
 ## Exclusive receivers
 
