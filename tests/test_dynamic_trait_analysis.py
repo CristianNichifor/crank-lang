@@ -7,7 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from crank_lang.frontend.modules import compile_path
-from crank_lang.frontend.traits import _object_safety_violations
+from crank_lang.frontend.traits import _borrowed_view_methods, _object_safety_violations
 
 
 class ObjectSafetyTests(unittest.TestCase):
@@ -32,6 +32,22 @@ trait Reader: Marker {
 """)
         self.assertEqual(_object_safety_violations(checker, "Reader"), [])
         self.assertEqual(_object_safety_violations(checker, "Marker"), [])
+
+    def test_view_filters_mutation_and_preserves_qualified_inherited_methods(self):
+        checker = self.checker("""trait Marker {}
+trait Root { fn read(self: ref Self) -> u8 }
+trait Left: Root { fn clear(self: mut Self) }
+trait Right: Root { fn clear(self: mut Self) }
+trait Child: Left + Right { fn ready(self: ref Self) -> bool { return true } }
+trait Invalid: Child { fn copy(self: ref Self) -> Self }
+""")
+        readonly = [("Root", "read"), ("Child", "ready")]
+        writable = readonly + [("Left", "clear"), ("Right", "clear")]
+        self.assertCountEqual(_borrowed_view_methods(checker, "Child", mutable=False), readonly)
+        self.assertCountEqual(_borrowed_view_methods(checker, "Child", mutable=True), writable)
+        for mutable in (False, True):
+            self.assertEqual(_borrowed_view_methods(checker, "Marker", mutable=mutable), ())
+            self.assertIsNone(_borrowed_view_methods(checker, "Invalid", mutable=mutable))
 
     def test_ineligible_source_signatures(self):
         checker = self.checker("""type Box(comptime T: Type) { value: T }
