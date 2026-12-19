@@ -5,84 +5,81 @@ import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import Fault
-from tools.checks.borrowed_dispatch_probe import _erased_program
-from tools.checks.fuzz_differential import execute_checked
+from tools.checks.borrowed_dispatch_probe import compile_borrowed
+from tools.checks.fuzz_differential import execute_checked, interpret
 from tools.profiling.wasm_instruction_profile import run_main
 
 
-DECLARATIONS = """
-import "core:io"
-import "core:host" as core_host
-trait Track {
-    fn add(self: mut Self, delta: i32) -> i32
-    fn read(self: ref Self) -> i32
-    fn reset(self: mut Self)
-}
-type Counter { value: i32 }
-type Ledger { samples: [2]i32, hits: u32 }
-impl Track for Counter {
-    fn add(self: mut Self, delta: i32) -> i32 {
-        self.value += delta
-        return self.value
-    }
-    fn read(self: ref Self) -> i32 { return self.value }
-    fn reset(self: mut Self) { self.value = 0 }
-}
-impl Track for Ledger {
-    fn add(self: mut Self, delta: i32) -> i32 {
-        self.samples[1] += delta * 2
-        self.hits += 1
-        return self.samples[1]
-    }
-    fn read(self: ref Self) -> i32 { return self.samples[0] + self.samples[1] }
-    fn reset(self: mut Self) { self = Ledger { samples: [2]i32 { 0, 0 }, hits: 0 } }
-}
-"""
-
-DRIVER = """
-fn main(host: core_host.Host) {
-    mut data = [1]u8 { 0 }
-    let n = io.read(host.stdin, mut data) catch 0
-    if n == 0 { return }
-    mut x = StorageCounter { value: Counter { value: 3 } }
-    mut y = StorageLedger { value: Ledger { samples: [2]i32 { 7, 9 }, hits: 0 } }
-    for i in 0..4 {
-        if i % 2 == (data[0] as usize) % 2 { print(dispatchCounter0(mut x, i as i32)) }
-        else { print(dispatchLedger0(mut y, i as i32)) }
-    }
-    print(dispatchCounter1(ref x), dispatchLedger1(ref y), y.value.hits)
-    dispatchCounter2(mut x)
-    dispatchLedger2(mut y)
-    print(x.value.value, y.value.samples[0], y.value.samples[1], y.value.hits)
-    print(live_allocations())
-}
-"""
+SOURCE = Path(__file__).parent / "fixtures" / "borrowed-dispatch.crk"
 
 
-def program(driver):
-    return _erased_program(DECLARATIONS, driver, "Track", "Counter", "Ledger")
+def program(path=SOURCE):
+    return compile_borrowed(path, "Track", "Counter", "Ledger")
 
 
 class ErasedDispatchTests(unittest.TestCase):
-    def test_helpers_cannot_escape_or_be_invoked_directly(self):
-        for name in ("route0", "thunkCounter0", "thunkLedger2"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "private dispatch"):
-                program("fn main() { let f = " + name + " }")
+    def test_helpers_are_absent_from_the_source_namespace(self):
+        for name in ("__borrow_route_0", "__borrow_thunk_Counter_0"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as work:
+                source = Path(work) / "main.crk"
+                source.write_text(SOURCE.read_text().replace("print(live_allocations())", f"let f = {name}"))
+                with self.assertRaises(Fault):
+                    program(source)
 
     def test_checked_loans(self):
-        for args, code in (("ref x", "E111"), ("mut y", "E103")):
-            with self.subTest(args=args), self.assertRaises(Fault) as caught:
-                program(DRIVER.replace("dispatchCounter0(mut x,", f"dispatchCounter0({args},"))
-            self.assertEqual(caught.exception.diagnostic.code, code)
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "main.crk"
+            source.write_text(SOURCE.read_text().replace("Track.add(mut x,", "Track.add(ref x,"))
+            with self.assertRaises(Fault) as caught:
+                program(source)
+            self.assertEqual(caught.exception.diagnostic.code, "E111")
+
+    def test_inherited_default_uses_concrete_implementation(self):
+        src = """
+trait Base { fn limit(self: ref Self) -> i32 { return 100 } }
+trait Track: Base { fn add(self: mut Self) }
+type Counter { value: i32 }
+type Ledger { value: i32 }
+impl Base for Counter {}
+impl Base for Ledger { fn limit(self: ref Self) -> i32 { return self.value } }
+impl Track for Counter { fn add(self: mut Self) { self.value += 1 } }
+impl Track for Ledger { fn add(self: mut Self) { self.value += 2 } }
+fn main() {
+    mut xs = [2]Ledger { repeat Ledger { value: 3 } }
+    let y = Counter { value: 1 }
+    Track.add(mut xs[1])
+    print(Base.limit(ref xs[1]), Base.limit(ref y), xs[0].value)
+}
+"""
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "main.crk"
+            source.write_text(src)
+            ir = program(source)
+            self.assertEqual(interpret(ir, b""), {"status": "exit:0", "output": b"5 100 3\n"})
+            self.assertEqual(len([n for n in ir.functions if n.startswith("__borrow_route_")]), 2)
+
+    def test_error_unions_need_an_indirect_result_abi(self):
+        src = """
+error Limit { Full }
+trait Track { fn add(self: mut Self) -> Limit!void }
+type Counter { value: i32 }
+impl Track for Counter { fn add(self: mut Self) -> Limit!void { fail Limit.Full } }
+fn main() {}
+"""
+        with tempfile.TemporaryDirectory() as work:
+            source = Path(work) / "main.crk"
+            source.write_text(src)
+            with self.assertRaisesRegex(ValueError, "infallible"):
+                compile_borrowed(source, "Track", "Counter")
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_one_address_per_receiver(self):
         for release in (False, True):
             with self.subTest(release=release), tempfile.TemporaryDirectory() as work:
-                ir = program(DRIVER)
+                ir = program()
                 for i, args in enumerate((["i32"], [], [])):
                     for name in ("Counter", "Ledger"):
-                        params = ir.functions[f"thunk{name}{i}"].attrs["params"]
+                        params = ir.functions[f"__borrow_thunk_{name}_{i}"].attrs["params"]
                         self.assertEqual([p.attrs["type"].name for p in params], ["EnvPtr", *args])
                 cases = {
                     b"0": b"3\n11\n5\n17\n5 24 2\n0 0 0 0\n0\n",

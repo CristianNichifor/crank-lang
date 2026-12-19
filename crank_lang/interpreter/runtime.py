@@ -1702,7 +1702,10 @@ class Interpreter:
         if name == "closure_env_address":
             return EnvPointer(Ref(self.expr(args[0]).data, 0))
         if name == "closure_env_read":
-            return ReadonlyReference(self.expr(args[0]).place)
+            address = self.expr(args[0])
+            # Erased receiver loans may retain, but never acquire, write access.
+            if n.attrs.get("mut_place") and isinstance(address, MutReference): return address
+            return ReadonlyReference(address.place)
         if name == "buffer.capacity":
             buffer = self.expr(args[0])
             # Legacy constructors reserve exactly their logical length.
