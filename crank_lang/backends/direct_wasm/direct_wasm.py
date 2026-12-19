@@ -149,11 +149,14 @@ class DirectWasmBackend:
     stack_report = False
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
-                 wasi=False, whole=False, experimental_v128=False):
+                 wasi=False, whole=False, experimental_v128=False, experimental_float_v128=False):
         # Internal only. The production profiler rejects unpriced SIMD operations.
         if type(experimental_v128) is not bool:
             raise ValueError("experimental_v128 must be a bool")
+        if type(experimental_float_v128) is not bool:
+            raise ValueError("experimental_float_v128 must be a bool")
         self.experimental_v128 = experimental_v128
+        self.experimental_float_v128 = experimental_float_v128
         self.wasi = wasi
         from crank_lang.frontend.frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
@@ -1638,7 +1641,7 @@ class FunctionEmitter:
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
           _owned_lowering=False, wasi=False, recompile=None, no_trap=False, trap_reports=False, component=False,
-          line_table=False, build_facts=False, experimental_simd=False):
+          line_table=False, build_facts=False, experimental_simd=False, experimental_float_v128=False):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
@@ -1647,13 +1650,16 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
     writes build.json, which a release build asks for."""
     if type(experimental_simd) is not bool:
         raise ValueError("experimental_simd must be a bool")
-    if experimental_simd and (profile != "hosted" or component or wasi):
-        raise ValueError("experimental_simd requires a hosted core Wasm module without WASI")
+    if type(experimental_float_v128) is not bool:
+        raise ValueError("experimental_float_v128 must be a bool")
+    if (experimental_simd or experimental_float_v128) and (profile != "hosted" or component or wasi):
+        raise ValueError("experimental SIMD requires a hosted core Wasm module without WASI")
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
                       can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component,
-                      line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd)
+                      line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
+                      experimental_float_v128=experimental_float_v128)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
@@ -1661,12 +1667,13 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
         return _build(recompile((FLOAT_FORMATTER_MODULE,)), output, profile=profile,
                       wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit, fuse_try_push=fuse_try_push,
                       _owned_lowering=_owned_lowering, wasi=wasi, no_trap=no_trap, trap_reports=trap_reports, component=component,
-                      line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd)
+                      line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
+                      experimental_float_v128=experimental_float_v128)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi,
            memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False, line_table=False,
-           build_facts=False, experimental_simd=False):
+           build_facts=False, experimental_simd=False, experimental_float_v128=False):
     if line_table and not trap_reports:
         raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
@@ -1686,7 +1693,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         reject_trapping_operations(checker, profile)
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi,
-                                experimental_v128=experimental_simd)
+                                experimental_v128=experimental_simd, experimental_float_v128=experimental_float_v128)
     emitter.no_trap = no_trap
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.component = component
@@ -1743,7 +1750,9 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         artifacts.append(output / "module.wit")
     if build_facts:
         artifacts.append(_write_build_facts(output, checker, artifacts, roots, {
-            **({"experimental_simd": True, "simd128": emitter.module.uses_simd128} if experimental_simd else {}),
+            **({"experimental_simd": True} if experimental_simd else {}),
+            **({"experimental_float_v128": True} if experimental_float_v128 else {}),
+            **({"simd128": emitter.module.uses_simd128} if experimental_simd or experimental_float_v128 else {}),
             "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
             "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)}))
     else:

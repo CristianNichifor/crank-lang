@@ -12,6 +12,12 @@ for (const path of process.argv.slice(2)) {
             assert.equal(extract(x), x, `${path} extract_i${bits}`);
         }
     }
+    for (const x of [0, 0x80000000, 0x7f800001, 0x7fc00001]) {
+        assert.equal(guest.extract_f32(x) >>> 0, x, `${path} extract_f32`);
+    }
+    for (const x of [0n, 0x8000000000000000n, 0x7ff0000000000001n, 0x7ff8000000000001n]) {
+        assert.equal(BigInt.asUintN(64, guest.extract_f64(x)), x, `${path} extract_f64`);
+    }
     const at = guest.crank_alloc(48);
     assert.notEqual(at, 0);
     for (const [View, bits] of [[Uint8Array, 8], [Uint16Array, 16],
@@ -35,5 +41,5 @@ for (const path of process.argv.slice(2)) {
         }
     }
     guest.crank_free(at);
-    console.log(`${path}: 8 integer shapes passed`);
+    console.log(`${path}: 8 integer and 2 float shapes passed`);
 }

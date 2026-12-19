@@ -157,7 +157,10 @@ and default builds retain scalar lowering. The experiment keeps the aggregate
 ABI and the flat export manifest.
 
 - Direct Wasm supports hosted core modules without WASI. Integer operations
-  across all eight shapes use SIMD128. Float operations stay scalar.
+  across all eight shapes use SIMD128. The independent internal option
+  `experimental_float_v128=True` selects SIMD128 for both float shapes.
+  Float comparisons use lane-wise inequality and reduce the mismatch mask
+  with `v128.any_true`, preserving NaN and signed-zero equality rules.
   Modules that emit vector instructions declare `+simd128` in the
   `target_features` custom section. For an opted-in build, `build.json`,
   when requested, records both the option and actual SIMD128 use.
@@ -167,12 +170,13 @@ ABI and the flat export manifest.
   switches modes in one output folder and runs each variant against a C oracle.
   Clang Wasm, combined targets and standalone C emission reject the option.
 
-The [integer probe](../../tests/test_simd_v128_probe.py) executes both Wasm
+The [integer and float probe](../../tests/test_simd_v128_probe.py) executes both Wasm
 variants in Node and checks the decoded inventory against LLVM disassembly.
 The [review table](../../tools/profiling/simd_pricing_probe/candidate-prices.tsv)
-covers the 41 C probe opcodes below plus `i8x16.extract_lane_s` and
-`i16x8.extract_lane_s` from Direct Wasm. The production profiler continues
-to reject both signed extraction instructions independently.
+covers the 41 C probe opcodes below plus `i8x16.extract_lane_s`,
+`i16x8.extract_lane_s`, `f32x4.extract_lane` and `f64x2.extract_lane`
+from Direct Wasm. All 45 prices remain experimental. The production
+profiler rejects unpriced SIMD instructions.
 
 An isolated C probe on Linux x86-64 with Clang and LLVM 22.1.8 and Node 25.1.0
 modeled the proposed aligned aggregate and operations for all ten shapes,
