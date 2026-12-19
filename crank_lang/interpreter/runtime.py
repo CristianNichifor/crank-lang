@@ -1850,6 +1850,9 @@ class Interpreter:
         fn = self.checker.functions[name]
         bindings, mapping = {}, {}
         moved = []
+        # The first raw pointer can be created inside this call. Record the
+        # loan even when no allocation exists yet, while binding each place.
+        loans = []
         for p, arg in zip(fn.attrs["params"], args):
             if p.attrs["comptime"]:
                 mapping[p.value] = self.resolve(Ty(arg.value)); continue
@@ -1858,31 +1861,27 @@ class Interpreter:
                 # the caller's descriptor or array when this parameter rebinds.
                 source = arg.children[0] if p.attrs["mutable"] else arg
                 bindings[p.value] = Cell(view_of(self.expr(source)))
+                # Snapshot the original range before any descriptor rebind.
+                loans.append((bindings[p.value].get(), bool(p.attrs["mutable"])))
             elif p.attrs.get("readonly"):
                 synthetic = (arg.kind == "member" and arg.value == "len"
                              and self.resolve(arg.children[0].attrs["resolved"]).name in {"array", "slice", "buffer", "str"})
                 bindings[p.value] = self.ref(arg) if arg.kind in {"name", "member", "index", "enum_borrow", "deref"} and not synthetic else Cell(copy.deepcopy(self.expr(arg)))
-            elif p.attrs["mutable"]: bindings[p.value] = self.ref(arg.children[0])
+                loans.append((bindings[p.value], False))
+            elif p.attrs["mutable"]:
+                bindings[p.value] = self.ref(arg.children[0])
+                loans.append((bindings[p.value], True))
             else:
                 moved.append(self.expr(arg))
                 bindings[p.value] = Cell(copy.deepcopy(self.adapt(moved[-1], arg.attrs["resolved"], p.attrs["type"], arg)))
         # The callee owns its arguments only once every operand succeeded.
         for value in moved: self.consume(value)
-        if self.__dict__.get("_raw_allocations"):
-            # Raw pointers exist, so record this call's checked loans (R035).
-            # A slice lends its original element range, even if the callee
-            # rebinds its local descriptor.
-            loans = [(bindings[p.value].get() if p.attrs["type"].name == "slice" else bindings[p.value],
-                      bool(p.attrs["mutable"])) for p in fn.attrs["params"]
-                     if p.value in bindings and (p.attrs["type"].name == "slice"
-                                                or p.attrs["mutable"] or p.attrs.get("readonly"))]
-            if loans:
-                stack = self.__dict__.setdefault("_raw_loans", [])
-                self._raw_generation += 1
-                stack.append((loans, self._raw_generation))
-                try: return self.invoke(fn, bindings, mapping)
-                finally: stack.pop()
-        return self.invoke(fn, bindings, mapping)
+        if not loans: return self.invoke(fn, bindings, mapping)
+        stack = self.__dict__.setdefault("_raw_loans", [])
+        self._raw_generation += 1
+        stack.append((loans, self._raw_generation))
+        try: return self.invoke(fn, bindings, mapping)
+        finally: stack.pop()
     def format(self, value, ty):
         ty=self.resolve(ty)
         if ty.name=="bool": return "true" if value else "false"
