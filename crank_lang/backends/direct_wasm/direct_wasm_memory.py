@@ -38,6 +38,20 @@ V128_LOAD_ARRAY = b"\xfd\x00\x00\x00"
 V128_STORE_ARRAY = b"\xfd\x0b\x00\x00"
 
 
+# Standard SIMD128 splat, extract_lane, replace_lane and ne opcodes.
+# Only narrow integer extracts distinguish signed and unsigned lanes.
+V128_INTEGER_LANES = {
+    8:  (0x0f, 0x15, 0x17, 0x24),
+    16: (0x10, 0x18, 0x1a, 0x2e),
+    32: (0x11, 0x1b, 0x1c, 0x38),
+    64: (0x12, 0x1d, 0x1e, 0xd7),
+}
+V128_FLOAT_LANES = {
+    "f32": (0x13, 0x1f, 0x20, 0x42),
+    "f64": (0x14, 0x21, 0x22, 0x48),
+}
+
+
 def v128_op(opcode):
     return b"\xfd" + uleb(opcode)
 
@@ -1700,18 +1714,21 @@ class MemoryEmitter(FunctionEmitter):
                 return emit_io(self, node, into=destination) + OP["drop"]
         return self.transfer(destination, node, ty)
 
-    def integer_v128(self, node, lane, operands):
+    def simd_v128(self, node, lane, operands):
         """Keep vectors on the operand stack only, with the same snapshot ABI."""
         operation = node.value
-        bits = lane.bits
+        if lane in INTEGER_TYPES:
+            integer = INTEGER_TYPES[lane]
+            splat, extract, replace, ne = V128_INTEGER_LANES[integer.bits]
+            if integer.bits < 32 and not integer.signed:
+                extract += 1  # extract_lane_u immediately follows extract_lane_s
+        else:
+            splat, extract, replace, ne = V128_FLOAT_LANES[lane]
         first = local_get(operands[0])
         if operation == "extract":
-            opcode = {8: 0x15 if lane.signed else 0x16, 16: 0x18 if lane.signed else 0x19,
-                      32: 0x1b, 64: 0x1d}[bits]
-            return first + V128_LOAD + v128_op(opcode) + bytes([node.attrs["lane"]])
+            return first + V128_LOAD + v128_op(extract) + bytes([node.attrs["lane"]])
         if operation in {"equal", "not_equal"}:
             # Reduce the lane mismatch mask to a scalar boolean.
-            ne = {8: 0x24, 16: 0x2e, 32: 0x38, 64: 0xd7}[bits]
             code = first + V128_LOAD + local_get(operands[1]) + V128_LOAD + v128_op(ne) + v128_op(0x53)
             return code + OP["i32.eqz"] if operation == "equal" else code
 
@@ -1721,14 +1738,12 @@ class MemoryEmitter(FunctionEmitter):
         elif operation == "to_array":
             code = result + first + V128_LOAD + V128_STORE_ARRAY
         elif operation == "splat":
-            opcode = {8: 0x0f, 16: 0x10, 32: 0x11, 64: 0x12}[bits]
-            code = result + first + v128_op(opcode) + V128_STORE
+            code = result + first + v128_op(splat) + V128_STORE
         elif operation == "replace":
-            opcode = {8: 0x17, 16: 0x1a, 32: 0x1c, 64: 0x1e}[bits]
             code = (result + first + V128_LOAD + local_get(operands[1])
-                    + v128_op(opcode) + bytes([node.attrs["lane"]]) + V128_STORE)
+                    + v128_op(replace) + bytes([node.attrs["lane"]]) + V128_STORE)
         elif operation == "wrapping_add":
-            code = v128_wrapping_add(bits, result, first, local_get(operands[1]))
+            code = v128_wrapping_add(INTEGER_TYPES[lane].bits, result, first, local_get(operands[1]))
         else:
             self.backend.fail(node, f"unsupported SIMD operation {operation}")
         return code + result
@@ -1742,9 +1757,10 @@ class MemoryEmitter(FunctionEmitter):
         operation = node.value
         carrier = value_type(lane_type)
         code, operands = self.eager_slots(node.children)
-        if self.backend.experimental_v128 and lane_type.name in INTEGER_TYPES:
+        if ((self.backend.experimental_v128 and lane_type.name in INTEGER_TYPES)
+                or (self.backend.experimental_float_v128 and lane_type.name in {"f32", "f64"})):
             self.backend.module.uses_simd128 = True
-            return code + self.integer_v128(node, INTEGER_TYPES[lane_type.name], operands)
+            return code + self.simd_v128(node, lane_type.name, operands)
         if operation == "extract":
             return code + local_get(operands[0]) + load(lane_type, node.attrs["lane"] * stride)
         if operation in {"equal", "not_equal"}:

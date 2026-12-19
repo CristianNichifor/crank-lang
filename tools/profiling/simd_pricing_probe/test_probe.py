@@ -4,7 +4,7 @@ import shutil
 import tempfile
 import unittest
 
-from tools.profiling.simd_pricing_probe import run as probe
+from tools.profiling.simd_pricing_probe import dynamic, run as probe
 
 
 class PricingProbeTests(unittest.TestCase):
@@ -24,6 +24,59 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual(probe.profile.OP_WEIGHTS, production)
         self.assertFalse(any((0xfd, opcode) in production for opcode in prices))
 
+    def test_candidate_loop_covers_every_price_without_modifying_production(self):
+        prices = probe.candidate_prices()
+        binary = dynamic.loop_module()
+        (_, counts), = probe.body_counts(binary)
+        self.assertEqual(len(prices), 51)
+        self.assertEqual(counts, {op: 60 if op == 0x0c else 1 for op in prices})
+        original = probe.profile.OP_WEIGHTS
+        snapshot = original.copy()
+        review = dynamic.candidate_profiler(prices)
+        self.assertIsNot(review.OP_WEIGHTS, original)
+        review.instrument(binary)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+        del prices[0x8e]
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction 0xfd 0x8e'):
+            dynamic.candidate_profiler(prices).instrument(binary)
+        review.instrument(binary)
+        self.assertIs(probe.profile.OP_WEIGHTS, original)
+        self.assertEqual(original, snapshot)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_candidate_loop_executes_exact_counts_even_on_repeated_calls(self):
+        snapshot = probe.profile.OP_WEIGHTS.copy()
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        binary = dynamic.loop_module()
+        records = dynamic.measure(review, binary)
+        self.assertEqual([(r['value'], r['raw'], r['weighted']) for r in records],
+                         [(0, 6, 6), (1, 195, 233), (257, 48579, 58345), (1, 195, 233), (0, 6, 6)])
+        review.OP_WEIGHTS[0xfd, 0xe7] = 1
+        with self.assertRaisesRegex(ValueError, 'Unexpected candidate totals'):
+            dynamic.measure(review, binary)
+        self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_candidate_counts_execute_real_direct_checksum(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import build
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(probe.ROOT / 'benchmarks/simd-checksum/narrow.crk')
+        self.assertEqual(diagnostics, [])
+        review = dynamic.candidate_profiler(probe.candidate_prices())
+        with tempfile.TemporaryDirectory() as folder:
+            build(checker, folder, experimental_simd=True)
+            binary = (Path(folder) / 'module.wasm').read_bytes()
+            rows = dynamic.measure(review, binary, checksum=True)
+        self.assertEqual([r['value'] for r in rows], [1179648, 946804, 1107572, 946804, 1179648])
+        self.assertEqual([r['raw'] for r in rows], [r['weighted'] for r in rows])
+        self.assertGreater(rows[2]['raw'], rows[1]['raw'])
+        with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
+            probe.profile.instrument(binary)
+
     def test_llvm_counts_distinguish_unnamed_direct_functions(self):
         functions, names = probe.llvm_counts("""
 00000004 <CODE>:
@@ -38,7 +91,7 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual(names, {0x6e: 'i8x16.add', 0x8e: 'i16x8.add'})
 
     @unittest.skipUnless(shutil.which('llvm-objdump') and shutil.which('node'), 'requires LLVM and Node')
-    def test_direct_integer_fixture_rejects_unpriced_adds(self):
+    def test_direct_fixture_rejects_unpriced_simd(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         scalar, vector = (Path(folder.name) / f'{name}.wasm' for name in ('scalar', 'vector'))
@@ -49,13 +102,14 @@ class PricingProbeTests(unittest.TestCase):
         self.assertIn('Unpriced SIMD instruction', on['enforcement'])
         # Per shape: two array inputs and one array output (load/store
         # each), plus two loads, one add and a store for wrapping_add.
-        # Two extra splat/store/load/signed-extract sequences.
-        self.assertEqual(on['candidate_simd_static_cost'], 8 * 10 + 2 * 4)
-        self.assertEqual(on['distinct_opcodes'], 10)
-        for key in ('0x15 i8x16.extract_lane_s', '0x18 i16x8.extract_lane_s'):
+        # Four extra splat/store/load/extract sequences.
+        self.assertEqual(on['candidate_simd_static_cost'], 8 * 10 + 4 * 4)
+        self.assertEqual(on['distinct_opcodes'], 14)
+        for key in ('0x15 i8x16.extract_lane_s', '0x18 i16x8.extract_lane_s',
+                    '0x1f f32x4.extract_lane', '0x21 f64x2.extract_lane'):
             self.assertEqual(on['opcodes'][key]['explicit'], 1)
         log = probe.run('node', str(probe.HERE / 'direct-smoke.mjs'), str(scalar), str(vector))
-        self.assertEqual(log.count('8 integer shapes passed'), 2)
+        self.assertEqual(log.count('8 integer and 2 float shapes passed'), 2)
         del prices[0x8e]
         partial = probe.direct_inventory(vector, True, prices)
         self.assertIsNone(partial['candidate_simd_static_cost'])

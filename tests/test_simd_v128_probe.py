@@ -1,4 +1,4 @@
-"""Opt-in integer SIMD128 lowering over the aggregate Wasm ABI."""
+"""Opt-in SIMD128 lowering over the aggregate Wasm ABI."""
 import base64
 from collections import Counter
 from pathlib import Path
@@ -129,6 +129,46 @@ export extern "C" fn check_{ty}() -> i32 {{
 '''
 
 
+def float_case(bits):
+    count = 128 // bits
+    return f'''
+export extern "C" fn check_f{bits}(x: u{bits}, y: u{bits}) -> i32 {{
+    let a = simd.splat(f{bits}, {count}, f{bits}_from_bits(x))
+    let b = simd.replace(a, {count - 1}, f{bits}_from_bits(y))
+    let lanes = simd.to_array(b)
+    if f{bits}_to_bits(lanes[{count - 1}]) != y {{ return 2 }}
+    let c = simd.from_array(lanes)
+    if f{bits}_to_bits(simd.extract(a, {count - 1})) != x {{ return 3 }}
+    if f{bits}_to_bits(simd.extract(c, 0)) != x {{ return 4 }}
+    if f{bits}_to_bits(simd.extract(c, {count - 1})) != y {{ return 5 }}
+    if a == c {{ return 1 }}
+    if a != c {{ return 0 }}
+    return 6
+}}
+'''
+
+
+RUN_FLOAT = r'''
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const {instance} = await WebAssembly.instantiate(fs.readFileSync(0));
+for (const [check, zero, sign, one, nan, signalling] of [
+    [instance.exports.check_f32, 0, 0x80000000, 0x3f800000, 0x7fc00001, 0x7f800001],
+    [instance.exports.check_f64, 0n, 0x8000000000000000n, 0x3ff0000000000000n,
+        0x7ff8000000000001n, 0x7ff0000000000001n],
+]) {
+    assert.equal(check(zero, sign), 1);
+    assert.equal(check(sign, zero), 1);
+    assert.equal(check(one, one), 1);
+    assert.equal(check(one, zero), 0);
+    for (const value of [nan, signalling]) {
+        assert.equal(check(value, value), 0);
+        assert.equal(check(one, value), 0);
+    }
+}
+'''
+
+
 RUN_CRANK = r'''
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -155,6 +195,43 @@ class V128ProbeTests(unittest.TestCase):
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])
         return checker
+
+    def test_float_operations(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "main.crk"
+            source.write_text('import "base:simd"\n' + float_case(32) + float_case(64) + 'fn main() {}\n')
+            _, checker, diagnostics, _ = compile_path(source)
+            self.assertEqual(diagnostics, [])
+            path = source.parent / "module.wasm"
+            with self.assertRaisesRegex(ValueError, "must be a bool"):
+                build(checker, folder, experimental_float_v128="false")
+            with self.assertRaisesRegex(ValueError, "hosted core"):
+                build(checker, folder, experimental_float_v128=True, wasi=True)
+            _, manifest = build(checker, folder)
+            scalar = path.read_bytes()
+            build(checker, folder, experimental_simd=True)
+            self.assertEqual(path.read_bytes(), scalar)
+            _, vector_manifest = build(checker, folder, experimental_float_v128=True, build_facts=True)
+            self.assertEqual(manifest, vector_manifest)
+            vector = path.read_bytes()
+            facts = json.loads((source.parent / "build.json").read_text())["wasm"]
+            self.assertTrue(facts["experimental_float_v128"])
+            self.assertTrue(facts["simd128"])
+            self.assertNotIn(b"target_features", scalar)
+            self.assertIn(b"target_features", vector)
+            with self.assertRaisesRegex(ValueError, "Unpriced SIMD instruction"):
+                profile.instrument(vector)
+            counts = sum((ops for _, ops in body_counts(vector)), Counter())
+            for splat, replace, extract, ne in ((0x13, 0x20, 0x1f, 0x42), (0x14, 0x22, 0x21, 0x48)):
+                self.assertEqual([counts[op] for op in (splat, replace, extract, ne)], [1, 1, 3, 2])
+            if shutil.which("llvm-objdump"):
+                report = inventory(path, True, candidate_prices(), by_index=True)
+                self.assertEqual(report["candidate_simd_static_cost"], report["static_occurrences"])
+            if shutil.which("node"):
+                for binary in (scalar, vector):
+                    result = subprocess.run(["node", "--input-type=module", "-e", RUN_FLOAT],
+                                            input=binary, capture_output=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode())
 
     def test_build_rejects_unsupported_modes_and_omits_unused_feature(self):
         with tempfile.TemporaryDirectory() as folder:
