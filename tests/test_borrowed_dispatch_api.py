@@ -20,8 +20,8 @@ SELECTION = BorrowedDispatch("Track", ("Counter", "Ledger"))
 
 
 class BorrowedDispatchAPITests(unittest.TestCase):
-    def checked(self):
-        _, checker, diagnostics, _ = compile_path(SOURCE)
+    def checked(self, source=SOURCE):
+        _, checker, diagnostics, _ = compile_path(source)
         self.assertEqual(diagnostics, [])
         return checker
 
@@ -39,6 +39,8 @@ class BorrowedDispatchAPITests(unittest.TestCase):
         for records in ((), ("Counter", "Counter")):
             with self.assertRaisesRegex(ValueError, "distinct"):
                 BorrowedDispatch("Track", records)
+        with self.assertRaises(TypeError):
+            BorrowedDispatch(None, ("Counter",))
         with self.assertRaises(TypeError):
             BorrowedDispatch("Track", "Counter")
         checker = self.checked()
@@ -61,10 +63,19 @@ class BorrowedDispatchAPITests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
     def test_same_ir_runs_on_all_four_backends(self):
-        checker = self.checked()
+        self.check_runners(SOURCE, SELECTION)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_shared_temporary_evaluates_once(self):
+        output = self.check_runners(SOURCE.with_name("borrowed-dispatch-temporary.crk"),
+                                    BorrowedDispatch("Read", ("Item",)))
+        self.assertEqual(output, ["10 20 2", "7"])
+
+    def check_runners(self, source, selection):
+        checker = self.checked(source)
         expected, actual = [], []
         Interpreter(lower(checker), output=expected.append).run()
-        ir, evidence = lower_with_native_evidence(checker, borrowed_dispatch=SELECTION)
+        ir, evidence = lower_with_native_evidence(checker, borrowed_dispatch=selection)
         self.assertTrue(evidence.certifies(ir))
         self.assertTrue(any(fn.attrs.get("indirect_target") for fn in ir.functions.values()))
         Interpreter(ir, output=actual.append, native_evidence=evidence).run()
@@ -78,3 +89,4 @@ class BorrowedDispatchAPITests(unittest.TestCase):
                 with self.subTest(command=cmd):
                     output = subprocess.check_output(cmd, timeout=30, text=True)
                     self.assertEqual(output.splitlines(), expected)
+        return actual

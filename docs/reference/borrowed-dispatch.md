@@ -57,6 +57,8 @@ clear operations.
 - Each dispatchable slot has a shared indirect caller. This includes inherited
   methods and instantiated defaults. The selected implementation receives
   one address for the duration of a checked shared or mutable loan.
+  A [shared receiver produced by an expression](../../tests/fixtures/borrowed-dispatch-temporary.crk)
+  is evaluated once and held until the call returns.
 - The receiver must be a plain concrete record. Other arguments are
   by-value scalars. Results may be scalars or void, including nested typed
   error results. Methods requiring capabilities are unsupported.

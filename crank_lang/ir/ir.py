@@ -56,7 +56,9 @@ class BorrowedDispatch:
     records: tuple[str, ...]
 
     def __post_init__(self):
-        if not isinstance(self.trait, str) or not self.trait:
+        if not isinstance(self.trait, str):
+            raise TypeError("expected a trait name")
+        if not self.trait:
             raise ValueError("expected a trait name")
         if not isinstance(self.records, tuple) or not all(isinstance(n, str) and n for n in self.records):
             raise TypeError("expected a tuple of record names")
