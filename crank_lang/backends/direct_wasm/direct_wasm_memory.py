@@ -434,7 +434,11 @@ class MemoryEmitter(FunctionEmitter):
                 cache = self.local(ty)
                 self.env[p.value] = cache
                 self.param_caches[cache] = (i, ty)
-                self.setup += local_get(i) + self.backend.load(ty) + local_set(cache)
+                read = self.backend.load(ty)
+                self.setup += local_get(i) + read + local_set(cache)
+                if self.backend.dwarf_slots is not None:
+                    from crank_lang.backends.direct_wasm.wasm_dwarf import CachedScalar
+                    self.backend.dwarf_slots[id(p)] = CachedScalar(ty.name, cache, read, local_get(cache) + store(ty))
             elif p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
                 self.env[p.value] = local_get(i)
             elif self.can_promote(p, ty):
