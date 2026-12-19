@@ -1,0 +1,6 @@
+// expect: E237
+type Box(comptime T: Type) { value: T }
+type Missing { value: bool }
+enum Event { Stop, Data { key: Box(i32), payload: Missing } }
+impl Equal for Event from fields
+fn main() {}

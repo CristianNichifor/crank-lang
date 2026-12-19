@@ -218,6 +218,9 @@ def _lacks_equal(ty, decls, equal_types):
     """The named type inside ty that is declared here without an Equal impl, or None."""
     while ty is not None and ty.elem is not None and ty.name in {"array", "slice", "buffer"}: ty = ty.elem
     if ty is None or ty.name not in decls or ty.name in equal_types: return None
+    # Generic data instances already compare structurally, as in Checker.user_equality.
+    # An impl for the bare constructor would itself be invalid (E220).
+    if ty.args and decls[ty.name].attrs.get("type_params"): return None
     return ty.name
 
 
