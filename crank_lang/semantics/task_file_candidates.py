@@ -79,8 +79,8 @@ def native_file_read_pairs(body, ir):
     """Index complete guarded scopes without crossing an enclosing task scope.
 
     Each branch emits its own frames inside the selected arm, after evaluating
-    the condition. A by-value collection loop also creates fresh frames and
-    finishes both joins in each iteration before advancing to the next item.
+    the condition. By-value collection loops and checked ranges create fresh
+    frames and finish both joins before advancing to the next item.
     """
     pairs = {}
     def visit(statements):
@@ -90,7 +90,9 @@ def native_file_read_pairs(body, ir):
             if node.kind == "for" and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias"):
                 visit(node.attrs.get("body", ()))
             if node.kind != "if": continue
-            if node.attrs.get("match_scope"):
+            if node.attrs.get("range_scope"):
+                visit(_range_iteration(node))
+            elif node.attrs.get("match_scope"):
                 pair = _native_file_read_pair(node, ir)
                 if pair is not None: pairs[id(node)] = pair
             else:
@@ -98,6 +100,40 @@ def native_file_read_pairs(body, ir):
                 visit(node.attrs.get("else", ()))
     visit(body)
     return pairs
+
+
+def _range_iteration(scope):
+    """Only descend through lower_range's index, while and matching step.
+
+    A defer can put the iteration in its own synthetic range scope. Do not
+    traverse an arbitrary while, a continue latch or a task wait to reach it.
+    """
+    outer = scope.attrs.get("body", ())
+    if not scope.attrs.get("match_scope") or scope.attrs.get("else") or len(outer) < 2: return ()
+    if any(n.attrs.get("task_wait") for n in outer): return ()
+    loop = outer[-1]
+    if loop.kind != "while" or len(loop.children) != 1 or any(n.kind != "bind" for n in outer[:-1]): return ()
+    indices = [n.attrs.get("binding") for n in outer[:-1] if n.attrs.get("loop_index")]
+    body = loop.attrs.get("body", ())
+    if len(indices) != 1 or indices[0] is None or not body: return ()
+    condition = loop.children[0]
+    if (condition.kind != "binary" or condition.value != "<" or len(condition.children) != 2
+            or condition.children[0].attrs.get("binding") != indices[0]):
+        return ()
+    step = body[-1]
+    if (step.kind != "assign" or step.value != "+=" or step.attrs.get("range_step")
+            or step.attrs.get("task_wait") or len(step.children) != 2
+            or step.children[1].kind != "literal" or step.children[1].value != 1
+            or not step.children[0].attrs.get("loop_step")
+            or step.children[0].attrs.get("binding") != indices[0]):
+        return ()
+    # A nested range has its own token. Leave its wrapper for visit().
+    if (len(body) == 2 and body[0].kind == "if" and body[0].attrs.get("range_scope")
+            and body[0].token == scope.token):
+        inner = body[0].attrs
+        if inner.get("latched") or inner.get("task_wait") or inner.get("else"): return ()
+        return inner.get("body", ())
+    return body[:-1]
 
 
 def _native_file_read_pair(scope, ir):

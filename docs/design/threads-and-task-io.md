@@ -319,11 +319,13 @@ forwarding calls, fail-fast policy, cancellation or deadlines qualify. Capture
 only the validated arguments, without moving any potentially failing or observable
 argument evaluation ahead of the first call.
 
-An eligible scope can occur in an ordinary conditional arm or inside a
-by-value collection `for` loop. The whole scope must finish within that
-iteration. Each visit captures fresh arguments and repeats the guard on the
-current descriptors, even when an earlier open used the same descriptor
-number. A join error exits before the next iteration. Mutable or borrowed
+An eligible scope can occur in an ordinary conditional arm, a by-value
+collection loop or an integer range loop without a `continue` latch. For
+ranges, require the checked loop index, bound comparison and matching
+increment. Both reads finish before the increment and any deferred close
+at the end of the iteration. Each visit captures fresh arguments and repeats
+the guard on the current descriptors, even when an earlier open used the
+same descriptor number. A join error exits before the next iteration. Mutable or borrowed
 iteration, `while`, range-loop latches and enclosing task scopes remain
 outside the experiment. No spawn can add tasks to an outer scope from a loop.
 
