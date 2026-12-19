@@ -28,13 +28,14 @@ int main(int argc, char **argv) {
     uni_cancel_read_wake wake;
     assert(uni_cancel_read_open(&wake)==0);
     struct timespec deadline={0,0};
-    if (mode=='e' || mode=='t' || mode=='h') {
+    int timed=mode=='e' || mode=='t' || mode=='h' || mode=='j';
+    if (timed) {
         assert(clock_gettime(CLOCK_MONOTONIC,&deadline)==0);
         deadline.tv_sec+=60;
     }
     trace_deadline=&deadline;
     trace_wake=&wake;
-    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || mode=='e' || mode=='t' || mode=='h') ? &deadline : NULL};
+    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || timed) ? &deadline : NULL};
     if (mode=='c' || mode=='r') assert(uni_cancel_read_signal(&wake)==0);
     if (mode!='n') uni_task_file_requested=&control;
     int result=uni_run();
@@ -46,6 +47,11 @@ int main(int argc, char **argv) {
         assert(!uni_pool.started);
         assert(control.results[0]==(mode=='r' ? INT_MIN : stopped));
         assert(control.results[1]==stopped);
+    }
+    if (mode=='i' || mode=='j') {
+        assert(trace_guards==1 && trace_queries==1 && trace_sent && !uni_pool.started);
+        /* The second pair sees the sticky wake before either lookup. */
+        assert(control.results[0]==UNI_CANCEL_READ_CANCELLED && control.results[1]==UNI_CANCEL_READ_CANCELLED);
     }
     if (mode=='l' || mode=='t') {
         int stopped=mode=='l' ? UNI_CANCEL_READ_CANCELLED : UNI_CANCEL_READ_DEADLINE;
@@ -81,16 +87,30 @@ int main(int argc, char **argv) {
 '''
 
 
-# Signal or expire the deadline after the real identity queries, while
+# Signal or expire the deadline after one or both real identity queries, while
 # the caller still owns both frames and before any worker can be started.
 GUARD = r'''
 #include <assert.h>
 #include <time.h>
+#include <sys/stat.h>
 UNI_RUNTIME_STORAGE struct timespec *trace_deadline;
 UNI_RUNTIME_STORAGE uni_cancel_read_wake *trace_wake;
+static int trace_lookup(int file, struct stat *info) {
+    int result=fstat(file,info);
+    if (++trace_queries==1) {
+        assert(result==0);
+        if (trace_guard=='i') assert(uni_cancel_read_signal(trace_wake)==0);
+        if (trace_guard=='j') *trace_deadline=(struct timespec){0,0};
+    }
+    return result;
+}
+#define fstat trace_lookup
 '''
 AFTER_GUARD = r'''
+#undef fstat
     ++trace_guards;
+    /* A wake after the first observed expiry cannot change this pair. */
+    if (trace_guard=='j') assert(uni_cancel_read_signal(trace_wake)==0);
     if (trace_guard=='s' || (trace_guard=='l' && trace_guards==2)) assert(uni_cancel_read_signal(trace_wake)==0);
     if (trace_guard=='e' || (trace_guard=='t' && trace_guards==2)
             || (trace_guard=='h' && trace_guards==3)) *trace_deadline=(struct timespec){0,0};
@@ -101,7 +121,7 @@ AFTER_GUARD = r'''
 # This also proves a real worker saw the caller's control across units.
 TRACE = r'''
 #include <assert.h>
-UNI_RUNTIME_STORAGE int trace_guard, trace_guards;
+UNI_RUNTIME_STORAGE int trace_guard, trace_guards, trace_queries;
 UNI_RUNTIME_STORAGE int trace_race, trace_worker_first, trace_between, trace_peer, trace_sent;
 '''
 BEFORE = r'''
@@ -116,6 +136,11 @@ BEFORE = r'''
     }
 '''
 AFTER = r'''
+    if ((trace_guard=='i' || trace_guard=='j') && !trace_sent) {
+        assert(!uni_running && !uni_pool.started && trace_queries==1);
+        assert(count==(trace_guard=='i' ? UNI_CANCEL_READ_CANCELLED : UNI_CANCEL_READ_DEADLINE));
+        if (slot.index) trace_sent=1;
+    }
     /* The third guard sees a hard link. The deadline elapsed during
        identity lookup. A later wake must not change the second outcome. */
     if (trace_guard=='h' && trace_guards==3) {
@@ -175,7 +200,7 @@ class TaskFileCancelLoweringTests(unittest.TestCase):
                           'h': '97 122\n120\n98 120\n120\nError.ReadFailed\n'}),
             (BRANCHES, 1, {'n': normal, 'c': stopped, 'd': stopped, 'b': race}),
             (BRANCHES, 2, {'n': normal, 'a': normal, 'c': stopped, 'd': stopped, 'w': race,
-                           'p': worker_first, 's': stopped, 'e': stopped}),
+                           'p': worker_first, 's': stopped, 'e': stopped, 'i': stopped, 'j': stopped}),
             (RIGHTS, 2, {'r': 'Error.NoReadRight\n0 0\n' * 2, 'u': 'Error.NoReadRight\n0 120\n' * 2}),
             (RIGHTS, 2, {'v': 'Error.NoReadRight\n120 0\nError.NoReadRight\n121 0\n'}),
         ):
