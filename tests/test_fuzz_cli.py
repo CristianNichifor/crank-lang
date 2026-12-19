@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,14 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class FuzzCliTests(unittest.TestCase):
-    def invoke(self, *args, env=None):
+    def invoke(self, *args, env=None, cwd=None):
         return subprocess.run([sys.executable, ROOT / 'crank', 'fuzz', *args],
-                              capture_output=True, text=True, timeout=30, env=env)
+                              capture_output=True, text=True, timeout=30, env=env, cwd=cwd)
 
     def test_help_and_invalid_arguments(self):
         help_result = self.invoke('--help')
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
-        for option in ('--seed', '--count', '--profile', '--release', '--json'):
+        for option in ('--seed', '--count', '--profile', '--release', '--json', '--replay',
+                       '--input', '--case', '--mutations', '--mutation-seed', '--reduced', '--steps'):
             self.assertIn(option, help_result.stdout)
         for args in [('--count', '0'), ('--count', '101'), ('--seed', '-1'),
                      ('--seed', str(1 << 64)), ('--seed', str((1 << 64) - 1), '--count', '2'),
@@ -33,6 +36,41 @@ class FuzzCliTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('Traceback', result.stderr)
                 self.assertNotIn('node and clang are required', result.stderr)
+
+    def test_replay_options_reject_conflicts_before_tools_are_needed(self):
+        for args in [('--input', 'seed.bin'), ('--steps', '1'), ('--reduced',), ('--mutation-seed', '0'),
+                     ('--replay', 'app.crk', '--seed', '0'), ('--replay', 'app.crk', '--count', '1'),
+                     ('--replay', 'app.crk', '--profile', 'mixed'),
+                     ('--replay', 'app.crk', '--input', 'seed.bin', '--case', 'report.json')]:
+            with self.subTest(args=args):
+                result = self.invoke(*args, env={**os.environ, 'PATH': ''})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertNotIn('node and clang are required', result.stderr)
+
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
+    def test_replay_command_preserves_input_path_and_step_failure_from_another_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            program = folder / "test app's input.crk"
+            program.write_text('fn main() { print(1) }\n')
+            source = folder / 'seed input.bin'
+            source.write_bytes(b'\xff')
+            result = self.invoke('--replay', program.name, '--input', source.name,
+                                 '--release', '--steps', '1', cwd=folder)
+            self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(report['program'], str(program))
+            self.assertEqual(report['outcome'], 'inconclusive')
+            self.assertIn('(1 steps)', report['detail'])
+            self.assertEqual(report['input_bytes'], 1)
+            self.assertEqual(report['input_base64'], '/w==')
+            self.assertEqual(report['steps'], 1)
+            self.assertTrue(report['release'])
+            reproduced = subprocess.run(shlex.split(report['replay']), cwd=ROOT, timeout=30,
+                                        capture_output=True, text=True)
+            self.assertEqual(reproduced.returncode, 1, reproduced.stderr)
+            self.assertEqual(json.loads(reproduced.stdout), report)
 
     def test_missing_toolchain_is_reported(self):
         result = self.invoke(env={**os.environ, 'PATH': ''})
