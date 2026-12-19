@@ -224,6 +224,27 @@ on cleanup and closes its own copy. The launcher may close its copy
 after `share` succeeds. A retained connection can delay EOF at the peer.
 Do not log, reuse or forward the sharing record.
 
+## Send a fixed request and wait for a response
+
+Some peers wait for TCP EOF before sending their reply. Set
+`--request-bytes N` to send exactly N bytes from guest stdout and then
+shut down the connection's write side. The peer can still send a reply.
+Use `io.write_stream` for the request so the bytes reach the host before
+the guest blocks on `io.read` or `io.read_exact`. The count includes all
+stdout bytes, including text from `print`.
+
+N ranges from 0 to 18446744073709551615. Zero finishes the write side at
+session start. The limit applies across all writes and counts only bytes
+accepted by TCP. Guest stdout ending early or producing any extra byte
+fails the session with status 1. No excess byte reaches the peer. Bytes
+already sent cannot be recalled. The session and idle deadlines still apply.
+
+Use this option only with exclusive control of the connection. TCP
+shutdown affects every inherited or shared copy of that connection,
+including copies retained by the launcher. In listener mode only the
+accepted connection is affected. Without this option, output remains
+open for normal duplex use until the session ends.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -244,8 +265,8 @@ Do not log, reuse or forward the sharing record.
 - Give the session exclusive access. The relay can read ahead and keeps
   one pending chunk of at most 64 KiB in each direction, in addition to
   kernel buffers. EOF from the peer closes guest input while output
-  continues. The host closes its descriptor on exit. Other copies held
-  by the launcher must also close before the peer can observe EOF.
+  continues. The host closes its descriptor on exit. Without `--request-bytes`,
+  copies held by the launcher must also close before the peer can observe EOF.
 - `--timeout` sets a time limit in seconds (default 30, maximum 86400).
   Connection setup (connect or accept) and the guest session each have
   this budget.

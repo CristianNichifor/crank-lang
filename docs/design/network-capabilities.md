@@ -100,6 +100,16 @@ The numeric slice does not establish socket availability, concurrency,
 TLS, address-family portability or networking speed. Those remain exits
 of the corresponding later implementation and measurement slices.
 
+## Connected stream host
+
+The [crank-stream launcher](../../tools/connected_stream/README.md) checks
+an explicit numeric peer grant and retains the TCP socket. Its optional
+`--request-bytes N` policy shuts down TCP writes after N bytes while keeping
+the response path open. The guest receives ordinary byte pipes and uses
+`core:io` for transfers. Possessing a stream token alone provides no proof
+of a peer grant. The socket operations proposed above still require a
+dedicated host capability and checked permission.
+
 ## Private loopback probe
 
 [The host probe](../../tools/checks/loopback_probe.py) exercises the private
