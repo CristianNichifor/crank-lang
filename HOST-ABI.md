@@ -92,6 +92,14 @@ the program reaches the function that uses it. The handle is the one a
 `core.host.FileAccess` token carries (SPEC.md, "File handles"): `core.fs.read` is one
 `file_read` of at most 2^30 bytes, `write` one `file_write` of all its bytes and
 `close` one `file_close`. Native builds use POSIX or Windows CRT file descriptors.
+The Windows native, interpreter and Node adapters require UTF-8 for
+`path_open`. They preserve a leading U+FEFF and reject malformed sequences
+with `InvalidPath`. The native adapter uses
+[MultiByteToWideChar](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar)
+with strict UTF-8 validation and the
+[wide CRT open](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/sopen-s-wsopen-s?view=msvc-170)
+so the current Windows code page cannot change which file opens.
+
 For `read_at`, POSIX uses `pread`. On Windows the interpreter and native
 runtime use [ReOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile)
 on the held disk object for a temporary read-only handle with its own cursor.

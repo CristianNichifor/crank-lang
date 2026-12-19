@@ -61,9 +61,11 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_
 #include <sys/stat.h>
 #define UNI_OPEN_READ (_O_RDONLY|_O_BINARY)
 #define UNI_OPEN_DIRECTORY UNI_OPEN_READ
-static int uni_sys_open(const char *name, int flags) {
+/* Declare the kernel32 call without introducing windows.h macros. */
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int,unsigned long,const char *,int,wchar_t *,int);
+static int uni_sys_open(const wchar_t *name, int flags) {
     int handle;
-    int cause = _sopen_s(&handle, name, flags, _SH_DENYNO, 0);
+    int cause = _wsopen_s(&handle, name, flags, _SH_DENYNO, 0);
     if (cause) { errno = cause; return -1; }
     return handle;
 }
@@ -123,10 +125,24 @@ static int uni_file_failure(int cause) {
 /* What the path of the host names, for reading. open(2) takes a directory as a
    file, so that is refused here. */
 static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
+#ifdef _WIN32
+    /* CP_UTF8 and MB_ERR_INVALID_CHARS. Never resolve a lossy substitute
+       or let the active Windows code page select a different file. */
+    if (!length) return UNI_FILE_NOT_FOUND;
+    if (length>0x7fffffffULL || length>=SIZE_MAX/sizeof(wchar_t)) return UNI_FILE_INVALID_PATH;
+    wchar_t *name=malloc((length+1)*sizeof(wchar_t));
+    if (!name) return UNI_FILE_FAILED;
+    /* Each UTF-16 code unit needs at least one UTF-8 input byte. */
+    int count=MultiByteToWideChar(65001,8,(const char *)path,(int)length,name,(int)length);
+    if (!count) { free(name); return UNI_FILE_INVALID_PATH; }
+    for (int i=0;i<count;++i) if (!name[i]) { free(name); return UNI_FILE_INVALID_PATH; }
+    name[count]=0;
+#else
     char *name=malloc(length+1);
     if (!name) return UNI_FILE_FAILED;
     for (uni_u64 i=0;i<length;++i) { if (!path[i]) { free(name); return UNI_FILE_INVALID_PATH; } name[i]=(char)path[i]; }
     name[length]=0;
+#endif
     int handle;
     do handle=uni_sys_open(name,directory ? UNI_OPEN_DIRECTORY : UNI_OPEN_READ); while (handle<0 && errno==EINTR);
     handle=uni_file_above(handle);

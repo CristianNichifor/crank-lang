@@ -100,8 +100,14 @@ export const nodeFiles = {
   // What a path of the host names, links followed.
   openPath(path, directory) {
     if (path.includes(0)) return INVALID_PATH;
+    let name = Buffer.from(path);
+    if (process.platform === 'win32') {
+      // Preserve an initial U+FEFF and reject malformed paths before opening.
+      try { name = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(name); }
+      catch { return INVALID_PATH; }
+    }
     let opened;
-    try { opened = openSync(Buffer.from(path), directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) { return failure(error); }
+    try { opened = openSync(name, directory ? O_RDONLY | O_DIRECTORY : O_RDONLY); } catch (error) { return failure(error); }
     // open(2) takes a directory for reading.
     return checked(opened, found => !directory && found.isDirectory() ? DIRECTORY : 0);
   },

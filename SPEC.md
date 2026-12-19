@@ -1660,7 +1660,9 @@ around it, is proved to stay beneath its working directory. `core.host.take_anyw
 - `fs.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!FileAccess`: an existing file,
   for reading. Links are followed, and FIFOs and devices open; a directory is
   refused. `fs.read_path(ref AnywhereAccess, space: mut Allocator, name: []u8) ->
-  fs.Error!Buffer(u8)` reads it whole.
+  fs.Error!Buffer(u8)` reads it whole. Native POSIX paths are raw bytes.
+  On Windows the native, interpreter and Node hosts decode the name as UTF-8,
+  preserving an initial U+FEFF. Malformed UTF-8 fails with `InvalidPath`.
 - `dir.open_path(ref AnywhereAccess, name: []u8) -> fs.Error!DirectoryAccess`: a directory, with
   the rights of the token. From there on no link is followed and nothing leads out.
 

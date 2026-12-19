@@ -117,6 +117,11 @@ def open_path(path, directory):
     """Open what a path of the host names for reading, links followed."""
     if 0 in path:
         return INVALID_PATH
+    if os.name == "nt":
+        try:
+            path = path.decode("utf-8")
+        except UnicodeDecodeError:
+            return INVALID_PATH
     try:
         handle = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
                          | (getattr(os, "O_DIRECTORY", 0) if directory else 0))
