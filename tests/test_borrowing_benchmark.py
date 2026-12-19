@@ -33,8 +33,8 @@ class BorrowingHarnessTests(unittest.TestCase):
             (policy/'scaling_cur_freq').write_text('1234000\n')
             (cpu/'cpufreq/boost').write_text('1\n')
             with patch.object(b.os,'cpu_count',return_value=8), \
-                 patch.object(b.os,'sched_getaffinity',return_value={3,1}), \
-                 patch.object(b.os,'getloadavg',return_value=(0.1,0.2,0.3)):
+                 patch.object(b.os,'sched_getaffinity',create=True,return_value={3,1}), \
+                 patch.object(b.os,'getloadavg',create=True,return_value=(0.1,0.2,0.3)):
                 result=b.host_snapshot(proc,cpu)
             self.assertEqual(result['cpu_models']['value'],['Example CPU'])
             self.assertEqual(result['logical_cpu_count']['value'],8)
@@ -45,9 +45,13 @@ class BorrowingHarnessTests(unittest.TestCase):
             self.assertEqual(result['cpufreq_boost']['value'],'1')
             self.assertIsNone(result['intel_pstate_no_turbo']['value'])
             self.assertTrue(result['intel_pstate_no_turbo']['unavailable'])
-            with patch.object(b.os,'sched_getaffinity',side_effect=OSError('denied')), \
-                 patch.object(b.os,'getloadavg',side_effect=OSError('unsupported')):
+            with patch.object(b.os,'sched_getaffinity',create=True,side_effect=OSError('denied')), \
+                 patch.object(b.os,'getloadavg',create=True,side_effect=OSError('unsupported')):
                 unavailable=b.host_snapshot(root/'absent',root/'absent')
+            with patch.object(b,'os',SimpleNamespace(cpu_count=lambda:8)):
+                missing=b.host_snapshot(root/'absent',root/'absent')
+            self.assertIsNone(missing['allowed_cpus']['value'])
+            self.assertIn('sched_getaffinity',missing['allowed_cpus']['unavailable'])
             self.assertIsNone(unavailable['cpu_models']['value'])
             self.assertEqual(unavailable['frequency_policies'],{})
             self.assertEqual(unavailable['allowed_cpus']['unavailable'],'denied')

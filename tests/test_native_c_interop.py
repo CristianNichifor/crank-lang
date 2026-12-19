@@ -465,7 +465,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
             'text.o': b'not ELF',
             'archive.o': b'!<arch>\n',
             'bitcode.o': b'BC\xc0\xde',
-            'shared.o': Path('/bin/true').read_bytes(),
+            'executable.o': Path(sys.executable).read_bytes(),
             'wrong-machine.o': bytes(wrong_machine),
             'valid-but-wrong-suffix.bc': valid.read_bytes(),
         }

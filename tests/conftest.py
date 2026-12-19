@@ -504,26 +504,18 @@ PLATFORM_GAPS = {
         # AddressSanitizer on macOS prints a symbolizer warning on stderr: 2 tests
         "tests/test_task_scope.py::TaskScopeTest::test_a_task_with_its_own_scope_runs_beside_the_caller": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
         "tests/test_task_scope.py::TaskScopeTest::test_the_code_beside_a_task_stays_out_of_its_arena": "AddressSanitizer on macOS prints a symbolizer warning on stderr",
-        # os.sched_getaffinity is Linux only: 1 tests
-        "tests/test_borrowing_benchmark.py::BorrowingHarnessTests::test_host_snapshot_reads_policy_and_handles_unavailable_fields": "os.sched_getaffinity is Linux only",
-        # Mach-O symbol names carry a leading underscore: 1 tests
-        "tests/test_c_export_host_gaps.py::HostGapTests::test_two_libraries_may_have_an_error_enum_of_one_name": "Mach-O symbol names carry a leading underscore",
         # case arguments are split differently on macOS (not yet traced): 1 tests
         "tests/test_kv_benchmark.py::CaseTests::test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own": "case arguments are split differently on macOS (not yet traced)",
         # macOS limits a path to 1024 bytes: 1 tests
         "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_a_report_is_one_whole_line_for_any_path": "macOS limits a path to 1024 bytes",
         # the host C program fails -Werror under Apple clang (not yet traced): 1 tests
         "tests/test_library_trap_reports.py::LibraryTrapReportTests::test_export_called_during_a_foreign_call": "the host C program fails -Werror under Apple clang (not yet traced)",
-        # macOS has no /bin/true: 1 tests
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_invalid_or_missing_object_optin_does_not_create_output": "macOS has no /bin/true",
         # tools/icount.c needs linux/perf_event.h: 1 tests
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable": "tools/icount.c needs linux/perf_event.h",
         # ld64 refuses symbols left undefined at link time: 1 tests
         "tests/test_recipes.py::EmitCTests::test_an_import_is_left_to_the_build_that_links": "ld64 refuses symbols left undefined at link time",
         # macOS make 3.81 reports the output up to date (not yet traced): 1 tests
         "tests/test_recipes.py::EmitCTests::test_the_dependency_file_survives_odd_names_and_names_the_config": "macOS make 3.81 reports the output up to date (not yet traced)",
-        # nm lists Mach-O symbols differently, so the weak pool is not found (not yet traced): 1 tests
-        "tests/test_task_scope.py::TaskScopeTest::test_threaded_native_matches_the_sequential_executor": "nm lists Mach-O symbols differently, so the weak pool is not found (not yet traced)",
     },
 }
 GAPS = PLATFORM_GAPS.get(sys.platform, {})

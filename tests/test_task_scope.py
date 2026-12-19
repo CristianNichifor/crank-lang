@@ -186,9 +186,13 @@ class TaskScopeTest(unittest.TestCase):
                 self.assertIn("uni_task_group(u_task_group", "".join(p.read_text() for p in (native / ".native-cache").glob("*.c")))
                 self.assertEqual(run(native / "program").stdout.splitlines(), interpreter, threads)
                 symbols = subprocess.run(["nm", native / "program"], capture_output=True, text=True, check=True).stdout
-                pools = [line.split()[1] for line in symbols.splitlines() if line.endswith(" uni_pool")]
+                # Darwin prefixes C symbols and initializes pthread locks
+                # with nonzero signatures, placing the pool in __DATA,__data.
+                darwin = sys.platform == "darwin"
+                symbol = "_uni_pool" if darwin else "uni_pool"
+                pools = [line.split()[-2] for line in symbols.splitlines() if line.endswith(" " + symbol)]
                 self.assertEqual(len(pools), 1, "one pool definition per program")
-                self.assertIn(pools[0], ("B", "b"))
+                self.assertIn(pools[0], ("D", "d") if darwin else ("B", "b"))
             for fixture in (FIXTURE, SELECTED, ARGUMENTS):
                 plain = build(fixture, Path(folder) / "plain", "--target", "native")
                 threaded = build(fixture, Path(folder) / "threaded", "--target", "native", "--threads", "4")
