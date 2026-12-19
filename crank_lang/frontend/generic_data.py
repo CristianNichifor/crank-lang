@@ -2,6 +2,7 @@
 import copy
 import re
 
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.semantics import affine
 # Raw pointers and C function pointers (c_interop): one word, no declaration.
 _MACHINE_WORD_TYPES = frozenset(("Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"))
@@ -9,10 +10,9 @@ from crank_lang.frontend.frontend import Fault, Node, Ty, clone_ast, TYPES, VOID
 
 
 _DATA_SCALARS = TYPES - {"void", "Type", "ByteBuilder"}
-_SIMD_LANES = {Ty(lane): count for count, lanes in [
-    (16, ("i8", "u8")), (8, ("i16", "u16")),
-    (4, ("i32", "u32", "f32")), (2, ("i64", "u64", "f64"))
-] for lane in lanes}
+# Only fixed-width integer lanes participate in the 128-bit vector ABI.
+_SIMD_LANES = {Ty(name): 128 // row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
+_SIMD_LANES.update({Ty("f32"): 4, Ty("f64"): 2})
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
 _MAX_DISPLAY_LENGTH = 4096
