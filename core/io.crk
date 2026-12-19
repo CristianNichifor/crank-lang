@@ -68,6 +68,25 @@ export fn read(input: ref host.Stream, into: mut []u8) -> Error!usize {
     return count as usize
 }
 
+pub error ExactReadError {
+    include Error,
+    UnexpectedEof = "stream ended before the requested bytes arrived",
+}
+
+/// Fill exactly the caller's slice without allocating or reading ahead.
+/// Reset received on entry and advance it after each successful read.
+/// On UnexpectedEof or InputFailed, into[0..received] holds the bytes
+/// consumed by this call. Even an empty slice requires read authority.
+export fn read_exact(input: ref host.Stream, into: mut []u8, received: mut usize) -> ExactReadError!void {
+    received = 0
+    if !host.can_read(input) or host.stream_handle(input) != 0 { fail ExactReadError.NoInputRight }
+    while received < into.len {
+        let n = try read(input, mut into[received..])
+        if n == 0 { fail ExactReadError.UnexpectedEof }
+        received += n
+    }
+}
+
 export fn write_stream(output: ref host.Stream, data: []u8) -> Error!void {
     if !host.can_write(output) { fail Error.NoOutputRight }
     return write_to(host.stream_handle(output), data)

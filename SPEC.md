@@ -1675,6 +1675,16 @@ descriptor 2 under `--wasi`. Results that allocate take the allocator explicitly
 `read_file` place the returned buffer in `space` (an Arena, a SystemAllocator
 or a forwarded Allocator); there is no implicit allocator. The `write_stderr` intrinsic behind the stderr handle and
 `core.host.stream_handle` are reserved to `core.*` modules (E204).
+
+`core.io.read_exact(ref Stream, into: mut []u8, received: mut usize) -> io.ExactReadError!void`
+fills exactly the given slice without allocating or reading ahead. Each call
+sets `received` to zero before checking the input right and handle, then adds
+the count from each successful read. An empty slice requires the same authority
+but makes no host read. Early EOF gives `UnexpectedEof`, a host failure gives
+`InputFailed`, and a denied stream gives `NoInputRight`. On failure the
+stream remains advanced by `received` bytes, available in `into[0..received]`.
+Success means `received == into.len`.
+
 `Host.files` is a `DirectoryAccess`: the working directory of the process, with the rights to
 read (1) and write (2), which only shrink (`core.dir.read_only`). It opens
 nothing and needs no `close`; `core.host.take_files(move host)` takes it out of the
