@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,22 @@ from crank_lang.backends.c.native_build import host_target
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "tests/pass/simd-int.crk"
+
+
+def vector_blends(ir, lanes, width):
+    """Count packed selects, including Clang 20's complementary bit masks."""
+    shape = f"<{lanes} x i{width}>"
+    # Within each function Clang names temporary SSA values with numbers.
+    # Require both halves of a blend to reach the same OR, so an unrelated
+    # integer operation (such as clearing a sign bit) cannot satisfy the test.
+    pattern = re.compile(
+        rf"(?P<inverse>%\d+) = xor {shape} (?P<mask>%\d+), [^\n]*-1[^\n]*\n"
+        rf"(?:[ \t]*%\d+ = bitcast [^\n]+\n)*"
+        rf"[ \t]*(?P<left>%\d+) = and {shape} %\d+, (?P=inverse)\s+"
+        rf"(?P<right>%\d+) = and {shape} %\d+, (?P=mask)\s+"
+        rf"%\d+ = or {shape} (?P=left), (?P=right)\b"
+    )
+    return ir.count(f"select <{lanes} x i1>".encode()) + len(pattern.findall(ir.decode()))
 
 
 class NativeSimdCliTests(unittest.TestCase):
@@ -76,7 +93,7 @@ class NativeSimdCliTests(unittest.TestCase):
                     for lanes, width in ((4, 32), (2, 64)):
                         # select_less uses one blend. Each extremum uses two,
                         # for the ordered choice and the final NaN override.
-                        self.assertEqual(ir.count(f"select <{lanes} x i1>".encode()), 5 if enabled else 0)
+                        self.assertEqual(vector_blends(ir, lanes, width), 5 if enabled else 0)
                         self.assertEqual(f"and <{lanes} x i{width}>".encode() in ir, enabled)
                         self.assertEqual(f"@llvm.sqrt.v{lanes}f{width}".encode() in ir, enabled and has_sqrt)
                     if options == ["--native-simd"]:
