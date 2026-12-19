@@ -1,3 +1,6 @@
 pub enum Option(comptime T: Type) { None, Some(T) }
 pub fn is_some(comptime T: Type, value: ref Option(T)) -> bool
 pub fn unwrap_or(comptime T: Type, value: Option(T), fallback: T) -> T
+pub fn unwrap_or_else(comptime T: Type, value: Option(T), fallback: ref fn() -> T) -> T
+pub fn map(comptime T: Type, comptime U: Type, value: Option(T), transform: ref fn(T) -> U) -> Option(U)
+pub fn and_then(comptime T: Type, comptime U: Type, value: Option(T), lookup: ref fn(T) -> Option(U)) -> Option(U)
