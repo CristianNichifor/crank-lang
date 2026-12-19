@@ -16,6 +16,7 @@ from crank_lang.frontend.error_handlers import TRY_FAILED, TRY_FAILED_END
 
 ROOT = Path(__file__).resolve().parents[2]
 TIMEOUT = 15  # seconds for one test
+WINDOWS_TRAPS = (0xC000001D, 0x80000003)  # illegal instruction, breakpoint
 TRAP_REPORT = re.compile(r"(?:.*:\d+:\d+: )?error\[(R\d+)\]: .*")
 
 
@@ -109,10 +110,16 @@ def _native_child(library, symbol, output, errors, leaks):
     ctypes.CDLL(None).fflush(None)
 
 
+def native_trap_status(status):
+    """Clang trap instructions end executables by signal or Windows exception."""
+    if sys.platform == "win32":
+        return status in WINDOWS_TRAPS
+    return status in (-signal.SIGILL, -signal.SIGTRAP)
+
+
 def _subprocess_outcome(status, timeout, output, errors, receipt):
     # A native trap may escape ctypes (including one in another thread).
-    # These are Windows illegal instruction and breakpoint exceptions.
-    exception = status in (0xC000001D, 0x80000003) or (status == 1 and receipt == "null")
+    exception = status in WINDOWS_TRAPS or (status == 1 and receipt == "null")
     if exception:
         return _reported_trap(output, errors) or Outcome("native exception without a trap report", None, output, errors)
     outcome = _native_outcome(status, timeout, output, errors)

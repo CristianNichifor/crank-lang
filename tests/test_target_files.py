@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.frontend.target_files import TARGETS, file_target, module_stem
@@ -239,7 +240,7 @@ class CommandTests(TargetFileCase):
                                 (("--target", "wasm", "--wasm-backend", "direct"), "wasm"), (("--target", "wasm", "--wasi"), "wasm")):
             built = crank("build", *arguments, "-o", out, FIXTURES / "main.crk")
             self.assertEqual(built.returncode, 0, built.stderr)
-            command = [out / "program"] if name == "native" else ["node", ROOT / "runtime/js/wasm-call.mjs", out]
+            command = [out / host_target().program_name] if name == "native" else ["node", ROOT / "runtime/js/wasm-call.mjs", out]
             if "--wasi" in arguments: continue
             self.assertEqual(subprocess.run(command, capture_output=True, text=True, timeout=30).stdout, f"{name} 7\n", arguments)
 

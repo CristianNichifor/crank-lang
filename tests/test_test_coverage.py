@@ -11,12 +11,13 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.tooling.coverage import ranges
 
-MAIN = "tests/fixtures/coverage/main.crk"
-MATCH = "tests/fixtures/coverage/match.crk"
-ARMS = "tests/fixtures/coverage/arms.crk"
-LOOPS = "tests/fixtures/coverage/loops.crk"
-ERRORS = "tests/fixtures/coverage/errors.crk"
-HELPER = "tests/fixtures/coverage/helper.crk"
+FIXTURES = Path("tests/fixtures/coverage")
+MAIN = str(FIXTURES / "main.crk")
+MATCH = str(FIXTURES / "match.crk")
+ARMS = str(FIXTURES / "arms.crk")
+LOOPS = str(FIXTURES / "loops.crk")
+ERRORS = str(FIXTURES / "errors.crk")
+HELPER = str(FIXTURES / "helper.crk")
 
 
 def crank_test(*args, file=MAIN):
