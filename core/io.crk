@@ -1,7 +1,7 @@
 module core.io
 
 import "core:host"
-import "core:fs"
+import "core:file_read"
 
 // The names are kept apart from fs.Error and parse.Error, so one error enum
 // can include all three.
@@ -74,7 +74,7 @@ export fn write_stream(output: ref host.Stream, data: []u8) -> Error!void {
 }
 
 pub error CopyError {
-    include fs.Error,
+    include file_read.Error,
     include Error,
     EmptyScratch = "file copy needs scratch space",
 }
@@ -89,7 +89,9 @@ pub error CopyError {
 /// import "core:host"
 /// import "core:io"
 ///
-/// fn main(system: host.Host) -> io.CopyError!void {
+/// error Failure { include fs.Error, include io.CopyError }
+///
+/// fn main(system: host.Host) -> Failure!void {
 ///     mut file = try fs.open_path(system.anywhere, "report.txt")
 ///     defer fs.discard(move file)
 ///     mut block = [1024]u8 { repeat 0 }
@@ -107,7 +109,7 @@ export fn copy_file_to_stream(file: mut host.FileAccess, output: ref host.Stream
         let remaining = limit - copied
         mut size = scratch.len
         if remaining < size as u64 { size = remaining as usize }
-        let count = try fs.read(mut file, mut scratch[0..size])
+        let count = try file_read.read(mut file, mut scratch[0..size])
         if count == 0 { break }
         try write_to(handle, scratch[0..count])
         copied += count as u64
