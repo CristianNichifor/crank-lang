@@ -316,6 +316,7 @@ class Interpreter:
         self.input_reader = input_reader
         self.stream_reader = None
         self.byte_writer = byte_writer
+        self.network_grant = self.network_connection = None
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
@@ -1562,6 +1563,28 @@ class Interpreter:
             if len(raw) != len(into): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return 0
+        if name == "host_net_take":
+            if self.network_grant is None or self.network_connection is not None: return -1
+            self.network_connection, self.network_grant = self.network_grant, None
+            return 0
+        if name in {"host_net_close", "host_net_read", "host_net_write"}:
+            if self.network_connection is None: return -1
+            reader, writer = self.network_connection
+            try:
+                if name == "host_net_close":
+                    if self.expr(args[0]) != 1: return -1
+                    self.network_connection = None
+                    try: reader.close()
+                    finally: writer.close()
+                    return 0
+                if name == "host_net_write":
+                    data = self.expr(args[0])
+                    return writer.write(bytes(islice(data, 65536))) if len(data) else 0
+                into = self.expr(args[0].children[0])
+                raw = reader.read(min(len(into), 65536)) if len(into) else b""
+                for index, byte in enumerate(raw): into[index] = byte
+                return len(raw)
+            except OSError: return -1
         if name == "host_stdin_read":
             into = self.expr(args[0].children[0])
             reader = self.stream_reader or self.input_reader
