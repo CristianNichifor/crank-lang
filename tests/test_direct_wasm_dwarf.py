@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
+from crank_lang.backends.direct_wasm.wasm_binary import Module
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
@@ -45,18 +46,34 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.probe = self.root / 'lines.wasm'
         self.probe.write_bytes(append_debug_line(self.binary))
 
-    def test_only_one_section_is_appended(self):
+    def test_only_debug_sections_are_appended(self):
         extended = self.probe.read_bytes()
         self.assertTrue(extended.startswith(self.binary))
         before, after = sections(self.binary), sections(extended)
-        self.assertEqual(after[:-1], before)
-        self.assertEqual(after[-1][0], 0)
-        self.assertEqual(Reader(after[-1][1]).name(), '.debug_line')
+        self.assertEqual(after[:-3], before)
+        self.assertEqual([(kind, Reader(data).name()) for kind, data in after[-3:]],
+                         [(0, '.debug_line'), (0, '.debug_abbrev'), (0, '.debug_info')])
         with self.assertRaisesRegex(ValueError, 'already has'):
             append_debug_line(extended)
         build(checked(self.root / 'main.crk'), self.root / 'release')
         with self.assertRaisesRegex(ValueError, 'line-table'):
             append_debug_line((self.root / 'release/module.wasm').read_bytes())
+
+    def test_imports_and_helpers_have_no_subprograms(self):
+        module = Module()
+        imported = module.import_function('host', 'read', (), None)
+        helper = module.declare_function((), None)
+        module.define_function(helper, (), b'')
+        body = module.declare_function((), None)
+        module.define_function(body, (), b'\x01', [(0, 'main.crk', 2)])
+        module.set_debug_data({imported: 'imported', helper: 'helper', body: 'entry'})
+        info = sections(append_debug_line(module.encode()))[-1][1]
+        self.assertIn(b'entry\0', info)
+        self.assertNotIn(b'imported', info)
+        self.assertNotIn(b'helper', info)
+        module.set_debug_data({body: 'bad\0name'})
+        with self.assertRaisesRegex(ValueError, 'invalid function name'):
+            append_debug_line(module.encode())
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_engine_results_are_unchanged(self):
@@ -121,3 +138,31 @@ for (const path of process.argv.slice(1)) {
         self.assertEqual(ends, sorted(expected_ends))
         self.assertEqual({Path(files[f - 1]).name for _, f, _ in rows}, {'main.crk', 'mathlib.crk'})
         self.assertGreaterEqual(len(ends), 2)
+
+        info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertEqual(info.count('DW_TAG_compile_unit'), 1)
+        self.assertIn('DW_AT_stmt_list', info)
+        functions = info.split('DW_TAG_subprogram')[1:]
+        self.assertEqual(len(functions), 2)
+        ranges = {}
+        for function in functions:
+            name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', function)[1]
+            low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+            self.assertEqual(boundaries[low], high)
+            ranges[name] = (low, high)
+        self.assertEqual(set(ranges), {'add', 'sub'})
+        for address, file, line in rows:
+            if Path(files[file - 1]).name == 'main.crk':
+                low, high = ranges['add' if line < 9 else 'sub']
+                self.assertTrue(low <= address < high)
+
+        symbolizer = shutil.which('llvm-symbolizer-22') or shutil.which('llvm-symbolizer')
+        if symbolizer:
+            for address, file, line in rows:
+                output = subprocess.run([symbolizer, '--obj=' + str(self.probe), hex(address)],
+                                        capture_output=True, text=True, check=True, timeout=20).stdout
+                function = next(name for name, (low, high) in ranges.items() if low <= address < high)
+                self.assertEqual(output.splitlines()[0], function)
+                self.assertIn(f'{Path(files[file - 1]).name}:{line}:', output)
