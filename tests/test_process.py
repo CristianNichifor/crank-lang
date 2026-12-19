@@ -1,5 +1,6 @@
 """core:process: run a child, capture its output, and E209 on both Wasm backends."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -120,6 +121,67 @@ fn main(host: Host) -> Error!void {
             self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
             close.assert_called_once_with(123)
         self.assertEqual(handles, b"?" * 8)
+
+    def test_capture_honors_unusable_tmpdir(self):
+        handles = bytearray(b"?" * 8)
+        with patch.dict(os.environ, {"TMPDIR": str(self.folder / "missing")}):
+            self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+        self.assertEqual(handles, b"?" * 8)
+
+    def test_native_capture_setup_failure_prevents_spawn(self):
+        # Fail either safety step on the second file. Both descriptors must
+        # close, and a child must never write to a still-named output file.
+        source = self.folder / "capture.c"
+        source.write_text(r"""
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+typedef uint8_t uni_u8;
+typedef uint64_t uni_u64;
+typedef int32_t uni_i32;
+static int files[2], count, refuse_unlink;
+static int capture(char *name) {
+    assert(count < 2);
+    return files[count++] = mkstemp(name);
+}
+static int remove_name(const char *name) {
+    if (count == 2 && refuse_unlink) { errno = EACCES; return -1; }
+    return unlink(name);
+}
+static int set_flags(int fd, int op, int flags) {
+    if (count == 2 && !refuse_unlink) { errno = EIO; return -1; }
+    return fcntl(fd, op, flags);
+}
+#define mkstemp capture
+#define unlink remove_name
+#define fcntl set_flags
+#include "c_process_runtime.h"
+#undef fcntl
+int main(void) {
+    const uni_u8 words[] = "sh\0-c\0echo started > marker";
+    uni_u8 handles[8];
+    for (refuse_unlink = 0; refuse_unlink <= 1; ++refuse_unlink) {
+        count = 0;
+        memset(handles, '?', sizeof handles);
+        assert(uni_process_run(words, sizeof words, handles, sizeof handles) == -1);
+        assert(!memcmp(handles, "????????", 8));
+        assert(count == 2 && access("marker", F_OK) == -1);
+        for (int i = 0; i < count; ++i)
+            assert(files[i] >= 0 && fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+    }
+}
+""")
+        binary = self.folder / "capture"
+        subprocess.run(["clang", "-std=c11", "-Wall", "-Werror", "-I", ROOT / "runtime/c",
+                        source, "-o", binary], check=True, timeout=30)
+        subprocess.run([binary], cwd=self.folder, env={**os.environ, "TMPDIR": str(self.folder)},
+                       check=True, timeout=10)
 
     def test_wasm_backends_refuse_the_import(self):
         for backend in ("wasm", "direct-wasm"):

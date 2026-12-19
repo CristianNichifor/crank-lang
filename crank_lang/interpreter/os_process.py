@@ -17,7 +17,10 @@ def run(words, handles):
     if not argv[0]: return NOT_FOUND
     captured = []
     try:
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # Match the native capture directory even when tempfile has cached
+        # an earlier choice or would silently fall back to another directory.
+        folder = os.environ.get("TMPDIR") or "/tmp"
+        with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             try: done = subprocess.run(argv, stdout=out, stderr=err, check=False)
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED

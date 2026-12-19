@@ -13,7 +13,8 @@ and captures what it writes. It is native only.
 the caller's allocator. The child inherits standard input, the environment and the
 working directory. Its stdout and stderr go to unlinked temporary files in `TMPDIR`
 (or `/tmp`) that are read back after it ends, so a child that writes much to both
-never stalls on a full pipe.
+never stalls on a full pipe. If the selected directory is unusable or either
+capture cannot be prepared, `run` returns `Failed` without starting the child.
 
 ## Errors
 
