@@ -1,6 +1,6 @@
 # Experimental MVP snapshot
 
-Unified is a work in progress. This package is a pinned source snapshot with
+Crank is a work in progress. This package is a pinned source snapshot with
 repeatable build commands, not a stable language release or a binary installer.
 The compiler is the Python bootstrap implementation. No installation or global
 configuration changes are needed.
@@ -68,13 +68,11 @@ source/debug paths; cross-machine binary reproducibility is not promised.
 
 ## Scope
 
-This snapshot includes checked arithmetic, concrete generic records/enums and
-functions, move-only ownership, scoped read-only traversal, owning-record List,
-ByteBuilder and UTF-8 validation. Public Wasm exports remain scalar. List operations
-are limited to the admitted owning-record subset; Text, general mutable
-reborrows, async scheduling and allocator capabilities remain future work.
-Freestanding and fixed-memory Wasm builds have explicit profiles; this I/O and
-allocation-using configuration application is hosted.
+This application exercises hosted I/O and allocation. It reads a configuration,
+reports errors and produces the same output through three compiled paths.
+The smoke check covers this application only. See the [compiler guide](compiler-guide.md)
+for execution options and the [reference index](../README.md) for the language
+and library features in your checkout.
 
 For benchmark reproduction, use [the benchmark protocol](../../benchmarks/config/README.md).
 A full development check is `./crank verify`; leak sanitizer execution

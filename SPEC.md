@@ -196,7 +196,7 @@ a type or a value that is not an integer is E380.
 `f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
 bit or fails, so a NaN keeps its payload.
 
-### Explicit SIMD (experimental first slice)
+### Explicit SIMD
 
 Import `"base:simd"` to use `simd.Vector(T, N)`. The element type and lane count
 are compile-time arguments. The admitted shapes are:
@@ -677,8 +677,8 @@ An IPv4-mapped IPv6 address keeps its IPv6 family.
   There is no family byte or length prefix.
 
 These functions allocate no storage, retain no view into their inputs and
-have the same behavior on every backend. Actual network I/O remains
-behind the future capability-bearing `core:net` API.
+have the same behavior on every backend. To transfer bytes on a preconnected
+stream, obtain the separate host grant required by `core:net`.
 
 ### Views (`core:views`)
 
@@ -2703,7 +2703,7 @@ codec = []
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
   table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
-  `[permission]` would limit nothing. `network` does not exist yet, so it is an unknown permission.
+  `[permission]` would limit nothing.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.
   An edited table is a new input of the incremental sessions and of the language
@@ -2859,7 +2859,8 @@ Differential validation compares exact integer results and float bits, preservin
 signed zero. NaN payload bits are unspecified; compare NaN classification. A trap is
 compared as a trap outcome, not by runtime-specific diagnostic text. Current execution
 uses Node, with additional host/capability checks through SpiderMonkey when GJS is
-available. A larger fuzz corpus and Wasmtime/WASI integration remain future work.
+available. The [WASI stream filter](docs/guides/wasi-held-streams.md)
+runs byte transforms under Wasmtime with explicit stream grants.
 
 ## Native scalar C imports
 
@@ -2911,11 +2912,12 @@ archives, bitcode and malformed archives are rejected. Unsupported engines rejec
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted
 for the whole process, including constructors and interposition. Same-runtime
-reentry, callbacks, longjmp/foreign unwinding and background guest-runtime access
+reentry outside the callback contract, longjmp/foreign unwinding and background guest-runtime access
 are unsupported. The public-entry active-call guard is a synchronous diagnostic,
 not a sandbox or concurrency guarantee. See [the full contract and runnable
-example](docs/reference/c-interop.md). Pointer/callback transport and user-defined allocator
-implementations remain future work.
+example](docs/reference/c-interop.md). Pointers and callbacks have a separate
+`base:c` contract. [Native allocator providers](docs/reference/native-provider-runtime.md)
+describe the supported allocator boundary.
 
 ### C exports
 
@@ -3867,13 +3869,21 @@ tasks under an executor that the program chooses.
 | Executor | Tasks |
 | --- | --- |
 | `task.sequential()` | each runs to completion at its `spawn`, on the caller's stack |
-| `task.parallel(host)` | in a native build with `--threads N`, up to `N` run at once, the caller's thread included; in every other build as `task.sequential()` |
+| `task.parallel(host)` | native `--threads N` permits up to `N` participants including the caller. Ordinary Wasm and interpreter runs execute sequentially. |
 
 Threads are authority, so `task.parallel` borrows the `Host` (E309 without it). The
 executor is a copyable value of type `task.Executor`: a library takes one as a
 parameter and cannot start threads by itself. No number converts to it (E103), and
-code that calls `task.parallel` uses the permission `threads`. A program prints and
-returns the same with both, on all four backends.
+code that calls `task.parallel` uses the permission `threads`. Independent
+computations keep their results across executors. The order of competing
+atomic operations can vary, including which task wins a compare-exchange.
+
+The experimental [Wasm worker command](docs/reference/wasm-workers.md)
+runs eligible compute-only groups on Clang Wasm with the caller and one to
+eight Node workers. It uses shared memory and Wasm atomic instructions for
+`base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
+It rejects allocation, nested groups and host I/O. It grants no parallel
+execution to ordinary Wasm builds.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -3896,11 +3906,11 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   [What tasks may share](#what-tasks-may-share).
 - `task.parallel(host)` runs consecutive spawns together. A spawn that reads
   `live_allocations()`, or with an argument that can fail, first waits for the
-  pending ones. A task runs beside others only when the compiler knows everything that
-  it reaches: computation, and storage from the system heap or an allocator it was
-  given. A task stays on the caller, at its spawn, when it may print, use the host, open
-  an arena of its own, or have another effect a second task can see. A task may open
-  scopes of its own, and their tasks use the same threads. `crank effects FILE` lists
+  pending ones. A task can run beside others when the compiler can account for
+  its computation, storage and shared atomic accesses. Printing, opening an
+  arena or using the host keeps it on the caller at its spawn, with the
+  guarded read exception below. A native task may open scopes of its own,
+  and their tasks use the same threads. `crank effects FILE` lists
   every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
   runs it. That
   counts also when the source does not show the call: a trait method, the methods of a
@@ -3942,8 +3952,8 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 checking, so no backend has a task node and a program without the forms
 never loads the module. Limits of this slice, each rejected with E309: a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
-spawned function has no `comptime` parameter. `task` is a compiler-known
-name here until `base:task` exists as a module (collection roots).
+spawned function has no `comptime` parameter. The compiler recognizes the task forms without an import.
+Import `base:task` to name trait bounds explicitly.
 
 ### What tasks may share
 
@@ -4027,6 +4037,21 @@ comment; the search for a C pointer then stops at that record.
 Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
 `tests/pass/task-elements.crk`, `tests/pass/task-arena-owners.crk`, `tests/pass/task-constant-views.crk`,
 `tests/pass/task-executor.crk`, `tests/reject/spawn-*.crk`, `tests/reject/executor-*.crk`.
+
+## Bounded channels (`core:sync`)
+
+`sync.channel_of(T, capacity, mut allocator)` allocates a fixed-capacity
+FIFO for `bool`, `usize` or signed and unsigned 8-, 16-, 32- or 64-bit integers.
+`sync.channel(capacity, mut allocator)` selects `u64`. Each channel grants
+one sender and one receiver. The endpoints borrow the backing storage.
+Dropping either endpoint closes it. A receiver can drain buffered messages
+after sender closure. Closing the receiver abandons pending messages.
+
+`sync.send(tx, value)` and `sync.receive(rx)` never wait for the other end.
+An open channel can report `Full` or `Empty`, respectively. Concurrent use
+of the same end can report `Busy`. Avoid spinning until another task makes
+progress, since that task may run later on the same thread.
+See [bounded channels](docs/reference/sync.md) for all outcomes and lifetimes.
 
 ## Cancellation tokens (slice C2)
 
@@ -4118,6 +4143,8 @@ descends from the `Host` token like `stdio`.
   reading propagates `task.Error.DeadlineExceeded` at the join and leaves
   the destination untouched. The flag cannot interrupt a syscall already
   in progress or bound an open. Other reads keep their usual behavior.
+  The build requires an eligible scope and rejects combinations with
+  `--parallel-file-reads`, `--memory-limit` or `--emit c`.
   See [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
 - The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
   OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm
@@ -4132,7 +4159,9 @@ first parameter of every method is `Self` in one of the existing modes (`ref`,
 `mut`, by value). `impl Name for Type { ... }` provides exactly those methods
 for a named record, enum or built-in type, with `Self` or the type spelled out.
 `trait` and `impl` are keywords. A trait method is called through its trait:
-`Name.m(x, y)` resolves on the static type of `x`. There is no `x.m(y)` trait
+`Name.m(x, y)` resolves on the static type of `x` for a concrete receiver.
+A [borrowed trait view](#borrowed-trait-parameters) instead selects the
+implementation from its receiver at runtime. There is no `x.m(y)` trait
 call form (E228, which names the qualified spelling), and an ordinary function `f`
 is called as `f(x, y)`: `x.f(y)` is E295.
 

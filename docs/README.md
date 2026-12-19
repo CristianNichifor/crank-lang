@@ -2,7 +2,19 @@
 
 Start with the [README](../README.md), the [language specification](../SPEC.md) and the
 [roadmap](../ROADMAP.md). The [host contract](../HOST-ABI.md) covers Wasm and native hosts.
-This page lists everything else.
+The [snapshot table](../README.md#which-checkout-has-what) identifies features
+by revision. Use the reference for the checkout you build.
+
+## Start with a working program
+
+| Task | Source | Contract |
+| --- | --- | --- |
+| Lend an interface and update the receiver | [Mutable dispatch](../tests/pass/dyn-mutable.crk) | [Shared and exclusive trait views](reference/borrowed-dispatch.md) |
+| Transfer a signed value between tasks | [Typed channel](../tests/pass/sync-channel-typed.crk) | [Capacity, closure and failure](reference/sync.md) |
+| Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Experimental Wasm workers](reference/wasm-workers.md) |
+| Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
+| Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |
+| Compare vector lanes | [Float operations](../tests/pass/simd-float.crk) | [Float vectors](reference/simd-float.md), [integer vectors](reference/simd-int.md) and [masks](reference/simd-mask.md) |
 
 ## Language and library reference
 
@@ -20,7 +32,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Native C imports and borrowed byte slices](reference/c-interop.md)
 - [Collections and qualified imports](reference/collections.md)
 - [Fixed-region arenas](reference/fixed-regions.md)
-- [Freestanding Wasm profile](reference/freestanding.md)
+- [Freestanding Wasm and native objects](reference/freestanding.md)
 - [Function effect summaries](reference/function-effects.md)
 - [Concrete generic records and enums](reference/generic-data-contract.md)
 - [Generic functions over concrete data](reference/generic-functions.md)
@@ -49,7 +61,7 @@ How to use, build, test and measure Crank.
 - [Benchmark measurement](guides/bench-measurement.md)
 - [Calling Crank from C, Rust, Zig, Go and Python](guides/calling-crank.md)
 - [Correctness CI](guides/ci.md)
-- [Unified — experimental compiling core](guides/compiler-guide.md)
+- [Compiler guide](guides/compiler-guide.md)
 - [Opt-in compiler phase profiles](guides/compiler-profile.md)
 - [Formatter (`crank fmt`)](guides/formatter.md)
 - [Experimental MVP snapshot](guides/mvp-quickstart.md)
