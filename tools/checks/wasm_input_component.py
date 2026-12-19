@@ -215,12 +215,12 @@ def encode_fill_reader():
     return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True)
 
 
-def encode_filter(core):
+def encode_filter(core, *, cancel=False):
     """Wrap an import-free Crank transform(u8) -> u8 and borrow a held input stream."""
     if _imports(core):
         raise ValueError('the stream filter cannot import host functions')
-    guest = _guest(chunks=True, fill=True, transform=True)
-    return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True, transform=core)
+    guest = _guest(chunks=True, fill=True, transform=True, cancel=cancel)
+    return _InputComponent(blocking=False).wrap_input(guest, chunks=True, fill=True, transform=core, cancel=cancel)
 
 
 def encode_cancellable_reader():
@@ -306,13 +306,14 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
         _i32(0) if chunks else _i32(28) + load + byte,
     ]))
 
-    params = ('i64', 'i32', 'i32') if cancel or transform else ('i64', 'i32')
+    params = ('i64', 'i32') + ('i32',) * (int(transform) + int(cancel))
+    cancel_handle = local_get(3 if transform else 2) if cancel else b''
     run = module.declare_function(params, 'i32', 'run')
     stream, count, index, mask, total, length = range(len(params), len(params) + 6)
     handles = 3 if cancel else 2
     descriptor = 4 * handles
     # resource.drop removes the guest borrow, leaving the host's owner alive.
-    release_borrow = local_get(2) + drop if cancel else b''
+    release_borrow = cancel_handle + drop if cancel else b''
     invalid_limit = local_get(1) + _i32(1) + OP['i32.sub'] + _i32(MAX_CHUNK) + OP['i32.ge_u']
     poll_once = _poll_mask(poll, load, handles, descriptor, payload, count, index, mask)
     if fill:
@@ -320,7 +321,7 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
         # describe why the loop stopped, retaining every byte already read.
         check = (_i32(36) + _i32(_FILL_OUTPUT) + store + _i32(40) + _i32(0) + store
                  + invalid_limit + OP['if'] + b'\x40'
-                 + (local_get(2) + close if transform else release_borrow)
+                 + release_borrow + (local_get(2) + close if transform else b'')
                  + _i32(44) + _i32(_FILL_STATUS.labels.index('invalid-length')) + store
                  + _i32(36) + OP['return'] + OP['end'])
         consume = b''.join([
@@ -372,7 +373,7 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
         check,
         _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(4) + local_get(0) + timer + store,
-        _i32(8) + local_get(2) + store if cancel else b'',
+        _i32(8) + cancel_handle + store if cancel else b'',
         b'' if fill else poll_once,
         consume,
         release_borrow,

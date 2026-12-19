@@ -385,6 +385,20 @@ struct uni_pool_state {
     uni_task *queue[UNI_TASK_QUEUE]; unsigned head, count; int started;
 };
 UNI_RUNTIME_STORAGE struct uni_pool_state uni_pool UNI_RUNTIME_INIT(= UNI_POOL_INIT);
+/* Under the pool lock, reclaim a queued task without moving any live
+   entries. Callers usually reclaim from the tail. Release its empty slots
+   immediately so a busy worker cannot leave the queue full of holes. */
+static int uni_pool_take_back(uni_task *task) {
+    for (unsigned j = uni_pool.count; j; j--) {
+        unsigned slot = (uni_pool.head + j - 1) % UNI_TASK_QUEUE;
+        if (uni_pool.queue[slot] != task) continue;
+        uni_pool.queue[slot] = 0;
+        while (uni_pool.count && !uni_pool.queue[(uni_pool.head + uni_pool.count - 1) % UNI_TASK_QUEUE])
+            uni_pool.count--;
+        return 1;
+    }
+    return 0;
+}
 static void uni_run_task(uni_task *task) {
     uni_task *outer = uni_running;
     uni_running = task;
@@ -475,10 +489,7 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
         if (finished) finished->state = 2;
         for (unsigned i = queued; i >= 1 && !mine; i--) {
             if (tasks[i]->state) continue;
-            for (unsigned j = 0; j < uni_pool.count; j++) {
-                unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
-                if (uni_pool.queue[slot] == tasks[i]) { uni_pool.queue[slot] = 0; break; }
-            }
+            uni_pool_take_back(tasks[i]);
             tasks[i]->state = 1;
             mine = tasks[i];
         }
@@ -500,12 +511,9 @@ static __attribute__((unused, noinline, cold)) void uni_trap_turn(void) {
     for (uni_task *task = uni_running; task; task = task->outer)
         for (unsigned i = 0; i < task->index; i++) {
             uni_task *earlier = task->batch[i];
-            int mine = 0;
             UNI_POOL_LOCK();
-            for (unsigned j = 0; j < uni_pool.count && !mine; j++) {
-                unsigned slot = (uni_pool.head + j) % UNI_TASK_QUEUE;
-                if (uni_pool.queue[slot] == earlier) { uni_pool.queue[slot] = 0; earlier->state = 1; mine = 1; }
-            }
+            int mine = uni_pool_take_back(earlier);
+            if (mine) earlier->state = 1;
             UNI_POOL_UNLOCK();
             if (mine) uni_run_task(earlier);
             while (!__atomic_load_n(&earlier->ended, __ATOMIC_ACQUIRE)) UNI_POOL_YIELD();

@@ -448,7 +448,7 @@ class Module:
 
         Calls and exports are renumbered. Raises if a kept function or an
         export still refers to a dropped one."""
-        from crank_lang.backends.direct_wasm.wasm_code import CALL, decode
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, decode_structure
         dead = set(dead)
         for index in dead:
             self._index(index)
@@ -482,7 +482,7 @@ class Module:
             starts, moved, old, new = {}, [], position, position
             for offset, file, line in self._lines.get(index, ()):
                 starts.setdefault(offset, []).append((file, line))
-            for op, immediate, raw in decode(body[position:-1]):
+            for op, immediate, raw in decode_structure(body[position:-1]):
                 moved.extend((new, file, line) for file, line in starts.get(old, ()))
                 old += len(raw)
                 if op == CALL:
@@ -558,7 +558,7 @@ class Module:
         declarations included; a hint is (offset, size 1, value 0)."""
         if not self.failure_status_functions:
             return []
-        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, decode
+        from crank_lang.backends.direct_wasm.wasm_code import CALL, IF, decode_structure
         result = []
         for index in range(first_defined, len(self._functions)):
             body = self._bodies[index]
@@ -566,7 +566,7 @@ class Module:
             for _ in range(_read_uleb(body, 0)[0] * 2 + 1):
                 position = _read_uleb(body, position)[1]
             hints, previous = [], None
-            for op, immediate, raw in decode(body[position:-1]):
+            for op, immediate, raw in decode_structure(body[position:-1]):
                 if op == IF and previous in self.failure_status_functions:
                     hints.append(_u32(position) + _u32(1) + b'\x00')
                 previous = immediate if op == CALL else None

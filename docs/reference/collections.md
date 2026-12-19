@@ -124,8 +124,9 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
   A root on another Windows drive or UNC share has no relative path.
   Its lock entry omits the path hint and still pins every file by digest.
   `crank sbom` uses the configured collection directory for such entries.
-- `crank lock --check` writes nothing, prints each file that differs and exits
-  1 when the lock is missing or would change; 2 when it cannot be read.
+- `crank lock --check` writes nothing. It reports changes to the bundled
+  compiler digest, each named root's path and tree digest, and individual files.
+  It exits 1 when the lock is missing or would change and 2 when it cannot be read.
 - A digest is the SHA-256 of the bytes of a file as they are on disk. A build
   checks each file it read from a named root against the lock, with the bytes
   it parsed. No lock, a root or file missing from it, or a digest

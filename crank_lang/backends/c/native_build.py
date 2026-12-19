@@ -285,6 +285,12 @@ def lto_link_options(mode):
         if not shutil.which("lld-link"):
             raise ValueError("Native LTO on Windows requires lld-link on PATH")
         return COFF.link_options()
+    if host_target() == MACHO:
+        # The Darwin driver selects -platform_version for the literal lld
+        # spelling. An absolute path can select the old Apple linker dialect.
+        if not shutil.which("ld64.lld"):
+            raise ValueError("Native LTO on macOS requires ld64.lld on PATH")
+        return ["-fuse-ld=lld"]
     linker = shutil.which("ld.lld")
     if linker is None:
         raise ValueError("Native LTO requires ld.lld on PATH")
@@ -346,6 +352,10 @@ def thinlto_cache_options(mode, cache_root):
         return ["-Xlinker", f"/lldltocache:{directory}",
                 f"-Wl,/lldltocachepolicy:{THINLTO_CACHE_POLICY}",
                 f"-Wl,/opt:lldltojobs={native_jobs()}"]
+    if host_target() == MACHO:
+        return ["-Xlinker", "-cache_path_lto", "-Xlinker", str(directory),
+                f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}",
+                f"-Wl,--thinlto-jobs={native_jobs()}"]
     return [f"-Wl,--thinlto-cache-dir={directory}",
             f"-Wl,--thinlto-cache-policy={THINLTO_CACHE_POLICY}",
             f"-Wl,--thinlto-jobs={native_jobs()}"]
@@ -426,8 +436,9 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
         for option in link_options:
             if option.startswith("-fuse-ld="):
                 if option == "-fuse-ld=lld":
-                    # Clang may prefer lld-link beside the driver to PATH.
-                    selected = run([command[0], "-print-prog-name=lld-link"], check=True,
+                    # Clang may prefer the linker beside the driver to PATH.
+                    name = "ld64.lld" if host_target() == MACHO else "lld-link"
+                    selected = run([command[0], f"-print-prog-name={name}"], check=True,
                                    capture_output=True, text=True, timeout=60).stdout.strip()
                     linker = Path(shutil.which(selected) or selected)
                 else:

@@ -12,11 +12,20 @@ typedef struct {
 
 typedef struct {
     DWORD error, exit_code;
-    /* On timeout or a failure while the process may still be running,
-       the caller takes this handle and must close it. Never replay. */
+    /* The caller owns any handle left here, including when exit was
+       observed but status or close failed. Never replay. */
     HANDLE unfinished;
     BOOL termination_requested;
 } uni_process_result;
+
+/* Only for a signalled child. Preserve ownership until both steps succeed. */
+static DWORD uni_process_finish(uni_process_result *result) {
+    HANDLE child=result->unfinished;
+    if (!GetExitCodeProcess(child,&result->exit_code)) return GetLastError();
+    if (!CloseHandle(child)) return GetLastError();
+    result->unfinished=0;
+    return 0;
+}
 
 /* The caller owns the result exclusively. Waiting never implies killing.
    An explicit stop targets only the owned direct child. The original
@@ -41,10 +50,7 @@ static DWORD uni_process_windows_reap(uni_process_result *result, BOOL terminate
     if (status==WAIT_TIMEOUT) status=WaitForSingleObject(child,wait_ms);
     if (status==WAIT_TIMEOUT) return ERROR_TIMEOUT;
     if (status==WAIT_FAILED) return GetLastError();
-    if (!GetExitCodeProcess(child,&result->exit_code)) return GetLastError();
-    if (!CloseHandle(child)) return GetLastError();
-    result->unfinished=0;
-    return 0;
+    return uni_process_finish(result);
 }
 
 /* Borrow a manual-reset event. Its owner keeps it open and does not
@@ -59,12 +65,14 @@ static DWORD uni_process_cancel_check(HANDLE cancel) {
 /* These are private byte pipes with one reader. While the child runs, take
    one chunk per turn so a busy stream cannot starve the other. Once the
    direct child exits, take only the bytes available at this last peek. */
-static DWORD uni_process_drain(HANDLE pipe, uni_process_stream *stream, BOOL final, BOOL *progress) {
-    DWORD ready;
-    if (!PeekNamedPipe(pipe,NULL,0,NULL,&ready,NULL)) {
-        DWORD error=GetLastError();
-        return error==ERROR_BROKEN_PIPE ? 0 : error;
-    }
+static DWORD uni_process_available(HANDLE pipe, DWORD *ready) {
+    if (PeekNamedPipe(pipe,NULL,0,NULL,ready,NULL)) return 0;
+    DWORD error=GetLastError();
+    *ready=0;
+    return error==ERROR_BROKEN_PIPE ? 0 : error;
+}
+
+static DWORD uni_process_drain(HANDLE pipe, uni_process_stream *stream, DWORD ready, BOOL final, BOOL *progress) {
     uint8_t chunk[4096];
     while (ready) {
         DWORD got, amount=ready>sizeof chunk ? (DWORD)sizeof chunk : ready;
@@ -87,7 +95,7 @@ static uni_process_result uni_process_windows_capture(
         uint16_t *words, uint16_t *line, size_t units, uni_process_stream output[2],
         DWORD timeout_ms, HANDLE cancel) {
     uni_process_result result={0};
-    HANDLE readers[2], streams[3]={input,0,0}, child=0;
+    HANDLE readers[2], streams[3]={input,0,0};
     int opened=0;
     for (int i=0; i<2; ++i) {
         output[i].used=0;
@@ -108,8 +116,8 @@ static uni_process_result uni_process_windows_capture(
     }
     result.error=uni_process_cancel_check(cancel);
     if (result.error) goto done;
-    child=uni_process_windows_spawn(application,(WCHAR *)line,streams);
-    if (!child) { result.error=GetLastError(); goto done; }
+    result.unfinished=uni_process_windows_spawn(application,(WCHAR *)line,streams);
+    if (!result.unfinished) { result.error=GetLastError(); goto done; }
     for (int i=1; i<=2; ++i) {
         CloseHandle(streams[i]);
         streams[i]=0;
@@ -119,22 +127,32 @@ static uni_process_result uni_process_windows_capture(
     DWORD delay=0;
     /* Wait-any selects the lowest signalled index. Completion wins
        over simultaneous cancellation and gets the final drain. */
-    HANDLE events[2]={child,cancel};
+    HANDLE events[2]={result.unfinished,cancel};
     for (;;) {
         DWORD status=cancel ? WaitForMultipleObjects(2,events,FALSE,delay)
-                            : WaitForSingleObject(child,delay);
+                            : WaitForSingleObject(result.unfinished,delay);
         if (status==WAIT_FAILED) { result.error=GetLastError(); break; }
         if (status==WAIT_OBJECT_0+1) { result.error=ERROR_CANCELLED; break; }
         BOOL final=status==WAIT_OBJECT_0, progress=FALSE;
+        DWORD ready[2];
         if (final) {
-            if (!GetExitCodeProcess(child,&result.exit_code)) result.error=GetLastError();
-            CloseHandle(child);
-            child=0;
-            if (result.error) break;
+            result.error=uni_process_finish(&result);
+            /* Snapshot both sizes before draining either pipe. A descendant
+               may write to stderr while the last stdout bytes are copied.
+               Preserve the first error but salvage both prefixes. */
+            for (int i=0; i<2; ++i) {
+                DWORD error=uni_process_available(readers[i],&ready[i]);
+                if (!result.error) result.error=error;
+            }
         }
         for (int i=0; i<2; ++i) {
-            result.error=uni_process_drain(readers[i],&output[i],final,&progress);
-            if (result.error) goto done;
+            if (!final) {
+                result.error=uni_process_available(readers[i],&ready[i]);
+                if (result.error) goto done;
+            }
+            DWORD error=uni_process_drain(readers[i],&output[i],ready[i],final,&progress);
+            if (!result.error) result.error=error;
+            if (!final && error) goto done;
         }
         if (final) break;
         ULONGLONG elapsed=GetTickCount64()-start;
@@ -147,6 +165,5 @@ done:
         if (streams[i+1]) CloseHandle(streams[i+1]);
         CloseHandle(readers[i]);
     }
-    result.unfinished=child;
     return result;
 }

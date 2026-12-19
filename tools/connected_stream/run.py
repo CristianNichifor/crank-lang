@@ -1,6 +1,7 @@
 """Run a Crank program over one explicitly granted TCP stream."""
 import argparse
 from contextlib import ExitStack, contextmanager
+import errno
 import ipaddress
 import math
 import os
@@ -87,6 +88,26 @@ def outbound_stream(destination, policy, timeout):
         yield stream
 
 
+def check_listener(stream):
+    check_tcp(stream)
+    try:
+        if stream.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            return
+    except OSError as exc:
+        # Darwin defines SO_ACCEPTCONN but can reject the query. Refuse an
+        # already connected stream here. Only a successful accept can hand a
+        # connection to the guest, after checking both local and peer grants.
+        if exc.errno != errno.ENOPROTOOPT:
+            raise
+        try:
+            stream.getpeername()
+        except OSError as peer_error:
+            if peer_error.errno == errno.ENOTCONN:
+                return
+            raise
+    raise ValueError('expected a listening TCP socket')
+
+
 @contextmanager
 def granted_stream(fd, peer, accept_local, timeout):
     with socket.socket(fileno=fd) as inherited:
@@ -99,9 +120,7 @@ def granted_stream(fd, peer, accept_local, timeout):
         local, remote = endpoint(accept_local), endpoint(peer)
         if len(local) != len(remote):
             raise ValueError('listener and peer must use the same address family')
-        check_tcp(inherited)
-        if not inherited.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
-            raise ValueError('expected a listening TCP socket')
+        check_listener(inherited)
         policy = _NetworkPolicy(local=[local], peers=[remote])
         listener = policy.listener(local, wire(inherited, inherited.getsockname()))
         # Socket timeouts set O_NONBLOCK on the shared open file description.
@@ -158,19 +177,32 @@ def command(path, backend, folder):
     return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
 
 
-def relay(stream, child, timeout):
+def relay(stream, child, timeout, idle_timeout=None):
     """Two independent, bounded queues. Never change the caller's socket mode."""
-    end = time.monotonic() + timeout
+    start = time.monotonic()
+    end = start + timeout
+    idle_end = end if idle_timeout is None else start + idle_timeout
+
+    def timeout_error():
+        return TimeoutError('idle stream timed out' if idle_end < end else 'stream session timed out')
+
+    def remaining():
+        budget = min(end, idle_end) - time.monotonic()
+        if budget <= 0:
+            raise timeout_error()
+        return budget
+
     source, sink = child.stdout.fileno(), child.stdin.fileno()
     os.set_blocking(source, False)
     os.set_blocking(sink, False)
     incoming = outgoing = b''
     while True:
-        remaining = end - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError('stream session timed out')
+        budget = remaining()
         if child.stdout.closed and not outgoing:
-            return child.wait(timeout=remaining)
+            try:
+                return child.wait(timeout=budget)
+            except subprocess.TimeoutExpired:
+                raise timeout_error() from None
         poll = select.poll()
         events = 0
         if not child.stdin.closed and not incoming:
@@ -183,7 +215,10 @@ def relay(stream, child, timeout):
             poll.register(source, select.POLLIN)
         if incoming:
             poll.register(sink, select.POLLOUT)
-        for fd, flags in poll.poll(min(1000, math.ceil(remaining * 1000))):
+        ready = poll.poll(min(1000, math.ceil(budget * 1000)))
+        # A late wakeup must not let newly available bytes revive an expired session.
+        remaining()
+        for fd, flags in ready:
             try:
                 if fd == source:
                     outgoing = os.read(source, CHUNK)
@@ -201,10 +236,14 @@ def relay(stream, child, timeout):
                         if not sent:
                             raise ConnectionError('no progress writing to peer')
                         outgoing = outgoing[sent:]
+                        if idle_timeout is not None:
+                            idle_end = time.monotonic() + idle_timeout
                     if events & select.POLLIN and flags & (select.POLLIN | select.POLLERR | select.POLLHUP):
                         incoming = stream.recv(CHUNK, socket.MSG_DONTWAIT)
                         if not incoming:
                             child.stdin.close()
+                        elif idle_timeout is not None:
+                            idle_end = time.monotonic() + idle_timeout
             except BlockingIOError:
                 continue
 
@@ -225,6 +264,8 @@ def main():
     parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
+    parser.add_argument('--idle-timeout', type=float,
+                        help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
     if os.name != 'posix' or not hasattr(select, 'poll') or not hasattr(socket, 'MSG_DONTWAIT'):
         parser.error('requires POSIX descriptor passing and poll')
@@ -236,6 +277,8 @@ def main():
         parser.error('use an fd between 3 and 2147483647')
     if not 0 < args.timeout <= 86400:
         parser.error('use a timeout in (0, 86400]')
+    if args.idle_timeout is not None and not 0 < args.idle_timeout <= 86400:
+        parser.error('use an idle timeout in (0, 86400]')
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
@@ -257,7 +300,7 @@ def main():
             with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   bufsize=0, close_fds=True) as child:
                 try:
-                    status = relay(stream, child, args.timeout)
+                    status = relay(stream, child, args.timeout, args.idle_timeout)
                     return status if status >= 0 else 128 - status
                 finally:
                     if child.poll() is None:

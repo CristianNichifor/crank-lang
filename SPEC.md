@@ -269,10 +269,12 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 
 Default builds use scalar lane operations on all backends. Hosted native
 builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
-for integer vector wrapping addition, subtraction, multiplication and
-whole-vector equality and inequality. The option preserves the value
-representation and scalar lane semantics. Wasm SIMD emission remains
-experimental pending target coverage and review of instruction costs.
+for integer vector wrapping addition, subtraction, multiplication,
+whole-vector equality and inequality, and the per-lane comparisons
+`simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.
+The option preserves the value representation and scalar lane semantics.
+Wasm SIMD emission remains experimental pending target coverage and
+review of instruction costs.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -4103,7 +4105,10 @@ module-qualified or instance names.
 A trait function without a `Self` receiver is an associated function. It is
 called with its type as the first operand: `Default.make(Id)`, or
 `Default.make(T)` for a `T` bounded by the trait (E231 when the type is left
-out, E223 when the type has no impl).
+out, E223 when the type has no impl). An associated function can also declare
+its own compile-time type parameters. A call must prove their trait bounds
+(E223). Both the default body and each implementation inherit those bounds.
+An implementation may repeat them but cannot require stronger bounds (E221).
 
 A trait method with a body is a default: an impl may leave it out or provide
 its own. The body is checked once, at the trait, against `Self: Trait`, so it

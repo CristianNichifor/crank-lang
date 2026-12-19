@@ -768,3 +768,39 @@ test('cancel a pending three-task group without replay or late claims', async ()
         await worker.terminate();
     }
 });
+
+test('a timed-out generated group rejects late deliveries even at the last generation', async () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 1);
+    Atomics.store(join, 0, 0xfffe0002);
+    const worker = startPeer(memory, 'spawn-group', undefined, module);
+    const replies = [];
+    worker.on('message', reply => replies.push(reply));
+    let pending;
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(_, ticket) {
+            assert.equal(pending, undefined);
+            assert.equal(ticket >>> 16, 65535);
+            pending = ticket;
+            // Accept the request but hold delivery until after the real join timeout.
+            return worker.threadId;
+        },
+    }}).exports;
+    try {
+        assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
+        assert.notEqual(pending, undefined);
+        assert.equal(Atomics.load(join, 0), 0xffff0003);
+        assert.equal(guest.cancel_peer(pending), 0);
+        const exited = once(worker, 'exit', {signal: AbortSignal.timeout(5000)});
+        for (let i = 0; i < 256; ++i) worker.postMessage({ticket: pending});
+        worker.postMessage({shutdown: true});
+        assert.deepEqual(await exited, [0]);
+        assert.equal(replies.length, 256);
+        assert(replies.every(r => r.ticket === pending && r.completed === 0 && r.duplicate === 0));
+        assert.equal(Atomics.load(join, 0), 0xffff0003);
+    } finally {
+        await worker.terminate();
+    }
+});

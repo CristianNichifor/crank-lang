@@ -1,0 +1,74 @@
+# Production readiness checks
+
+Run these checks at the repository root with the [CI tools](../guides/ci.md).
+Each group exercises a specific contract. A skip leaves that host or tool
+unverified. Run the complete compiler suite and the benchmark gates on the
+same revision before promoting a change.
+
+## Concurrency
+
+A busy pool must make reclaimed slots available without losing a live task.
+A worker that arrives after its pending ticket timed out must never run it.
+The file-pair tests cover identity, fallback and cancellation in the guarded
+implementation. Production reads still run on the caller. Enabling concurrent
+reads requires the same outcomes and error order under actual worker execution,
+including refusal, cancellation and aliasing. Writes stay sequential.
+
+```sh
+python3 -m pytest -rs tests/test_task_file_*.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
+python3 tools/checks/wasm_thread_probe/run.py
+```
+
+## Borrowed dispatch
+
+[Selected trait calls](../reference/borrowed-dispatch.md) must agree across
+native, Clang Wasm and Direct Wasm. Invalid selections and escaping borrows
+must fail before producing artifacts. The build option covers one trait
+and a fixed list of records. General first-class trait objects remain open.
+
+```sh
+python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py
+./crank test tests/pass/traits-method-bounds.crk --backend all
+```
+
+## Networking
+
+The [POSIX launcher](../../tools/connected_stream/README.md) must enforce
+endpoint grants, clean up idle connections and restore inherited listener
+flags. Frame forwarding must agree across all four backends on short chunks,
+missing rights and partial frames. A Windows TCP host remains open.
+
+```sh
+python3 -m pytest -rs tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py
+```
+
+## SIMD
+
+Compare integer masks against scalar results on x86-64 and AArch64. Check
+that v128 modules retain call targets, typed errors and debug locations.
+[Vector lowering](../reference/simd-int.md) remains opt-in. The structural
+decoder does not authorize instruction weights for the performance gate.
+
+```sh
+python3 -m pytest -rs tests/test_simd_*.py
+```
+
+## Platform parity
+
+Run the native cases on their target hosts. Check macOS explicit ThinLTO
+and full LTO, Windows child-handle cleanup, and borrowed WASI cancellation
+during input, output and flush. Windows capture and the held-stream adapter
+remain private. Track host-specific exclusions in the [CI guide](../guides/ci.md).
+
+```sh
+python3 -m pytest -rs tests/test_native_lto.py tests/test_process_windows_*.py tests/test_wasi_held_streams.py
+```
+
+## Tooling
+
+Verify numeric Wasm parameter types with LLVM. Check that lock diagnostics
+identify stale compiler, root and file digests without rewriting the lock.
+
+```sh
+python3 -m pytest -rs tests/test_direct_wasm_dwarf.py tests/test_crank_lock.py
+```

@@ -13,7 +13,7 @@ from crank_lang.backends.c import native_build
 from tests import test_native_incremental as support
 
 
-LINKER = "lld-link" if sys.platform == "win32" else "ld.lld"
+LINKER = {"win32": "lld-link", "darwin": "ld64.lld"}.get(sys.platform, "ld.lld")
 
 
 @unittest.skipUnless(shutil.which("clang") and shutil.which(LINKER), "Clang and LLD required")
@@ -225,7 +225,7 @@ class NativeLTOTests(unittest.TestCase):
     def test_thin_cache_options_stay_out_of_object_keys(self):
         self.compile(optimize=True, native_lto="thin")
         for options in (self.report["link"]["options"], self.report["command"]):
-            self.assertFalse(any("thinlto-cache" in option or "lldltocache" in option for option in options))
+            self.assertFalse(any("thinlto-cache" in option or "lldltocache" in option or "-cache_path_lto" in option for option in options))
         self.assertEqual(native_build.thinlto_cache_options("full", self.output), [])
         self.assertEqual(native_build.thinlto_cache_options("none", self.output), [])
 
@@ -327,6 +327,23 @@ class DefaultReleaseLTOTests(unittest.TestCase):
     def tearDown(self):
         native_build.release_thinlto_linker.cache_clear()
 
+    def test_macho_explicit_lto_uses_darwin_linker_and_cache(self):
+        with patch.object(native_build, "host_target", return_value=native_build.MACHO):
+            with patch.object(shutil, "which", return_value=None):
+                with self.assertRaisesRegex(ValueError, "ld64.lld"):
+                    native_build.lto_link_options("thin")
+            with patch.object(shutil, "which", return_value="/tools/ld64.lld") as which:
+                for mode in ("full", "thin"):
+                    self.assertEqual(native_build.lto_link_options(mode), ["-fuse-ld=lld"])
+                    which.assert_called_with("ld64.lld")
+            root = self.root / "dir, with spaces"
+            flags = native_build.thinlto_cache_options("thin", root)
+            cache = native_build.thinlto_cache_directory(root)
+            self.assertTrue(cache.is_dir())
+            self.assertEqual(flags[:4], ["-Xlinker", "-cache_path_lto", "-Xlinker", str(cache)])
+            self.assertIn("-Wl,--thinlto-cache-policy=" + native_build.THINLTO_CACHE_POLICY, flags)
+            self.assertIn("-Wl,--thinlto-jobs=" + str(native_build.native_jobs()), flags)
+
     def test_resolution_rule(self):
         with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value="/usr/bin/ld.lld"):
             resolve = native_build.resolve_native_lto
@@ -345,8 +362,8 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         with patch("crank_lang.backends.c.native_build.shutil.which", return_value="/usr/bin/ld.lld") as which:
             for _ in range(3):
                 native_build.resolve_native_lto("auto", optimize=True, target="native")
-        # Auto never probes for ELF LLD on Windows.
-        self.assertEqual(which.call_count, 0 if sys.platform == "win32" else 1)
+        # Auto only probes for ELF LLD on ELF hosts.
+        self.assertEqual(which.call_count, int(native_build.host_target() == native_build.ELF))
 
     @unittest.skipUnless(shutil.which("ld.lld"), "LLD required")
     def test_auto_release_links_thin_with_the_persistent_cache(self):
@@ -374,6 +391,6 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         subprocess.run([sys.executable, root / "crank", "build", self.main, "--target", "native",
                         "--release", "-o", self.output], check=True, capture_output=True, timeout=60)
         report = json.loads((self.output / ".native-cache/build.json").read_text())
-        thin = sys.platform != "win32" and shutil.which("ld.lld") is not None
+        thin = native_build.host_target() == native_build.ELF and shutil.which("ld.lld") is not None
         self.assertEqual("-flto=thin" in report["command"], thin)
         self.execute(22)

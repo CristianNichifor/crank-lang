@@ -51,6 +51,21 @@ and exclusive until the iterator terminates or is closed. Closing the
 iterator discards pending data. The synchronous `transfer` method backs
 off for one millisecond between stalls.
 
+## Cancelling a transfer
+
+An embedding can build the adapter with `build_filter(source, cancellable=True)`
+and pass `cancel=pollable` to `transfer` or `steps`. Supply a WASI pollable
+from the same store and keep its owner alive throughout the transfer.
+The adapter borrows it for each component call, including after backpressure.
+The Crank transform receives only bytes.
+
+When a poll reports cancellation alongside a timeout or stream readiness,
+cancellation wins. The terminal status is `cancelled`. A partial input frame
+produces no reply. On output, the accepted prefix still counts even if the
+final flush is unconfirmed. Cancellation cannot interrupt a running transform
+or host call. A deadline reached before entering a component still ends the
+transfer with `deadline`.
+
 ## Progress and bounds
 
 - The per-frame limit is 1 through 4096 bytes. The frame count must be

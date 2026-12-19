@@ -196,6 +196,44 @@ class LockFileTests(LockCase):
         self.assertIn("other:gone.crk: in the lock, not on disk", text)
         self.assertEqual(self.lock.read_bytes(), before)
 
+    def test_check_reads_the_existing_lock_once(self):
+        from unittest.mock import patch
+
+        self.run_lock()
+        read = Path.read_bytes
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=read) as reads:
+            self.assertEqual(self.run_lock(check=True)[0], 0)
+        self.assertEqual(sum(call.args[0] == self.lock for call in reads.call_args_list), 1)
+        self.assertEqual(lockfile.read_lock_text(self.lock.read_text()), lockfile.read_lock(self.lock))
+
+    def test_check_explains_stale_compiler_and_tree_even_with_file_changes(self):
+        self.run_lock()
+        compiler = lockfile.compiler_identity()
+        tree = lockfile.read_lock(self.lock)["shared"]["tree"]
+        stale = self.lock.read_bytes().replace(compiler.encode(), b"old compiler").replace(tree.encode(), b"old tree")
+        self.lock.write_bytes(stale)
+        self.write("other/new.crk", WRAP)
+        status, text = self.run_lock(check=True)
+        self.assertEqual(status, 1)
+        self.assertIn(f"compiler: lock has old compiler, current is {compiler}", text)
+        self.assertIn(f"root shared: lock has tree old tree, disk has {tree}", text)
+        self.assertIn("other:new.crk: on disk, not in the lock", text)
+        self.assertEqual(self.lock.read_bytes(), stale)
+
+    def test_check_distinguishes_missing_digests_from_layout_changes(self):
+        self.run_lock()
+        full = self.lock.read_bytes()
+        self.lock.write_bytes(b"".join(line for line in full.splitlines(True)
+                                       if not line.startswith((b"compiler =", b"tree ="))))
+        status, text = self.run_lock(check=True)
+        self.assertEqual(status, 1)
+        self.assertIn("compiler: missing from lock", text)
+        self.assertIn("root shared: tree missing from lock", text)
+        self.lock.write_bytes(full + b"\n")
+        status, text = self.run_lock(check=True)
+        self.assertEqual(status, 1)
+        self.assertIn("the header or the layout differs", text)
+
     def test_check_refuses_a_lock_that_does_not_parse(self):
         self.lock.write_text("lock = 2\n")
         self.assertEqual(self.run_lock(check=True)[0], 2)

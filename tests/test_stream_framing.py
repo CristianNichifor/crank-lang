@@ -61,6 +61,42 @@ class FrameTests(unittest.TestCase):
                         if child.poll() is None:
                             child.kill()
 
+    def test_forward_streams_before_the_frame_is_complete(self):
+        for backend in BACKENDS:
+            cmd = [*command(backend)[:-1], PROGRAM.with_name("stream-forward.crk")]
+            with self.subTest(backend=backend), ThreadPoolExecutor(1) as reader:
+                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as child:
+                    try:
+                        wire = frame(bytes(range(256)) * 4) + frame(b"end") + frame(b"") * 2
+                        # Hold back the rest until even a short chunk is relayed.
+                        child.stdin.write(wire[:5])
+                        child.stdin.flush()
+                        self.assertEqual(reader.submit(child.stdout.read, 5).result(timeout=30), wire[:5])
+                        child.stdin.write(wire[5:])
+                        child.stdin.close()
+                        self.assertEqual(reader.submit(child.stdout.read).result(timeout=30), wire[5:])
+                        self.assertEqual(child.wait(timeout=15), 0, child.stderr.read())
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+
+    def test_forward_validates_header_and_exposes_only_received_payload(self):
+        partial = frame(b"abcdefghij")[:-1]
+        cases = (
+            ((1025).to_bytes(4, "big"), b"Error.TooLarge\n"),
+            (b"\0", b"Error.Truncated\n"),
+            (partial, partial + b"Error.Truncated\n"),
+            (frame(b"") + frame(b"x"), frame(b"") + b"Error.EmptyScratch\n"),
+        )
+        for backend in BACKENDS:
+            cmd = [*command(backend)[:-1], PROGRAM.with_name("stream-forward.crk")]
+            for wire, expected in cases:
+                with self.subTest(backend=backend, size=len(wire)):
+                    run = subprocess.run(cmd, input=wire, capture_output=True, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self.assertEqual(run.stdout, expected)
+
     def test_skip_respects_limit_and_next_message_boundary(self):
         keep = frame(b"yes")
         cases = (

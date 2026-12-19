@@ -121,6 +121,7 @@ How the compiler works, for contributors.
 
 What is complete, what is missing and how Crank compares.
 
+- [Production readiness checks](status/production-readiness.md)
 - [Completeness: what Crank needs before self-hosting](status/completeness.md)
 - [Kernel suitability: what Crank needs to be a foundation for a project like Linux](status/kernel-suitability.md)
 - [Language gaps: what Crank lacks to be a production systems language](status/language-gaps.md)
