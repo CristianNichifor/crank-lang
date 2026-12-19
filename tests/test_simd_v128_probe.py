@@ -1,18 +1,19 @@
-"""Isolated SIMD128 encoding probe for the existing aggregate Wasm ABI."""
+"""Opt-in integer SIMD128 lowering over the aggregate Wasm ABI."""
 import base64
 from collections import Counter
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import tempfile
 import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm_memory import v128_wrapping_add
-from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, build
 from crank_lang.backends.direct_wasm.wasm_binary import Module, local_get
 from crank_lang.frontend.modules import compile_path
 from tools.profiling import wasm_instruction_profile as profile
-from tools.profiling.simd_pricing_probe.run import body_counts
+from tools.profiling.simd_pricing_probe.run import body_counts, candidate_prices, coverage, inventory
 
 
 ADD = {8: 0x6e, 16: 0x8e, 32: 0xae, 64: 0xce}
@@ -95,6 +96,11 @@ fn change_{ty}(a: mut simd.Vector({ty}, {count})) -> simd.Vector({ty}, {count}) 
     return a
 }}
 
+fn lane_{ty}(a: mut simd.Vector({ty}, {count})) -> {ty} {{
+    a = simd.splat({ty}, {count}, 0)
+    return {minimum if signed else maximum}
+}}
+
 export extern "C" fn check_{ty}() -> i32 {{
     mut a = {vector(maximum, minimum)}
     let original = a
@@ -105,6 +111,19 @@ export extern "C" fn check_{ty}() -> i32 {{
     if original != {vector(maximum, minimum)} {{ return 2 }}
     a = simd.wrapping_add(a, a)
     if a != {vector(0, doubled)} {{ return 3 }}
+
+    a = simd.splat({ty}, {count}, 1)
+    let before = a
+    let changed = simd.replace(a, {count - 1}, lane_{ty}(mut a))
+    if a != simd.splat({ty}, {count}, 0) {{ return 5 }}
+    if changed == before {{ return 6 }}
+    if simd.extract(changed, {count - 1}) != {minimum if signed else maximum} {{ return 7 }}
+    if simd.extract(changed, 0) != 1 {{ return 8 }}
+    mut array = simd.to_array(changed)
+    if array[{count - 1}] != {minimum if signed else maximum} {{ return 9 }}
+    array[{count - 1}] = 1
+    if !(simd.from_array(array) == before) {{ return 10 }}
+    if changed == before {{ return 11 }}
     return 0
 }}
 '''
@@ -114,7 +133,10 @@ RUN_CRANK = r'''
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const binary = fs.readFileSync(0);
-const {instance} = await WebAssembly.instantiate(binary);
+const {instance, module} = await WebAssembly.instantiate(binary);
+const features = WebAssembly.Module.customSections(module, 'target_features');
+assert.deepEqual(features.map(data => Buffer.from(data)), process.argv[1] === 'vector'
+    ? [Buffer.from('\x01+\x07simd128')] : []);
 for (const bits of [8, 16, 32, 64]) {
     for (const prefix of ['i', 'u']) {
         const name = 'check_' + prefix + bits;
@@ -124,32 +146,94 @@ for (const bits of [8, 16, 32, 64]) {
 '''
 
 
-class V128AddProbeTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "Node is not installed")
-    def test_crank_wrapping_add(self):
+class V128ProbeTests(unittest.TestCase):
+    def compile_cases(self):
         cases = "".join(crank_case(bits, signed) for bits in ADD for signed in (False, True))
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "main.crk"
             path.write_text('import "base:simd"\n' + cases + 'fn main() {}\n', encoding="utf-8")
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])
-        vector, manifest = DirectWasmBackend(checker, experimental_v128=True).generate()
+        return checker
+
+    def test_build_rejects_unsupported_modes_and_omits_unused_feature(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "main.crk"
+            path.write_text("fn main() {}\n")
+            _, checker, diagnostics, _ = compile_path(path)
+            self.assertEqual(diagnostics, [])
+            output = path.parent / "out"
+            for options in ({"wasi": True}, {"component": True}, {"profile": "freestanding"}):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, "hosted core"):
+                    build(checker, output, experimental_simd=True, **options)
+            with self.assertRaisesRegex(ValueError, "must be a bool"):
+                build(checker, output, experimental_simd="false")
+            self.assertFalse(output.exists())
+            build(checker, output)
+            scalar = (output / "module.wasm").read_bytes()
+            build(checker, output, experimental_simd=True, build_facts=True)
+            self.assertEqual(scalar, (output / "module.wasm").read_bytes())
+            facts = json.loads((output / "build.json").read_text())["wasm"]
+            self.assertTrue(facts["experimental_simd"])
+            self.assertFalse(facts["simd128"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is not installed")
+    def test_integer_operations(self):
+        checker = self.compile_cases()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "module.wasm"
+            _, manifest = build(checker, folder, experimental_simd=True, build_facts=True)
+            vector = path.read_bytes()
+            self.assertIn(b"target_features", vector)
+            self.assertTrue(json.loads((path.parent / "build.json").read_text())["wasm"]["simd128"])
+            _, original = build(checker, folder)
+            scalar = path.read_bytes()
+            self.assertNotIn(b"target_features", scalar)
+            build(checker, folder, experimental_simd=False)
+            self.assertEqual(path.read_bytes(), scalar)
         with self.assertRaisesRegex(ValueError, "experimental_v128"):
             DirectWasmBackend(checker, experimental_v128="false")
-        scalar, original = DirectWasmBackend(checker).generate()
         self.assertEqual(manifest, original)
         with self.assertRaisesRegex(ValueError, "Unpriced SIMD instruction"):
             profile.instrument(vector)
-        # Two adds per signed and unsigned shape, each with two loads and one store.
-        expected = Counter({opcode: 4 for opcode in ADD.values()})
-        expected.update({0x00: 32, 0x0b: 16})
+        # Each shape has eight conversions, eight comparisons, two adds,
+        # three splats, two extracts and one replacement.
+        expected = Counter({0x00: 8 * 31, 0x0b: 8 * 14, 0x53: 8 * 8})
+        for opcode in ADD.values():
+            expected[opcode] = 4
+        for opcode in (0x24, 0x2e, 0x38, 0xd7):  # ne
+            expected[opcode] = 16
+        for opcode in (0x0f, 0x10, 0x11, 0x12):  # splat
+            expected[opcode] = 6
+        for opcode in (0x17, 0x1a, 0x1c, 0x1e):  # replace_lane
+            expected[opcode] = 2
+        expected.update({0x15: 2, 0x16: 2, 0x18: 2, 0x19: 2, 0x1b: 4, 0x1d: 4})
         for binary, counts in ((scalar, Counter()), (vector, expected)):
             self.assertEqual(sum((ops for _, ops in body_counts(binary)), Counter()), counts)
             result = subprocess.run(
-                ["node", "--input-type=module", "-e", RUN_CRANK],
+                ["node", "--input-type=module", "-e", RUN_CRANK, "vector" if counts else "scalar"],
                 input=binary, capture_output=True, timeout=20,
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode())
+
+    @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump is not installed")
+    def test_integer_disassembly(self):
+        vector, _ = DirectWasmBackend(self.compile_cases(), experimental_v128=True).generate()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "vector.wasm"
+            path.write_bytes(vector)
+            prices = candidate_prices()
+            report = inventory(path, True, prices, by_index=True)
+        self.assertIn("Unpriced SIMD instruction", report["enforcement"])
+        self.assertEqual(report["candidate_simd_static_cost"], report["static_occurrences"])
+        self.assertEqual(coverage({"integer": report}, prices)[0], [])
+        expected = {"v128.load", "v128.store", "v128.any_true"}
+        for bits in ADD:
+            shape = f"i{bits}x{128 // bits}"
+            operations = ["splat", "replace_lane", "ne", "add"]
+            operations.extend(["extract_lane_s", "extract_lane_u"] if bits < 32 else ["extract_lane"])
+            expected.update(f"{shape}.{op}" for op in operations)
+        self.assertEqual({key.split()[1] for key in report["opcodes"]}, expected)
 
     @unittest.skipUnless(shutil.which("node"), "Node is not installed")
     def test_v128_integer_lane_addition_with_aggregate_addresses(self):

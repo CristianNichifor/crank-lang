@@ -13,7 +13,6 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.frontend.frontend import Ty
 from crank_lang.frontend.modules import compile_path
 from crank_lang.integer_types import INTEGER_TYPES, FIXED_WIDTH_INTEGERS
 from crank_lang.ir.ir import lower
@@ -23,32 +22,15 @@ LANES = {name: row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_
 
 
 class ProbeBackend(CBackend):
-    """Change only wrapping addition of integer vectors in this process."""
-
-    def simd(self, node):
-        element = node.attrs['simd_shape'].elem
-        if node.value != 'wrapping_add' or element.name not in LANES:
-            return super().simd(node)
-        a, b = self.eager(node.children)
-        ty = self.ty(node)
-        result = self.temporary(ty, f'({self.ctype(ty)}){{0}}', track=False)
-        unsigned = self.ctype(Ty(f'u{LANES[element.name]}'))
-        vector = self.fresh('probe_type')
-        x, y = self.fresh('probe_x'), self.fresh('probe_y')
-        self.line(f'typedef {unsigned} {vector} __attribute__((vector_size(16)));')
-        self.line(f'{vector} {x}, {y};')
-        self.line(f'__builtin_memcpy(&{x}, &{a}.f_lanes, sizeof {x});')
-        self.line(f'__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});')
-        self.line(f'{x} += {y};')
-        self.line(f'__builtin_memcpy(&{result}.f_lanes, &{x}, sizeof {x});')
-        return result
+    """Retain the all-width comparison, including widths that regress."""
+    _native_vector_add_widths = (8, 16, 32, 64)
 
 
-def emit(backend_class):
+def emit(backend_class, *, narrow=False):
     _, checker, diagnostics, _ = compile_path(HERE / 'integer.crk')
     if diagnostics:
         raise RuntimeError(diagnostics)
-    backend = backend_class(lower(checker), profile='freestanding')
+    backend = backend_class(lower(checker), profile='freestanding', experimental_narrow_add=narrow)
     source, _ = backend.generate()
     # Keep separate aggregate-ABI wrappers as disassembly boundaries. The
     # actual Crank export wrappers still use scalar slices for runtime tests.
@@ -106,16 +88,18 @@ def main():
     target = ['--target=' + args.target, '-ffreestanding'] if args.target else []
     report = {'compiler': execute([args.clang, '--version']).splitlines()[0],
               'target': args.target or arch, 'variants': {}}
-    for name, backend in [('scalar', CBackend), ('vector', ProbeBackend)]:
+    for name, backend in [('scalar', CBackend), ('narrow', CBackend), ('vector', ProbeBackend)]:
         source = output / f'{name}.c'
-        source.write_text(emit(backend), encoding='utf-8')
+        source.write_text(emit(backend, narrow=name == 'narrow'), encoding='utf-8')
         obj = output / f'{name}.o'
         execute([args.clang, *target, *flags, '-c', str(source), '-o', str(obj)])
         disassembly = execute([args.objdump, '-d', '--no-show-raw-insn', str(obj)])
         (output / f'{name}.asm').write_text(disassembly, encoding='utf-8')
         variant = {'codegen': measure(disassembly, arch), 'runtime': 'cross target; not run'}
-        if name == 'vector' and any(not item['full_width_adds'] for item in variant['codegen'].values()):
-            raise RuntimeError('Expected hardware vector add missing from explicit vector variant')
+        for element, bits in LANES.items():
+            if name == 'vector' or (name == 'narrow' and bits in (8, 16)):
+                if not variant['codegen'][element]['full_width_adds']:
+                    raise RuntimeError(f'Expected hardware vector add missing from {name} {element}')
         if not args.target:
             executable = output / f'{name}-ubsan'
             execute([args.clang, *flags, '-fsanitize=undefined', '-fno-sanitize-recover=all',

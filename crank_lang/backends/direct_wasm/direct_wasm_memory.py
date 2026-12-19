@@ -30,13 +30,22 @@ from crank_lang.backends.direct_wasm.wasm_allocator import CAP
 from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
 
 
+# SIMD128 memargs: 16-byte alignment hint, zero offset. Array conversions
+# use an alignment hint of one byte on the less-aligned scalar array side.
+V128_LOAD = b"\xfd\x00\x04\x00"
+V128_STORE = b"\xfd\x0b\x04\x00"
+V128_LOAD_ARRAY = b"\xfd\x00\x00\x00"
+V128_STORE_ARRAY = b"\xfd\x0b\x00\x00"
+
+
+def v128_op(opcode):
+    return b"\xfd" + uleb(opcode)
+
+
 def v128_wrapping_add(bits, result, left, right):
     """Both loads precede the store, even when the destination overlaps an input."""
     opcode = {8: 0x6e, 16: 0x8e, 32: 0xae, 64: 0xce}[bits]
-    # v128.load and v128.store, alignment 2**4, offset zero.
-    load = b"\xfd\x00\x04\x00"
-    store = b"\xfd\x0b\x04\x00"
-    return result + left + load + right + load + b"\xfd" + uleb(opcode) + store
+    return result + left + V128_LOAD + right + V128_LOAD + v128_op(opcode) + V128_STORE
 
 
 def add_offset(address, offset):
@@ -1691,6 +1700,39 @@ class MemoryEmitter(FunctionEmitter):
                 return emit_io(self, node, into=destination) + OP["drop"]
         return self.transfer(destination, node, ty)
 
+    def integer_v128(self, node, lane, operands):
+        """Keep vectors on the operand stack only, with the same snapshot ABI."""
+        operation = node.value
+        bits = lane.bits
+        first = local_get(operands[0])
+        if operation == "extract":
+            opcode = {8: 0x15 if lane.signed else 0x16, 16: 0x18 if lane.signed else 0x19,
+                      32: 0x1b, 64: 0x1d}[bits]
+            return first + V128_LOAD + v128_op(opcode) + bytes([node.attrs["lane"]])
+        if operation in {"equal", "not_equal"}:
+            # Reduce the lane mismatch mask to a scalar boolean.
+            ne = {8: 0x24, 16: 0x2e, 32: 0x38, 64: 0xd7}[bits]
+            code = first + V128_LOAD + local_get(operands[1]) + V128_LOAD + v128_op(ne) + v128_op(0x53)
+            return code + OP["i32.eqz"] if operation == "equal" else code
+
+        result = self.slot(node.attrs["resolved"])
+        if operation == "from_array":
+            code = result + first + V128_LOAD_ARRAY + V128_STORE
+        elif operation == "to_array":
+            code = result + first + V128_LOAD + V128_STORE_ARRAY
+        elif operation == "splat":
+            opcode = {8: 0x0f, 16: 0x10, 32: 0x11, 64: 0x12}[bits]
+            code = result + first + v128_op(opcode) + V128_STORE
+        elif operation == "replace":
+            opcode = {8: 0x17, 16: 0x1a, 32: 0x1c, 64: 0x1e}[bits]
+            code = (result + first + V128_LOAD + local_get(operands[1])
+                    + v128_op(opcode) + bytes([node.attrs["lane"]]) + V128_STORE)
+        elif operation == "wrapping_add":
+            code = v128_wrapping_add(bits, result, first, local_get(operands[1]))
+        else:
+            self.backend.fail(node, f"unsupported SIMD operation {operation}")
+        return code + result
+
     def simd(self, node):
         """SIMD operations over the ordinary aggregate storage and calling convention."""
         shape = node.attrs["simd_shape"]
@@ -1700,6 +1742,9 @@ class MemoryEmitter(FunctionEmitter):
         operation = node.value
         carrier = value_type(lane_type)
         code, operands = self.eager_slots(node.children)
+        if self.backend.experimental_v128 and lane_type.name in INTEGER_TYPES:
+            self.backend.module.uses_simd128 = True
+            return code + self.integer_v128(node, INTEGER_TYPES[lane_type.name], operands)
         if operation == "extract":
             return code + local_get(operands[0]) + load(lane_type, node.attrs["lane"] * stride)
         if operation in {"equal", "not_equal"}:
@@ -1723,8 +1768,6 @@ class MemoryEmitter(FunctionEmitter):
                 code += result + local_get(operands[0]) + store(lane_type, lane * stride)
         elif operation == "wrapping_add":
             left, right = map(local_get, operands)
-            if self.backend.experimental_v128:
-                return code + v128_wrapping_add(8 * stride, result, left, right) + result
             for lane in range(count):
                 offset = lane * stride
                 # Narrow stores truncate the sum modulo the lane width.
