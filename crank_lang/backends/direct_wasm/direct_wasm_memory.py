@@ -135,8 +135,12 @@ def tag_is(records, ty, tag):
     niche = niche_tag(records[ty.name])
     if not niche:
         return load(Ty("u32")) + const(tag, "i32") + OP["i32.eq"]
+    return load(Ty("u32")) + niche_variant_test(tag, niche)
+
+
+def niche_variant_test(tag, niche):
     # SPEC "Niche enum layout": the all-ones id word is the empty variant.
-    return load(Ty("u32")) + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
+    return const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
 
 
 def enum_payload(layout, tag):
@@ -2028,8 +2032,18 @@ class MemoryEmitter(FunctionEmitter):
         if k in {"enum_is", "enum_take"}:
             source = n.children[0]
             source_type = source.attrs["resolved"]
+            tag = n.attrs["tag"]
+            if source.kind == "name" and type(tag) is int:
+                word = self.name_storage(source.value)
+                if isinstance(word, int):
+                    niche = niche_tag(self.backend.ir.records[source_type.name])
+                    test = local_get(word) + niche_variant_test(tag, niche)
+                    if k == "enum_is":
+                        return test
+                    check = b"" if self.tag_known(n) else trap_if(test + OP["i32.eqz"], self.payload_trap(n))
+                    return check + local_get(word)
             code, base = self.capture(self.base_place(source), source_type)
-            if type(n.attrs["tag"]) is str:
+            if type(tag) is str:
                 if k == "enum_is":
                     return code + local_get(base) + load(Ty("i32"), self.layout(source_type).offset("failed")) + const(0, "i32") + OP["i32.ne"]
                 payload = add_offset(local_get(base), enum_payload(self.layout(source_type), n.attrs["tag"]))
@@ -3153,6 +3167,15 @@ class MemoryEmitter(FunctionEmitter):
             if n.attrs.get("borrow_alias"):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
+                return code
+            if n.attrs.get("match_scrutinee") and niche_tag(self.backend.ir.records.get(ty.name)) and not self.owns(ty):
+                # A by-value niche match only tests this word or extracts its
+                # id. Capture it once before any arm runs. Borrowed matches
+                # keep their address so an arm can borrow the original field.
+                value = (self.niche_word(source) if self.niche_literal(source, ty)
+                         else self.base_place(source) + load(Ty("u32")))
+                code, word = self.capture(value, Ty("u32"))
+                self.env[n.value] = word
                 return code
             if self.can_promote(n, ty):
                 return super().statement(n)

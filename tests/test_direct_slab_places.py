@@ -7,6 +7,8 @@ from unittest.mock import patch
 from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
+from crank_lang.backends.direct_wasm.wasm_binary import OP
+from crank_lang.backends.direct_wasm.wasm_code import decode
 import test_arena_domains as helpers
 from test_wasm_stable_views import copy_counts
 
@@ -100,6 +102,28 @@ class SlabPlaceTests(unittest.TestCase):
         self.assertEqual(counts['check']['frame_bytes'], 0)
         self.assertEqual(counts['build']['frame_bytes'], 0)
         self.assertGreater(counts['detach']['frame_bytes'], 0)
+
+    def test_by_value_match_loads_each_niche_scrutinee_once(self):
+        ir = self.compile(TREE)
+        generate = MemoryEmitter.generate
+        loads = []
+
+        def counted(emitter):
+            code = generate(emitter)
+            if emitter.fn.value == 'check':
+                loads.extend(op for op, _, _ in decode(code) if op == OP["i32.load"][0])
+            return code
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(MemoryEmitter, 'generate', counted):
+            build_direct(ir, temporary)
+        # One load of the slab data pointer and one for each child. Reading a
+        # payload in either match arm does not reload the scrutinee.
+        self.assertEqual(len(loads), 3)
+
+    def test_borrowed_niche_matches_agree_across_backends(self):
+        source = TREE.replace('match node.left', 'match borrow node.left').replace(
+            'match node.right', 'match borrow node.right')
+        self.compare(source, EXPECTED)
 
     def test_match_arms_do_not_test_the_tag_twice(self):
         ir = self.compile(TREE)
