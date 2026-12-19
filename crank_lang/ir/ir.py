@@ -579,7 +579,7 @@ class Lowerer:
         checked = Checker(program, _analysis_reuse=self._function_reuse)
         checked.imported = self.ir.imported
         with phase("specialization checking"):
-            errors = checked.check()
+            errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
         if errors:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)
