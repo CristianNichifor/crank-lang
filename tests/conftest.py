@@ -27,7 +27,6 @@ if sys.platform == "darwin":
 WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
 WINDOWS_SEP = "reports paths with backslashes where the test expects /"
 WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
-WINDOWS_RESOURCE = "imports the POSIX-only resource module, directly or through a helper"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
@@ -37,7 +36,6 @@ MACOS_NODE_DIR = "the Node Wasm host requires Linux /proc/self/fd for descriptor
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
-        "tests/test_c_exports.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_ci_reuse_tested_inputs.py": "fakes gh with a POSIX shell script on a ':'-separated PATH; the script runs only on Linux runners",
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
@@ -50,11 +48,26 @@ PLATFORM_GAPS = {
             WINDOWS_NATIVE,
         "tests/test_byte_builder.py::ByteBuilderTests::test_finish_writes_exact_bytes_on_repeated_calls":
             WINDOWS_NATIVE,
+        "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
+        "tests/test_c_export_errors.py::BorderTests": WINDOWS_NATIVE,
+        "tests/test_c_export_errors.py::NativeErrorTests": WINDOWS_NATIVE,
+        "tests/test_c_export_errors.py::WasmErrorTests": "requires Windows Wasm toolchain verification",
         "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_c_exports.py::HostTests": WINDOWS_NATIVE,
+        "tests/test_c_exports.py::BorderTests": WINDOWS_NATIVE,
+        "tests/test_c_exports.py::VisibilityTests": WINDOWS_NATIVE,
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_collection_imports.py": WINDOWS_NATIVE + "; also the resource module",
-        "tests/test_collection_roots.py": WINDOWS_NATIVE + "; also the resource module",
+        "tests/test_collection_imports.py::CollectionImportTests::test_four_backends_agree_on_the_fixture":
+            WINDOWS_NATIVE,
+        "tests/test_collection_imports.py::CollectionImportTests::test_base_directory_modules_agree_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_collection_roots.py::CollectionRootTests::test_four_backends_agree_with_a_cli_root":
+            WINDOWS_NATIVE,
+        "tests/test_collection_roots.py::CollectionRootTests::test_semantic_session_hits_after_a_named_root_moves":
+            "embeds native paths in Crank and compares them inside JSON text",
+        "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts":
+            WINDOWS_NATIVE,
         "tests/test_compiler_profile.py::CompilerProfileTests::test_native_cache_counters_and_cli_success":
             WINDOWS_NATIVE,
         "tests/test_compiler_workload.py": WINDOWS_NATIVE,
@@ -95,34 +108,16 @@ PLATFORM_GAPS = {
         "tests/test_threaded_hosts.py": WINDOWS_NATIVE,
         "tests/test_typed_errors.py": WINDOWS_NATIVE,
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
-        # the resource module: 26 entries, 55 failing tests
-        "tests/test_ast_copy.py::AstCopyTests::test_conservative_atomic_memo_mode_preserves_compiled_ir":
-            WINDOWS_RESOURCE,
-        "tests/test_ast_copy.py::AstCopyTests::test_real_generic_and_owner_ir_and_c_match_original_token_copy":
-            WINDOWS_RESOURCE,
-        "tests/test_c_bool_fields.py": WINDOWS_RESOURCE,
-        "tests/test_clone_ast.py::CloneAstTests::test_corpus_ir_and_c_match_deepcopy": WINDOWS_RESOURCE,
-        "tests/test_discovery_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_emitted_c_comparison.py": WINDOWS_RESOURCE,
-        "tests/test_emitted_c_reuse.py": WINDOWS_RESOURCE + "; also not yet traced",
-        "tests/test_function_reuse_benchmark.py": WINDOWS_RESOURCE,
-        "tests/test_incremental_call_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_incremental_pass_skips.py": WINDOWS_RESOURCE,
-        "tests/test_ordinary_scalar_call_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_owned_build.py": WINDOWS_RESOURCE,
-        "tests/test_owned_generic_expansion.py": WINDOWS_RESOURCE,
-        "tests/test_owned_lowering_apps.py": WINDOWS_RESOURCE,
-        "tests/test_python_binding.py": WINDOWS_RESOURCE,
-        "tests/test_recheck_carry.py": WINDOWS_RESOURCE,
-        "tests/test_replay_preflight.py": WINDOWS_RESOURCE,
-        "tests/test_scalar_immutable_replay.py": WINDOWS_RESOURCE,
-        "tests/test_semantic_session.py": WINDOWS_RESOURCE,
-        "tests/test_semantic_session_benchmark.py": WINDOWS_RESOURCE,
-        "tests/test_session_aggregate_fixture.py": WINDOWS_RESOURCE,
-        "tests/test_session_eviction.py": WINDOWS_RESOURCE,
-        "tests/test_session_parse_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_session_retention.py": WINDOWS_RESOURCE,
-        "tests/test_source_check_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_python_binding.py::PythonBinding": WINDOWS_NATIVE,
+        # The Windows runner may lack permission to create symlinks.
+        "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
+            "requires creating file symlinks",
+        "tests/test_semantic_session.py::SemanticSessionTests::test_lazy_import_ignores_timestamp_valid_stale_bytecode":
+            "the copied compiler fixture creates directory symlinks",
+        "tests/test_semantic_session.py::SemanticSessionTests::test_compiler_drift_permanently_invalidates_even_after_restore":
+            "the copied compiler fixture creates directory symlinks",
+        "tests/test_session_eviction.py::SemanticSessionEvictionTests::test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate":
+            "requires creating file symlinks",
         # not yet traced
         "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_the_typed_program_lists_functions_left_out":
             WINDOWS_OTHER,
@@ -185,21 +180,7 @@ PLATFORM_GAPS = {
         "tests/test_parse.py": WINDOWS_OTHER,
         "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_wasi.py": WINDOWS_OTHER,
-        # the resource module: 13 entries, 22 failing tests
-        "tests/test_c_export_errors.py": WINDOWS_RESOURCE,
-        "tests/test_generic_compact_parity.py": WINDOWS_RESOURCE,
-        "tests/test_incremental_functions.py::IncrementalFunctionTests::test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering":
-            WINDOWS_RESOURCE,
-        "tests/test_liveness_sidecar.py": WINDOWS_RESOURCE,
-        "tests/test_liveness_sidecar_project.py": WINDOWS_RESOURCE,
-        "tests/test_owned_lowering.py": WINDOWS_RESOURCE,
-        "tests/test_quick_semantic_benchmark.py": WINDOWS_RESOURCE,
-        "tests/test_scalar_analysis_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_semantic_session_profile.py": WINDOWS_RESOURCE,
-        "tests/test_session_connected_fixture.py": WINDOWS_RESOURCE,
-        "tests/test_session_native_evidence.py": WINDOWS_RESOURCE,
-        # backslash paths: 3 entries, 15 failing tests
-        "tests/test_emitted_c_session_profile.py": WINDOWS_SEP + "; also the resource module",
+        # backslash paths
         "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
         "tests/test_kv.py": WINDOWS_SEP,
         # Linux-only os calls: 3 entries, 9 failing tests
