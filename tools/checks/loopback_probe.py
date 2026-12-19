@@ -83,8 +83,15 @@ def _accept(server, listener):
         yield stream
 
 
+def _require_datagram(sock):
+    # A connected stream can ignore sendto's checked destination.
+    if sock.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_DGRAM:
+        raise PermissionError("expected a datagram socket")
+
+
 def _send_datagram(sock, policy: _NetworkPolicy, remote, data):
     target = _address(policy.connect(remote))
+    _require_datagram(sock)
     if sock.family != _family(remote):
         raise PermissionError("datagram address family differs")
     if type(data) is not bytes or len(data) > _LIMIT:
@@ -93,6 +100,7 @@ def _send_datagram(sock, policy: _NetworkPolicy, remote, data):
 
 
 def _receive_datagram(sock, listener):
+    _require_datagram(sock)
     if _wire(sock.getsockname()) != listener.local:
         raise PermissionError("listener endpoint differs")
     # Keep bytes private until the actual sender passes the peer policy.

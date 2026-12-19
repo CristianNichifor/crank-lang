@@ -112,6 +112,8 @@ The probe discards denied datagrams and rejects payloads over 1,024 bytes.
 
 IPv6 listeners accept IPv6 only. The probe rejects mapped addresses and
 nonzero flow or scope fields. UDP destinations must match the socket family.
+Both UDP operations check the socket type before transferring bytes because
+a connected stream can ignore the destination passed to `sendto`.
 
 The TCP probe can consume one response from the offline resolver below.
 It checks every answer against the caller's outbound grants and the loopback

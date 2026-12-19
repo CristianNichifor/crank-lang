@@ -75,6 +75,19 @@ class LoopbackProbeTests(unittest.TestCase):
                 self.assertEqual(stream.fileno(), -1)
                 self.assertGreaterEqual(server.fileno(), 0)
 
+    def test_datagram_helpers_reject_streams_before_io(self):
+        policy = _NetworkPolicy(local=self.local.local, peers=self.local.local)
+        with probe._bound(policy, endpoint(0), socket.SOCK_STREAM) as (server, listener):
+            outbound = _NetworkPolicy(outbound=[listener.local])
+            with probe._connect(outbound, listener.local), probe._accept(server, listener) as stream:
+                with patch.object(socket.socket, 'sendto') as send, patch.object(socket.socket, 'recvfrom') as recv:
+                    with self.assertRaises(PermissionError):
+                        probe._send_datagram(stream, outbound, listener.local, b'x')
+                    with self.assertRaises(PermissionError):
+                        probe._receive_datagram(stream, listener)
+                    send.assert_not_called()
+                    recv.assert_not_called()
+
     def test_udp_checks_each_destination_and_each_sender(self):
         with probe._bound(self.local, endpoint(0), socket.SOCK_DGRAM) as (client, source):
             policy = _NetworkPolicy(local=self.local.local, peers=[source.local])
