@@ -108,7 +108,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
                     "scope": "Informational may-effects only; this report certifies neither purity nor optimization safety.",
                     "functions": {name: {**summary, "uses": uses[name]}
                                   for name, summary in compute_function_effects(typed).items()},
-                    "tasks": report_tasks(typed),
+                    "tasks": report_tasks(typed, explain_file_pairs=True),
                 }
                 if Path(name).is_file():
                     from crank_lang.frontend.modules import source_libraries
