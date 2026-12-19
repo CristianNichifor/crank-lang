@@ -381,6 +381,19 @@ export extern "C" fn rotr32(x: u32) -> u32 { return int.rotate_right(x, 1) }
             evidence = self.evidence(self.DYNAMIC, Path(directory))
             self.assertEqual(evidence["unreachable_instructions"], 1)
 
+    def test_masked_runtime_count_agrees_with_ordinary_build(self):
+        import test_direct_wasm
+        source = self.DYNAMIC.replace("x, n)", "x, 31 & n)")
+        cases = [("shl", ["1", str(count)]) for count in (32, 33, 63, 4294967295)]
+        for no_trap in (False, True):
+            with self.subTest(no_trap=no_trap), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory)
+                evidence = self.evidence(source, output, no_trap=no_trap)
+                if no_trap:
+                    self.assertEqual(evidence["unreachable_instructions"], 0)
+                got = test_direct_wasm.DirectWasmTests.execute(self, output, cases)
+                self.assertEqual(got, [{"value": str(v)} for v in (1, 2, 1 << 31, 1 << 31)])
+
     def test_elided_shift_and_rotates_compute_the_checked_result(self):
         import test_direct_wasm
         cases = [("shl32", ["3"]), ("shl32", ["4294967295"]), ("rotl64", ["18446744073709551615"]),
