@@ -3,9 +3,19 @@
    monotonic deadline. Keep them live until the group returns. Only the
    signaller may signal the borrowed wake during execution. */
 #define UNI_TASK_FILE_CANCEL_ENABLED 1
+#ifdef UNI_TASK_WIN_PIPE
+#define UNI_CANCEL_READ_FAILED UNI_WIN_PIPE_FAILED
+#define UNI_CANCEL_READ_CANCELLED UNI_WIN_PIPE_CANCELLED
+#define UNI_CANCEL_READ_DEADLINE UNI_WIN_PIPE_DEADLINE
+#endif
 typedef struct {
+#ifdef UNI_TASK_WIN_PIPE
+    HANDLE wake; /* borrowed manual-reset event */
+    const uint64_t *deadline; /* absolute uni_monotonic_ns */
+#else
     const uni_cancel_read_wake *wake;
     const struct timespec *deadline;
+#endif
     int results[2];
     int stopped;  /* written by the caller before dispatch, then read-only */
 } uni_task_file_control;
@@ -22,6 +32,7 @@ typedef struct {
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_requested UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_slot uni_task_file_active UNI_RUNTIME_INIT(= {0});
 
+#ifndef UNI_TASK_WIN_PIPE
 static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_file_slot *right,
                                           uni_u8 executor) {
     uni_task_file_control *control = uni_task_file_requested;
@@ -45,6 +56,28 @@ static inline int uni_task_file_stop_after_guard(void) {
     return control->stopped;
 }
 
+#else
+/* Only for an exclusively read, synchronous byte pipe. Borrow the exact
+   handle behind the binary CRT descriptor and leave ownership with fs. */
+static inline int uni_task_windows_input(uni_task_file_slot slot, uni_i32 file,
+                                         uni_u8 *data, uni_u64 capacity) {
+    if (file < 0) return UNI_CANCEL_READ_FAILED;
+#ifdef _MSC_VER
+    _invalid_parameter_handler previous = _set_thread_local_invalid_parameter_handler(uni_kind_invalid_parameter);
+#endif
+    intptr_t raw = _get_osfhandle(file);
+#ifdef _MSC_VER
+    _set_thread_local_invalid_parameter_handler(previous);
+#endif
+    if (raw == -1 || raw == -2) return UNI_CANCEL_READ_FAILED;
+    const uint64_t *deadline = slot.control->deadline;
+    uint64_t scope = (uint64_t)slot.scope_deadline;
+    if (slot.scope_deadline > 0 && (!deadline || scope < *deadline)) deadline = &scope;
+    return uni_win_pipe_read_until(slot.control->wake, (HANDLE)raw, data,
+        capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity, deadline);
+}
+#endif
+
 static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capacity, const uni_u64 *at) {
     uni_task_file_slot slot = uni_task_file_active;
     if (!slot.control) {
@@ -53,6 +86,9 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
 #endif
         return uni_file_read_some(file, data, capacity);
     }
+#ifdef UNI_TASK_WIN_PIPE
+    int count = at ? UNI_CANCEL_READ_FAILED : uni_task_windows_input(slot, file, data, capacity);
+#else
     uint64_t offset = at ? *at : 0;
     const struct timespec *deadline = slot.control->deadline;
     struct timespec scope;
@@ -74,6 +110,7 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
     int count = slot.control->stopped ? slot.control->stopped : uni_cancel_file_input_until(slot.control->wake, file, data,
         capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity,
         at ? &offset : NULL, deadline);
+#endif
     if (count > 0 && (uni_u64)count > capacity) uni_trap();
     /* fs.Error has only ReadFailed here. Keep the specific private outcome
        in the caller's slot, published by the existing group join. */
@@ -107,8 +144,8 @@ static inline uni_task_file_slot uni_task_file_single_enter(void) {
     return previous;
 }
 
-/* time.monotonic uses CLOCK_MONOTONIC on these targets. A test clock
-   never advances in poll. The ordinary generated gate already handles an
+/* time.monotonic and the host wait share a clock. A test clock
+   never advances during the wait. The ordinary generated gate already handles an
    expired clock before it calls the task, including nonpositive limits. */
 static inline void uni_task_file_scope_deadline(uni_u8 clock, uni_i64 limit) {
     if (clock == 1) uni_task_file_active.scope_deadline = limit;
