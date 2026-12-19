@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #251 (2026-12-19)
+## Status through #254 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -47,6 +47,16 @@ The latest merged changes on `dev` include the following.
   wrapping integer vector subtraction and multiplication, mask operations
   and floating-point arithmetic. Native integer vector products and
   differences remain opt-in.
+- [#252](https://github.com/CristianNichifor/crank-lang/pull/252) strengthened
+  generic trait checks, task safety and freestanding compilation.
+- [#253](https://github.com/CristianNichifor/crank-lang/pull/253) integrated
+  the compute-only Wasm worker command, file stream operations, a TCP host
+  with explicit grants and the borrowed dispatch compiler API.
+- [#254](https://github.com/CristianNichifor/crank-lang/pull/254) added
+  checked borrowed dispatch to `crank build`, native integer mask comparisons,
+  bounded frame forwarding, TCP idle timeouts and explicit macOS LTO.
+  See [production readiness checks](docs/status/production-readiness.md)
+  for runnable checks and remaining limits.
 
 ## Available in the integration tree
 
@@ -59,8 +69,9 @@ The latest merged changes on `dev` include the following.
   with one Node worker. The scheduler still runs host effects on the caller.
   [Function effects](docs/reference/function-effects.md) show which file
   reads could be paired and why others stay sequential.
-- [TCP streams](tools/connected_stream/README.md) require explicit grants
-  from a POSIX host. File timestamps and locking remain experimental.
+- [TCP streams](tools/connected_stream/README.md) require explicit peer
+  grants. Windows and POSIX support outbound connections. Inherited sockets
+  and listeners require POSIX. File timestamps and locking remain experimental.
 
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
