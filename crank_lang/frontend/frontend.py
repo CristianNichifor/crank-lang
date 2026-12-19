@@ -782,13 +782,15 @@ def mentions_ref(ty):
 
 
 def expression_children(node):
-    """Yield runtime operands of a lowered expression, including record fields."""
+    """Return runtime operands of a lowered expression, including record fields."""
     children = node.children
     if node.kind == "call":
         type_index = 0 if children[0].value == "native_allocator" else TYPE_OPERAND_POSITIONS.get(children[0].value)
-        children = [child for index, child in enumerate(children[1:]) if index != type_index]
-    yield from children
-    yield from node.attrs.get("fields", {}).values()
+        children = children[1:]
+        if type_index is not None:
+            children = children[:type_index] + children[type_index + 1:]
+    fields = node.attrs.get("fields")
+    return [*children, *fields.values()] if fields else children
 
 
 _PATTERN = re.compile(r'''(?P<space>[ \t\r]+)|(?P<comment>//[^\n]*)|(?P<nl>\n)|(?P<number>0[xXbB]\w*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|'(?:[ -&(-\[\]-~]|\\[nrt0\\']|\\x[0-9A-Fa-f]{2})')|(?P<string>"(?:\\.|[^"\\\n])*")|(?P<id>[A-Za-z_][A-Za-z_0-9]*)|(?P<op>->|==|!=|<=|>=|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<=|>>=|<<|>>|\.\.|[{}()\[\],:;.+=*/%<>!&|^~\-])|(?P<bad>'(?:\\.|[^'\\\n])*'|.)''')

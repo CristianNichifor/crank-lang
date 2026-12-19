@@ -59,8 +59,29 @@ export fn append_f32_bits(out: mut Buffer(u8), bits: u32) -> mem.Error!void {
     try append_decimal(mut out, decimal.value, decimal.exponent)
 }
 
+fn push_integer(out: mut Buffer(u8), value: u64) -> mem.Error!void {
+    mut scale: u64 = 1
+    while value / scale >= 10 { scale = scale * 10 }
+    while scale > 0 {
+        try buffer.push(mut out, (48 + value / scale % 10) as u8)
+        scale = scale / 10
+    }
+}
+
 export fn append_f64_bits(out: mut Buffer(u8), bits: u64) -> mem.Error!void {
     let negative = bits >> 63 != 0
+    // Integers below 2^53 can skip decimal conversion and exponent formatting.
+    let biased = (bits >> 52) & 2047
+    if biased >= 1023 and biased <= 1075 {
+        let m2 = (bits & 4503599627370495) + 4503599627370496
+        let shift = 1075 - biased
+        if (m2 & ((1 as u64 << shift) - 1)) == 0 {
+            if negative { try buffer.push(mut out, 45 as u8) }
+            try push_integer(mut out, m2 >> shift)
+            try push_bytes(mut out, 46, 48, 0)
+            return
+        }
+    }
     let decimal = decimal_f64_bits(bits) catch |why| {
         try append_special(mut out, (bits & 4503599627370495) != 0, negative)
         return
@@ -122,19 +143,7 @@ export fn decimal_f64_bits(bits: u64) -> Error!Decimal {
         if mantissa == 0 { return Decimal { value: 0, exponent: 0 } }
         return digits_f64(mantissa, 0 - 1076, true)
     }
-    let m2 = mantissa + 4503599627370496
-    // Integers below 2^53 print exactly as their digits.
-    if biased >= 1023 and biased <= 1075 {
-        let shift = (1075 - biased) as u64
-        if (m2 & ((1 as u64 << shift) - 1)) == 0 {
-            // Keep the shortest coefficient, as the general Ryu path does.
-            mut value = m2 >> shift
-            mut exponent: i32 = 0
-            while value % 10 == 0 { value = value / 10; exponent += 1 }
-            return Decimal { value: value, exponent: exponent }
-        }
-    }
-    return digits_f64(m2, biased - 1077, mantissa != 0 or biased <= 1)
+    return digits_f64(mantissa + 4503599627370496, biased - 1077, mantissa != 0 or biased <= 1)
 }
 
 // The exponent carries Ryu's extra factor of 4. Only a power of two
@@ -191,7 +200,7 @@ fn digits_f64(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
     return Decimal { value: output.value, exponent: e10 + output.removed }
 }
 
-// Append the shortest decimal that rounds back to the f32 m2 * 2^e2.
+// Find the shortest decimal that rounds back to the f32 m2 * 2^e2.
 fn digits_f32(m2: u64, e2: i32, narrow_low: bool) -> Decimal {
     let even = (m2 & 1) == 0
     let mv = 4 * m2
