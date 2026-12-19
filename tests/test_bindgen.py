@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'tests/fixtures/bindgen/demo.h'
+LAYOUT = HEADER.with_name('layout.h')
 
 
 def crank(*words):
@@ -160,6 +161,42 @@ fn main() -> i32 {
                         self.assertNotEqual(built.returncode, 0)
                         self.assertIn('E213', built.stdout + built.stderr)
                         self.assertIn(problem, built.stdout + built.stderr)
+
+    def test_aligned_record_builds_and_passes_by_value(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source, obj = folder / 'main.crk', folder / 'layout.o'
+            subprocess.run(['clang', '-c', str(LAYOUT.with_suffix('.c')), '-o', str(obj)], check=True)
+            bound = crank('bindgen', str(LAYOUT), '--match', '^read_aligned$')
+            self.assertEqual(bound.returncode, 0, bound.stderr)
+            self.assertEqual(bound.stderr, '')
+            main = '''
+fn main() -> i32 {
+    let payload = AlignedPayload { marker: 1, count: 36, tail: 3, end: 2 }
+    unsafe {
+        print(read_aligned(payload))
+    }
+    return 0
+}
+'''
+            source.write_text(bound.stdout + main)
+            build = ('build', str(source), '--target', 'native', '--foreign-object', str(obj),
+                     '--foreign-header', str(LAYOUT), '-o', str(folder / 'out'))
+            built = crank(*build)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True, check=True)
+            self.assertEqual(ran.stdout, '42\n')
+
+            source.write_text(bound.stdout.replace('align(32) count:', 'count:') + main)
+            mismatched = crank(*build)
+            self.assertNotEqual(mismatched.returncode, 0)
+            self.assertIn('E213', mismatched.stderr)
+            self.assertIn('aligned_payload.count offset', mismatched.stderr)
+
+            source.write_text(bound.stdout + main.replace('    unsafe {\n', '').replace('    }\n', ''))
+            unchecked = crank('check', '--target', 'native', str(source))
+            self.assertNotEqual(unchecked.returncode, 0)
+            self.assertIn('E211', unchecked.stderr)
 
     def test_wide_enum_constants_records_and_calls(self):
         with tempfile.TemporaryDirectory() as temp:

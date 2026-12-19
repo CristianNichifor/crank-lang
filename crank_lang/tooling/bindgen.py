@@ -9,8 +9,10 @@ import os
 import re
 import subprocess
 import sys
+from collections import ChainMap
 from pathlib import Path
 
+from crank_lang.frontend.field_alignment import MAX_FIELD_ALIGNMENT
 from crank_lang.frontend.frontend import RESERVED_DECLARATIONS, _FIXED_SPELLINGS
 from crank_lang.integer_types import INTEGER_TYPES, fixed_width
 
@@ -29,6 +31,12 @@ _MACRO_TYPES = {True: [INTEGER_TYPES[fixed_width(bits, False)] for bits in (32, 
 LONG_LONG = {"long long": ("c.LongLong", "i64"), "unsigned long long": ("c.UnsignedLongLong", "u64")}
 # What a C name may not be spelled as in Crank: the lexer's words and the names no declaration may take.
 RESERVED = frozenset(word for word in _FIXED_SPELLINGS if word[0].isalpha()) | RESERVED_DECLARATIONS
+UNSUPPORTED_LAYOUT_ATTRS = {
+    "PackedAttr": "packed layout",
+    "MaxFieldAlignmentAttr": "packing from #pragma pack",
+    "MSStructAttr": "Microsoft struct layout",
+    "RandomizeLayoutAttr": "randomized layout",
+}
 
 
 class Unmapped(Exception):
@@ -39,11 +47,36 @@ def _name(word):
     return word + "_" if word in RESERVED else word
 
 
+def _layout_attributes(decl, label, *, field=False):
+    """Translate a field's explicit numeric alignment and reject unsupported layout attributes."""
+    alignment = 0
+    for attr in decl.get("inner", []):
+        kind = attr.get("kind")
+        if kind in UNSUPPORTED_LAYOUT_ATTRS:
+            raise Unmapped(f"{label} uses {UNSUPPORTED_LAYOUT_ATTRS[kind]}")
+        if kind != "AlignedAttr": continue
+        if not field:
+            raise Unmapped(f"{label} has an alignment attribute outside a field")
+        argument = next(iter(attr.get("inner", [])), {})
+        value = argument.get("value") if argument.get("kind") == "ConstantExpr" else None
+        if value is None:
+            raise Unmapped(f"{label} has no numeric alignment in Clang's tree")
+        requested = int(value)
+        if requested < 0 or requested & (requested - 1) or requested > MAX_FIELD_ALIGNMENT:
+            raise Unmapped(f"{label} has unsupported alignment {requested}; expected a power of two up to {MAX_FIELD_ALIGNMENT}")
+        alignment = max(alignment, requested)
+    return f"align({alignment}) " if alignment else ""
+
+
 class Header:
     def __init__(self, tree, main_file, *, macos=False):
         self.macos = macos
         self.records, self.typedefs, self.enums, self.order = {}, {}, {}, []
-        self.emitted, self.lines, self.skipped, self.pending = {}, [], [], []
+        self.published = {}
+        self.pending_emitted = {}
+        self.emitted = ChainMap(self.pending_emitted, self.published)
+        self.lines, self.skipped, self.pending = [], [], []
+        self.pending_names = set()
         current = [None]
 
         def locate(value):
@@ -132,6 +165,7 @@ class Header:
         if words[0] == "enum": return self.enum(words[1])
         if text in self.typedefs:
             decl = self.typedefs[text]
+            _layout_attributes(decl, f"typedef {text}")
             if text in self.anonymous.values():
                 tag = next(i for i, n in self.anonymous.items() if n == text)
                 record = next((r for r in self.records.values() if r["id"] == tag), None)
@@ -174,7 +208,6 @@ class Header:
         if decl.get("tagUsed") == "union": raise Unmapped(f"'{name}' is a union")
         name = _name(name)
         if name in self.emitted:
-            if isinstance(self.emitted[name], Unmapped): raise self.emitted[name]
             if self.emitted[name] == "opaque" and not by_pointer and decl.get("completeDefinition"): pass
             else: return name
         if not decl.get("completeDefinition") or (by_pointer and not decl["_main"]):
@@ -182,25 +215,24 @@ class Header:
             self.emitted[name] = "opaque"
             self.pending.append(f'extern "C" type {name};')
             return name
+        _layout_attributes(decl, f"struct {name}")
         self.emitted[name] = "record"  # set first: a record may point to itself
-        try:
-            fields = []
-            for field in decl.get("inner", []):
-                if field.get("kind") != "FieldDecl":
-                    if field.get("kind") in ("RecordDecl", "IndirectFieldDecl"): raise Unmapped(f"struct {name} has an unnamed member")
-                    continue
-                if field.get("isBitfield"): raise Unmapped(f"struct {name} has the bit field '{field.get('name')}'")
-                if not field.get("name"): raise Unmapped(f"struct {name} has an unnamed member")
-                fields.append(f"    {_name(field['name'])}: {self.type(field['type']['qualType'], 'field')},")
-            if not fields: raise Unmapped(f"struct {name} has no fields")
-        except Unmapped as failure:
-            self.emitted[name] = failure
-            raise
+        fields = []
+        for field in decl.get("inner", []):
+            if field.get("kind") != "FieldDecl":
+                if field.get("kind") in ("RecordDecl", "IndirectFieldDecl"): raise Unmapped(f"struct {name} has an unnamed member")
+                continue
+            if field.get("isBitfield"): raise Unmapped(f"struct {name} has the bit field '{field.get('name')}'")
+            if not field.get("name"): raise Unmapped(f"struct {name} has an unnamed member")
+            alignment = _layout_attributes(field, f"field {name}.{field['name']}", field=True)
+            fields.append(f"    {alignment}{_name(field['name'])}: {self.type(field['type']['qualType'], 'field')},")
+        if not fields: raise Unmapped(f"struct {name} has no fields")
         self.pending.append(f'extern "C" type {name} {{\n' + "\n".join(fields) + "\n}")
         # A record literal needs a name that starts with a capital; the C tag itself cannot change.
         capital = "".join(part[:1].upper() + part[1:] for part in name.split("_") if part)
-        if not name[:1].isupper() and capital and capital not in self.names and capital not in RESERVED:
-            self.names.add(capital)
+        if (not name[:1].isupper() and capital and capital not in self.names
+                and capital not in self.pending_names and capital not in RESERVED):
+            self.pending_names.add(capital)
             self.pending.append(f"type {capital} = {name}")
         return name
 
@@ -268,41 +300,53 @@ class Header:
     def generate(self, pattern):
         wanted = re.compile(pattern)
         for decl in self.order:
-            kind, name = decl.get("kind"), decl.get("name")
             if not decl["_main"] or decl.get("isImplicit"): continue
-            self.pending = []
+            # A skipped declaration may have discovered dependencies that
+            # are still needed by later declarations. Commit them with their
+            # generated lines only when this declaration is emitted.
+            self.pending_emitted.clear()
+            self.pending.clear()
+            self.pending_names.clear()
             try:
-                if kind == "FunctionDecl":
-                    if not wanted.search(name) or name in self.emitted: continue
-                    line = self.function(decl)
-                    self.emitted[name] = "fn"
-                    self.lines += self.pending + [line]
-                elif kind == "RecordDecl":
-                    label = name or self.anonymous.get(decl["id"])
-                    if not label or not wanted.search(label) or self.records.get(name or decl["id"]) is not decl: continue
-                    if decl.get("tagUsed") == "union": raise Unmapped("a union")
-                    if _name(label) in self.emitted and not isinstance(self.emitted[_name(label)], Unmapped): continue
-                    self.record(label, not decl.get("completeDefinition"), decl)
-                    self.lines += self.pending
-                elif kind == "TypedefDecl":
-                    if not wanted.search(name) or name in self.anonymous.values() or name in self.emitted: continue
-                    target = decl["type"]["qualType"]
-                    words = target.split()
-                    if words[0] in ("struct", "enum", "union") and len(words) == 2 and words[1] == name: continue  # typedef struct X X;
-                    if words[0] == "struct" and len(words) == 2: self.type(target, "field", by_pointer=True)
-                    else: self.type(name, "field")
-                    self.lines += self.pending
-                elif kind == "EnumDecl":
-                    if self.enums[name or decl["id"]] is not decl: continue
-                    label = name or self.anonymous.get(decl["id"]) or ""
-                    constants = [(n, v) for n, v in self.constants(decl) if wanted.search(n) or (label and wanted.search(label))]
-                    crank = self.enum_type(decl)
-                    self.lines += [f"const {_name(n)}: {crank} = {v}" for n, v in constants]
+                self.declaration(decl, wanted)
             except Unmapped as failure:
-                label = name or self.anonymous.get(decl.get("id"), "(unnamed)")
+                label = decl.get("name") or self.anonymous.get(decl.get("id"), "(unnamed)")
                 self.skipped.append(f"{label}: {failure}")
                 self.lines.append(f"// skipped {label}: {failure}")
+            else:
+                self.published.update(self.pending_emitted)
+                self.names.update(self.pending_names)
+                self.lines.extend(self.pending)
         return self.lines
+
+    def declaration(self, decl, wanted):
+        kind, name = decl.get("kind"), decl.get("name")
+        if kind == "FunctionDecl":
+            if not wanted.search(name) or name in self.emitted: return
+            line = self.function(decl)
+            self.emitted[name] = "fn"
+            self.pending.append(line)
+        elif kind == "RecordDecl":
+            label = name or self.anonymous.get(decl["id"])
+            if not label or not wanted.search(label) or self.records.get(name or decl["id"]) is not decl: return
+            if decl.get("tagUsed") == "union": raise Unmapped("a union")
+            if _name(label) in self.emitted: return
+            if not name: _layout_attributes(self.typedefs[label], f"typedef {label}")
+            self.record(label, not decl.get("completeDefinition"), decl)
+        elif kind == "TypedefDecl":
+            if not wanted.search(name) or name in self.anonymous.values() or name in self.emitted: return
+            _layout_attributes(decl, f"typedef {name}")
+            target = decl["type"]["qualType"]
+            words = target.split()
+            if words[0] in ("struct", "enum", "union") and len(words) == 2 and words[1] == name: return  # typedef struct X X;
+            if words[0] == "struct" and len(words) == 2: self.type(target, "field", by_pointer=True)
+            else: self.type(name, "field")
+        elif kind == "EnumDecl":
+            if self.enums[name or decl["id"]] is not decl: return
+            label = name or self.anonymous.get(decl["id"]) or ""
+            constants = [(n, v) for n, v in self.constants(decl) if wanted.search(n) or (label and wanted.search(label))]
+            crank = self.enum_type(decl)
+            self.pending.extend(f"const {_name(n)}: {crank} = {v}" for n, v in constants)
 
 
 def clang_tree(header, clang, flags):
@@ -372,6 +416,10 @@ typedef char check_widths[__CHAR_BIT__ == 8 && sizeof(short) == 2 && sizeof(int)
     sizeof(float) == 4 && sizeof(double) == 8 && sizeof(_Bool) == 1 ? 1 : -1];
 struct bindgen_layout {{ char first; long long second; }};
 typedef char check_layout[__builtin_offsetof(struct bindgen_layout, second) == 8 ? 1 : -1];
+struct bindgen_aligned_layout {{ char first; char second __attribute__((__aligned__({MAX_FIELD_ALIGNMENT}))); }};
+typedef char check_field_alignment[
+    __builtin_offsetof(struct bindgen_aligned_layout, second) == {MAX_FIELD_ALIGNMENT} &&
+    __alignof__(struct bindgen_aligned_layout) == {MAX_FIELD_ALIGNMENT} ? 1 : -1];
 typedef char check_size[__builtin_types_compatible_p(__SIZE_TYPE__, unsigned long) ? 1 : -1];
 typedef char check_signed[__builtin_types_compatible_p(__INT64_TYPE__, {wide}) ? 1 : -1];
 typedef char check_unsigned[__builtin_types_compatible_p(__UINT64_TYPE__, unsigned {wide}) ? 1 : -1];
