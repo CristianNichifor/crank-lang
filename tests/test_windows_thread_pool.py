@@ -204,12 +204,19 @@ static int attempts, destroyed;
 #define pthread_attr_destroy(p) (++destroyed, pthread_attr_destroy(p))
 #if FAIL_INIT
 #define pthread_attr_init(p) 1
-#elif FAIL_GUARD
-#define pthread_attr_setguardsize(p, n) 1
 #endif
+#if FAIL_GUARD
+#define pthread_attr_setguardsize(p, n) 1
+#elif defined(_WIN32)
+/* MinGW winpthreads may not support guard sizes. Exercise the successful
+   setup path as well as the injected failure, without starting a worker. */
+#define pthread_attr_setguardsize(p, n) (assert((p) && (n) == UNI_WORKER_GUARD), 0)
+#endif
+/* The compiler may predefine _WIN32. Select the pthread branch only after
+   the host headers have been read with their original platform macros. */
+#undef _WIN32
 """
         main = r"""
-#include <assert.h>
 static unsigned next;
 static void check(uni_task *task) {
     assert(task == uni_running && task->index == next);
@@ -241,7 +248,7 @@ int main(void) {
                 win = mode == "windows"
                 defines = ("#define _WIN32 1\nstatic int attempts;\n#define REFUSE_WORKERS 1\n" if win else
                            f"#define FAIL_INIT {int(mode == 'init')}\n#define FAIL_GUARD {int(mode == 'guard')}\n" + posix)
-                source.write_text(STANDIN_HEAD + PRELUDE + "#define UNI_THREADS 4\n" + defines
+                source.write_text(STANDIN_HEAD + PRELUDE + "#include <assert.h>\n#define UNI_THREADS 4\n" + defines
                                   + pool_block() + (STANDIN_API if win else "") + main)
                 subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-pthread", str(source), "-o", str(binary)], check=True)
                 subprocess.run([str(binary)], check=True, timeout=10)
