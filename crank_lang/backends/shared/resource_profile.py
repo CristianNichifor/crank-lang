@@ -493,7 +493,13 @@ def _instructions(body, seen=None):
             body.take(4 if opcode == 0x43 else 8)
         elif opcode == 0xfc:
             extension = body.leb()
-            if extension in (10, 11):   # memory.copy, memory.fill
+            if seen is not None and extension in (8, 9):
+                # Hosted modules may initialize memory from passive segments.
+                # Decode them for counting only. Keep the profile allowlist.
+                body.leb()              # data index for memory.init or data.drop
+                if extension == 8 and body.leb() != 0:
+                    raise ValueError("unsupported Wasm memory index")
+            elif extension in (10, 11):  # memory.copy, memory.fill
                 if body.leb() != 0 or (extension == 10 and body.leb() != 0):
                     raise ValueError("unsupported Wasm memory index")
             elif extension > 7:         # only numeric saturating conversions
