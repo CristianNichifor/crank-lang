@@ -1,4 +1,4 @@
-"""Exercise the experimental native lowering with real files and generated C."""
+"""Exercise guarded native file reads with real files and generated C."""
 import json
 from pathlib import Path
 import subprocess
@@ -253,6 +253,25 @@ class TaskFileLoweringTests(unittest.TestCase):
                                   build_facts=True, experimental_file_threads=threads)
                     self.assertEqual('uni_task_file_requested' in (output / 'module.c').read_text(), threads == 1)
                     self.assertNotIn('guarded_file_reads', json.loads((output / 'build.json').read_text()))
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'native POSIX file guard')
+    def test_parallel_file_reads_cli_worker_and_alias_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            output = folder / 'build'
+            result = subprocess.run([sys.executable, ROOT / 'crank', 'build', FIXTURE, '--parallel-file-reads',
+                                     '--target', 'native', '--threads', '2', '--build-facts', '--release',
+                                     '-o', output], cwd=ROOT, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            facts = json.loads((output / 'build.json').read_text())
+            self.assertEqual(facts['guarded_file_reads'], report(checked(FIXTURE), experimental_file_pairs=True))
+            self.run_program([str(output / host_target().program_name)], folder, EXPECTED)
+            # Output alone cannot distinguish sequential execution. Require a
+            # worker for distinct files, then caller order for a second open
+            # and a hard link, using the module produced by the public CLI.
+            source = (output / 'module.c').read_text(encoding='utf-8')
+            self.assertNotIn('uni_task_file_requested', source)
+            self.run_generated(source, EXPECTED, 2, ('-O2',), 7)
 
     def test_native_build_modes(self):
         variants = [(FIXTURE, (), EXPECTED), (FIXTURE, ('--release',), EXPECTED),

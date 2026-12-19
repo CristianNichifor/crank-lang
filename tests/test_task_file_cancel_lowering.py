@@ -28,13 +28,13 @@ int main(int argc, char **argv) {
     uni_cancel_read_wake wake;
     assert(uni_cancel_read_open(&wake)==0);
     struct timespec deadline={0,0};
-    if (mode=='e' || mode=='t') {
+    if (mode=='e' || mode=='t' || mode=='h') {
         assert(clock_gettime(CLOCK_MONOTONIC,&deadline)==0);
         deadline.tv_sec+=60;
     }
     trace_deadline=&deadline;
     trace_wake=&wake;
-    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || mode=='e' || mode=='t') ? &deadline : NULL};
+    uni_task_file_control control={.wake=&wake, .deadline=(mode=='d' || mode=='e' || mode=='t' || mode=='h') ? &deadline : NULL};
     if (mode=='c' || mode=='r') assert(uni_cancel_read_signal(&wake)==0);
     if (mode!='n') uni_task_file_requested=&control;
     int result=uni_run();
@@ -51,6 +51,11 @@ int main(int argc, char **argv) {
         int stopped=mode=='l' ? UNI_CANCEL_READ_CANCELLED : UNI_CANCEL_READ_DEADLINE;
         assert(trace_guards==2);
         assert(control.results[0]==stopped && control.results[1]==stopped);
+    }
+    if (mode=='h') {
+        assert(trace_guards==3 && trace_sent);
+        assert(control.results[0]==UNI_CANCEL_READ_DEADLINE);
+        assert(control.results[1]==UNI_CANCEL_READ_DEADLINE);
     }
     if (mode=='a') assert(trace_guards==2 && control.results[0]==1 && control.results[1]==1);
     if (mode=='u') {
@@ -81,14 +86,14 @@ int main(int argc, char **argv) {
 GUARD = r'''
 #include <assert.h>
 #include <time.h>
-UNI_RUNTIME_STORAGE int trace_guard, trace_guards;
 UNI_RUNTIME_STORAGE struct timespec *trace_deadline;
 UNI_RUNTIME_STORAGE uni_cancel_read_wake *trace_wake;
 '''
 AFTER_GUARD = r'''
     ++trace_guards;
     if (trace_guard=='s' || (trace_guard=='l' && trace_guards==2)) assert(uni_cancel_read_signal(trace_wake)==0);
-    if (trace_guard=='e' || (trace_guard=='t' && trace_guards==2)) *trace_deadline=(struct timespec){0,0};
+    if (trace_guard=='e' || (trace_guard=='t' && trace_guards==2)
+            || (trace_guard=='h' && trace_guards==3)) *trace_deadline=(struct timespec){0,0};
 '''
 
 
@@ -96,6 +101,7 @@ AFTER_GUARD = r'''
 # This also proves a real worker saw the caller's control across units.
 TRACE = r'''
 #include <assert.h>
+UNI_RUNTIME_STORAGE int trace_guard, trace_guards;
 UNI_RUNTIME_STORAGE int trace_race, trace_worker_first, trace_between, trace_peer, trace_sent;
 '''
 BEFORE = r'''
@@ -110,6 +116,15 @@ BEFORE = r'''
     }
 '''
 AFTER = r'''
+    /* The third guard sees a hard link. The deadline elapsed during
+       identity lookup. A later wake must not change the second outcome. */
+    if (trace_guard=='h' && trace_guards==3) {
+        assert(!uni_running && count==UNI_CANCEL_READ_DEADLINE);
+        if (!slot.index) {
+            assert(!trace_sent && uni_cancel_read_signal(slot.control->wake)==0);
+            trace_sent=1;
+        } else assert(trace_sent);
+    }
     /* With one thread there is no queue. Signal after the first actual
        read and require the second call to observe the stop in source order. */
     if (trace_between && !slot.control->stopped) {
@@ -156,7 +171,8 @@ class TaskFileCancelLoweringTests(unittest.TestCase):
         # Neither an old successful result nor a third guard may survive.
         interrupted = '97 122\n120\nError.ReadFailed\n'
         for fixture, threads, cases in (
-            (OFFSETS, 2, {'l': interrupted, 't': interrupted}),
+            (OFFSETS, 2, {'l': interrupted, 't': interrupted,
+                          'h': '97 122\n120\n98 120\n120\nError.ReadFailed\n'}),
             (BRANCHES, 1, {'n': normal, 'c': stopped, 'd': stopped, 'b': race}),
             (BRANCHES, 2, {'n': normal, 'a': normal, 'c': stopped, 'd': stopped, 'w': race,
                            'p': worker_first, 's': stopped, 'e': stopped}),
@@ -167,6 +183,8 @@ class TaskFileCancelLoweringTests(unittest.TestCase):
                 folder = Path(temp)
                 (folder / 'left').write_bytes(b'abc')
                 (folder / 'right').write_bytes(b'xyz')
+                if 'h' in cases:
+                    (folder / 'alias').hardlink_to(folder / 'left')
                 if 'v' in cases:
                     # Put the denied capability second. Its invalid offset must
                     # still lose to NoReadRight, after the first cursor advanced.
