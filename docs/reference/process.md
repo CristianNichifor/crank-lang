@@ -61,7 +61,8 @@ fn main(host: Host) -> Error!void {
 ## Windows work in progress
 
 The [private argument encoder](../../runtime/c/c_process_windows_args.h)
-takes a NUL-separated command after strict conversion to UTF-16. It keeps
+converts a NUL-separated UTF-8 command to UTF-16 in caller storage. It rejects
+malformed sequences, surrogate code points and out-of-range values. It keeps
 the program name separate from the [Microsoft C runtime argument quoting
 rules](https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments),
 preserves empty arguments and rejects a line exceeding the
@@ -69,6 +70,6 @@ preserves empty arguments and rejects a line exceeding the
 of 32,767 UTF-16 units including the terminator.
 
 This experiment assumes a child using Microsoft CRT parsing. It performs
-no shell expansion. Windows execution still needs byte conversion,
+no shell expansion. Windows execution still needs
 executable lookup, controlled handle inheritance and capture cleanup before
 `process.run` can use it.

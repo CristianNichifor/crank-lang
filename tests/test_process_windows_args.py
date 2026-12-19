@@ -14,17 +14,22 @@ HARNESS = r"""
 #include <stdlib.h>
 #include "c_process_windows_args.h"
 
-static uint16_t words[32768], line[32769];
+static uint8_t raw[3*UNI_PROCESS_LINE_UNITS+1];
+static uint16_t words[32769], line[32769];
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 3);
+    size_t capacity = strtoul(argv[2], NULL, 10);
+    assert(capacity <= 32768);
     size_t room = strtoul(argv[1], NULL, 10);
     assert(room <= 32768);
     FILE *input = fopen("words", "rb");
     assert(input);
-    size_t count = fread(words, sizeof *words, 32768, input);
+    size_t count = fread(raw, 1, sizeof raw, input);
     assert(!ferror(input) && !fclose(input));
     line[0] = line[room] = 42;
-    size_t used = uni_process_windows_line(words, count, line, room);
+    words[capacity] = 43;
+    size_t used = uni_process_windows_command(raw, count, words, capacity, line, room);
+    assert(words[capacity] == 43);
     assert(line[room] == 42 && used <= room);
     if (!used) {
         assert(!room || !line[0]);
@@ -51,10 +56,10 @@ class WindowsArgs(unittest.TestCase):
                         "-I", ROOT / "runtime/c", source, "-o", cls.exe],
                        cwd=cls.folder, check=True, timeout=30)
 
-    def encode(self, words, room=32767):
+    def encode(self, words, room=32767, capacity=32767):
         encoding = "utf-16-le" if sys.byteorder == "little" else "utf-16-be"
-        (self.folder / "words").write_bytes(words.encode(encoding))
-        result = subprocess.run([self.exe, str(room)], cwd=self.folder, timeout=10)
+        (self.folder / "words").write_bytes(words.encode("utf-8") if isinstance(words, str) else words)
+        result = subprocess.run([self.exe, str(room), str(capacity)], cwd=self.folder, timeout=10)
         if result.returncode == 42:
             return None
         self.assertEqual(result.returncode, 0)
@@ -67,6 +72,25 @@ class WindowsArgs(unittest.TestCase):
         self.assertEqual(self.encode("\0".join(args) + "\0"), subprocess.list2cmdline(args) + "\0")
         # argv[0] has separate parsing rules from arguments that follow it.
         self.assertEqual(self.encode("a b\\\0a b\\\0"), '"a b\\" "a b\\\\"\0')
+
+    def test_strict_utf8_preserves_scalar_boundaries_and_empty_arguments(self):
+        boundaries = (1, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff)
+        args = ["app", "", "".join(map(chr, boundaries)), ""]
+        words = "\0".join(args) + "\0"
+        needed = len(words.encode("utf-16-le")) // 2
+        self.assertEqual(self.encode(words, capacity=needed), subprocess.list2cmdline(args) + "\0")
+        for capacity in (0, 1, needed - 1):
+            self.assertIsNone(self.encode(words, capacity=capacity))
+        self.assertIsNone(self.encode("a\0😀\0", capacity=3))
+        self.assertEqual(self.encode("界" * 32766 + "\0"), "界" * 32766 + "\0")
+
+    def test_invalid_utf8_is_rejected_even_in_later_words(self):
+        for bad in (b"\x80", b"\xc0\x80", b"\xc1\xbf", b"\xc2", b"\xc3(",
+                    b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xed\xbf\xbf",
+                    b"\xf0\x80\x80\x80", b"\xf4\x90\x80\x80", b"\xf5\x80\x80\x80", b"\xff"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(self.encode(b"app\0ok\0" + bad + b"\0"))
+                self.assertIsNone(self.encode(b"app\0" + bad))
 
     def test_malformed_program_and_words(self):
         for words in ("", "\0", "\0abc\0", "program", 'a"b\0', "a\0b"):

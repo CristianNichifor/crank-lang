@@ -47,3 +47,42 @@ failed:
     line[0]=0;
     return 0;
 }
+
+/* Decode the whole command, including NUL separators. Only Unicode scalar
+   values in shortest form are accepted. A valid command needs at most
+   three input bytes per UTF-16 unit, even before quoting. */
+static size_t uni_process_windows_command(const uint8_t *input, size_t bytes,
+                                          uint16_t *words, size_t capacity,
+                                          uint16_t *line, size_t room) {
+    if (!room) return 0;
+    line[0]=0;
+    if (bytes>3*UNI_PROCESS_LINE_UNITS) return 0;
+    if (capacity>UNI_PROCESS_LINE_UNITS) capacity=UNI_PROCESS_LINE_UNITS;
+    size_t count=0;
+    for (size_t i=0; i<bytes;) {
+        uint32_t c=input[i++];
+        if (c>=0x80) {
+            if (c<0xc2 || c>0xf4) return 0;
+            unsigned extra=c<0xe0 ? 1 : c<0xf0 ? 2 : 3;
+            if (extra>bytes-i) return 0;
+            c &= 0x3fU >> extra;
+            for (unsigned j=0; j<extra; ++j) {
+                uint8_t next=input[i++];
+                if ((next&0xc0)!=0x80) return 0;
+                c=(c<<6) | (next&0x3f);
+            }
+            if ((extra==2 && c<0x800) || (extra==3 && c<0x10000) ||
+                (c>=0xd800 && c<=0xdfff) || c>0x10ffff) return 0;
+        }
+        if (c>0xffff) {
+            if (capacity-count<2) return 0;
+            c-=0x10000;
+            words[count++]=(uint16_t)(0xd800+(c>>10));
+            words[count++]=(uint16_t)(0xdc00+(c&0x3ff));
+        } else {
+            if (count==capacity) return 0;
+            words[count++]=(uint16_t)c;
+        }
+    }
+    return uni_process_windows_line(words,count,line,room);
+}
