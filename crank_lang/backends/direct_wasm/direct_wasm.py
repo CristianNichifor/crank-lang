@@ -1011,7 +1011,11 @@ class FunctionEmitter:
             sets.append(slot)
             operands.append(slot)
         code += b"".join(local_set(slot) for slot in reversed(sets))
-        body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        if category == "arithmetic" and args[0] == "*" and form.result == "i64" and "const" in kinds:
+            i = kinds.index("const")
+            body = wasm_numeric.literal_product(args[1], operands[i], operands[1 - i])
+        else:
+            body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
         return code + self.reported(body, wasm_numeric.failures(category, *args), node)
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}

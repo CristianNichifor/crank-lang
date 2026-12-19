@@ -15,6 +15,7 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
+from crank_lang.backends.direct_wasm.wasm_binary import OP
 from crank_lang.backends.direct_wasm.wasm_code import decode, LOCAL_SET, LOCAL_TEE
 
 PRELUDE = '''
@@ -260,6 +261,20 @@ class StackOperandShapeTests(unittest.TestCase):
 
     def writes(self, instructions):
         return [immediate for op, immediate, _ in instructions if op in (LOCAL_SET, LOCAL_TEE)]
+
+    def test_literal_overflow_checks_need_no_division(self):
+        bodies = self.bodies('''
+        export extern "C" fn right(x: u64) -> u64 { return x * 10 }
+        export extern "C" fn left(x: i64) -> i64 { return -3 * x }
+        export extern "C" fn update(x: usize) -> usize { mut y = x y *= 31 return y }
+        ''')
+        for name in ("left", "right", "update"):
+            locals_, instructions = bodies[name]
+            ops = [raw for _, _, raw in instructions]
+            self.assertEqual(locals_, ("i64",) if name == "update" else ())
+            self.assertNotIn(OP["i64.div_u"], ops)
+            self.assertEqual(ops.count(OP["i64.mul"]), 1)
+            self.assertEqual(ops.count(OP["i64.gt_u"]), 1)
 
     def test_scalar_expressions_use_no_temporaries(self):
         source = '''
