@@ -1,4 +1,4 @@
-"""Run a Crank stream program on a granted TCP connection or accept once on an inherited listener."""
+"""Run a Crank program over one explicitly granted TCP stream."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import ipaddress
@@ -67,7 +67,23 @@ def wire(stream, address):
 
 def check_peer(stream, policy):
     check_tcp(stream)
-    policy.connect(wire(stream, stream.getpeername()))
+    return policy.connect(wire(stream, stream.getpeername()))
+
+
+@contextmanager
+def outbound_stream(destination, policy, timeout):
+    # Use the exact numeric bytes the policy checked. No DNS or fallback.
+    remote = policy.connect(destination)
+    family = socket.AF_INET if len(remote) == 6 else socket.AF_INET6
+    address = socket.inet_ntop(family, remote[:-2])
+    port = int.from_bytes(remote[-2:], 'big')
+    with socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP) as stream:
+        stream.settimeout(timeout)
+        stream.connect((address, port))
+        stream.setblocking(False)
+        if check_peer(stream, policy) != remote:
+            raise PermissionError('connected peer differs from the requested address')
+        yield stream
 
 
 @contextmanager
@@ -195,27 +211,45 @@ def relay(stream, child, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
-    parser.add_argument('--fd', type=int, required=True, help='inherited TCP descriptor (3 or higher)')
+    transport = parser.add_mutually_exclusive_group(required=True)
+    transport.add_argument('--fd', type=int, help='inherited TCP descriptor (3 or higher)')
+    transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
     parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
-    parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for each of accept and guest execution')
+    parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     args = parser.parse_args()
     if os.name != 'posix' or not hasattr(select, 'poll') or not hasattr(socket, 'MSG_DONTWAIT'):
         parser.error('requires POSIX descriptor passing and poll')
-    if args.fd < 3 or not 0 < args.timeout <= 86400:
-        parser.error('use an fd >= 3 and timeout in (0, 86400]')
+    if args.accept_local is not None and args.fd is None:
+        parser.error('--accept-local requires --fd')
+    if args.fd is not None and args.fd < 3:
+        parser.error('use an fd >= 3')
+    if not 0 < args.timeout <= 86400:
+        parser.error('use a timeout in (0, 86400]')
     try:
-        with granted_stream(args.fd, args.peer, args.accept_local, args.timeout) as stream:
-            with tempfile.TemporaryDirectory(prefix='crank-stream-') as tmp:
-                argv = command(args.source.resolve(), args.backend, Path(tmp))
-                with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      bufsize=0, close_fds=True) as child:
-                    try:
-                        return relay(stream, child, args.timeout)
-                    finally:
-                        if child.poll() is None:
-                            child.kill()
+        path = args.source.resolve()
+        with ExitStack() as session:
+            if args.connect is None:
+                stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local, args.timeout))
+            else:
+                policy = peer_grant(args.peer)
+                destination = policy.connect(endpoint(args.connect))
+                # The interpreter normally checks the source in its child. Also
+                # check here so a rejected program never triggers a connection.
+                if args.backend == 'interpreter':
+                    program(path, 'native')
+            tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
+            argv = command(path, args.backend, Path(tmp))
+            if args.connect is not None:
+                stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+            with subprocess.Popen(argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  bufsize=0, close_fds=True) as child:
+                try:
+                    return relay(stream, child, args.timeout)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
     except (OSError, ValueError, subprocess.SubprocessError, Fault) as exc:
         parser.exit(1, f'connected stream: {exc}\n')
 
