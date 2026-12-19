@@ -11,15 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.ir.ir import lower
+from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def emitted_c(path):
+def emitted_c(path, *, profile="hosted"):
     _, checker, diagnostics, _ = compile_path(path)
     assert not diagnostics, diagnostics
-    source, _ = CBackend(lower(checker)).generate()
+    source, _ = CBackend(lower(checker), profile=profile).generate()
     return source
 
 
@@ -119,14 +120,16 @@ class OrderingLoweringTest(unittest.TestCase):
                 self.assertNotIn("__ATOMIC_ACQUIRE", line)
 
 
-def aarch64_disassembly(source, march):
+def aarch64_disassembly(march):
+    # Select the header-free Crank runtime too. Clang's -ffreestanding alone
+    # leaves the hosted runtime dependent on a Linux target SDK.
+    source = emitted_c(ORDERINGS, profile="freestanding")
     with tempfile.TemporaryDirectory() as folder:
         c_path, object_path = Path(folder) / "main.c", Path(folder) / "main.o"
         c_path.write_text(source)
-        # glibc's x86-64 headers name __float128; on AArch64 long double is that type.
         subprocess.run(["clang", "--target=aarch64-linux-gnu", f"-march={march}", "-O2", "-fno-inline", "-std=c11",
-                        "-D__float128=long double", "-I", str(ROOT / 'runtime/c'), "-c", str(c_path), "-o", str(object_path)],
-                       check=True, capture_output=True)
+                        "-ffreestanding", "-nostdlibinc", "-I", str(ROOT / 'runtime/c'), "-c", str(c_path), "-o", str(object_path)],
+                       check=True)
         return subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(object_path)],
                               check=True, capture_output=True, text=True).stdout
 
@@ -134,7 +137,7 @@ def aarch64_disassembly(source, march):
 @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-objdump"), "needs clang and llvm-objdump")
 class AArch64LoweringTest(unittest.TestCase):
     def test_armv8_uses_acquire_release_loads_stores_and_exclusives(self):
-        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8-a")
+        text = aarch64_disassembly("armv8-a")
         self.assertIn("ldar\tw", text)     # acquire load of Cell(u32)
         self.assertIn("stlr\tw", text)     # release store of Cell(u32)
         self.assertIn("ldaxr\t", text)     # acquire_release read-modify-write
@@ -143,10 +146,81 @@ class AArch64LoweringTest(unittest.TestCase):
         self.assertIn("stlxrb\t", text)
 
     def test_armv8_1_uses_lse_with_the_requested_ordering(self):
-        text = aarch64_disassembly(emitted_c(ORDERINGS), "armv8.1-a")
+        text = aarch64_disassembly("armv8.1-a")
         self.assertIn("ldaddal\t", text)   # acquire_release wrapping_add
         self.assertIn("casal\t", text)     # acquire_release compare_exchange
         self.assertIn("swplb\t", text)     # release swap of Cell(u8)
+
+
+class GenericCellTest(unittest.TestCase):
+    def checked(self, source):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "main.crk"
+            path.write_text(PRELUDE + source)
+            _, checker, diagnostics, _ = compile_path(path)
+            return checker, diagnostics
+
+    def test_nested_cell_in_generic_result_checked_once_per_element(self):
+        source = """
+import "base:mem"
+type Point { x: i32 }
+type Storage(comptime T: Type) { slots: Buffer(atomic.AtomicCell(T)) }
+fn make(comptime T: Type, heap: mut Allocator, initial: T) -> mem.Error!Storage(T) {
+    mut slots = try buffer.reserve(atomic.AtomicCell(T), mut heap, 1)
+    try buffer.push(mut slots, atomic.cell(T, initial))
+    return Storage(T) { slots: move slots }
+}
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let a = try make(f64, mut heap, 0.0)
+    let b = try make(f64, mut heap, 1.0)
+    let c = try make(Point, mut heap, Point { x: 2 })
+}
+"""
+        _, diagnostics = self.checked(source)
+        self.assertEqual([(d.code, d.message) for d in diagnostics], [
+            ("E760", "atomic.AtomicCell(f64) is not allowed"),
+            ("E760", "atomic.AtomicCell(Point) is not allowed"),
+        ])
+
+    def test_invalid_annotation_precedes_initializer_mismatch(self):
+        _, diagnostics = self.checked("fn main() { let c: atomic.AtomicCell(f64) = atomic.cell(u32, 0) }")
+        self.assertEqual(diagnostics[0].code, "E760")
+
+    def test_inferred_cell_first_specialized_during_lowering(self):
+        checker, diagnostics = self.checked("""
+fn wrapped(comptime T: Type, value: T) -> T {
+    let c = atomic.cell(value)
+    return atomic.load(c, atomic.MemoryOrder.relaxed)
+}
+fn main() {
+    let value: f64 = 1.0
+    print(wrapped(value))
+}
+""")
+        self.assertEqual(diagnostics, [])
+        with self.assertRaises(Fault) as caught:
+            lower(checker)
+        self.assertEqual(caught.exception.diagnostic.code, "E760")
+        self.assertIn("atomic.AtomicCell(f64)", str(caught.exception))
+
+    def test_supported_cells_and_unrelated_names(self):
+        checker, diagnostics = self.checked("""
+type AtomicCell(comptime T: Type) { sample: T }
+type Holder(comptime T: Type) { cell: atomic.AtomicCell(T) }
+fn make(comptime T: Type, value: T) -> Holder(T) {
+    return Holder(T) { cell: atomic.cell(value) }
+}
+fn main() {
+    let a = make(true)
+    let b = make(u64, 42)
+    let c = AtomicCell(f64) { sample: 3.0 }
+    assert(atomic.load(a.cell, atomic.MemoryOrder.relaxed))
+    assert_equal(atomic.load(b.cell, atomic.MemoryOrder.relaxed), 42)
+}
+""")
+        self.assertEqual(diagnostics, [])
+        lower(checker)
 
 
 class OrderingCheckTest(unittest.TestCase):

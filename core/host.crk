@@ -171,3 +171,11 @@ pub(package) fn output_handle() -> i32 using IO {
     if !can_write(context.output) { return -1 }
     return context.output.handle
 }
+
+// A unique leaf split from the Host for a preconnected stream. The runtime
+// must also accept the launcher's one-shot grant before a connection exists.
+pub(package) type NetworkAccess { private handle: i32 }
+pub(package) fn take_network(system: Host) -> NetworkAccess {
+    return NetworkAccess { handle: 1 }
+}
+pub(package) fn network_handle(access: ref NetworkAccess) -> i32 { return access.handle }

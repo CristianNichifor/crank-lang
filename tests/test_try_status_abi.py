@@ -8,8 +8,10 @@ import tempfile
 import textwrap
 import unittest
 
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
+
 SOURCE = textwrap.dedent('''\
     module scratch.try_status
 
@@ -122,7 +124,7 @@ class TryStatusAbiTests(unittest.TestCase):
             output = self.build(directory)
             c = (output / 'module.c').read_text()
             self.assertIn('static inline __attribute__((always_inline)) __attribute__((unused)) UNI_ERES(', c)
-            run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([str(output / host_target().program_name)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])
 
@@ -136,7 +138,7 @@ class TryStatusAbiTests(unittest.TestCase):
     def test_release_build_keeps_failure_messages(self):
         with tempfile.TemporaryDirectory() as directory:
             output = self.build(directory, '--release')
-            run = subprocess.run([str(output / 'program')], capture_output=True, text=True, timeout=30)
+            run = subprocess.run([str(output / host_target().program_name)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 1)
             self.assertEqual(run.stdout.splitlines(), ['caught 1', 'negative step'])
 

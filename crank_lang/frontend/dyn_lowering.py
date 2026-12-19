@@ -1,4 +1,4 @@
-"""Checked lowering for call-scoped shared trait views.
+"""Checked lowering for borrowed trait views.
 
 One method travels directly as a code word. Larger interfaces use a static
 table of typed code words per (trait, concrete type). In either case the
@@ -20,7 +20,7 @@ def _record(checker, token, name, fields, **attrs):
     checker.program.children.append(record)
 
 
-def declare(checker, view):
+def declare(checker, view, exclusive):
     """Create the private view and, for multiple methods, its table type."""
     tags = checker.dyn_views[view.name]
     slots = []
@@ -33,11 +33,12 @@ def declare(checker, view):
     if len(tags) > 1:
         _record(checker, token, view.name + "$table", slots)
         slots = [_field(token, "table", _ENV)]
-    _record(checker, token, view.name, [_field(token, "env", _ENV), *slots], dyn_methods=tags)
+    _record(checker, token, view.name, [_field(token, "env", _ENV), *slots], dyn_methods=tags,
+            **({"dyn_mut": True} if exclusive else {}))
 
 
-def _param(token, name, ty, readonly=False):
-    return Node("param", token, name, attrs=dict(type=ty, mutable=False, comptime=False, readonly=readonly))
+def _param(token, name, ty, readonly=False, mutable=False):
+    return Node("param", token, name, attrs=dict(type=ty, mutable=mutable, comptime=False, readonly=readonly))
 
 
 def _function(checker, token, name, params, result, value, *, before=()):
@@ -56,9 +57,14 @@ def _operands(token, signature):
 
 def _entry(checker, token, name, concrete, slot, signature):
     params, args = _operands(token, signature)
-    # The adapter's environment came from a ref parameter of exactly this type.
+    # The adapter's environment came from a borrowed parameter of exactly this type.
     receiver = Node("call", token, children=[Node("name", token, "closure_env_read"),
                                             Node("name", token, "$address"), Node("name", token, concrete.name)])
+    if slot.requires_mut:
+        # Only the adapter paired with a writable receiver may recover a
+        # writable place. Read-only slots always reborrow through a shared ref.
+        receiver.attrs.update(mut_place=True, dyn_mut_receiver=True)
+        receiver = Node("prefix", token, "mut", [Node("deref", token, children=[receiver])])
     call = Node("call", token, children=[Node("name", token, slot.function), receiver, *args])
     adapter = _function(checker, token, name, [_param(token, "$address", _ENV), *params],
                         signature.elem, call)
@@ -66,14 +72,19 @@ def _entry(checker, token, name, concrete, slot, signature):
 
 
 def maker(checker, view, table, token):
-    """Construct one immutable table and one shared receiver loan per pair."""
+    """Construct one immutable table and one receiver loan per pair."""
     concrete = table.concrete
     name = f"{view.name}$make${concrete.name}"
     if name in checker.functions:
         return name
     loan = Node("prefix", token, "ref", [Node("name", token, "$receiver")])
+    exclusive = checker.records[view.name].attrs.get("dyn_mut", False)
+    if exclusive:
+        loan.attrs["mut_place"] = True
     erased = Node("call", token, children=[Node("name", token, "closure_env_read"), loan],
                   attrs={"dyn_receiver": concrete})
+    if exclusive:
+        erased.attrs["mut_place"] = True
     fields = {"env": erased}
     if len(table.slots) == 1:
         ty = checker.records[view.name].children[1].attrs["type"]
@@ -87,7 +98,8 @@ def maker(checker, view, table, token):
         fields["table"] = Node("call", token, children=[Node("name", token, "closure_env_read"), literal],
                                attrs={"dyn_table": name})
     value = Node("record", token, view.name, attrs={"fields": fields})
-    return _function(checker, token, name, [_param(token, "$receiver", concrete, readonly=True)], view, value)
+    param = _param(token, "$receiver", concrete, readonly=not exclusive, mutable=exclusive)
+    return _function(checker, token, name, [param], view, value)
 
 
 def caller(checker, view, tag, token):

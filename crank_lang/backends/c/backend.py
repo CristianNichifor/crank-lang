@@ -315,6 +315,7 @@ class CBackend(NativeBoundsFacts):
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
+        self.file_read_deadlines = False
         self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
         self.reachability = None
         check_base_modules(self.ir)
@@ -836,8 +837,11 @@ class CBackend(NativeBoundsFacts):
                 f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
                 f"{order('success')}, {order('failure')}); "
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
+    # Ordinary Wasm has no shared memory. The worker backend also selects
+    # builtins for its explicitly shared, atomics-enabled Clang build.
+    atomic_guard = "#ifndef __wasm__"
     def lower_atomic(self, fn, body, atomic):
-        """Compiler __atomic builtins on native; Wasm memory is not shared, so it keeps the plain body."""
+        """Select compiler atomic builtins for targets with shared cells."""
         # mark_unused_names may have annotated the signature line, so split the body itself.
         signature, _, plain = body.partition("\n")
         plain = plain.lstrip(chr(10))
@@ -847,7 +851,7 @@ class CBackend(NativeBoundsFacts):
             cell = self.ctype(target.attrs["type"])
             writable = re.sub(r"\barg_target\b", "uni_cell", plain)
             plain = f"{{ {cell} *uni_cell = ({cell} *)arg_target;\n{writable}\n}}"
-        return f"{signature}\n#ifndef __wasm__\n{{ {atomic} }}\n#else\n{plain}\n#endif"
+        return f"{signature}\n{self.atomic_guard}\n{{ {atomic} }}\n#else\n{plain}\n#endif"
     def reaches_itself(self, fn):
         # GCC rejects always_inline on any call cycle, mutual recursion included.
         from crank_lang.semantics.arena_provenance import walk
@@ -1407,37 +1411,48 @@ class CBackend(NativeBoundsFacts):
         return self.sequence(steps, operands,
                              construct=lambda values: self.temporary(ty, build(values)))[0]
 
-    def native_vector_inputs(self, ctype, a, b):
+    def native_vector_inputs(self, ctype, *inputs, select_lanes=None):
         # Keep the aggregate ABI. Never alias lane storage through a vector pointer.
         vector = self.fresh("vector")
-        x, y = self.fresh("left"), self.fresh("right")
-        self.line(f"typedef {ctype} {vector} __attribute__((vector_size(16)));")
-        self.line(f"{vector} {x}, {y};")
-        self.line(f"__builtin_memcpy(&{x}, &{a}.f_lanes, sizeof {x});")
-        self.line(f"__builtin_memcpy(&{y}, &{b}.f_lanes, sizeof {y});")
-        return x, y
+        # Clang's per-lane conditional operator requires an extended vector.
+        layout = f"ext_vector_type({select_lanes})" if select_lanes else "vector_size(16)"
+        self.line(f"typedef {ctype} {vector} __attribute__(({layout}));")
+        values = [self.fresh(label) for label in ("left", "right")[:len(inputs)]]
+        self.line(f"{vector} {', '.join(values)};")
+        for value, source in zip(values, inputs, strict=True):
+            self.line(f"__builtin_memcpy(&{value}, &{source}.f_lanes, sizeof {value});")
+        return values
 
     def native_simd_body(self, fn):
         """Specialize bundled lane operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
             return False
-        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal|add|sub|mul|div)__ct_[0-9]+", fn.value)
+        match = re.fullmatch(r"m[0-9]+__([a-z_]+)__ct_[0-9]+", fn.value)
         if not match:
             return False
         from crank_lang.frontend.frontend import core_module_path
-        comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(match[1])
-        arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(match[1])
-        if (comparison or arithmetic) and not self._native_simd:
+        name = match[1]
+        comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
+        arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
+        unary = name in {"abs", "square_root"}
+        if name in {"wrapping_sub", "wrapping_mul"}:
+            module = "simd_int"
+        elif not self._native_simd:
             return False
-        module = "simd_mask" if comparison else "simd_float" if arithmetic else "simd_int"
+        elif comparison:
+            module = "simd_mask"
+        elif arithmetic or unary or name in {"select_less", "min", "max"}:
+            module = "simd_float"
+        else:
+            return False
         if core_module_path(fn.token) != module:
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
-        if (len(params) != 2 or fn.attrs.get("using") or fn.value in self.external_functions
+        if (len(params) != (1 if unary else 2) or fn.attrs.get("using") or fn.value in self.external_functions
                 or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
         vector = params[0].attrs["type"]
-        if params[1].attrs["type"] != vector or (not comparison and result != vector):
+        if (not unary and params[1].attrs["type"] != vector) or (not comparison and result != vector):
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
@@ -1449,31 +1464,67 @@ class CBackend(NativeBoundsFacts):
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
-        a, b = (self.env[p.value] for p in params)
+        inputs = [self.env[p.value] for p in params]
         self.line("#if defined(__clang__) && !defined(__wasm__)")
+        if name == "square_root":
+            self.line("#if __has_builtin(__builtin_elementwise_sqrt)")
+            self.line("#define UNI_USE_VECTOR_SQRT 1")
+            self.line("#endif")
+            self.line("#endif")
+            self.line("#ifdef UNI_USE_VECTOR_SQRT")
+            self.line("#undef UNI_USE_VECTOR_SQRT")
         self.line("{")
         if comparison:
-            # Compare at the declared signedness. Pack the low bit of each
-            # all-ones or zero lane in index order, independent of byte order.
-            x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
+            # Pack the low bit of each all-ones or zero lane in index order.
+            x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
             lanes = self.fresh("mask")
             self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
             bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
             self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
         else:
-            if arithmetic:
+            if name == "abs":
+                # Clear just the sign bit, including for signaling NaNs.
+                width = 32 if shape.elem.name == "f32" else 64
+                unsigned = self.ctype(Ty(f"u{width}"))
+                x, = self.native_vector_inputs(unsigned, *inputs)
+                self.line(f"{x} &= ({unsigned}){(1 << (width - 1)) - 1}ULL;")
+            elif name == "square_root":
+                x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+                self.line(f"{x} = __builtin_elementwise_sqrt({x});")
+            elif name == "select_less":
+                # Preserve the left operand bits for unordered lanes and ties.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
+                self.line(f"{x} = {y} < {x} ? {y} : {x};")
+            elif name in {"min", "max"}:
+                # A hardware min/max can choose the wrong zero, discard a NaN
+                # or pass a signaling NaN through. Resolve ties by the sign
+                # bit of the left operand, then quiet every unordered lane.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
+                bits, ordered = self.fresh("bits"), self.fresh("ordered")
+                compare, sign = ("<", "<") if name == "min" else (">", ">=")
+                # Materialize a quiet NaN without adding compiler-specific builtins.
+                width, pattern = (32, "0x7fc00000u") if shape.elem.name == "f32" else (64, "0x7ff8000000000000ULL")
+                nan = self.fresh("nan")
+                self.line(f"{self.ctype(shape.elem)} {nan};")
+                self.line(f"__builtin_memcpy(&{nan}, &(uni_u{width}){{{pattern}}}, sizeof {nan});")
+                self.line(f"__typeof__({x} == {y}) {bits};")
+                self.line(f"__builtin_memcpy(&{bits}, &{x}, sizeof {bits});")
+                take_left = f"({x} {compare} {y}) | (({x} == {y}) & ({bits} {sign} 0))"
+                self.line(f"__typeof__({x}) {ordered} = ({take_left}) ? {x} : {y};")
+                self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan} : {ordered};')
+            elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.
-                x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
-                op = arithmetic
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+                self.line(f"{x} {arithmetic}= {y};")
             else:
                 # Operate on unsigned bits even for signed integer lanes.
                 width = INTEGER_TYPES[shape.elem.name].bits
-                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
-                op = "-" if match[1] == "wrapping_sub" else "*"
-            self.line(f"{x} {op}= {y};")
-            self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
-            self.line(f"return {a};")
+                x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), *inputs)
+                op = "-" if name == "wrapping_sub" else "*"
+                self.line(f"{x} {op}= {y};")
+            self.line(f"__builtin_memcpy(&{inputs[0]}.f_lanes, &{x}, sizeof {x});")
+            self.line(f"return {inputs[0]};")
         self.line("}")
         self.line("#else")
         return True
@@ -2203,6 +2254,15 @@ class CBackend(NativeBoundsFacts):
             into=self.place(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
+        if name in {"host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
+            self.uses_network = self._body_uses_network = True
+            if name == "host_net_take":
+                return self.temporary(ty, "uni_net_take()")
+            if name == "host_net_close":
+                return self.temporary(ty, f"uni_net_close({self.expr(args[0])})")
+            data = args[0].children[0] if name == "host_net_read" else args[0]
+            value = self.expr(data)
+            return self.temporary(ty, f"uni_{name[5:]}({value}.data,{self.length(value, self.ty(data))})")
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
@@ -3558,7 +3618,7 @@ class CBackend(NativeBoundsFacts):
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
-                self.task_file_pair_experiment, self.task_file_cancel_experiment)
+                self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -3576,11 +3636,13 @@ class CBackend(NativeBoundsFacts):
                 self.helpers.update(cached.helpers)
                 # The call ABI is identical. Select the correct process
                 # runtime for this request, even on a reused body.
+                if cached.uses_network:
+                    self.uses_network = True
                 if cached.uses_process:
                     self.uses_files = self.uses_process = True
             else:
                 if self._function_emission_reuse is not None:
-                    self._body_uses_process = False
+                    self._body_uses_process = self._body_uses_network = False
                 self.counter = 0
                 self.lines=[]; self.env={}; self.caps=[]; self.scopes=CleanupScheduler(); self.loops=[]; self.indent=0
                 self.raw_arrays = {}
@@ -3651,6 +3713,7 @@ class CBackend(NativeBoundsFacts):
                 if self._function_emission_reuse is not None:
                     self._function_emission_reuse.capture(
                         fn, signature, body, self.helpers, uses_process=self._body_uses_process,
+                        uses_network=self._body_uses_network,
                         disabled=(self.region_enabled or self.arena_enabled
                                   or self.authority_enabled or self.provider_enabled))
             if self._function_emission_reuse is not None:
@@ -3775,6 +3838,13 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled and not self.region_only:
             arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
+        if getattr(self, "uses_network", False):
+            # Include on cached body hits too. The launcher creates these
+            # private pipe ends before compiling its temporary guest.
+            if getattr(self, "_network_pipes", None) is not None:
+                source, sink = self._network_pipes
+                header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
+            header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
@@ -3785,7 +3855,14 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
-        if has_pair or has_single:
+        if self.file_read_deadlines:
+            if not any(re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_deadline_enter\(", body)
+                       for body in bodies):
+                raise ValueError("--file-read-deadlines requires a time.cancel_after scope with one implicitly joined "
+                                 "task forwarding fs.read")
+            header += "\n" + self.runtime_text("c_cancel_file_read.h")
+            header += "\n" + self.runtime_text("c_task_file_cancel.h")
+        elif has_pair or has_single:
             # Keep source without eligible reads unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
             # A caller-only executor still needs the cancellation slots. The
@@ -3796,9 +3873,19 @@ class CBackend(NativeBoundsFacts):
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
-                header += "\n" + self.runtime_text("c_task_file_cancel.h")
-            if has_pair: header += self.runtime_text("c_task_file_identity.h")
+            if has_single:
+                # The Windows adapter borrows a synchronous byte pipe. Keep
+                # pair dispatch disabled even in a module with both shapes.
+                header += ("\n#elif defined(_WIN32) && UNI_THREADS >= 1 && !defined(UNI_MEMORY_LIMIT)\n"
+                           "#define UNI_TASK_FILE_PAIR_ENABLED 0\n#define UNI_TASK_WIN_PIPE 1\n")
+                header += self.runtime_text("c_process_windows_prelude.h")
+                header += "\n" + self.runtime_text("c_cancel_windows_pipe.h")
             header += "\n#else\n#define UNI_TASK_FILE_PAIR_ENABLED 0\n#endif\n"
+            if self.task_file_cancel_experiment:
+                header += "\n#if UNI_TASK_FILE_PAIR_ENABLED || defined(UNI_TASK_WIN_PIPE)\n"
+                header += self.runtime_text("c_task_file_cancel.h") + "\n#endif\n"
+            if has_pair:
+                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.runtime_text("c_task_file_identity.h") + "\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         # Inspect emitted bodies so cached function emission retains the dependency.
@@ -4031,7 +4118,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None,
+          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
+          _network_pipes=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4042,6 +4130,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    if file_read_deadlines:
+        if target != "native" or emit is not None or profile != "hosted":
+            raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
+        if parallel_file_threads is not None or experimental_file_threads is not None:
+            raise ValueError("--file-read-deadlines cannot be combined with parallel file reads")
+        if memory_limit is not None:
+            raise ValueError("--file-read-deadlines cannot be combined with --memory-limit")
     if parallel_file_threads is not None:
         if experimental_file_threads is not None:
             raise ValueError("--parallel-file-reads conflicts with experimental_file_threads")
@@ -4182,6 +4277,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    if _network_pipes is not None:
+        if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
+                or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
+                or _network_pipes[0] == _network_pipes[1]):
+            raise ValueError("network grant requires two distinct private native pipe ends")
+        emitter._network_pipes = _network_pipes
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4192,7 +4293,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
-    if parallel_file_threads is not None:
+    if file_read_deadlines:
+        if sys.platform not in ("linux", "darwin"):
+            raise ValueError("--file-read-deadlines requires Linux or macOS")
+        emitter.file_read_deadlines = True
+        emitter.task_file_cancel_experiment = True
+        emitter.task_file_pair_experiment = False
+    elif parallel_file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
         if sys.platform not in ("linux", "darwin"):
             raise ValueError("--parallel-file-reads requires Linux or macOS")
@@ -4368,6 +4475,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
     every runtime file held and every file written. sources maps a path to its text, or to None to read it."""
     facts, wasm = getattr(emitter, "build_facts", None), getattr(emitter, "wasm_facts", None)
     if facts is None and wasm is None: return artifacts
+    if facts is not None and getattr(emitter, "file_read_deadlines", False):
+        facts = {**facts, "file_read_deadlines": True}
     if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
         reads = _guarded_file_read_facts(emitter, facts)
         if reads: facts = {**facts, "guarded_file_reads": reads}

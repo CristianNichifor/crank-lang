@@ -40,9 +40,14 @@ def receive(sock, size):
     return bytes(data)
 
 
-def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None):
+def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None,
+           request_bytes=None, network=False):
     fd = stream.fileno()
     cmd = [sys.executable, HOST, source, '--peer', peer, '--backend', backend, '--timeout', str(timeout)]
+    if network:
+        cmd.append('--network')
+    if request_bytes is not None:
+        cmd.extend(['--request-bytes', str(request_bytes)])
     if accept_local is not None:
         cmd.extend(['--accept-local', accept_local])
     if os.name == 'nt':
@@ -299,6 +304,169 @@ class InheritedListenerTests(unittest.TestCase):
 def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
     return [sys.executable, HOST, source, '--connect', target, '--peer', grant,
             '--backend', backend, '--timeout', '20']
+
+
+class NetworkGuestTests(unittest.TestCase):
+    source = run.ROOT / 'tests/fixtures/stream-net.crk'
+
+    def test_network_helper_text_cannot_enable_runtime(self):
+        from crank_lang.backends.c.backend import CBackend
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'ordinary.crk'
+            source.write_text('fn main() { print("uni_net_take()") }\n')
+            backend = CBackend(run.program(source, 'native'))
+            backend.generate()
+            self.assertNotIn('c_network_runtime.h', backend.runtime_headers)
+
+    def test_explicit_grant_and_compatible_program_required_before_connect(self):
+        with listening() as (server, _, local, other):
+            typed = outbound_command(local, local, source=self.source)
+            for args, message in (
+                    (typed, b'explicit --network'),
+                    ([*outbound_command(local, local), '--network'], b'requires a program using core:net'),
+                    ([*outbound_command(local, other, source=self.source), '--network'], b'endpoint not granted'),
+                    ([*outbound_command(local, local, 'direct-wasm', self.source), '--network'], b'native backend'),
+                    ([*outbound_command(local, local, 'wasm', self.source), '--network'], b'native backend')):
+                with self.subTest(message=message):
+                    result = subprocess.run(args, timeout=15, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+            server.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                server.accept()
+
+    def test_denied_held_stream_never_reaches_guest(self):
+        with pair() as (stream, peer, name):
+            peer.sendall(b'unread')
+            wrong = name.replace('127.0.0.1', '127.0.0.2')
+            with launch(stream, wrong, 'interpreter', self.source, network=True) as host:
+                out, err = host.communicate(timeout=10)
+                self.assertEqual((host.returncode, out), (1, b''))
+                self.assertIn(b'endpoint not granted', err)
+            self.assertEqual(receive(stream, 6), b'unread')
+
+    def test_interpreter_and_native_transfer_over_dedicated_pipes(self):
+        for backend in ('interpreter', 'native'):
+            with self.subTest(backend=backend), listening() as (server, _, target, _):
+                args = [*outbound_command(target, target, backend, self.source), '--network']
+                with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as host:
+                    try:
+                        host.stdin.write(b'never forward stdin')
+                        host.stdin.flush()
+                        server.settimeout(20)
+                        with server.accept()[0] as peer:
+                            peer.settimeout(15)
+                            self.assertEqual(receive(peer, 6), b'ready\n')
+                            for data in (b'a', bytes(range(256)) * 4):
+                                peer.sendall(data)
+                                self.assertEqual(receive(peer, len(data)), data)
+                            peer.shutdown(socket.SHUT_WR)
+                            self.assertEqual(receive(peer, 5), b'done\n')
+                            self.assertEqual(peer.recv(1), b'')
+                        out, err = host.communicate(timeout=10)
+                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    finally:
+                        if host.poll() is None:
+                            host.kill()
+
+    def test_accepted_connection_session_timeout_releases_peer(self):
+        with listening() as (server, client, local, peer):
+            client.connect(server.getsockname())
+            with launch(server, peer, 'interpreter', self.source, timeout=2, accept_local=local,
+                        network=True) as host:
+                self.assertEqual(receive(client, 6), b'ready\n')
+                out, err = host.communicate(timeout=10)
+                self.assertEqual((host.returncode, out), (1, b''))
+                self.assertIn(b'timed out', err)
+                self.assertEqual(client.recv(1), b'')
+
+
+class RequestTests(unittest.TestCase):
+    def test_receive_response_after_finishing_request(self):
+        source = run.ROOT / 'tests/fixtures/stream-request.crk'
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend), listening() as (server, _, target, _):
+                args = [*outbound_command(target, target, backend, source), '--request-bytes', '7']
+                with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                    try:
+                        server.settimeout(20)
+                        with server.accept()[0] as peer:
+                            peer.settimeout(10)
+                            self.assertEqual(receive(peer, 7), b'request')
+                            self.assertEqual(peer.recv(1), b'')
+                            peer.sendall(b'\xff')
+                            peer.sendall(b'\0\n')
+                            # Keep our write side open until the guest has consumed the response.
+                            out, err = child.communicate(timeout=10)
+                            self.assertEqual((child.returncode, out, err), (0, b'', b''))
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+
+    def test_inherited_request_checks_grant_before_shutdown(self):
+        source = run.ROOT / 'tests/fixtures/stream-request.crk'
+        with pair() as (stream, peer, target):
+            wrong = target.replace('127.0.0.1:', '127.0.0.2:')
+            with launch(stream, wrong, 'interpreter', source, request_bytes=0) as denied:
+                _, err = denied.communicate(timeout=10)
+                self.assertEqual(denied.returncode, 1, err)
+                self.assertIn(b'endpoint not granted', err)
+            # Retain the parent copy. A denied zero-length request must not
+            # half-close it, and an authorized request finishes even this copy.
+            with launch(stream, target, 'interpreter', source, request_bytes=7) as child:
+                try:
+                    self.assertEqual(receive(peer, 7), b'request')
+                    self.assertEqual(peer.recv(1), b'')
+                    peer.sendall(b'\xff\0\n')
+                    out, err = child.communicate(timeout=10)
+                    self.assertEqual((child.returncode, out, err), (0, b'', b''))
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+
+    def test_request_size_checked_before_connect(self):
+        with listening() as (server, _, target, _):
+            for size in ('-1', '18446744073709551616'):
+                args = [*outbound_command(target, target), '--request-bytes', size]
+                result = subprocess.run(args, timeout=10, capture_output=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+            server.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                server.accept()
+
+    def test_exact_length_and_errors_on_both_relays(self):
+        relays = [run.threaded_relay]
+        if os.name == 'posix':
+            relays.append(run.relay)
+        cases = ((0, b'', None), (0, b'x', 'exceeds'), (3, b'abcd', 'exceeds'),
+                 (4, b'abc', 'shorter'), (4, b'abcd', None))
+        for relay in relays:
+            for size, data, error in cases:
+                with self.subTest(relay=relay.__name__, size=size, data=data), pair() as (stream, peer, _):
+                    program = f'import sys; sys.stdout.buffer.write({data!r})'
+                    with subprocess.Popen([sys.executable, '-c', program], bufsize=0,
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
+                        if error:
+                            with self.assertRaisesRegex(ValueError, error):
+                                relay(stream, guest, 5, request_bytes=size)
+                        else:
+                            self.assertEqual(relay(stream, guest, 5, request_bytes=size), 0)
+                    # No excess byte reaches the peer, even if it shared a pipe write.
+                    self.assertEqual(receive(peer, len(data[:size])), data[:size])
+                    if size <= len(data):
+                        self.assertEqual(peer.recv(1), b'')
+
+    def test_half_close_follows_final_short_send(self):
+        stream = Mock()
+        request = run.RequestBody(stream, run.CHUNK + 5)
+        self.assertEqual(request.capacity(), run.CHUNK)
+        request.sent(run.CHUNK - 2)
+        self.assertEqual(request.capacity(), 7)
+        request.sent(6)
+        stream.shutdown.assert_not_called()
+        request.sent(1)
+        stream.shutdown.assert_called_once_with(socket.SHUT_WR)
 
 
 class ThreadedRelayTests(unittest.TestCase):

@@ -1,7 +1,8 @@
 # Shared atomic cells (design)
 
-Status: built 2026-12-16. Wasm needs no refusal: `--threads` is native only, so every Wasm build runs its
-tasks on one thread and keeps the plain body.
+Native and [Clang Wasm workers](../reference/wasm-workers.md) support shared
+atomic cells. Ordinary Wasm builds execute tasks on one thread and keep the
+plain body. The worker build uses shared memory and Clang atomic builtins.
 
 It extends docs/design/atomics-design.md (the single-threaded S1 surface in base/atomic.crk) and section 2.4 of
 docs/design/concurrency-design.md, "What may cross a spawn (E300-E307)",
@@ -14,7 +15,7 @@ compare-exchange. Nothing else about borrowing changes: a `ref` to any other
 type stays read-only, and a cell stays not Copy (E761) with a private value
 (E764). Build it in the four slices of section 8, the TSan check first.
 
-## 1. What exists today
+## 1. Starting point before shared cells
 
 base/atomic.crk declares `AtomicCell(T)` with five operations. `load` takes
 `ref AtomicCell(T)`; `store`, `swap`, `compare_exchange` and `wrapping_add` take

@@ -5,7 +5,7 @@ const guest = new WebAssembly.Instance(module, {
     env: {memory, start_worker() { throw new Error('nested task submission'); }},
 }).exports;
 guest.__stack_pointer.value = workerStackTop;
-const run = slot === 0 ? guest.run_peer : guest.run_peer_second;
+const workers = guest.worker_count();
 parentPort.on('message', function handle({ticket, shutdown}) {
     if (shutdown) {
         parentPort.off('message', handle);
@@ -14,18 +14,17 @@ parentPort.on('message', function handle({ticket, shutdown}) {
     }
     let completed;
     try {
-        completed = run(ticket);
+        completed = guest.run_peer_at(slot, ticket);
     } catch (error) {
         // The caller can be asleep inside Wasm and cannot service Node error
         // events. Publish failure only for our own claim, then wake the join.
-        const join = new Int32Array(memory.buffer, 65536, 2);
+        const join = new Int32Array(memory.buffer, 65536, workers);
         const generation = ticket & ~65535;
         const claimed = generation | 1;
         if (Atomics.compareExchange(join, slot, claimed, generation | 5) !== claimed)
             throw error;
-        // The owner may be waiting on either peer when this one traps.
-        Atomics.notify(join, slot, 1);
-        Atomics.notify(join, 1 - slot, 1);
+        // The owner may be waiting on any peer when this one traps.
+        for (let i = 0; i < workers; ++i) Atomics.notify(join, i, 1);
         return;
     }
     parentPort.postMessage({threadId, ticket, completed, stack: guest.__stack_pointer.value});

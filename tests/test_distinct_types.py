@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -105,7 +106,7 @@ class DistinctTypeTests(unittest.TestCase):
                     out = Path(temp) / label
                     built = run(sys.executable, "crank", "build", *flags, "-o", out, FIXTURE)
                     self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
-                    ran = run(out / "program") if label == "native" else run("node", "runtime/js/wasm-call.mjs", out, "__run")
+                    ran = run(out / host_target().program_name) if label == "native" else run("node", "runtime/js/wasm-call.mjs", out, "__run")
                     self.assertEqual(ran.returncode, 0, label + ran.stderr)
                     self.assertEqual(ran.stdout.split(), EXPECTED)
                     if label != "direct-wasm":

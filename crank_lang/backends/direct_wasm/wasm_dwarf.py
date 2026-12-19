@@ -4,12 +4,14 @@ Use the actual emitted code and crank.lines to locate statements and check
 source binding lifetimes after inlining and local rewrites. All addresses
 are relative to the Wasm code section payload.
 """
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from collections import namedtuple
 import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode_structure,
+    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, RETURN,
+    Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
 from crank_lang.integer_types import INTEGER_TYPES
@@ -64,12 +66,15 @@ def _source_type(ty, carrier):
         return ty.encode(), source[1], source[2]
 
 
+FrameSlot = namedtuple('FrameSlot', 'base stack offset initializers boundary', defaults=(None,))
+
+
 def source_bindings(backend):
     """Match surviving function names to source slots recorded during emission."""
     bindings = {}
     for name in backend.functions:
         fn = backend.ir.functions[name]
-        found = _scope_bindings(fn.children, backend.dwarf_slots)
+        found = _scope_bindings(fn.children, backend.dwarf_slots, backend.memory)
         # A borrowed scalar parameter is an address even when both the
         # address and the source value would use an i32 carrier.
         parameters = {p.value.encode(): p.attrs['type'].name for p in fn.attrs['params']
@@ -79,21 +84,32 @@ def source_bindings(backend):
     return bindings
 
 
-def _scope_bindings(statements, allocated):
+def _scope_bindings(statements, allocated, memory):
     # Record the expected control path for each store in emission order.
     # A branch may skip an assignment, but every path reaching a visible
     # local must first execute its initializer in the declaring scope.
     declarations, paths = {}, {}
 
-    def visit(body, path):
+    def visit(body, path, *, elided=False):
         for node in body:
             if node.kind in ('return', 'continue', 'break'):
                 break
             if node.kind == 'expr':
                 continue
             if node.kind == 'if':
-                if node.attrs.get('range_scope') or node.attrs.get('match_scope'):
-                    return False
+                # The range wrapper has no instruction. A continue target
+                # adds a real block around the body, ending before the step.
+                if node.attrs.get('range_scope'):
+                    latched = node.attrs.get('latched')
+                    if not visit(node.attrs['body'], path + ((BLOCK,) if latched else ()), elided=not latched):
+                        return False
+                    continue
+                # MemoryEmitter drops the synthetic match wrapper, leaving
+                # the individual arms as ordinary if/else scopes.
+                if node.attrs.get('match_scope') and memory:
+                    if not visit(node.attrs['body'], path, elided=True):
+                        return False
+                    continue
                 if not visit(node.attrs['body'], path + (IF,)):
                     return False
                 if not visit(node.attrs['else'] or (), path + (ELSE,)):
@@ -112,17 +128,92 @@ def _scope_bindings(statements, allocated):
                 if id(node) not in allocated or 'binding' not in node.attrs:
                     continue
                 ty = node.attrs['resolved'].name
-                if ty in _SOURCE_TYPES and node.value == node.token.text and node.value != '_':
+                # A scope without an emitted end cannot bound its direct
+                # declarations. Range indices have a separate guard and step.
+                induction = bool(node.attrs.get('loop_index'))
+                if elided and not induction:
+                    continue
+                # A positional payload's token names the variant, while
+                # the binding itself carries the name from the pattern.
+                named = node.value == node.token.text or node.children[0].kind == 'enum_take'
+                if ty in _SOURCE_TYPES and named and node.value != '_' and not node.value.startswith('@'):
                     slot = allocated[id(node)]
+                    if isinstance(slot, FrameSlot) and induction:
+                        continue
                     if slot in declarations:
                         return False
                     stores = paths[node.attrs['binding']] = [path]
-                    declarations[slot] = (node.value.encode(), ty, stores)
+                    declarations[slot] = (node.value.encode(), ty, stores, induction)
             else:
                 return False
         return True
 
     return declarations if visit(statements, ()) else {}
+
+
+class _FrameTrace:
+    """Track frame access and lifetime in the same control walk as promoted locals."""
+
+    def __init__(self, slots):
+        self.slots = slots
+        self.base, self.stack = slots[0].base, slots[0].stack
+        self.writes, self.changes = [], []
+        self.starts, self.ends = {}, {}
+
+    def record(self, pc, op, index, length, blocks):
+        if op == LOCAL_GET and index == self.base:
+            self.starts[pc] = tuple(blocks)
+        elif 0x36 <= op <= 0x3e:  # scalar memory stores
+            self.ends[pc + length] = tuple(blocks)
+        elif op in (LOCAL_SET, LOCAL_TEE) and index == self.base:
+            # Only the prologue may write the frame pointer.
+            self.writes.append(pc + length if not blocks and op == LOCAL_TEE else None)
+        elif op == GLOBAL_SET and index == self.stack:
+            self.changes.append((pc, pc + length))
+
+    def variables(self, body, arity, bounds, types, bindings, scope_ends):
+        if not bounds or not arity <= self.base < bounds[-1] or types[bisect_right(bounds, self.base)] != 0x7f:
+            return {}
+        if len(self.changes) < 2 or self.writes != [self.changes[0][0]]:
+            return {}
+        code = bytes(body)
+        allocated = self.changes[0][1]
+        releases = []
+        for pc, after in self.changes[1:]:
+            releases.append(pc)
+            # Other arms can still use the frame after a returning arm.
+            # Never resume a location past an unrecognized stack change.
+            if code[after:after + 1] != bytes([RETURN]):
+                break
+        result = {}
+        for slot in self.slots:
+            if (slot.base, slot.stack) != (self.base, self.stack):
+                continue
+            name, ty, paths, _ = bindings[slot]
+            # Require both ends of a unique initializer to be instructions
+            # in the very same scope, including the opening PC of each arm.
+            matches = set()
+            for initializer in set(slot.initializers):
+                pos = code.find(initializer, allocated, releases[-1])
+                while pos >= 0:
+                    end = pos + len(initializer)
+                    if pos in self.starts and self.starts[pos] == self.ends.get(end):
+                        matches.add(end)
+                    pos = code.find(initializer, pos + 1, releases[-1])
+            if len(matches) != 1:
+                continue
+            low = matches.pop()
+            scope = self.ends[low]
+            if tuple(op for op, _ in scope) != paths[0]:
+                continue
+            high = releases[bisect_left(releases, low)]
+            if scope:
+                boundary = scope_ends.get(scope[-1], 0)
+                high = min(high, boundary)
+                slot = slot._replace(boundary=boundary)
+            if low < high:
+                result[slot] = name, _source_type(ty, _SOURCE_TYPES[ty][0]), (low, high)
+        return result
 
 
 def _slots(body, arity, names, wasm_locals, bindings):
@@ -145,9 +236,14 @@ def _slots(body, arity, names, wasm_locals, bindings):
     # write's PC. Stop at the outermost enclosing loop in that case.
     pc = reader.pos
     limits, blocks, writes = {}, [], {}
-    scope_ends = {}
+    scope_ends, loop_entries, steps = {}, {}, {}
+    index_reads = {}
+    frames = [slot for slot in bindings if isinstance(slot, FrameSlot)]
+    trace = _FrameTrace(frames) if frames else None
     try:
         for opcode, index, raw in decode_structure(body[reader.pos:]):
+            if trace:
+                trace.record(pc, opcode, index, len(raw), blocks)
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
                 if index >= total:
                     raise ValueError('invalid Wasm local index')
@@ -164,6 +260,14 @@ def _slots(body, arity, names, wasm_locals, bindings):
                         or tuple(blocks[:len(scope)]) != scope):
                     low = None
                 writes[index] = low, count + 1, scope
+                if bindings[index][3] and count == 1 and blocks and blocks[-1][0] == LOOP:
+                    steps[index] = blocks[-1], pc
+            if blocks and blocks[-1][0] == LOOP:
+                loop = blocks[-1]
+                if opcode == LOCAL_GET and index in bindings and bindings[index][3]:
+                    index_reads.setdefault((loop, index), pc)
+                elif opcode == BR_IF and index == 1:
+                    loop_entries.setdefault(loop, pc + len(raw))
             if opcode in (BLOCK, IF, LOOP):
                 blocks.append((opcode, pc))
             elif opcode in (ELSE, END) and blocks:
@@ -176,13 +280,28 @@ def _slots(body, arity, names, wasm_locals, bindings):
             pc += len(raw)
     except Unsupported:
         return {}, {}, {}
-    variables = {}
+    # An index is initialized outside its loop and updated at the end.
+    # Expose it only between the successful guard and the step store.
+    # End the body's other locals there too, before the next iteration.
+    ranges = {}
+    for index, (loop, step) in steps.items():
+        low, count, _ = writes[index]
+        entry = loop_entries.get(loop)
+        if (low is not None and count == len(bindings[index][2]) == 2 and entry is not None
+                and low <= loop[1] < index_reads.get((loop, index), 0) < entry < step < scope_ends.get(loop, 0)):
+            ranges[index] = entry, step
+            scope_ends[loop] = step
+    variables = trace.variables(body, arity, bounds, types, bindings, scope_ends) if trace else {}
     for index, (low, count, scope) in writes.items():
-        name, ty, expected = bindings[index]
+        name, ty, expected, induction = bindings[index]
         high = scope_ends.get(scope[-1], 0) if scope else pc
         # Missing or additional writes could indicate a rewrite or slot reuse.
         if low is None or count != len(expected):
             continue
+        if induction:
+            if index not in ranges:
+                continue
+            low, high = ranges[index]
         source_type = _source_type(ty, types[bisect_right(bounds, index)])
         if low < high and source_type:
             variables[index] = (name, source_type, (low, high))
@@ -319,6 +438,13 @@ def _local_value(index):
     return b'\xed\x00' + uleb(index) + b'\x9f'
 
 
+def _scope_boundary(index, span, size):
+    # A stack restore can end a location before its lexical block ends.
+    if isinstance(index, FrameSlot):
+        return index.boundary if index.boundary is not None else size
+    return span[1]
+
+
 def _debug_info(subprograms):
     # DWARF 4, DWARF32, wasm32. Inline names avoid a separate string table.
     # Both low_pc and high_pc use DW_FORM_addr, with exclusive high_pc.
@@ -366,8 +492,8 @@ def _debug_info(subprograms):
             0x0b, 0x0b,  # DW_AT_byte_size, DW_FORM_data1
             0, 0,
         ])
-    if any(span[1] < end - start for _, start, end, _, _, variables in subprograms
-           for _, _, span in variables.values()):
+    if any(_scope_boundary(slot, span, end - start) < end - start
+           for _, start, end, _, _, variables in subprograms for slot, (_, _, span) in variables.items()):
         abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
     abbrev += b'\0'
     locations = bytearray()
@@ -382,7 +508,12 @@ def _debug_info(subprograms):
 
     def location_list(start, index, span):
         low, high = span
-        location = _local_value(index)
+        if isinstance(index, FrameSlot):
+            # DW_OP_WASM_location selects the frame pointer. DW_OP_plus_uconst
+            # yields a linear-memory address, so omit DW_OP_stack_value.
+            location = b'\xed\x00' + uleb(index.base) + b'\x23' + uleb(index.offset)
+        else:
+            location = _local_value(index)
         offset = len(locations)
         # DWARF 4 location list offsets are relative to the CU low_pc.
         locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(location)))
@@ -407,8 +538,10 @@ def _debug_info(subprograms):
         # A branch or loop ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
-        for index, (variable, ty, span) in sorted(variables.items()):
-            scopes.setdefault(span[1], []).append((index, variable, ty, span))
+        for index in sorted(variables, key=lambda i: (1, i.offset) if isinstance(i, FrameSlot) else (0, i)):
+            variable, ty, span = variables[index]
+            boundary = _scope_boundary(index, span, end - start)
+            scopes.setdefault(boundary, []).append((index, variable, ty, span))
         # Emit contained ranges as children. A debugger must be able to
         # walk from the innermost active block to its enclosing variables.
         ranges = sorted((min(item[3][0] for item in entries), high, entries)

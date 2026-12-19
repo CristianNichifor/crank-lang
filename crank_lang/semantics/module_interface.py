@@ -166,7 +166,11 @@ class Interface(PlainData):
     def _mentioned(self, data):
         """The declarations of this module whose names occur in data."""
         words = set(_WORD.findall(json.dumps(data)))
-        return [name for name in self.nodes if self.stable(name) in words]
+        # A trait reference names its owner, while the declarations stored
+        # in the interface are its dispatchers, including the marker.
+        return [name for name, node in self.nodes.items()
+                if self.stable(name) in words or
+                "trait_dispatch" in node.attrs and self.stable(node.attrs["trait_dispatch"][0]) in words]
 
     def document(self, declared=False):
         """The canonical form. Each group of facts of an item has its own hash, so an importer depends only on those it asks for.

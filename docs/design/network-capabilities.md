@@ -1,7 +1,9 @@
 # Network capabilities, first slices
 
 The numeric IPv4 and IPv6 foundation is implemented in [core:net_address](../../core/net_address.crk).
-The socket API below is a design proposal. It follows the host token rules in
+[core:net](../../core/net.crk) supports a preconnected stream on hosted
+native builds and the interpreter. Guest-selected connections and listeners
+remain proposals. Both follow the host token rules in
 [SPEC.md](../../SPEC.md) and the [thread and I/O plan](threads-and-task-io.md).
 There are no new host capabilities, permissions or socket imports in the
 numeric slice.
@@ -26,7 +28,7 @@ IPv6 remains in the IPv6 family. A future adapter must reject mapped addresses
 unless policy explicitly authorizes their IPv4 destination as well. Never
 strip a scope identifier to compare addresses. Scopes and DNS are unsupported.
 
-The portable module is separate from the proposed `core:net` socket API.
+The portable module is separate from `core:net`.
 Programs that only inspect or encode numeric addresses remain usable on
 the interpreter, native, Clang Wasm and Direct Wasm, including WASI preview 1.
 The proposed socket API requires WASI 0.2 for Wasm, as the thread and I/O
@@ -36,10 +38,8 @@ plan specifies.
 
 - A network authority descends from an explicit `Host` leaf. The host can
   supply separate outbound and listening rights. Network access is
-  unavailable in the freestanding profile. Add the `network` manifest
-  permission when the first actual network operation lands, through the
-  same effect analysis and permission enforcement used for other host
-  effects. Numeric address operations remain pure.
+  unavailable in the freestanding profile. Preconnected operations use
+  the `network` manifest permission and host effect analysis. Numeric address operations remain pure.
 - Derive a `net.Connector` from the outbound authority. An attenuation
   operation restricts it to the intersection of its existing allowed
   numeric endpoints and the requested restriction. The constructor and
@@ -99,6 +99,25 @@ or ambient socket operation is part of the proposal.
 The numeric slice does not establish socket availability, concurrency,
 TLS, address-family portability or networking speed. Those remain exits
 of the corresponding later implementation and measurement slices.
+
+## Connected stream host
+
+The [crank-stream launcher](../../tools/connected_stream/README.md) checks
+an explicit numeric peer grant and retains the TCP socket. Its optional
+`--request-bytes N` policy shuts down TCP writes after N bytes while keeping
+the response path open. By default the guest receives ordinary pipes
+through `core:io`. Standard streams never confer the `core:net` grant.
+
+With `--network`, an interpreter or native guest may claim a dedicated
+channel for this launch. The [guest fixture](../../tests/fixtures/stream-net.crk)
+claims it with `net.take(move system)`, retries only unsent suffixes on
+short writes, and consumes the connection on both success and failure.
+A successful write counts bytes accepted by the channel. The launcher
+handles TCP transfer, deadlines and final socket cleanup. The guest cannot
+change the peer. The [connection tests](../../tests/test_net_connection.py)
+exercise missing grants, private construction, task sharing, host failures,
+and unsupported targets. See the [language contract](../../SPEC.md)
+for exact ownership and transfer rules.
 
 ## Private loopback probe
 

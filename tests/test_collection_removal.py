@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build, native_call
+from native_exports import native_calls
+from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Cell, Interpreter
@@ -29,8 +30,7 @@ class CollectionRemovalTests(unittest.TestCase):
                     build_direct(ir, folder, **({'wasm_memory_pages': pages} if pages else {}))
                 else:
                     build(ir, folder, target='native', optimize=True)
-                    for _ in range(3):
-                        self.assertEqual(native_call(folder, 'probe', []), expected)
+                    self.assertEqual(native_calls(folder, calls), [expected] * 3)
                     build(ir, folder, target='wasm', optimize=True,
                           **({'wasm_memory_pages': pages} if pages else {}))
                 self.assertEqual(self.execute(Path(folder), calls), wanted)

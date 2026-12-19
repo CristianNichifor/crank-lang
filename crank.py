@@ -257,6 +257,19 @@ def evaluate_example(path, action):
     data = io.BytesIO((ROOT / "examples" / given).read_bytes() if given else b"")
     return evaluate(path.read_text(), action, str(path), input_reader=data.read)
 
+def check_target_imports(checker, diagnostics, target):
+    """Report the same native-only import failures as a build for this target."""
+    if diagnostics or target != "wasm" or not checker.native_only_imports:
+        return diagnostics
+    from crank_lang.frontend.frontend import Fault
+    from crank_lang.frontend.target_files import require_native_modules
+    try:
+        require_native_modules(checker, target)
+    except Fault as fault:
+        return [fault.diagnostic]
+    return diagnostics
+
+
 def check_other_targets(args, source, checker, result):
     """Check a program again for each other target that its modules have files for.
 
@@ -266,6 +279,7 @@ def check_other_targets(args, source, checker, result):
     for target in TARGETS:
         if target == checker.target_files[0]: continue
         ast, other, diagnostics, _ = compile_path(args.file, target=target)
+        diagnostics = check_target_imports(other, diagnostics, target)
         found = evaluate(source, "check", args.file, args.steps, (ast, other, diagnostics))
         if not found["ok"]:
             found["output"].append(f"The program fails for target {target}.")
@@ -468,13 +482,13 @@ def run_command(folders):
     s.add_argument("--read-some", action="store_true", help="Flush after each nonempty read")
     s.add_argument("--timeout-ms", type=int, default=5000, help="Polling deadline for all frames (1 to 60000 ms, default 5000)")
     s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
-                       description="Run once with Clang Wasm and up to two Node workers. Requires task.parallel(host), groups of "
+                       description="Run once with Clang Wasm and up to eight Node workers. Requires task.parallel(host), groups of "
                                    "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
-    s.add_argument("--workers", type=int, choices=(1, 2), default=1,
-                   help="Maximum Node workers besides the caller (default 1). Groups of three or more can use two")
+    s.add_argument("--workers", type=int, choices=range(1, 9), default=1,
+                   help="Maximum Node workers besides the caller (default 1). Each group keeps at least one task on the caller")
     s.add_argument("--timeout-ms", type=int, default=30000,
                    help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     collection_arguments(s)
@@ -516,6 +530,8 @@ def run_command(folders):
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
                    help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
+    s.add_argument("--file-read-deadlines", action="store_true",
+                   help="Apply time.cancel_after to an exclusive single-task read on hosted native Linux or macOS. Requires exclusive FIFO read access")
     s.add_argument("--parallel-file-reads", action="store_true",
                    help="Allow independent regular-file read pairs on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
@@ -702,6 +718,9 @@ def run_command(folders):
                         raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
                     selections.append(BorrowedDispatch(trait, records))
                 selection = tuple(selections)
+            if args.file_read_deadlines and (args.target != "native" or args.wasm_backend == "direct" or platform
+                                             or args.emit or args.profile != "hosted"):
+                raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
             if args.parallel_file_reads and (args.target != "native" or args.wasm_backend == "direct" or platform
                                              or args.emit or args.profile != "hosted"):
                 raise ValueError("--parallel-file-reads requires hosted --target native without --emit c")
@@ -834,6 +853,7 @@ def run_command(folders):
                     backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
+                                     file_read_deadlines=args.file_read_deadlines,
                                      parallel_file_threads=args.threads if args.parallel_file_reads else None,
                                      native_simd=args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
@@ -858,6 +878,7 @@ def run_command(folders):
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
         ast, checker, diagnostics, _ = compile_path(args.file, target=target, platform=platform)
+        if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
         # Checked for native alone, a program may use C, which the interpreter refuses (E212).
         checker.native_only = target == "native" or checker.target_files is not None and checker.target_files[0] == "native"

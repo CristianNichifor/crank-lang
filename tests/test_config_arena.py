@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Interpreter
@@ -60,7 +61,7 @@ class ArenaConfigTests(unittest.TestCase):
                          '41565a6048fdb4579d10df0e6765e5531f26bc4b0db9c30b4c0507bb1f0138b7')
         for wire, expected in cases.items():
             with self.subTest(length=len(wire), prefix=wire[:35]):
-                result = subprocess.run([self.native / 'program'], input=wire,
+                result = subprocess.run([self.native / host_target().program_name], input=wire,
                                         capture_output=True, timeout=15)
                 self.assertEqual((result.returncode, result.stdout), expected, result.stderr)
                 self.assertEqual(result.stderr, b'')

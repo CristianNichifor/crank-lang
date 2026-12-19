@@ -17,6 +17,19 @@ RUNTIME = Path(__file__).resolve().parents[3] / "runtime"
 
 
 class WasmTaskBackend(CBackend):
+    # The worker header rejects builds without wasm32 atomics. Keep the
+    # same translation unit usable as a plain scalar reference.
+    atomic_guard = "#ifdef UNI_WASM_TASKS"
+
+    def atomic_body(self, fn, signature):
+        body = super().atomic_body(fn, signature)
+        # Only the constructor operates on fresh storage. Never accept
+        # plain accesses through a shared ref if an operation lacks lowering.
+        if body is None and fn.attrs.get('base_atomic') and any(
+                p.attrs.get('readonly') for p in fn.attrs['params']):
+            raise ValueError(f'no shared atomic lowering for {fn.value}')
+        return body
+
     def runtime_text(self, name):
         text = super().runtime_text(name)
         if name == 'c_runtime.h':
@@ -73,6 +86,10 @@ def validate(ir):
             return
         if ty.name in {'error', 'array', 'slice', 'ref'}:
             check_type(ty.elem)
+        elif ty.name in ir.records and ir.records[ty.name].attrs.get('base_atomic'):
+            # The frontend marks only declarations from the bundled base:atomic
+            # module. It checks cell widths, privacy and constant memory orders.
+            return
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
         elif ty.name not in LANGUAGE_INTEGERS and ty.name not in {'bool', 'void'}:
@@ -88,11 +105,14 @@ def validate(ir):
             node = pending.pop()
             if node.kind == 'call':
                 target, _ = ir.call_parts(node)
-                if target not in live:
+                # The scalar reference body of atomic.wrapping_add uses this
+                # intrinsic. The shared module emits one atomic fetch-add.
+                scalar_add = fn.attrs.get('base_atomic') and target == 'int.wrapping_add'
+                if target not in live and not scalar_add:
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'index', 'array', 'slice', 'member',
-                                 'cast', 'call', 'enum_take', 'enum_is', 'record'}:
+                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'))
             pending.extend(expression_children(node))
@@ -110,8 +130,8 @@ def command(*args, timeout=30):
 
 def build(checker, output, *, worker_only=True, workers=1):
     """Emit the shared module and optionally a matching scalar reference."""
-    if workers not in (1, 2):
-        raise ValueError('--workers must be 1 or 2')
+    if type(workers) is not int or not 1 <= workers <= 8:
+        raise ValueError('--workers must be between 1 and 8')
     checker.include_tests = False
     backend = WasmTaskBackend(checker)
     sites = validate(backend.ir)

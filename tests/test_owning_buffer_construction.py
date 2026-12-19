@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build, native_call
+from native_exports import native_calls
+from crank_lang.backends.c.backend import build
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans, ForEachBuffer, ReleaseBuffer
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Fault, Ty, compile_source
@@ -40,8 +41,8 @@ class OwningBufferTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 build(checker, temp, target='both')
                 self.assertEqual(self.execute(Path(temp), cases), expected)
-                for (_, args), (_, value) in zip(cases, vectors, strict=True):
-                    self.assertEqual(native_call(temp, name, args), value)
+                for result, (_, value) in zip(native_calls(temp, cases), vectors, strict=True):
+                    self.assertEqual(result, value)
 
     def test_partial_construction_and_moves_on_reused_instances(self):
         for fixture, name, vectors in [

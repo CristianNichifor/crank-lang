@@ -3,9 +3,9 @@
 This standalone host can connect once to an explicitly granted numeric
 TCP endpoint on Windows and POSIX. It can also use an inherited
 connection or accept one peer on an inherited listener. The host checks
-the actual peer before reading or starting the guest. The guest sees two
-byte pipes through the existing `core:io` API. It never inherits a TCP
-descriptor or selects a destination.
+the actual peer before reading or starting the guest. By default the guest
+uses `core:io` streams. With `--network` it claims a typed `core:net`
+connection. It never inherits a TCP descriptor or selects a destination.
 
 Use `./crank-stream` from the root of a checkout or unpacked source
 archive. Run `./crank-stream --help` for the supported options. The command
@@ -24,6 +24,37 @@ Choose one mode and replace the example source with your Crank entry file.
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
 | Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
 | Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
+
+## Grant a typed connection
+
+Add `--network` to any mode for an interpreter or native program using
+[`core:net`](../../core/net.crk). For example, with a service listening
+on the granted loopback endpoint, run the [echo guest](../../tests/fixtures/stream-net.crk).
+
+```sh
+./crank-stream tests/fixtures/stream-net.crk --backend native --network \
+  --connect 127.0.0.1:8080 --peer 127.0.0.1:8080
+```
+
+The program sends `ready`, echoes the bytes it receives, sends `done`
+after peer EOF and closes the connection. For a self-contained loopback
+run, use the Python example below with `tests/fixtures/stream-net.crk` as
+the source and `--network` appended to the launch arguments.
+
+The launcher supplies two dedicated byte pipes for one connection.
+`net.take(move system)` claims them once. Use `net.read` and `net.write`
+with a mutable connection and loop on short transfers. A successful
+write counts bytes accepted by the relay pipe. It does not confirm
+delivery to the peer. `net.close` and `net.discard` consume the connection
+and close the guest pipe ends. The launcher drains queued output and
+releases its TCP socket on session exit. The guest's standard input is
+empty and stdout and stderr stay local.
+
+A project must allow the `network` effect. Permission alone supplies no
+connection. Ordinary execution without a grant returns `NotGranted` from
+`net.take`. The launcher rejects network programs without `--network`,
+rejects `--network` for programs without a network effect and rejects
+typed connections on the two Wasm backends.
 
 ## Connect once
 
@@ -224,6 +255,28 @@ on cleanup and closes its own copy. The launcher may close its copy
 after `share` succeeds. A retained connection can delay EOF at the peer.
 Do not log, reuse or forward the sharing record.
 
+## Send a fixed request and wait for a response
+
+Some peers wait for TCP EOF before sending their reply. Set
+`--request-bytes N` to send exactly N bytes from guest stdout and then
+shut down the connection's write side. The peer can still send a reply.
+Use `io.write_stream` for the request so the bytes reach the host before
+the guest blocks on `io.read` or `io.read_exact`. The count includes all
+stdout bytes, including text from `print`. With `--network` the count
+applies only to `net.write` bytes and excludes guest stdout.
+
+N ranges from 0 to 18446744073709551615. Zero finishes the write side at
+session start. The limit applies across all writes and counts only bytes
+accepted by TCP. Guest output ending early or producing any extra byte
+fails the session with status 1. No excess byte reaches the peer. Bytes
+already sent cannot be recalled. The session and idle deadlines still apply.
+
+Use this option only with exclusive control of the connection. TCP
+shutdown affects every inherited or shared copy of that connection,
+including copies retained by the launcher. In listener mode only the
+accepted connection is affected. Without this option, output remains
+open for normal duplex use until the session ends.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -233,10 +286,10 @@ Do not log, reuse or forward the sharing record.
   nonzero decimal port without leading zeroes. Unspecified addresses,
   IPv4-mapped IPv6 addresses and zone identifiers are refused.
 - Supply trusted Crank source. The tool checks reachable host effects and
-  permits only input and output. It also rejects native-only features.
-  This check does not sandbox arbitrary code. The tool adds no guest
-  socket permissions or production runtime imports.
-- Use `io.read` and `io.write_stream` for interactive byte transfers.
+  permits input, output and the explicit network grant when requested.
+  It also rejects native-only features. This check does not sandbox
+  arbitrary code.
+- In the default relay mode, use `io.read` and `io.write_stream`.
   Reads may be short. Native text output can be buffered. Guest stdout,
   including printed text, goes to the peer. Stderr stays local. Use
   explicit status returns for binary protocols because a fallible main
@@ -244,8 +297,8 @@ Do not log, reuse or forward the sharing record.
 - Give the session exclusive access. The relay can read ahead and keeps
   one pending chunk of at most 64 KiB in each direction, in addition to
   kernel buffers. EOF from the peer closes guest input while output
-  continues. The host closes its descriptor on exit. Other copies held
-  by the launcher must also close before the peer can observe EOF.
+  continues. The host closes its descriptor on exit. Without `--request-bytes`,
+  copies held by the launcher must also close before the peer can observe EOF.
 - `--timeout` sets a time limit in seconds (default 30, maximum 86400).
   Connection setup (connect or accept) and the guest session each have
   this budget.

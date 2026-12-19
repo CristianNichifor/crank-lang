@@ -1,0 +1,106 @@
+"""Private host opt-in for generated Windows tasks holding a binary byte pipe."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.c import backend
+from tools.checks.conformance import checked
+
+
+FIXTURE = Path(__file__).parent.resolve() / 'fixtures/task-file-deadline.crk'
+
+HOST = r'''
+#undef NDEBUG
+#include <assert.h>
+
+static DWORD WINAPI interrupt(void *event) {
+    assert(WaitForSingleObject(waiting, 5000) == WAIT_OBJECT_0);
+    assert(SetEvent(event));
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    uni_binary_stdio();
+    char mode = argv[1][0];
+    int ends[2];
+    assert(_pipe(ends, 4096, _O_BINARY) == 0);
+    held = ends[0];
+    HANDLE wake = CreateEventW(NULL, TRUE, FALSE, NULL);
+    waiting = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(wake && waiting);
+    uint64_t deadline = uni_monotonic_ns() + (mode == 'h' ? 100000000 : 60000000000ULL);
+    uni_task_file_control control = {.wake=wake, .deadline=&deadline};
+    if (mode != 'n') uni_task_file_single_requested = &control;
+    HANDLE thread = NULL;
+    if (mode == 'c') {
+        thread = CreateThread(NULL, 0, interrupt, wake, 0, NULL);
+        assert(thread);
+    }
+    if (mode == 'r') assert(SetEvent(wake));
+    if (mode == 's') assert(_write(ends[1], "A", 1) == 1);
+    if (mode == 'n' || mode == 'a' || mode == 'r') assert(_write(ends[1], "AB", 2) == 2);
+    if (mode == 'e') assert(_close(ends[1]) == 0);
+    int status = uni_run();
+    assert(!uni_task_file_active.control && control.deadline == &deadline);
+    if (mode == 'c') {
+        assert(thread && WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0);
+        assert(CloseHandle(thread));
+    }
+    if (mode == 'c' || mode == 'r') assert(control.results[0] == UNI_WIN_PIPE_CANCELLED);
+    if (mode == 's' || mode == 'h') assert(control.results[0] == UNI_WIN_PIPE_DEADLINE);
+    if (mode == 'a') assert(control.results[0] == 1);
+    if (mode == 'e') assert(control.results[0] == 0);
+    if (mode == 's' || mode == 'c') assert(WaitForSingleObject(waiting, 0) == WAIT_OBJECT_0);
+    uni_task_file_single_requested = NULL;
+    if (mode != 'e') assert(_close(ends[1]) == 0);
+    assert(CloseHandle(waiting));
+    assert(CloseHandle(wake));
+    return status;
+}
+'''
+
+
+def program():
+    with patch.object(backend, 'TASK_FILE_PAIR_EXPERIMENT', True), \
+            patch.object(backend, 'TASK_FILE_CANCEL_EXPERIMENT', True):
+        source, _ = backend.CBackend(checked(FIXTURE)).generate()
+    # Supply a real CRT pipe in place of the fixture's "held" file. All
+    # rights, loans, reads, joins and the deferred close remain generated.
+    marker = 'static int uni_sys_open(const wchar_t *name, int flags) {'
+    source = source.replace(marker, '#include <wchar.h>\nstatic int held;\n' + marker +
+                            '\n    if (!wcscmp(name, L"held")) return held;')
+    # The signal thread must see an actual empty-pipe wait first.
+    source = source.replace('static inline int uni_win_pipe_read_until(',
+                            'static HANDLE waiting;\nstatic inline int uni_win_pipe_read_until(')
+    source = source.replace('DWORD ready = WaitForSingleObject(wake, delay);',
+                            'SetEvent(waiting);\n        DWORD ready = WaitForSingleObject(wake, delay);')
+    return source.replace('int main(void)', 'int original(void)') + HOST
+
+
+def check_modes(test, command):
+    expired = 'Error.DeadlineExceeded\n33\n'
+    cancelled = 'Error.Cancelled\n33\n'
+    for mode, rest in [('c', cancelled * 2), ('r', cancelled * 2), ('h', expired * 2),
+                       ('s', '65\nError.DeadlineExceeded\n65\n'), ('e', '33\n33\n'),
+                       ('a', '65\n66\n'), ('n', '65\n66\n')]:
+        with test.subTest(mode=mode):
+            run = subprocess.run([*command, mode], text=True, capture_output=True, timeout=15)
+            test.assertEqual(run.returncode, 0, run.stderr)
+            test.assertEqual(run.stdout, expired + rest)
+
+
+@unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'Windows Clang')
+class WindowsTaskFileTests(unittest.TestCase):
+    def test_interrupt_generated_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'program.c'
+            source.write_text(program(), encoding='utf-8')
+            binary = source.with_suffix('.exe')
+            subprocess.run(['clang', '-std=c11', '-DUNI_THREADS=1', '-O2', source, '-o', binary],
+                           check=True, timeout=60)
+            check_modes(self, [binary])

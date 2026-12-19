@@ -82,14 +82,17 @@ def other_files(path):
     return [file for name in TARGETS if name != own and (file := target_file(plain, name)).is_file()]
 
 
-# The core: modules whose runtime only native builds have: Wasm and WASI start no other program.
-NATIVE_ONLY_MODULES = {"process": "core:process"}  # file stem: import spelling
+# Modules that require a native runtime. Wasm and WASI have no matching host adapter.
+NATIVE_ONLY_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
 
 
 def require_native_modules(checker, target):
     """E209 for a Wasm build of a program that imports a module only native builds have."""
     if target == "native": return
     for module_name, token in (getattr(checker, "native_only_imports", None) or {}).items():
+        if module_name == "core:net":
+            raise Fault("E209", "core:net is not available on Wasm: connected streams require a native host grant", token,
+                        "Use core:net_address for portable numeric addresses.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 

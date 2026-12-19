@@ -313,7 +313,7 @@ _TYPE_TYPE = Ty("Type")
 NUMBERS = LANGUAGE_INTEGERS | {"f32", "f64"}
 TYPES = NUMBERS | {"bool", "str", "void", "Type", "ByteBuilder", "Arena", "NativeAllocator", "Allocator", "SystemAllocator", "EnvPtr"}
 # EnvPtr is a compiler-only, non-owning address. It points into a closure
-# arena for own fn, or at a shared receiver for a call-scoped trait view.
+# arena for own fn, or at the receiver of a call-scoped trait view.
 # The paired code word determines the exact type when reading the address.
 ENV_POINTER = "EnvPtr"
 CLOSURE_ENV_INTRINSICS = frozenset({"closure_env_address", "closure_env_read"})
@@ -326,7 +326,6 @@ ATOMIC_ORDERS = frozenset({"relaxed", "sequentially_consistent", "acquire", "rel
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "sequentially_consistent"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
 _ATOMIC_ORDER_TYPE = re.compile(r"(^|_)MemoryOrder$")
-_ATOMIC_CELL_TYPE = re.compile(r"(^|_)AtomicCell$")
 _PRINTABLE_SCALARS = frozenset(NUMBERS | {"bool", "str"})
 _NUMERIC_LITERAL_TYPES = frozenset({int, float})
 
@@ -381,7 +380,8 @@ PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "di
                   "invalid_pointer": "R030", "pointer_out_of_bounds": "R031"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Core-only host I/O primitives (HOST-ABI.md).
-HOST_FILE_INTRINSICS = frozenset({"host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
+HOST_FILE_INTRINSICS = frozenset({"host_net_take", "host_net_read", "host_net_write", "host_net_close",
+                                  "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
                                   "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_run", "host_process_read", "host_process_close"})
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
@@ -1759,12 +1759,15 @@ class Parser:
                 readonly = not mutable and bool(self.accept("ref"))
                 if self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id":
                     from crank_lang.frontend.traits import trait_path
-                    if not readonly or ct or foreign or getattr(self, "in_trait", False):
-                        raise Fault("E228", "A borrowed trait parameter needs ref dyn Trait on an ordinary function", self.t)
+                    if not (readonly or mutable) or ct or foreign or getattr(self, "in_trait", False):
+                        raise Fault("E228", "Use ref dyn Trait or mut dyn Trait on an ordinary function", self.t)
                     self.take()
                     dyn_params = True
                     trait = trait_path(self)
-                    attrs = {"type": Ty("dyn$" + trait), "mutable": False, "comptime": False, "dyn_trait": trait}
+                    # The view itself travels by value. Only its receiver can be writable.
+                    attrs = {"type": Ty(("mutdyn$" if mutable else "dyn$") + trait),
+                             "mutable": False, "comptime": False, "dyn_trait": trait}
+                    if mutable: attrs["dyn_mut"] = True
                 else:
                     attrs = {"type": self.typ(), "mutable": mutable, "comptime": ct}
                     if readonly: attrs["readonly"] = True
@@ -1925,9 +1928,21 @@ class Parser:
             self.take(); return self.destructure(t)
         if text == "let" or text == "mut":
             self.take(); name = self.ident()
-            ty = self.typ() if self.accept(":") else None
-            self.expect("=")
-            n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
+            typed = self.accept(":")
+            if (typed and self.t.text in {"ref", "mut"} and self.tokens[self.pos + 1].text == "dyn"
+                    and self.tokens[self.pos + 2].kind == "id"):
+                from crank_lang.frontend.traits import trait_path
+                if text != "let" or self.t.text != "ref":
+                    raise Fault("E171", "A local trait view requires let and ref dyn Trait", self.t)
+                self.take(); self.take()
+                trait = trait_path(self)
+                self.expect("=")
+                n = Node("bind", name, name.text, [self.expr()],
+                         {"mutable": False, "type": Ty("dyn$" + trait), "dyn_trait": trait})
+            else:
+                ty = self.typ() if typed else None
+                self.expect("=")
+                n = Node("bind", name, name.text, [self.expr()], {"mutable": text == "mut", "type": ty})
         elif text in LEAVING:
             n = self.leave()
         elif text == "match":
@@ -2463,8 +2478,6 @@ class Checker(ViewTypes):
         self._owned_generic_data = _owned_generic_data
         self.functions, self.records, self.contexts = {}, {}, {}
         self.native_providers = {}
-        # Cell element types already reported as E760 where a type was written.
-        self.reported_cell_elements = set()
         # Set to check, test or run a program: only main and its tests are entered, so an
         # export that no C or Wasm caller could use stays internal instead of an error.
         self.program_only = False
@@ -2683,19 +2696,6 @@ class Checker(ViewTypes):
         if hidden.attrs.get("base_atomic"):
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
-    def atomic_cell_type_diagnostics(self):
-        """Every concrete Cell(T), written as a field, local or parameter type, holds an allowed T (E760)."""
-        found, self.reported_cell_elements = [], set()
-        for (template, arguments), instance in list(self.data.instances.items()):
-            declaration = self.data.templates.get(template)
-            if declaration is None or not declaration.attrs.get("base_atomic") or not _ATOMIC_CELL_TYPE.search(template):
-                continue
-            if len(arguments) != 1 or cell_element(arguments[0]): continue
-            site = self.data.sites[instance.name]
-            self.reported_cell_elements.add(arguments[0])
-            found.append(Diagnostic("E760", f"atomic.AtomicCell({self.data.display_type(arguments[0], site)}) is not allowed",
-                                    site.token, "A cell holds bool or an integer of at most 64 bits."))
-        return found
     def check_atomic_orders(self, fn, params, args):
         """Orderings are compile-time Order members valid for the operation (E762, E763)."""
         operation = _ATOMIC_OPERATION_NAME.search(fn.value)
@@ -3364,7 +3364,8 @@ class Checker(ViewTypes):
             except Fault as error: self.diagnostics.append(error.diagnostic)
         from crank_lang.frontend.c_interop import c_layout_records, validate_c_layout
         c_records = c_layout_records(self.records)
-        self.diagnostics.extend(self.atomic_cell_type_diagnostics())
+        self.diagnostics.extend(self.data.invalid_cells.values())
+        reported_cells = len(self.data.invalid_cells)
         for n in self.records.values():
             seen = set()
             if n.attrs.get("c_layout"):
@@ -3558,6 +3559,9 @@ class Checker(ViewTypes):
                         if not self.returns(n.children): n.children.append(Node("return", end))
                         if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
+        # Generic calls in function bodies can introduce further concrete cells.
+        if len(self.data.invalid_cells) > reported_cells:
+            self.diagnostics.extend(list(self.data.invalid_cells.values())[reported_cells:])
         closures.drop_templates(self)
         if _ERROR_TEXT_PARSED[0]:
             # A program with an error enum never skips a source body check, so
@@ -3817,7 +3821,9 @@ class Checker(ViewTypes):
     def writes_through_result(self, n):
         place = n
         while place.kind in {"member", "index", "slice"}: place = place.children[0]
-        if place.kind != "deref" or not self.writable_result(place.children[0]): return False
+        if place.kind != "deref": return False
+        source = place.children[0]
+        if not (self.writable_result(source) or source.attrs.get("dyn_mut_receiver")): return False
         place.attrs["mut_through"] = True  # the backends write through the reference
         return True
     def check_alias_bind(self, n, init):
@@ -3910,6 +3916,9 @@ class Checker(ViewTypes):
     def stmt(self, n):
         if n.kind == "bind":
             if n.value in self.integer_params or n.value in self.generics: self.fail("E180", "Cannot shadow a compile-time parameter", n)
+            if "dyn_trait" in n.attrs:
+                from crank_lang.frontend.dyn_views import local
+                local(self, n)
             declared = n.attrs["type"]
             init = n.children[0]
             if (init.kind == "prefix" and init.value == "mut" and init.children[0].kind == "call"
@@ -5335,7 +5344,7 @@ class Checker(ViewTypes):
                 self.expr(args[0])
                 return Ty(ENV_POINTER)
             if "dyn_receiver" in n.attrs:
-                # The generated view maker erases a checked shared place.
+                # The generated view maker erases a checked receiver loan.
                 self.expect_type(Ty("ref", n.attrs["dyn_receiver"]), self.expr(args[0]), args[0])
                 return Ty(ENV_POINTER)
             # A read-only view of the environment record at an EnvPtr; the
@@ -5514,7 +5523,7 @@ class Checker(ViewTypes):
         fn = self.functions.get(name)
         if not fn:
             if name == "dyn":
-                self.fail("E171", "Create a borrowed trait view only at a ref dyn parameter", n)
+                self.fail("E171", "Create a borrowed trait view at a dyn parameter or in a let binding typed ref dyn Trait", n)
             import difflib  # only a failed lookup needs suggestions
             hint = difflib.get_close_matches(name, list(self.functions), n=1)
             if name in {"wrapping_add", "wrapping_mul"}: self.fail("E384", f"{name} is spelled int.{name}", n)
@@ -5548,7 +5557,7 @@ class Checker(ViewTypes):
         for p, arg in pairs:
             if self.dyn_views and "dyn_trait" in p.attrs:
                 from crank_lang.frontend.dyn_views import argument
-                argument(self, p, arg, args)
+                argument(self, p, arg, args, params)
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)
@@ -5565,7 +5574,7 @@ class Checker(ViewTypes):
                 self.valid_type(argument_type, arg, allow_slice=True)
                 if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                         and not cell_element(argument_type) and argument_type.name not in self.generics \
-                        and argument_type not in self.reported_cell_elements:
+                        and argument_type not in self.data.invalid_cells:
                     self.fail("E760", f"atomic.AtomicCell({argument_type}) is not allowed", arg,
                               "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
@@ -5671,10 +5680,11 @@ class Checker(ViewTypes):
         their respective error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs, core.io or core.random with a host capability.")
-        arity = {"host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
+        arity = {"host_net_take": 0, "host_net_close": 1, "host_net_read": 1, "host_net_write": 1,
+                 "host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
         if len(args) != arity: self.fail("E108", f"{name} expects {arity} argument{'s' if arity != 1 else ''}", n)
-        if name in {"host_stdin_read", "host_random_fill"}: return self.read_into_view(name, args[0])
+        if name in {"host_stdin_read", "host_random_fill", "host_net_read"}: return self.read_into_view(name, args[0])
         # The program and its arguments, each ended by a zero byte; the two handles of its captured output.
         if name == "host_process_run":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
@@ -5690,7 +5700,7 @@ class Checker(ViewTypes):
             self.check_as(Ty("u64"), args[1])
             return Ty("i32")
         # The places of the []u8 arguments; the others are i32.
-        texts = {"host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
+        texts = {"host_net_write": {0}, "host_path_open": {0}, "host_dir_rename": {1, 2}}.get(name, {1})
         for index, arg in enumerate(args):
             if index in texts: self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
             else: self.check_as(Ty("i32"), arg)
@@ -5771,7 +5781,7 @@ class Checker(ViewTypes):
         if p.attrs["type"] != _TYPE_TYPE: return
         if fn.attrs.get("base_atomic") and not self.same_module(fn) \
                 and not cell_element(value) and value.name not in self.generics \
-                and value not in self.reported_cell_elements:
+                and value not in self.data.invalid_cells:
             self.fail("E760", f"atomic.AtomicCell({value}) is not allowed", arg,
                       "A cell holds bool or an integer of at most 64 bits.")
         if fn.attrs.get("bounds"):

@@ -843,7 +843,14 @@ class ModuleLoader:
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
             if context.attrs.get("dyn_trait"):
-                return Ty("dyn$" + context.attrs["dyn_trait"])
+                if context.kind == "bind":
+                    trait = context.attrs["dyn_trait"]
+                    identity = (qualified(*trait.split(".", 1), context.token)
+                                if "." in trait else trait_scope.get(trait))
+                    if identity not in self.trait_table:
+                        self.error("E220", f"Unknown trait {trait}", context.token)
+                    context.attrs["dyn_trait"] = identity
+                return Ty(("mutdyn$" if context.attrs.get("dyn_mut") else "dyn$") + context.attrs["dyn_trait"])
             if t.name == "@simd.Vector":
                 return Ty(t.name, ty(t.elem, context, parameters, strict, argument=True),
                           ty(t.size, context, parameters, strict))

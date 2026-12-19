@@ -479,6 +479,13 @@ fn main(host: Host) {
             self.assertEqual(text.count("typedef struct { uni_task task;"), 1, "only the looping closure gets a task frame")
             self.assertEqual(run(native / "program").stdout, "fan 862\n")
 
+    def test_bounded_channel_ends_run_as_one_pool_batch(self):
+        for name in ("sync-channel-tasks.crk", "sync-channel-typed.crk"):
+            with self.subTest(name):
+                fixture = ROOT / "tests" / "pass" / name
+                self.assertEqual(self.batches(fixture), [2])
+                self.race_free(fixture)
+
     def test_shared_cells_agree_on_four_backends(self):
         for name, _ in SHARED_CELLS.items():
             with self.subTest(name):

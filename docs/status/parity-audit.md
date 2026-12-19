@@ -1,5 +1,8 @@
 # Parity audit: Crank against C, Rust, Go and Zig
 
+> This is a historical inventory. For current coverage, see the
+> [feature matrix](production-readiness.md) and [roadmap](../../ROADMAP.md#where-the-language-stands).
+
 Status: audit, 2026-12-10. Docs only; nothing here changes the compiler.
 Base: `origin/dev` at 0ed0b9b ("feat(traits): add generic impls, defaults and
 supertraits (#86)"). Branch `docs/parity-audit`.

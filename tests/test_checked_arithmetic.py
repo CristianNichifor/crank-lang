@@ -1,15 +1,15 @@
 """int.checked_add/sub/mul return number.Error!T and agree across every backend at each type's bounds."""
-import ctypes
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
 
+from native_exports import native_calls
 from crank_lang.backends.c.backend import build
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
-from test_numeric_intrinsics import BITS, INTEGERS, CTYPE, bounds
+from test_numeric_intrinsics import BITS, INTEGERS, bounds
 
 OPS = ('checked_add', 'checked_sub', 'checked_mul')
 SOURCE = 'import "core:number"\nerror Error { include number.Error }\n'
@@ -63,14 +63,9 @@ class CheckedArithmeticTests(unittest.TestCase):
 
     def test_native_matches_the_interpreter(self):
         with tempfile.TemporaryDirectory() as temp:
-            _, manifest = build(self.ir, Path(temp), target='native')
-            native = ctypes.CDLL(str(Path(temp) / 'module.so'))
-            for (name, args), want in zip(CASES, self.wanted, strict=True):
-                ty = name.removesuffix('_failed').rsplit('_', 1)[-1]
-                f = getattr(native, manifest[name]['symbol'])
-                f.restype = ctypes.c_int32 if name.endswith('_failed') else CTYPE[ty]
-                f.argtypes = [CTYPE[ty]] * 2
-                self.assertEqual(f(*args), want, (name, args))
+            build(self.ir, Path(temp), target='native')
+            for case, got, want in zip(CASES, native_calls(temp, CASES), self.wanted, strict=True):
+                self.assertEqual(got, want, case)
 
 
 class WideMultiplyHelperTests(unittest.TestCase):
@@ -138,13 +133,10 @@ class ContextTypedConstantTests(unittest.TestCase):
         got = self.differential(checker, [(name, []) for name in names])
         self.assertEqual(got, [{'value': str(w)} for w in wanted])
         with tempfile.TemporaryDirectory() as temp:
-            _, manifest = build(ir, Path(temp), target='native')
-            native = ctypes.CDLL(str(Path(temp) / 'module.so'))
-            for name, want in zip(names, wanted, strict=True):
-                f = getattr(native, manifest[name]['symbol'])
-                f.restype = CTYPE[CONSTANTS[int(name[1:])][0]]
-                f.argtypes = []
-                self.assertEqual(f(), want, name)
+            build(ir, Path(temp), target='native')
+            calls = [(name, []) for name in names]
+            for name, got, want in zip(names, native_calls(temp, calls), wanted, strict=True):
+                self.assertEqual(got, want, name)
 
 
 class IntrinsicBodyReuseTests(unittest.TestCase):

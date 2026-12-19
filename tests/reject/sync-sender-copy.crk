@@ -1,0 +1,11 @@
+// expect: E160
+import "core:sync"
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let tx = try sync.sender(ch)
+    let duplicate = tx
+    try sync.send(duplicate, 1)
+    try sync.send(tx, 2)
+}

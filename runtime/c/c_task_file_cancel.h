@@ -3,9 +3,19 @@
    monotonic deadline. Keep them live until the group returns. Only the
    signaller may signal the borrowed wake during execution. */
 #define UNI_TASK_FILE_CANCEL_ENABLED 1
+#ifdef UNI_TASK_WIN_PIPE
+#define UNI_CANCEL_READ_FAILED UNI_WIN_PIPE_FAILED
+#define UNI_CANCEL_READ_CANCELLED UNI_WIN_PIPE_CANCELLED
+#define UNI_CANCEL_READ_DEADLINE UNI_WIN_PIPE_DEADLINE
+#endif
 typedef struct {
+#ifdef UNI_TASK_WIN_PIPE
+    HANDLE wake; /* borrowed manual-reset event */
+    const uint64_t *deadline; /* absolute uni_monotonic_ns */
+#else
     const uni_cancel_read_wake *wake;
     const struct timespec *deadline;
+#endif
     int results[2];
     int stopped;  /* written by the caller before dispatch, then read-only */
 } uni_task_file_control;
@@ -13,6 +23,7 @@ typedef struct {
 typedef struct {
     uni_task_file_control *control;
     unsigned index;
+    uni_i64 scope_deadline; /* absolute monotonic nanoseconds, 0 when absent */
 } uni_task_file_slot;
 
 /* The caller selects the control. Each dispatched thunk installs its own
@@ -21,6 +32,7 @@ typedef struct {
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_requested UNI_RUNTIME_INIT(= 0);
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_slot uni_task_file_active UNI_RUNTIME_INIT(= {0});
 
+#ifndef UNI_TASK_WIN_PIPE
 static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_file_slot *right,
                                           uni_u8 executor) {
     uni_task_file_control *control = uni_task_file_requested;
@@ -30,8 +42,8 @@ static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_fi
     control->results[0] = control->results[1] = INT_MIN;
     control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED
         : uni_cancel_read_check(control->wake, control->deadline);
-    *left = (uni_task_file_slot){control, 0};
-    *right = (uni_task_file_slot){control, 1};
+    *left = (uni_task_file_slot){control, 0, 0};
+    *right = (uni_task_file_slot){control, 1, 0};
     return control->stopped ? 0 : executor;
 }
 
@@ -44,6 +56,28 @@ static inline int uni_task_file_stop_after_guard(void) {
     return control->stopped;
 }
 
+#else
+/* Only for an exclusively read, synchronous byte pipe. Borrow the exact
+   handle behind the binary CRT descriptor and leave ownership with fs. */
+static inline int uni_task_windows_input(uni_task_file_slot slot, uni_i32 file,
+                                         uni_u8 *data, uni_u64 capacity) {
+    if (file < 0) return UNI_CANCEL_READ_FAILED;
+#ifdef _MSC_VER
+    _invalid_parameter_handler previous = _set_thread_local_invalid_parameter_handler(uni_kind_invalid_parameter);
+#endif
+    intptr_t raw = _get_osfhandle(file);
+#ifdef _MSC_VER
+    _set_thread_local_invalid_parameter_handler(previous);
+#endif
+    if (raw == -1 || raw == -2) return UNI_CANCEL_READ_FAILED;
+    const uint64_t *deadline = slot.control->deadline;
+    uint64_t scope = (uint64_t)slot.scope_deadline;
+    if (slot.scope_deadline > 0 && (!deadline || scope < *deadline)) deadline = &scope;
+    return uni_win_pipe_read_until(slot.control->wake, (HANDLE)raw, data,
+        capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity, deadline);
+}
+#endif
+
 static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capacity, const uni_u64 *at) {
     uni_task_file_slot slot = uni_task_file_active;
     if (!slot.control) {
@@ -52,10 +86,31 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
 #endif
         return uni_file_read_some(file, data, capacity);
     }
+#ifdef UNI_TASK_WIN_PIPE
+    int count = at ? UNI_CANCEL_READ_FAILED : uni_task_windows_input(slot, file, data, capacity);
+#else
     uint64_t offset = at ? *at : 0;
+    const struct timespec *deadline = slot.control->deadline;
+    struct timespec scope;
+    if (slot.scope_deadline > 0) {
+        /* Use the earlier valid limit without changing borrowed host storage.
+           Leave invalid host deadlines for the normal error path. */
+        uni_i64 seconds = slot.scope_deadline / 1000000000;
+        scope.tv_sec = (time_t)seconds;
+        scope.tv_nsec = (long)(slot.scope_deadline % 1000000000);
+        if ((uni_i64)scope.tv_sec != seconds) {
+            slot.control->results[slot.index] = UNI_CANCEL_READ_FAILED;
+            return UNI_CANCEL_READ_FAILED;
+        }
+        if (!deadline || (deadline->tv_nsec >= 0 && deadline->tv_nsec < 1000000000L &&
+            (deadline->tv_sec > scope.tv_sec ||
+             (deadline->tv_sec == scope.tv_sec && deadline->tv_nsec > scope.tv_nsec))))
+            deadline = &scope;
+    }
     int count = slot.control->stopped ? slot.control->stopped : uni_cancel_file_input_until(slot.control->wake, file, data,
         capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity,
-        at ? &offset : NULL, slot.control->deadline);
+        at ? &offset : NULL, deadline);
+#endif
     if (count > 0 && (uni_u64)count > capacity) uni_trap();
     /* fs.Error has only ReadFailed here. Keep the specific private outcome
        in the caller's slot, published by the existing group join. */
@@ -78,6 +133,16 @@ static inline int uni_task_file_input_at(uni_i32 file, uni_u8 *data, uni_u64 cap
    ordinary reads in defers or after a caught error have normal semantics. */
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_single_requested UNI_RUNTIME_INIT(= 0);
 
+/* The build opt-in lends stack storage to exactly one call. The test
+   clock never advances during a wait and keeps the ordinary read path. */
+static inline uni_task_file_slot uni_task_file_deadline_enter(uni_task_file_control *control,
+                                                              uni_u8 clock, uni_i64 limit) {
+    uni_task_file_slot previous = uni_task_file_active;
+    control->results[0] = INT_MIN;
+    uni_task_file_active = (uni_task_file_slot){clock == 1 ? control : NULL, 0, limit};
+    return previous;
+}
+
 static inline uni_task_file_slot uni_task_file_single_enter(void) {
     uni_task_file_slot previous = uni_task_file_active;
     uni_task_file_control *control = uni_task_file_single_requested;
@@ -85,8 +150,15 @@ static inline uni_task_file_slot uni_task_file_single_enter(void) {
         control->results[0] = INT_MIN; /* fs may deny the read without a syscall */
         control->stopped = !control->wake ? UNI_CANCEL_READ_FAILED : 0;
     }
-    uni_task_file_active = (uni_task_file_slot){control, 0};
+    uni_task_file_active = (uni_task_file_slot){control, 0, 0};
     return previous;
+}
+
+/* time.monotonic and the host wait share a clock. A test clock
+   never advances during the wait. The ordinary generated gate already handles an
+   expired clock before it calls the task, including nonpositive limits. */
+static inline void uni_task_file_scope_deadline(uni_u8 clock, uni_i64 limit) {
+    if (clock == 1) uni_task_file_active.scope_deadline = limit;
 }
 
 static inline uni_u32 uni_task_file_single_leave(uni_task_file_slot previous,

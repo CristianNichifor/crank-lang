@@ -296,8 +296,18 @@ Windows runs each native test in a fresh Python subprocess that loads
 the DLL. A timeout or trap ends only that child. Checked multiplication
 and index aliasing tests also isolate each call to a native export. They
 require a runtime trap report before accepting a Windows exception as an
-expected trap. The corpus requires native results alongside interpreter,
-Clang Wasm and Direct Wasm results.
+expected trap. Export tests for buffers, collections, text and arithmetic
+run a sequence of calls in one child. Calls share module state until the
+child exits and Windows releases the DLL for cleanup. The corpus requires
+native results alongside interpreter, Clang Wasm and Direct Wasm results.
+
+Windows freestanding builds check the COFF object with `llvm-nm` and
+`llvm-objdump`. Arm64 atomic lowering tests use Clang without system headers.
+The Wasm differential runner sends vectors to Node through standard input
+to avoid the Windows command line length limit. Documentation tests resolve
+their temporary directory before mapping diagnostic paths back to the
+original document, including when Windows supplies an 8.3 path.
+
 The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
 `tests/conftest.py`. Known Windows gaps include the following.
 
@@ -317,15 +327,22 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
   format, and on Windows a build links `program.exe` with lld-link. The DLL
   link explicitly exports entry points. Explicit thin and full LTO builds
   use `lld-link` on Windows. The default LTO selection is unchanged.
-  Tests that run `output/program` by that name still need attention. The entries stay
-  until a Windows run shows which pass.
-- More test helpers import the POSIX `resource` module.
-- Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
-  while the compiler reports the long one; paths print with backslashes and
-  output with CRLF; git checks text files out with CRLF, so file digests
-  differ; `sh` and `make` start WSL; `gh` has no token; some command
-  lines pass the length limit; `go` and `zig` are missing.
+  The standard programs, log summary and configuration checker use the
+  target executable name for both builds and runs. The C reference ports
+  use binary standard streams on Windows so byte comparisons include every
+  line ending and embedded byte. The standard programs also run the Rust,
+  Go and Zig ports when their toolchains are installed. Other tests that
+  still use a literal `output/program` remain in the exclusions.
+- Some tests still expect forward slashes or LF output from a host tool.
+  On the Windows runner, `sh` and `make` start WSL and `gh` has no token.
+  Some suites need Go and Zig. The native numeric intrinsics sanitizer test
+  still relies on POSIX fork and signal handling.
 - Entries marked "not yet traced" still need a look.
+
+Git keeps tracked `.crk` files at LF on every platform. The SBOM and semantic
+dependency tests write LF and CRLF fixtures as explicit bytes. Both suites
+check the exact on-disk digests. Source spans use decoded text, so a change
+from LF to CRLF changes the manifest key while preserving import positions.
 
 The `WINDOWS_*` names in `tests/conftest.py` hold these causes; the unit job
 runs as four shards (`PLATFORM_UNIT_SHARD`).

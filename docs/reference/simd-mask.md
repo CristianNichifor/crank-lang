@@ -1,7 +1,7 @@
 # Lane masks for 128-bit vectors
 
 Import `core:simd_mask` alongside `base:simd` to compare and select
-individual lanes of any [supported vector shape](../../SPEC.md#explicit-simd-experimental-first-slice).
+individual lanes of any [supported vector shape](../../SPEC.md#explicit-simd).
 The helpers use fixed-size arrays and packed integer masks. They allocate
 no storage on the heap and require no hardware SIMD feature.
 

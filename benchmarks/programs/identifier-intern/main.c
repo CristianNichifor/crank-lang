@@ -3,6 +3,10 @@
 // a byte-wise multiply-mix hash. Reads stdin, prints the same line.
 #include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,6 +78,9 @@ static int letter(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z
 static int digit(int c) { return c >= '0' && c <= '9'; }
 
 int main(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;
+#endif
     size_t len = 0, cap = 1 << 16, got;
     unsigned char *data = grow(NULL, cap);
     while ((got = fread(data + len, 1, cap - len, stdin)) > 0) {

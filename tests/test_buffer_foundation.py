@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import build, native_call
+from native_exports import native_calls
+from crank_lang.backends.c.backend import build
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, EnumValue, Interpreter, Result
@@ -98,8 +99,8 @@ class BufferFoundationTests(unittest.TestCase):
                     with tempfile.TemporaryDirectory() as temp:
                         build(checker, temp, target='both')
                         self.assertEqual(self.execute(Path(temp), cases), expected)
-                        for export, args in cases:
-                            self.assertIsNone(native_call(temp, export, args))
+                        for result in native_calls(temp, cases):
+                            self.assertIsNone(result)
 
     def test_empty_array_physical_stride_at_exact_cap(self):
         # [0][128]u64 holds no logical values but reserves a 1,024-byte slot.
@@ -133,7 +134,7 @@ class BufferFoundationTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temp:
                 build(checker, temp, target='both', optimize=True)
                 self.assertEqual(self.execute(Path(temp), cases), expected)
-                self.assertEqual([native_call(temp, name, args) for name, args in cases],
+                self.assertEqual(native_calls(temp, cases),
                                  [v for _, v in vectors])
 
     def test_interpreter_copy_failure_and_operand_order(self):

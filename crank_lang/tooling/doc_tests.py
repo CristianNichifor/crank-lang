@@ -165,7 +165,8 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
     """
     padded = "\n" * (example.line - 1) + example.source
     with tempfile.TemporaryDirectory() as temporary:
-        path = Path(temporary) / example.name
+        # The compiler reports canonical paths, including expanded Windows 8.3 names.
+        path = Path(temporary).resolve() / example.name
         path.write_text(padded)
         for name, text in example.others: (path.parent / Path(name).name).write_text(text)
         # The modules beside the document, so that an example can import them.

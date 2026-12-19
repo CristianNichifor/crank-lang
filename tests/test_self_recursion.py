@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
@@ -127,7 +128,7 @@ class MutualRecursionTests(unittest.TestCase):
                     built = subprocess.run([sys.executable, "crank", "build", *flags, "-o", str(out), str(ROOT / fixture)],
                                            cwd=ROOT, capture_output=True, text=True, timeout=120)
                     self.assertEqual(built.returncode, 0, label + built.stdout + built.stderr)
-                    ran = (subprocess.run([str(out / "program")], capture_output=True, text=True, timeout=60) if label == "native"
+                    ran = (subprocess.run([str(out / host_target().program_name)], capture_output=True, text=True, timeout=60) if label == "native"
                            else subprocess.run(["node", "runtime/js/wasm-call.mjs", str(out), "__run"], cwd=ROOT, capture_output=True, text=True, timeout=60))
                     results[label] = (ran.returncode == 0, ran.stdout.strip() if expected else ran.returncode != 0)
                 if expected: self.assertEqual(set(results.values()), {(True, expected)}, results)

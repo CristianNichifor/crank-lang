@@ -1,0 +1,12 @@
+// expect: E715
+import "core:sync"
+
+fn release(ch: sync.Channel) {}
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let rx = try sync.receiver(ch)
+    release(move ch)
+    print(try sync.receive(rx))
+}

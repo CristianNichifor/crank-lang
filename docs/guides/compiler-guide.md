@@ -1,31 +1,27 @@
-# Unified — experimental compiling core
+# Crank compiler guide
 
-A small language implemented in Python, compiling through typed IR and C/Clang to
-**standalone native executables, native shared libraries, and core WebAssembly**.
-The interpreter and compiler share the checked, specialized IR.
-
-This started as a timed prototype. It now has a tested foundational subset, real
-modules, move-only buffers, inferred read-only views, last-use cleanup, enums with
-exhaustive matching, and a small core library. It is still experimental: no
-Rust-equivalent safety proof or compile-speed claim is made.
+Crank uses a Python bootstrap compiler. Its interpreter, native backend
+and two Wasm backends share checked, specialized IR. Native builds use
+Clang. Direct Wasm emits the module in Python. Clang Wasm compiles the C
+output and links with `wasm-ld`.
 
 The [experimental snapshot quickstart](mvp-quickstart.md) provides a
 commit-pinned source package and native/direct/Clang Wasm smoke checks.
 [Configuration application benchmarks](../../benchmarks/config/RESULTS.md) compare
-equivalent C, Rust, Go and Zig ports with the Unified backends.
+equivalent C, Rust, Go and Zig ports with the Crank backends.
 
 ## Project status
 
 Original code and documentation are licensed under [Apache-2.0 OR MIT](../../LICENSE),
 at your option. Copyright (c) 2026 Cristian Nichifor / CN Webify.
 
-Unified is a work in progress. See [the implementation roadmap](../history/foundation-execution.md)
+Crank is a work in progress. See [the implementation roadmap](../../ROADMAP.md)
 for completed, validated and pending foundations. Published benchmark archives
 record specific local experiments, not universal performance guarantees.
 
 ## Run a program
 
-From this directory:
+Run these commands from the repository root.
 
 ```sh
 ./crank run examples/telemetry.crk
@@ -511,7 +507,7 @@ instances of the same templates. See the [supported subset and limits](../refere
 
 Generic functions can accept and return these data shapes using explicit
 `comptime T: Type` arguments. [core.fixed_buffers](../../core/fixed_buffers.crk) implements
-filled fixed buffers and checked copying access in Unified itself. Run the
+filled fixed buffers and checked copying access in Crank itself. Run the
 [importing example](../../examples/generic-functions.crk); see the
 [definition and specialization rules](../reference/generic-functions.md).
 
@@ -679,8 +675,9 @@ node runtime/js/wasm-call.mjs outputs/freestanding-direct checksum 12345 100000
 ```
 
 The profile checks reachable functions and emitted Wasm. `module.profile.json`
-records the retained functions and artifact evidence. The default remains hosted;
-freestanding native targets and bounded allocator substitution are not implemented.
+records the retained functions and artifact evidence. The default remains hosted.
+With `--target native --profile freestanding`, the compiler produces a
+relocatable object. The embedding supplies the final link and platform startup.
 See the [profile contract](../reference/freestanding.md) and
 [kernel benchmark](../../benchmarks/freestanding/README.md).
 
@@ -771,17 +768,19 @@ imports for output/input. For WASI 0.2 stream processing, use
 transform and explicit `--allow-stdin` and `--allow-stdout` grants.
 This command supports Direct Wasm and Clang Wasm through Wasmtime.
 
-## Boundaries and next steps
+## Choosing execution options
 
-No stored or mutable returned views, user-defined destructors, automatic last-use moves, general comptime execution, general symbolic constraint solving,
-raw pointers, user-defined allocators, C imports, async, threads, match expressions, closures, dynamic dispatch,
-package manager, LSP, or self-hosting.
+| Requirement | Command or reference |
+| --- | --- |
+| Run a test on the interpreter, native, Clang Wasm and Direct Wasm | `./crank test tests/pass/dyn-local.crk --backend all` |
+| Inspect effects before selecting a task executor | `./crank effects tests/fixtures/task-file-read-branches.crk --target native` |
+| Use eligible native read pairs with stable files | [`--threads 2 --parallel-file-reads`](../design/threads-and-task-io.md#t3a-guarded-read-pairs) |
+| Bound a wait on an exclusively held FIFO | [`--file-read-deadlines`](../design/threads-and-task-io.md#file-read-deadlines) for a single eligible task |
+| Request packed operations on x86-64 or AArch64 | [`--native-simd`](../reference/simd-int.md#native-integer-simd) |
+| Use shared Wasm memory for eligible compute tasks | [`run-wasm-workers`](../reference/wasm-workers.md), experimental Clang Wasm and Node only |
 
-There is no formal safety proof or production stability guarantee. Parser tokens
-preserve trivia and spans, but this is not a persistent green/red syntax tree.
-Diagnostics have structured codes and locations, not automatically proven fix-its.
-
-See [SPEC.md](../../SPEC.md) for the current contract. [ROADMAP.md](../../ROADMAP.md)
-records the remaining foundation milestones. The project has a local-only Git
-repository on `dev`, with signed checkpoint commits. It remains standalone: no existing product repository, deployment, or system configuration
-was changed, and no remote repository was created.
+[Borrowed trait views](../reference/borrowed-dispatch.md) work on all four
+backends without a flag. [C imports](../reference/c-interop.md) and
+[allocator providers](../reference/native-provider-runtime.md) require a
+native host. See [SPEC.md](../../SPEC.md) for the current contract and
+[ROADMAP.md](../../ROADMAP.md) for remaining milestones.

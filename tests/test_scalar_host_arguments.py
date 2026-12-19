@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
+from native_exports import native_calls
 from crank_lang.backends.c.backend import build, native_call
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import compile_source
@@ -25,18 +26,22 @@ class ScalarHostArguments(unittest.TestCase):
             direct = Path(tmp)/'direct'
             build(checker, native, target='both')
             build_direct(checker, direct)
+            calls, expected = [], []
             for ty in TYPES:
                 bits = 8 if ty in ('u8','bool') else 64 if ty in ('i64','u64','usize') else 32
                 low = -(1 << (bits-1)) if ty.startswith('i') else 0
                 high = 1 if ty == 'bool' else (1 << (bits-(ty.startswith('i'))))-1
                 for value in (low, high):
                     with self.subTest(ty=ty, value=value):
-                        self.assertEqual(native_call(native, 'take_'+ty, [str(value)]), value)
+                        calls.append(('take_'+ty, [str(value)]))
+                        expected.append(value)
                         for directory in (native, direct):
                             result = subprocess.run(['node', ROOT/'runtime/js/wasm-call.mjs', directory,
                                                      'take_'+ty, str(value)], capture_output=True, text=True, timeout=15)
                             self.assertEqual(result.returncode, 0, result.stderr)
                             self.assertEqual(result.stdout.strip(), str(value))
+
+            self.assertEqual(native_calls(native, calls), expected)
 
     def test_invalid_integer_adapters_reject_before_loading_module(self):
         # No binary is installed: argument errors must precede CDLL/instantiate.

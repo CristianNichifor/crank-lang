@@ -1,6 +1,8 @@
 """Behavior the config-arena duplicate index must keep under optimization:
 growth thresholds, crafted hash collisions, duplicates and allocation failure."""
+from concurrent.futures import ProcessPoolExecutor
 import ctypes
+from multiprocessing import get_context
 import json
 from pathlib import Path
 import shutil
@@ -9,6 +11,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Cell, Interpreter
@@ -17,12 +20,6 @@ from test_config_program import oracle
 import test_direct_wasm as scalar
 
 ROOT = Path(__file__).resolve().parents[1]
-# The scalar export runner, reading its many calls from stdin, not argv.
-SWEEP_RUNNER = scalar.RUNNER.replace(
-    "const [directory, casesJSON] = process.argv.slice(2);",
-    "const [directory] = process.argv.slice(2);\n"
-    "const casesJSON = (await import('node:fs')).readFileSync(0, 'utf8');")
-assert SWEEP_RUNNER != scalar.RUNNER
 
 
 def text_hash(data):
@@ -189,6 +186,20 @@ SWEEP = {'distinct': document(distinct(40)),
          'collide-duplicate': duplicated(root_first(colliding([b'', b'a', b'b'], 40)), 20)}
 
 
+def native_sweep(library, symbol, expected):
+    probe = getattr(ctypes.CDLL(str(library)), symbol)
+    probe.argtypes, probe.restype = [ctypes.c_uint64], ctypes.c_int64
+    top = 1
+    while (value := probe(top)) != expected:
+        repeated = probe(top)
+        if (value, repeated) != (-1, -1):
+            raise AssertionError((top, value, repeated))
+        top *= 2
+    budgets = list(range(top + 512, 0, -4)) + [1]
+    outcomes = {budget: probe(budget) for budget in budgets}
+    return top, budgets, outcomes, probe(top + 512)
+
+
 class IndexBehaviorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -215,7 +226,7 @@ class IndexBehaviorTests(unittest.TestCase):
         build(checked(REPORT), native, target='native', optimize=True)
         for name, wire in stream_cases().items():
             with self.subTest(name=name):
-                result = subprocess.run([native / 'program'], input=wire,
+                result = subprocess.run([native / host_target().program_name], input=wire,
                                         capture_output=True, timeout=30)
                 self.assertEqual((result.returncode, result.stdout), oracle(wire))
                 self.assertEqual(result.stderr, b'')
@@ -273,18 +284,14 @@ class IndexBehaviorTests(unittest.TestCase):
                 ir = checked(path)
                 native = self.folder / f'sweep-{name}-native'
                 _, manifest = build(ir, native, target='native', optimize=True)
-                probe = getattr(ctypes.CDLL(str(native / 'module.so')),
-                                manifest['probe']['symbol'])
-                probe.argtypes, probe.restype = [ctypes.c_uint64], ctypes.c_int64
-                top = 1
-                while probe(top) != expected:
-                    self.assertEqual(probe(top), -1, top)
-                    top *= 2
-                budgets = list(range(top + 512, 0, -4)) + [1]
-                outcomes = {budget: probe(budget) for budget in budgets}
+                # Keep one instance for the full sweep and recovery. Windows
+                # releases the DLL when the worker exits, before cleanup.
+                with ProcessPoolExecutor(max_workers=1, mp_context=get_context('spawn')) as pool:
+                    sweep = pool.submit(native_sweep, native / 'module.so', manifest['probe']['symbol'], expected)
+                    top, budgets, outcomes, recovery = sweep.result()
                 self.assertEqual(set(outcomes.values()), {-1, expected})
                 self.assertEqual(outcomes[1], -1)
-                self.assertEqual(probe(top + 512), expected, 'native recovers')
+                self.assertEqual(recovery, expected, 'native recovers')
                 for engine in ('direct', 'clang'):
                     output = self.folder / f'sweep-{name}-{engine}'
                     if engine == 'direct':
@@ -292,12 +299,7 @@ class IndexBehaviorTests(unittest.TestCase):
                     else:
                         build(ir, output, target='wasm', optimize=True, wasm_memory_pages=4)
                     calls = [('probe', [budget]) for budget in budgets + [top + 512]]
-                    result = subprocess.run(
-                        ['node', '--input-type=module', '-e', SWEEP_RUNNER,
-                         (ROOT/'runtime/js/wasm-runtime.mjs').as_uri(), str(output)],
-                        input=json.dumps(calls), capture_output=True, text=True, timeout=120)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    got = json.loads(result.stdout)
+                    got = scalar.DirectWasmTests.execute(self, output, calls, timeout=120)
                     want = [{'value': str(outcomes[budget])} for budget in budgets]
                     self.assertEqual(got, want + [{'value': str(expected)}], engine)
                 # The reference interpreter is slow: sample the sweep, and always

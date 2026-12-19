@@ -94,6 +94,14 @@ transfer with `deadline`.
 - One timeout covers all frames and backpressure waits. It is 1 through
   60000 ms and defaults to 5000. It governs polling and cannot interrupt
   a running host call or Crank function.
+- On Linux, give the command exclusive use of the stdout pipe or FIFO.
+  Before forwarding each frame, the host waits for pipe write readiness
+  under the same deadline. A full pipe can therefore stop the transfer
+  with `deadline` before the pending frame is accepted. A disconnected
+  reader detected during this wait gives `closed`. The host leaves the
+  shared descriptor flags unchanged. Other writers could consume the
+  available space between the readiness check and the write. This pipe
+  check does not apply to sockets or regular files.
 - `consumed` counts all input bytes and `accepted` counts all bytes accepted
   by the output provider. Only `complete` or `eof` with matching counts succeeds.
   An output failure can follow a partial or unconfirmed write. The host

@@ -883,3 +883,53 @@ test('an unfinished second peer prevents serial fallback at counter exhaustion',
     assert.throws(() => guest.uni_run(), WebAssembly.RuntimeError);
     assert.deepEqual([...join], [0xffff0002, 0xffff0001]);
 });
+
+test('eight slots accept all 256 combinations of worker refusal without replay', () => {
+    const module = new WebAssembly.Module(readFileSync(new URL('wide/spawn-threaded.wasm', output)));
+    const memory = sharedMemory();
+    const join = new Uint32Array(memory.buffer, stateAddress, 8);
+    const previous = Array(8).fill(0);
+    let deliveries = 0;
+    const guest = new WebAssembly.Instance(module, {env: {
+        memory,
+        start_worker(selector, ticket) {
+            const slot = selector - 1;
+            const mask = (ticket >>> 16) - 1;
+            assert.equal(slot, deliveries % 8);
+            assert.equal(mask, Math.floor(deliveries++ / 8));
+            // An out-of-range slot must never address the host's adjacent
+            // memory, even with the currently pending ticket.
+            assert.equal(guest.run_peer_at(-1, ticket), 0);
+            assert.equal(guest.cancel_peer_at(8, ticket), 0);
+            assert.equal(guest.run_peer_at((slot + 1) % 8, ticket), 0);
+            assert.equal(guest.run_peer_at(slot, previous[slot]), 0);
+            assert.equal(guest.cancel_peer_at(slot, previous[slot]), 0);
+            previous[slot] = ticket;
+            if (mask & (1 << slot)) return -1;
+            assert.equal(guest.run_peer_at(slot, ticket), 1);
+            assert.equal(guest.cancel_peer_at(slot, ticket), 0);
+            return selector;
+        },
+    }}).exports;
+    assert.equal(guest.worker_count(), 8);
+    const top = guest.__stack_pointer.value;
+    for (let i = 1; i <= 8; ++i) {
+        assert.equal(guest.uni_run(), 0);
+        assert.equal(guest.__stack_pointer.value, top);
+        assert.deepEqual([...join], Array(8).fill(i * 32 * 65536 + 2));
+    }
+    assert.equal(deliveries, 256 * 8);
+});
+
+test('shared cell updates agree on scalar, refused and three-worker builds', async () => {
+    const {execute} = await import('../../../runtime/js/wasm-tasks.mjs');
+    const scalar = new WebAssembly.Module(readFileSync(new URL('atomic/spawn-scalar.wasm', output)));
+    const module = new WebAssembly.Module(readFileSync(new URL('atomic/spawn-threaded.wasm', output)));
+    assert.equal(new WebAssembly.Instance(scalar).exports.uni_run(), 0);
+    for (const threaded of [false, true]) {
+        const run = await execute(module, threaded, 3);
+        assert.equal(run.result, 0);
+        assert.equal(run.submissions, 8);
+        assert.equal(run.threadIds.length, threaded ? 3 : 0);
+    }
+});

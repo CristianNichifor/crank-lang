@@ -1,6 +1,10 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <stdlib.h>
 
 #pragma STDC FP_CONTRACT OFF
@@ -111,6 +115,9 @@ static int64_t energy(const struct body b[5]) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;
+#endif
     uint8_t *data = NULL;
     size_t size = 0;
     int64_t n = read_input(&data, &size) ? -1 : parse_count(data, size, 9, 100000000);

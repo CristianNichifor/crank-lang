@@ -196,7 +196,7 @@ a type or a value that is not an integer is E380.
 `f32_from_bits` do the same between `f32` and `u32`. Neither direction changes a
 bit or fails, so a NaN keeps its payload.
 
-### Explicit SIMD (experimental first slice)
+### Explicit SIMD
 
 Import `"base:simd"` to use `simd.Vector(T, N)`. The element type and lane count
 are compile-time arguments. The admitted shapes are:
@@ -271,7 +271,10 @@ Default builds use scalar lane operations on all backends. Hosted native
 builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
 for integer vector wrapping addition, subtraction and multiplication,
 and for floating-point vector addition, subtraction, multiplication
-and division. Both integer and floating-point vectors support native
+and division. The option also selects native floating-point `min`, `max`,
+`select_less`, `abs` and, on Clang with `__builtin_elementwise_sqrt`,
+`square_root`.
+Both integer and floating-point vectors support native
 whole-vector equality and inequality and the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.
 The option preserves the value representation and scalar lane semantics.
@@ -674,8 +677,8 @@ An IPv4-mapped IPv6 address keeps its IPv6 family.
   There is no family byte or length prefix.
 
 These functions allocate no storage, retain no view into their inputs and
-have the same behavior on every backend. Actual network I/O remains
-behind the future capability-bearing `core:net` API.
+have the same behavior on every backend. To transfer bytes on a preconnected
+stream, obtain the separate host grant required by `core:net`.
 
 ### Views (`core:views`)
 
@@ -1699,6 +1702,33 @@ Windows. On Windows, `core:process` accepts UTF-8 words and starts a
 `.exe` using Microsoft CRT argument quoting. A Wasm build of a program
 that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
+`core:net` provides one preconnected byte stream on the interpreter and
+hosted native builds. Its operations require the `network` permission
+when a permissions table is present. That permission alone supplies no
+connection. The host must explicitly grant one for this launch, as in
+[crank-stream](tools/connected_stream/README.md) with `--network`. Neither
+standard streams nor numeric addresses confer this grant. A Wasm build
+that imports `core:net` is **E209**, including WASI. Reachable network
+calls are unavailable under the freestanding profile (**P001**).
+
+- `net.take(move system) -> net.Error!net.Connection` consumes the Host
+  and claims the launch grant once. Without one it fails with
+  `NotGranted`. The caller cannot select a destination, open a socket,
+  bind, accept or request name resolution.
+- `net.read(mut conn, mut into) -> net.Error!usize` and
+  `net.write(mut conn, data) -> net.Error!usize` transfer bytes through
+  the dedicated host channel. The slice types are `mut []u8` and `[]u8`.
+  Each call transfers at most 65536 bytes, can return a short count and
+  returns zero immediately for an empty slice. A zero read into a nonempty
+  slice means EOF. A successful nonempty write reports progress into
+  the host channel. It gives no guarantee of delivery to the peer. The
+  caller advances by the returned count. Errors are `ReadFailed` and
+  `WriteFailed`, respectively.
+- A connection is affine, implements `MustConsume` and cannot be shared
+  between tasks. `net.close(move conn) -> net.Error!void` consumes it
+  even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
+  the status. The host retains responsibility for the TCP socket.
+
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
 a file outside the working directory, it needs the permission `anywhere`
@@ -2639,6 +2669,7 @@ codec = []
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
 | `process` | `process.run`: starting another program of the host (`core:process`) |
+| `network` | Claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
@@ -2672,7 +2703,7 @@ codec = []
   `core`, a duplicate, a wrong type, or a `crank.toml` that does not parse, is not a
   readable file or is spelled in another case (`Crank.toml`). So is a
   table other than `[collections]`, `[package]` and `[permissions]`, because a misspelled
-  `[permission]` would limit nothing. `network` does not exist yet, so it is an unknown permission.
+  `[permission]` would limit nothing.
 - The check runs once, on the lowered program: the four backends report the same
   error, and an accepted program has the same output bytes as without the table.
   An edited table is a new input of the incremental sessions and of the language
@@ -2828,7 +2859,8 @@ Differential validation compares exact integer results and float bits, preservin
 signed zero. NaN payload bits are unspecified; compare NaN classification. A trap is
 compared as a trap outcome, not by runtime-specific diagnostic text. Current execution
 uses Node, with additional host/capability checks through SpiderMonkey when GJS is
-available. A larger fuzz corpus and Wasmtime/WASI integration remain future work.
+available. The [WASI stream filter](docs/guides/wasi-held-streams.md)
+runs byte transforms under Wasmtime with explicit stream grants.
 
 ## Native scalar C imports
 
@@ -2880,11 +2912,12 @@ archives, bitcode and malformed archives are rejected. Unsupported engines rejec
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted
 for the whole process, including constructors and interposition. Same-runtime
-reentry, callbacks, longjmp/foreign unwinding and background guest-runtime access
+reentry outside the callback contract, longjmp/foreign unwinding and background guest-runtime access
 are unsupported. The public-entry active-call guard is a synchronous diagnostic,
 not a sandbox or concurrency guarantee. See [the full contract and runnable
-example](docs/reference/c-interop.md). Pointer/callback transport and user-defined allocator
-implementations remain future work.
+example](docs/reference/c-interop.md). Pointers and callbacks have a separate
+`base:c` contract. [Native allocator providers](docs/reference/native-provider-runtime.md)
+describe the supported allocator boundary.
 
 ### C exports
 
@@ -3836,13 +3869,21 @@ tasks under an executor that the program chooses.
 | Executor | Tasks |
 | --- | --- |
 | `task.sequential()` | each runs to completion at its `spawn`, on the caller's stack |
-| `task.parallel(host)` | in a native build with `--threads N`, up to `N` run at once, the caller's thread included; in every other build as `task.sequential()` |
+| `task.parallel(host)` | native `--threads N` permits up to `N` participants including the caller. Ordinary Wasm and interpreter runs execute sequentially. |
 
 Threads are authority, so `task.parallel` borrows the `Host` (E309 without it). The
 executor is a copyable value of type `task.Executor`: a library takes one as a
 parameter and cannot start threads by itself. No number converts to it (E103), and
-code that calls `task.parallel` uses the permission `threads`. A program prints and
-returns the same with both, on all four backends.
+code that calls `task.parallel` uses the permission `threads`. Independent
+computations keep their results across executors. The order of competing
+atomic operations can vary, including which task wins a compare-exchange.
+
+The experimental [Wasm worker command](docs/reference/wasm-workers.md)
+runs eligible compute-only groups on Clang Wasm with the caller and one to
+eight Node workers. It uses shared memory and Wasm atomic instructions for
+`base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
+It rejects allocation, nested groups and host I/O. It grants no parallel
+execution to ordinary Wasm builds.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -3865,11 +3906,11 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   [What tasks may share](#what-tasks-may-share).
 - `task.parallel(host)` runs consecutive spawns together. A spawn that reads
   `live_allocations()`, or with an argument that can fail, first waits for the
-  pending ones. A task runs beside others only when the compiler knows everything that
-  it reaches: computation, and storage from the system heap or an allocator it was
-  given. A task stays on the caller, at its spawn, when it may print, use the host, open
-  an arena of its own, or have another effect a second task can see. A task may open
-  scopes of its own, and their tasks use the same threads. `crank effects FILE` lists
+  pending ones. A task can run beside others when the compiler can account for
+  its computation, storage and shared atomic accesses. Printing, opening an
+  arena or using the host keeps it on the caller at its spawn, with the
+  guarded read exception below. A native task may open scopes of its own,
+  and their tasks use the same threads. `crank effects FILE` lists
   every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
   runs it. That
   counts also when the source does not show the call: a trait method, the methods of a
@@ -3911,8 +3952,8 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
 checking, so no backend has a task node and a program without the forms
 never loads the module. Limits of this slice, each rejected with E309: a task is bound with `let` and
 joined at the top level of its block; a spawn names the innermost scope; the
-spawned function has no `comptime` parameter. `task` is a compiler-known
-name here until `base:task` exists as a module (collection roots).
+spawned function has no `comptime` parameter. The compiler recognizes the task forms without an import.
+Import `base:task` to name trait bounds explicitly.
 
 ### What tasks may share
 
@@ -3997,6 +4038,21 @@ Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
 `tests/pass/task-elements.crk`, `tests/pass/task-arena-owners.crk`, `tests/pass/task-constant-views.crk`,
 `tests/pass/task-executor.crk`, `tests/reject/spawn-*.crk`, `tests/reject/executor-*.crk`.
 
+## Bounded channels (`core:sync`)
+
+`sync.channel_of(T, capacity, mut allocator)` allocates a fixed-capacity
+FIFO for `bool`, `usize` or signed and unsigned 8-, 16-, 32- or 64-bit integers.
+`sync.channel(capacity, mut allocator)` selects `u64`. Each channel grants
+one sender and one receiver. The endpoints borrow the backing storage.
+Dropping either endpoint closes it. A receiver can drain buffered messages
+after sender closure. Closing the receiver abandons pending messages.
+
+`sync.send(tx, value)` and `sync.receive(rx)` never wait for the other end.
+An open channel can report `Full` or `Empty`, respectively. Concurrent use
+of the same end can report `Busy`. Avoid spinning until another task makes
+progress, since that task may run later on the same thread.
+See [bounded channels](docs/reference/sync.md) for all outcomes and lifetimes.
+
 ## Cancellation tokens (slice C2)
 
 - `task.Cancel` is a copyable token. `let cancel = task.cancel_token(scope)`
@@ -4077,6 +4133,19 @@ descends from the `Host` token like `stdio`.
   with `deadline exceeded` once it is past. A token without a deadline
   returns before any clock read, and a program with no
   `time.cancel_after` keeps the check that only tests the state.
+- With `crank build --target native --file-read-deadlines` on hosted
+  Linux and macOS, a monotonic scope deadline can also end a wait for
+  input on an exclusively read FIFO. The caller must exclude competing
+  readers, including through other handles. The eligible scope sets
+  `time.cancel_after` and spawns one implicitly joined task whose entire
+  body forwards `fs.read` with `return try`. Both file and destination
+  are simple mutable loans. The read runs on the caller. Expiry before
+  reading propagates `task.Error.DeadlineExceeded` at the join and leaves
+  the destination untouched. The flag cannot interrupt a syscall already
+  in progress or bound an open. Other reads keep their usual behavior.
+  The build requires an eligible scope and rejects combinations with
+  `--parallel-file-reads`, `--memory-limit` or `--emit c`.
+  See [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
 - The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
   OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm
   imports `env.monotonic_ns`.
@@ -4090,7 +4159,9 @@ first parameter of every method is `Self` in one of the existing modes (`ref`,
 `mut`, by value). `impl Name for Type { ... }` provides exactly those methods
 for a named record, enum or built-in type, with `Self` or the type spelled out.
 `trait` and `impl` are keywords. A trait method is called through its trait:
-`Name.m(x, y)` resolves on the static type of `x`. There is no `x.m(y)` trait
+`Name.m(x, y)` resolves on the static type of `x` for a concrete receiver.
+A [borrowed trait view](#borrowed-trait-parameters) instead selects the
+implementation from its receiver at runtime. There is no `x.m(y)` trait
 call form (E228, which names the qualified spelling), and an ordinary function `f`
 is called as `f(x, y)`: `x.f(y)` is E295.
 
@@ -4207,25 +4278,43 @@ Not provided yet: trait parameters, associated types of a concrete type,
 
 ## Borrowed trait parameters
 
-A non-generic ordinary function may take a shared `ref dyn Shape` parameter.
-Pass `dyn(Shape, ref c)` directly at the call site, where `c` names a plain
-record with concrete implementations of all methods (E223 for a missing
-implementation). Other arguments of a call creating a loan must be names
-or literals. Bind more complex expressions before the call. A callee may
-forward the view to the same trait parameter or call a method by qualifying
-it with the trait that declares it, as in `Shape.area(s)`. An inherited
-method keeps its declaring trait, even when two parents use the same name.
+A non-generic ordinary function may take a shared `ref dyn Shape` or
+exclusive `mut dyn Shape` parameter. Pass `dyn(Shape, ref c)` or
+`dyn(Shape, mut c)` directly at the call site. The name `c` must denote a
+plain record with concrete implementations of all methods (E223 for a
+missing implementation). A mutable view needs a writable place (E110) and
+the usual exclusive loan of that place (E172). The view cannot change
+receiver mode.
 
-The trait must have at least one method. Each method, including inherited
-methods, must have a `ref Self` receiver. Additional arguments must be by-value integers,
-floats or booleans. The result must be one of those scalars or `void`.
-A method needing a capability, another occurrence of `Self`, an associated
-type, a compile-time argument or a mutable receiver cannot be called through
-this view (E228). A concrete override is required for a default method.
+Forward a shared view `s` as `consume(s)` and an exclusive one as
+`consume(mut s)` to the same trait and mode. Qualify each method with its
+declaring trait, including inherited methods. Write `Shape.area(s)` for a
+`ref Self` receiver and `Shape.resize(mut s, size)` for a `mut Self`
+receiver. Only a mutable view permits the latter (E228). A shared view
+requires that all methods, including inherited ones, use `ref Self`.
 
-The view lasts only for the synchronous call. It cannot be stored, returned,
-captured or sent to a task (E171). The caller can change a mutable record
-after the call ends. A view contains two words. The first is the borrowed
+Other arguments in a call creating a loan must be names or literals. When
+creating or forwarding an exclusive view, pass only by-value scalar names
+or literals alongside it (E171). Also bind complex arguments before calling
+a method through an exclusive view. These restrictions prevent a second
+argument from holding another loan or accessing the view during the call.
+
+The trait must have at least one method. Each method takes `ref Self` or
+`mut Self` and any additional arguments are by-value integers, floats or
+booleans. The result is one of those scalars or `void`. A capability
+requirement, another occurrence of `Self`, an associated type in the
+signature or a compile-time argument rules out the method (E228).
+A concrete override is required for a default method.
+
+An immutable local may borrow a named record in a non-generic function
+with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
+constructor are required. The shared loan prevents writes and exclusive
+borrows of `c` through the last use of `s`, including deferred uses (E172).
+An exclusive view lasts only for the synchronous call. Neither kind of view
+can be copied into another binding, stored in a container, returned,
+captured or sent to a task (E171).
+
+A view contains two words. The first is the borrowed
 address. For a single method the second word is its typed function reference.
 For multiple methods it points to a shared read-only table of typed function
 references for the trait and concrete record. A table lists supertraits

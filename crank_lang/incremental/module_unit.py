@@ -114,13 +114,19 @@ class CheckedModule(PlainData):
 
     def _declare(self, unit):
         """The exported declarations, and the private ones that those refer to."""
-        public = set(unit.modules[self.path].values())
-        pending = [name for name, node in self.nodes.items()
-                   if name in public or "trait_impl" in node.attrs or "trait_dispatch" in node.attrs and node.attrs["trait_dispatch"][0] in public]
+        pending = list(unit.modules[self.path].values())
+        pending += [name for name, node in self.nodes.items() if "trait_impl" in node.attrs]
+        traits = dict(unit.trait_table)
         constants = {node.attrs["constant"].key: name for name, node in self.nodes.items() if "constant" in node.attrs}
         pending += names_in([unit.exported_constants[self.path], unit.exported_aliases[self.path]])
         while pending:
             name = pending.pop()
+            # A bound or qualified call in an exported generic can refer to
+            # a private trait. Its identity names a table, not a declaration.
+            # Retain its dispatchers without exporting the trait itself.
+            if name in traits:
+                pending.extend(method.value for method in traits.pop(name).values())
+                continue
             name = constants.get(name, name)
             if name not in self.nodes or name in self.forms: continue
             node = self.nodes[name]
