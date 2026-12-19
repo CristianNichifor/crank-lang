@@ -96,3 +96,35 @@ On x86-64, LLVM can compare bytes to test all 16-bit lanes or compare
 32-bit halves to test all 64-bit lanes. The runtime checks exercise every
 bit of every lane. For both targets, the scalar wrappers use fewer
 instructions for 32- and 64-bit lanes. Wide comparison stays opt-in.
+
+## Subtraction and multiplication
+
+The internal hosted native option `experimental_simd_int=True` selects
+Clang vectors for the bundled `core:simd_int` specializations of
+`wrapping_sub` and `wrapping_mul`. The two by-value inputs retain the
+aggregate ABI. The vector body copies the bits into unsigned lanes, so
+signed inputs wrap without signed C overflow. Wasm and other compilers
+keep the ordinary Crank body. The option has a separate object cache key.
+
+```sh
+python3 tools/checks/simd_native_probe/arithmetic.py
+python3 tools/checks/simd_native_probe/arithmetic.py --target aarch64-linux-gnu
+```
+
+The probe substitutes each core call in the addition fixture while
+retaining its export names. It checks all eight shapes against an
+independent unsigned C oracle with UBSan on the host. The table shows
+scalar and vector wrapper instruction counts with Clang 22.1.8 at
+`-O2`. Arm64 results cover cross-disassembly only.
+
+| Target | Operation | 8-bit | 16-bit | 32-bit | 64-bit |
+| --- | --- | ---: | ---: | ---: | ---: |
+| x86-64 | Subtract | 68 / 11 | 37 / 11 | 15 / 11 | 5 / 11 |
+| x86-64 | Multiply | 108 / 18 | 43 / 11 | 15 / 16 | 5 / 20 |
+| arm64 | Subtract | 110 / 8 | 49 / 8 | 19 / 8 | 3 / 8 |
+| arm64 | Multiply | 110 / 8 | 49 / 8 | 19 / 8 | 3 / 3 |
+
+Baseline x86-64 synthesizes several products with multiple packed
+multiplies. Arm64 uses two scalar multiplies for 64-bit lanes. The
+64-bit subtraction wrappers grow on both targets, and 32- and 64-bit
+multiplication wrappers grow on x86-64. The option stays off by default.

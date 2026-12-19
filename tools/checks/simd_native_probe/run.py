@@ -21,12 +21,13 @@ from crank_lang.ir.ir import lower
 LANES = {name: row.bits for name, row in INTEGER_TYPES.items() if name in FIXED_WIDTH_INTEGERS}
 
 
-def emit(widths):
-    _, checker, diagnostics, _ = compile_path(HERE / 'integer.crk')
+def emit(widths, *, fixture=HERE / 'integer.crk', simd_int=False):
+    _, checker, diagnostics, _ = compile_path(fixture)
     if diagnostics:
         raise RuntimeError(diagnostics)
     backend = CBackend(lower(checker), profile='freestanding', experimental_narrow_add=8 in widths,
-                       experimental_add32=32 in widths, experimental_add64=64 in widths)
+                       experimental_add32=32 in widths, experimental_add64=64 in widths,
+                       experimental_simd_int=simd_int)
     source, _ = backend.generate()
     # Keep separate aggregate-ABI wrappers as disassembly boundaries. The
     # actual Crank export wrappers still use scalar slices for runtime tests.

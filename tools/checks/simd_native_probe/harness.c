@@ -23,6 +23,15 @@ static uint64_t next_bits(uint64_t *state) {
     return *state;
 }
 
+/* Widen before multiplying so u16 values never promote to signed int. */
+#if defined(PROBE_WRAPPING_SUB)
+#define EXPECTED(a, b) ((uint64_t)(a) - (uint64_t)(b))
+#elif defined(PROBE_WRAPPING_MUL)
+#define EXPECTED(a, b) ((uint64_t)(a) * (uint64_t)(b))
+#else
+#define EXPECTED(a, b) ((uint64_t)(a) + (uint64_t)(b))
+#endif
+
 /* Compare independently computed unsigned lane bits, including signed
    extrema, maximum unsigned values and deterministic runtime inputs. */
 #define TEST(T, U, FN, N) do { \
@@ -35,7 +44,7 @@ static uint64_t next_bits(uint64_t *state) {
             if (j == 0) { left = (U)((U)1 << (sizeof(U)*8-1)); right = (U)-1; } \
             if (j == 1) { left = (U)(((U)1 << (sizeof(U)*8-1))-1); right = (U)1; } \
             if (j == 2) { left = (U)-1; right = (U)1; } \
-            expected[i] = (U)(left + right); \
+            expected[i] = (U)EXPECTED(left, right); \
             memcpy(&a[i], &left, sizeof left); \
             memcpy(&b[i], &right, sizeof right); \
         } \
