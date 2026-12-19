@@ -309,6 +309,15 @@ def outbound_command(target, grant, backend='interpreter', source=run.HERE / 're
 class NetworkGuestTests(unittest.TestCase):
     source = run.ROOT / 'tests/fixtures/stream-net.crk'
 
+    def test_network_helper_text_cannot_enable_runtime(self):
+        from crank_lang.backends.c.backend import CBackend
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'ordinary.crk'
+            source.write_text('fn main() { print("uni_net_take()") }\n')
+            backend = CBackend(run.program(source, 'native'))
+            backend.generate()
+            self.assertNotIn('c_network_runtime.h', backend.runtime_headers)
+
     def test_explicit_grant_and_compatible_program_required_before_connect(self):
         with listening() as (server, _, local, other):
             typed = outbound_command(local, local, source=self.source)
