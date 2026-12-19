@@ -6,6 +6,7 @@ pub error Error {
     Malformed = "malformed regular expression",
     Unsupported = "unsupported regular expression syntax",
     TooLarge = "regular expression exceeds limits",
+    NoRoom = "regular expression output buffer full",
 }
 
 type Atom {
@@ -36,6 +37,34 @@ fn includes(atom: ref Atom, byte: u8) -> bool {
     return (atom.members[index] & ((1 as u64) << ((byte as u64) % 64))) != 0
 }
 
+fn escapable(byte: u8) -> bool {
+    for literal in view("\\.*+?[]^$()|{}-") {
+        if byte == literal { return true }
+    }
+    return false
+}
+
+/// Write a literal pattern to out and return the byte count.
+/// Each input byte costs one atom. Errors leave the entire output unchanged.
+pub fn escape_literal(input: []u8, out: mut []u8) -> Error!usize {
+    if input.len > 64 { fail Error.TooLarge }
+    mut needed = input.len
+    for byte in input {
+        if escapable(byte) { needed += 1 }
+    }
+    if needed > out.len { fail Error.NoRoom }
+    mut at: usize = 0
+    for byte in input {
+        if escapable(byte) {
+            out[at] = 92
+            at += 1
+        }
+        out[at] = byte
+        at += 1
+    }
+    return at
+}
+
 // Escapes represent individual bytes. Unknown escapes may have semantics
 // in other regex dialects and must not silently become literals here.
 fn escaped(raw: []u8, at: mut usize) -> Error!u8 {
@@ -45,9 +74,7 @@ fn escaped(raw: []u8, at: mut usize) -> Error!u8 {
     if byte == 'n' { return 10 }
     if byte == 'r' { return 13 }
     if byte == 't' { return 9 }
-    for literal in view("\\.*+?[]^$()|{}-") {
-        if byte == literal { return byte }
-    }
+    if escapable(byte) { return byte }
     fail Error.Unsupported
 }
 

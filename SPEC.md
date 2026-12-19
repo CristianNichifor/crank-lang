@@ -3424,6 +3424,15 @@ allowed, including at the end of the input. `find(ref pattern, input)` returns
 offsets of the longest match at the earliest start position, independent of
 alternative order. No UTF-8 validation or decoding is performed.
 
+`regex.escape_literal(input, mut out) -> regex.Error!usize` writes a complete
+literal pattern for the input bytes. It prefixes each byte in `\.*+?[]^$()|{}-`
+with a backslash and copies every other byte unchanged. The result is the
+written prefix length. Bytes beyond that prefix remain unchanged. Each byte
+costs one atom, so inputs over 64 bytes fail with `TooLarge` before the
+output size check. Insufficient capacity fails with `NoRoom`. Both failures
+leave the entire output unchanged. Escaping takes linear time and fixed
+storage with no allocation or host effects.
+
 Start a non-overlapping search with `regex.cursor()`. Each call to
 `regex.next_match(ref pattern, input, mut position)` uses the same pattern
 and input and returns the same type as `find`. Anchors and byte offsets

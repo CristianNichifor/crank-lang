@@ -7,6 +7,7 @@ allocator, host capability or mutable pattern.
 
 | Call | Result |
 | --- | --- |
+| `regex.escape_literal(input, mut out)` | `regex.Error!usize` giving the written byte count |
 | `regex.compile(raw: []u8)` | `regex.Error!regex.Pattern` |
 | `regex.is_match(ref pattern, input)` | whether any contiguous substring matches |
 | `regex.find(ref pattern, input)` | `option.Option(regex.Match)` with half-open byte offsets |
@@ -54,6 +55,31 @@ test "validate an identifier" {
     assert(regex.is_match(ref identifier, "42value"))
 }
 ```
+
+## Matching literal bytes
+
+Use `escape_literal` to treat arbitrary bytes as a literal pattern. It
+prefixes each byte in `\.*+?[]^$()|{}-` with a backslash and copies all
+others unchanged, including NUL, line feed and non-UTF-8 bytes. Compile
+only the written prefix. There is no terminator and unused bytes are
+untouched.
+
+```crk test
+import "core:regex"
+
+test "literal alternatives" {
+    mut out = [128]u8 { repeat 0 }
+    let count = try regex.escape_literal("a|b", mut out)
+    let pattern = try regex.compile(out[0..count])
+    assert(regex.full_match(ref pattern, "a|b"))
+    assert(!regex.is_match(ref pattern, "a"))
+}
+```
+
+Each input byte contributes one atom. The function checks the 64-byte
+input limit (`TooLarge`) before output capacity (`NoRoom`). Either error
+leaves the entire output unchanged. A 128-byte buffer suffices for every
+accepted input. Empty input writes zero bytes and yields the empty pattern.
 
 ## Syntax
 

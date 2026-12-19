@@ -71,6 +71,16 @@ def next_offset(oracle, data, previous):
     return 255 if offset > len(data) else leftmost_longest(oracle, data, offset)
 
 
+def literal_cases():
+    # re.escape additionally quotes whitespace, #, & and ~. Crank accepts
+    # those bytes verbatim and rejects backslashes before them.
+    for start in range(0, 256, 16):
+        data = bytes(range(start, start + 16))
+        expected = b''.join(bytes([b]) if b in b' \t\n\r\v\f#&~' else re.escape(bytes([b]))
+                            for b in data)
+        yield data, expected
+
+
 def fixture():
     corpus = list(cases())
     inputs = corpus[0][2]
@@ -111,6 +121,19 @@ def fixture():
         following = bytes(next_offset(oracle, data, prev) for data, prev in zip(inputs, offsets))
         lines.append(f'    verify(ref pattern, {literal(expected)}, {literal(offsets)}, {literal(following)})')
         lines.append('}')
+    for data, expected in literal_cases():
+        lines.extend([
+            f'test "literal bytes starting at {data[0]}" {{',
+            f'    let data = {literal(data)}',
+            f'    let expected = {literal(expected)}',
+            '    mut out = [32]u8 { repeat 0 }',
+            '    let count = try regex.escape_literal(data, mut out)',
+            '    assert_equal(count, expected.len)',
+            '    for i in 0..count { assert_equal(out[i], expected[i]) }',
+            '    let pattern = try regex.compile(out[0..count])',
+            '    assert(regex.full_match(ref pattern, data))',
+            '}',
+        ])
     return '\n'.join(lines) + '\n'
 
 
@@ -123,7 +146,7 @@ class RegexDifferentialTests(unittest.TestCase):
                                      '--backend', backend], cwd=ROOT, capture_output=True,
                                     text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        count = len(list(cases()))
+        count = len(list(cases())) + len(list(literal_cases()))
         self.assertIn(f'{count}/{count} tests passed', result.stdout)
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang required')
@@ -132,7 +155,7 @@ class RegexDifferentialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'regex-differential.crk'
             path.write_text(fixture(), encoding='utf-8')
-            run_passing_tests(path, len(list(cases())))
+            run_passing_tests(path, len(list(cases())) + len(list(literal_cases())))
 
     def test_interpreter(self):
         self.run_backend('interpreter')

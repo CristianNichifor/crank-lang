@@ -249,3 +249,38 @@ test "cursor advances over empty matches and terminates at the final boundary" {
     next_at(ref end, "", mut last, 0, 0)
     exhausted(ref end, "", mut last)
 }
+
+test "escaped punctuation and arbitrary bytes compile as one literal" {
+    let literal = view("^a|b.*+?[](){}-$\\n")
+    mut out = [128]u8 { repeat 42 }
+    let count = try regex.escape_literal(literal, mut out)
+    let pattern = try regex.compile(out[0..count])
+    assert(regex.full_match(ref pattern, literal))
+    assert(!regex.is_match(ref pattern, "a"))
+    assert(!regex.is_match(ref pattern, "b\n"))
+    assert_equal(out[count], 42)
+    let raw = [6]u8 { 0, 9, 10, 13, 128, 255 }
+    assert_equal(try regex.escape_literal(raw, mut out), raw.len)
+    for i in 0..raw.len { assert_equal(out[i], raw[i]) }
+    assert_equal(try regex.escape_literal("", mut out[0..0]), 0)
+    assert_equal(live_allocations(), 0)
+}
+
+fn escape_fails(input: []u8, out: mut []u8, expected: regex.Error) -> bool {
+    let count = regex.escape_literal(input, mut out) catch |why| { return why == expected }
+    return false
+}
+
+test "literal escaping preflights atom and output bounds" {
+    let literal = [65]u8 { repeat '|' }
+    mut out = [128]u8 { repeat 42 }
+    assert(escape_fails(literal, mut out, regex.Error.TooLarge))
+    assert(escape_fails(literal[0..64], mut out[0..127], regex.Error.NoRoom))
+    assert(escape_fails("a", mut out[0..0], regex.Error.NoRoom))
+    for byte in out { assert_equal(byte, 42) }
+    assert_equal(try regex.escape_literal(literal[0..64], mut out), 128)
+    for i in 0..64 {
+        assert_equal(out[i * 2], 92)
+        assert_equal(out[i * 2 + 1], '|')
+    }
+}
