@@ -23,8 +23,9 @@ every store matches its expected control path.
 The explicitly provided source supplies the local names and signedness.
 The rebuild must match byte for byte. Source-only changes such as renaming
 a binding can leave the binary unchanged, so use the same revision.
-Memory-backed modules expose only promoted scalar slots. Frame addresses,
-aliases and declarations without surviving scope boundaries can be omitted.
+Address-taken scalars in dedicated function-level slots use frame-relative
+locations after their initializer and before the first stack restore.
+Aggregates, aliases and nested frame slots can be omitted.
 """
 import argparse
 from pathlib import Path

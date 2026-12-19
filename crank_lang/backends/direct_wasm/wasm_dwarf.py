@@ -5,11 +5,12 @@ source binding lifetimes after inlining and local rewrites. All addresses
 are relative to the Wasm code section payload.
 """
 from bisect import bisect_right
+from collections import namedtuple
 import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, BR_IF, ELSE, END, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode_structure,
+    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
 from crank_lang.integer_types import INTEGER_TYPES
@@ -62,6 +63,9 @@ def _source_type(ty, carrier):
     source = _SOURCE_TYPES.get(ty)
     if source and source[0] == carrier:
         return ty.encode(), source[1], source[2]
+
+
+FrameSlot = namedtuple('FrameSlot', 'base stack offset initializers')
 
 
 def source_bindings(backend):
@@ -133,6 +137,8 @@ def _scope_bindings(statements, allocated, memory):
                 named = node.value == node.token.text or node.children[0].kind == 'enum_take'
                 if ty in _SOURCE_TYPES and named and node.value != '_' and not node.value.startswith('@'):
                     slot = allocated[id(node)]
+                    if isinstance(slot, FrameSlot) and (path or induction):
+                        continue
                     if slot in declarations:
                         return False
                     stores = paths[node.attrs['binding']] = [path]
@@ -142,6 +148,61 @@ def _scope_bindings(statements, allocated, memory):
         return True
 
     return declarations if visit(statements, ()) else {}
+
+
+def _frame_variables(body, start, arity, bounds, types, bindings):
+    """Prove frame storage from the final instructions, after all rewrites.
+
+    A dedicated frame slot lives independently of assignments through a
+    mutable borrow. Only expose function-scope scalars after a unique
+    initializer and before the first possible stack restore.
+    """
+    frames = [slot for slot in bindings if isinstance(slot, FrameSlot)]
+    if not frames:
+        return {}
+    base, stack = frames[0].base, frames[0].stack
+    if not bounds or not arity <= base < bounds[-1] or types[bisect_right(bounds, base)] != 0x7f:
+        return {}
+    code = bytes(body)
+    writes, changes, top = [], [], set()
+    pc, depth = start, 0
+    for op, index, raw in decode_structure(code[start:]):
+        if depth == 0:
+            top.add(pc)
+        if op in (BLOCK, IF, LOOP):
+            depth += 1
+        elif op == END:
+            depth -= 1
+        elif op in (LOCAL_SET, LOCAL_TEE) and index == base:
+            if depth or op != LOCAL_TEE:
+                return {}
+            writes.append(pc + len(raw))
+        elif op == GLOBAL_SET and index == stack:
+            changes.append(pc)
+        pc += len(raw)
+    if len(changes) < 2 or writes != changes[:1] or changes[0] not in top:
+        return {}
+    allocated, released = changes[:2]
+    result = {}
+    for slot in frames:
+        if (slot.base, slot.stack) != (base, stack):
+            continue
+        name, ty, _, _ = bindings[slot]
+        # An initializer can include immediates that resemble instructions.
+        # Require both ends of a byte match to be top-level instruction PCs.
+        ends = set()
+        for initializer in set(slot.initializers):
+            pos = code.find(initializer, allocated, released)
+            while pos >= 0:
+                end = pos + len(initializer)
+                if pos in top and end in top:
+                    ends.add(end)
+                pos = code.find(initializer, pos + 1, released)
+        if len(ends) == 1:
+            low = ends.pop()
+            if low < released:
+                result[slot] = name, _source_type(ty, _SOURCE_TYPES[ty][0]), (low, released)
+    return result
 
 
 def _slots(body, arity, names, wasm_locals, bindings):
@@ -167,6 +228,7 @@ def _slots(body, arity, names, wasm_locals, bindings):
     scope_ends, loop_entries, steps = {}, {}, {}
     index_reads = {}
     try:
+        variables = _frame_variables(body, reader.pos, arity, bounds, types, bindings)
         for opcode, index, raw in decode_structure(body[reader.pos:]):
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
                 if index >= total:
@@ -215,7 +277,6 @@ def _slots(body, arity, names, wasm_locals, bindings):
                 and low <= loop[1] < index_reads.get((loop, index), 0) < entry < step < scope_ends.get(loop, 0)):
             ranges[index] = entry, step
             scope_ends[loop] = step
-    variables = {}
     for index, (low, count, scope) in writes.items():
         name, ty, expected, induction = bindings[index]
         high = scope_ends.get(scope[-1], 0) if scope else pc
@@ -409,8 +470,8 @@ def _debug_info(subprograms):
             0x0b, 0x0b,  # DW_AT_byte_size, DW_FORM_data1
             0, 0,
         ])
-    if any(span[1] < end - start for _, start, end, _, _, variables in subprograms
-           for _, _, span in variables.values()):
+    if any(not isinstance(slot, FrameSlot) and span[1] < end - start
+           for _, start, end, _, _, variables in subprograms for slot, (_, _, span) in variables.items()):
         abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
     abbrev += b'\0'
     locations = bytearray()
@@ -425,7 +486,12 @@ def _debug_info(subprograms):
 
     def location_list(start, index, span):
         low, high = span
-        location = _local_value(index)
+        if isinstance(index, FrameSlot):
+            # DW_OP_WASM_location selects the frame pointer. DW_OP_plus_uconst
+            # yields a linear-memory address, so omit DW_OP_stack_value.
+            location = b'\xed\x00' + uleb(index.base) + b'\x23' + uleb(index.offset)
+        else:
+            location = _local_value(index)
         offset = len(locations)
         # DWARF 4 location list offsets are relative to the CU low_pc.
         locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(location)))
@@ -450,8 +516,12 @@ def _debug_info(subprograms):
         # A branch or loop ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
-        for index, (variable, ty, span) in sorted(variables.items()):
-            scopes.setdefault(span[1], []).append((index, variable, ty, span))
+        for index in sorted(variables, key=lambda i: (1, i.offset) if isinstance(i, FrameSlot) else (0, i)):
+            variable, ty, span = variables[index]
+            # Frame lifetimes can end at an epilogue inside a branch. Keep
+            # these declarations at function scope, with a shorter location.
+            boundary = end - start if isinstance(index, FrameSlot) else span[1]
+            scopes.setdefault(boundary, []).append((index, variable, ty, span))
         # Emit contained ranges as children. A debugger must be able to
         # walk from the innermost active block to its enclosing variables.
         ranges = sorted((min(item[3][0] for item in entries), high, entries)
