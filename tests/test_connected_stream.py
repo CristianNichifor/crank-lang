@@ -1,4 +1,4 @@
-"""Integration checks with inherited TCP descriptors, pipes and live Crank programs."""
+"""Integration checks with granted TCP streams, pipes and live Crank programs."""
 from contextlib import contextmanager
 import os
 import shutil
@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from tools.connected_stream import run
 
@@ -191,6 +192,98 @@ class InheritedListenerTests(unittest.TestCase):
                             client.shutdown(socket.SHUT_WR)
                             self.assertEqual(receive(client, 5), b'done\n')
                             self.assertEqual(client.recv(1), b'')
+                            out, err = child.communicate(timeout=10)
+                            self.assertEqual((child.returncode, out, err), (0, b'', b''))
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+
+
+def outbound_command(target, grant, backend='interpreter', source=run.HERE / 'reply.crk'):
+    return [sys.executable, run.HERE / 'run.py', source, '--connect', target, '--peer', grant,
+            '--backend', backend, '--timeout', '20']
+
+
+class OutboundStreamTests(unittest.TestCase):
+    def test_denial_precedes_socket_creation(self):
+        target = run.endpoint('127.0.0.1:8080')
+        for grant in ('127.0.0.1:8081', '127.0.0.2:8080', '[::1]:8080'):
+            with self.subTest(grant=grant), patch.object(socket, 'socket') as create:
+                with self.assertRaises(PermissionError), run.outbound_stream(target, run.peer_grant(grant), 1):
+                    self.fail('unexpected connection')
+                create.assert_not_called()
+
+    def test_timeout_closes_socket_without_retry_or_lookup(self):
+        target = run.endpoint('[::1]:8080')
+        with (socket.socket(socket.AF_INET6) as stream,
+              patch.object(socket.socket, 'connect', side_effect=TimeoutError) as connect,
+              patch.object(socket, 'getaddrinfo', side_effect=AssertionError),
+              patch.object(socket, 'socket', return_value=stream) as create):
+            with self.assertRaises(TimeoutError), run.outbound_stream(target, run.peer_grant('[::1]:8080'), 0.125):
+                self.fail('unexpected connection')
+            create.assert_called_once_with(socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+            connect.assert_called_once_with(('::1', 8080))
+            self.assertEqual(stream.gettimeout(), 0.125)
+            self.assertEqual(stream.fileno(), -1)
+
+    def test_refused_connection_without_fallback(self):
+        # Keep the port reserved without listening, so it cannot be claimed
+        # by a different test in between address selection and connect.
+        with socket.socket() as reserved:
+            reserved.bind(('127.0.0.1', 0))
+            target = f'127.0.0.1:{reserved.getsockname()[1]}'
+            with self.assertRaises(ConnectionRefusedError), run.outbound_stream(
+                    run.endpoint(target), run.peer_grant(target), 3):
+                self.fail('unexpected connection')
+
+    def test_changed_peer_after_connect_prevents_handoff(self):
+        with listening() as (server, _, local, _):
+            with (patch.object(socket.socket, 'getpeername', return_value=('127.0.0.2', server.getsockname()[1])),
+                  self.assertRaises(PermissionError),
+                  run.outbound_stream(run.endpoint(local), run.peer_grant(local), 3)):
+                self.fail('unexpected guest handoff')
+            server.settimeout(3)
+            with server.accept()[0] as remote:
+                remote.settimeout(3)
+                self.assertEqual(remote.recv(1), b'')
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX poll')
+    def test_invalid_cli_or_program_does_not_connect(self):
+        with listening() as (server, _, local, other):
+            valid = outbound_command(local, local)
+            for args, message in (
+                    (outbound_command(local, other, source='absent.crk'), b'endpoint not granted'),
+                    (valid + ['--fd', '3'], b'not allowed'),
+                    (valid + ['--accept-local', local], b'requires --fd'),
+                    (outbound_command(local, local, source=run.ROOT / 'tests/pass/time-wall-sleep.crk'), b'clock')):
+                with self.subTest(message=message):
+                    result = subprocess.run(args, timeout=10, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+            server.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                server.accept()
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('node') and shutil.which('clang'),
+                         'requires POSIX poll, Node and Clang')
+    def test_outbound_duplex_and_half_close(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            for host in ('127.0.0.1', '::1'):
+                with self.subTest(backend=backend, host=host), listening(host) as (server, _, target, _):
+                    grant = target.replace('[::1]', '[0:0:0:0:0:0:0:1]')
+                    args = outbound_command(target, grant, backend)
+                    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                        try:
+                            server.settimeout(20)
+                            with server.accept()[0] as peer:
+                                peer.settimeout(15)
+                                self.assertEqual(receive(peer, 6), b'ready\n')
+                                for data in (b'a', b'\x00\xffz'):
+                                    peer.sendall(data)
+                                    self.assertEqual(receive(peer, len(data)), data)
+                                peer.shutdown(socket.SHUT_WR)
+                                self.assertEqual(receive(peer, 5), b'done\n')
+                                self.assertEqual(peer.recv(1), b'')
                             out, err = child.communicate(timeout=10)
                             self.assertEqual((child.returncode, out, err), (0, b'', b''))
                         finally:

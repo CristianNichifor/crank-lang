@@ -1,14 +1,63 @@
 # Run Crank over a connected TCP stream
 
-This standalone POSIX host takes an inherited connected TCP socket or
-an inherited TCP listener. It checks the peer on the accepted or supplied
-socket before reading from it or running a program. It performs no bind,
-listen, connect or DNS lookup. The guest sees two byte pipes through the
-existing `core:io` API. It never inherits a TCP descriptor.
+This standalone POSIX host can connect once to an explicitly granted
+numeric TCP endpoint, use an inherited connection or accept one peer on
+an inherited listener. The host checks the actual peer before reading or
+starting the guest. The guest sees two byte pipes through the existing
+`core:io` API. It never inherits a TCP descriptor or selects a destination.
 
 Run from the repository root. Replace the source path with your Crank
-entry file. The launching process must pass an open descriptor numbered
-3 or higher. Passing an integer without inheriting the socket fails.
+entry file.
+
+## Connect once
+
+Use `--connect` for the requested destination and `--peer` for the exact
+endpoint allowed by the launcher. Take the grant from trusted configuration
+independently of the request. The two values must have identical numeric
+address bytes, address family and port. Equivalent IPv6 spellings match.
+
+```sh
+python3 tools/connected_stream/run.py tools/connected_stream/reply.crk \
+  --connect 127.0.0.1:8080 --peer 127.0.0.1:8080 --backend native
+```
+
+This command expects a TCP service at the specified address. To try it
+with a local peer, run this Python example instead.
+
+```python
+import socket
+import subprocess
+import sys
+
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(15)
+    target = f"127.0.0.1:{listener.getsockname()[1]}"
+    args = [sys.executable, "tools/connected_stream/run.py",
+            "tools/connected_stream/reply.crk",
+            "--connect", target, "--peer", target]
+    with subprocess.Popen(args) as child, listener.accept()[0] as peer:
+        with peer.makefile("rb") as responses:
+            assert responses.readline() == b"ready\n"
+            peer.sendall(b"hello\n")
+            assert responses.readline() == b"hello\n"
+            peer.shutdown(socket.SHUT_WR)
+            assert responses.readline() == b"done\n"
+        assert child.wait() == 0
+```
+
+A mismatched grant fails before compilation or socket creation. The
+host checks the program's allowed effects before connecting. It performs
+one numeric connection attempt without DNS, retries or fallback. A
+refusal, timeout or unexpected peer closes the socket and prevents guest
+startup. This is a plain TCP stream without TLS or peer authentication.
+
+## Use an inherited connection
+
+The launching process must pass an open descriptor numbered 3 or higher.
+Passing an integer without inheriting the socket fails. Use `--fd` for
+this mode and for listener mode. These modes never initiate a connection.
 
 ```sh
 python3 tools/connected_stream/run.py tools/connected_stream/reply.crk \
@@ -114,9 +163,10 @@ own listener.
   continues. The host closes its descriptor on exit. Other copies held
   by the launcher must also close before the peer can observe EOF.
 - `--timeout` sets a time limit in seconds (default 30, maximum 86400).
-  The optional accept wait and the guest session each have this budget.
+  Connection setup (connect or accept) and the guest session each have
+  this budget.
   The guest timer starts at launch and includes interpreter loading.
-  Ahead-of-time builds are excluded. An accept timeout starts no guest.
+  Ahead-of-time builds are excluded. A setup timeout starts no guest.
   A session timeout kills the guest. A completed run returns the guest
   exit status.
 
