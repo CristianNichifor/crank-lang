@@ -1,0 +1,28 @@
+import "core:io"
+import "core:json"
+
+// Each frame starts with the byte lengths of two UTF-8 strings (0..255).
+fn main(host: Host) -> io.Error!void {
+    mut heap = system_allocator()
+    let input = try io.read_stream(host.stdin, mut heap)
+    // Two 255-byte strings can each expand sixfold, plus seven punctuation bytes.
+    mut out = [3067]u8 { repeat 33 }
+    mut at: usize = 0
+    while at < input.len {
+        let middle = input[at] as usize
+        let end = middle + (input[at + 1] as usize)
+        at += 2
+        let data = input[at..at + end]
+        let first = json.Span { start: 0, end: middle }
+        let last = json.Span { start: middle, end }
+        let parts = [2]json.Span { first, last }
+        let fields = [1]json.Member { json.Member { key: first, value: last } }
+        let array = json.write_string_array(data, parts, mut out) catch 0
+        try io.write_stream(host.stdout, out[0..array])
+        try io.write_stream(host.stdout, "\n")
+        let object = json.write_string_object(data, fields, mut out) catch 0
+        try io.write_stream(host.stdout, out[0..object])
+        try io.write_stream(host.stdout, "\n")
+        at += end
+    }
+}
