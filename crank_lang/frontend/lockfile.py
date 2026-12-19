@@ -94,8 +94,9 @@ def root_files(root, project=None):
         directories[:] = sorted(name for name in directories
                                 if not name.startswith(".") and folder / name != project)
         for name in sorted(names):
+            # Inventory the same suffixes on case-sensitive and case-insensitive hosts.
+            if name.startswith(".") or not name.lower().endswith(SOURCE_SUFFIX): continue
             path = folder / name
-            if name.startswith(".") or not path.match("*" + SOURCE_SUFFIX): continue
             try:
                 if S_ISREG(path.stat().st_mode):
                     files[path.relative_to(root).as_posix()] = bytes_digest(path.read_bytes())
