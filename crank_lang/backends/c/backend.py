@@ -1421,34 +1421,48 @@ class CBackend(NativeBoundsFacts):
         return x, y
 
     def native_simd_int_body(self, fn):
-        """Specialize only the bundled core:simd_int vector functions, keeping the scalar body for Wasm."""
+        """Specialize bundled integer operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
             return False
-        match = re.fullmatch(r"m[0-9]+__wrapping_(sub|mul)__ct_[0-9]+", fn.value)
+        match = re.fullmatch(r"m[0-9]+__(wrapping_sub|wrapping_mul|equal|less|less_equal)__ct_[0-9]+", fn.value)
         if not match:
             return False
         from crank_lang.frontend.frontend import core_module_path
-        if core_module_path(fn.token) != "simd_int":
+        comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(match[1])
+        if comparison and not self._native_simd:
+            return False
+        if core_module_path(fn.token) != ("simd_mask" if comparison else "simd_int"):
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
         if (len(params) != 2 or fn.attrs.get("using") or fn.value in self.external_functions
-                or any(p.attrs["mutable"] or p.attrs.get("readonly") or p.attrs["type"] != result for p in params)):
+                or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
-        record = self.ir.records.get(result.name)
+        vector = params[0].attrs["type"]
+        if params[1].attrs["type"] != vector or (not comparison and result != vector):
+            return False
+        record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
         if not shape or shape.elem.name not in INTEGER_TYPES:
             return False
-        bits = INTEGER_TYPES[shape.elem.name].bits
-        # Both arguments have already been evaluated and copied. Operate on
-        # unsigned bits even for signed lanes, then return the first copy.
         a, b = (self.env[p.value] for p in params)
         self.line("#if defined(__clang__) && !defined(__wasm__)")
         self.line("{")
-        x, y = self.native_vector_inputs(self.ctype(Ty(f"u{bits}")), a, b)
-        op = "-" if match[1] == "sub" else "*"
-        self.line(f"{x} {op}= {y};")
-        self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
-        self.line(f"return {a};")
+        if comparison:
+            # Compare at the declared signedness. Pack the low bit of each
+            # all-ones or zero lane in index order, independent of byte order.
+            x, y = self.native_vector_inputs(self.ctype(shape.elem), a, b)
+            lanes = self.fresh("mask")
+            self.line(f"__typeof__({x} {comparison} {y}) {lanes} = {x} {comparison} {y};")
+            bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
+            self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
+        else:
+            # Operate on unsigned bits even for signed lanes, then return the first copy.
+            width = INTEGER_TYPES[shape.elem.name].bits
+            x, y = self.native_vector_inputs(self.ctype(Ty(f"u{width}")), a, b)
+            op = "-" if match[1] == "wrapping_sub" else "*"
+            self.line(f"{x} {op}= {y};")
+            self.line(f"__builtin_memcpy(&{a}.f_lanes, &{x}, sizeof {x});")
+            self.line(f"return {a};")
         self.line("}")
         self.line("#else")
         return True
