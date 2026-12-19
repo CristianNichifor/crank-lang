@@ -438,10 +438,30 @@ class PortableBuiltinTests(unittest.TestCase):
     def test_every_builtin_of_the_emitted_c_is_known_to_gcc_or_guarded(self):
         named = set()
         for source in (*(ROOT / "crank_lang/backends/c").glob("*.py"), *(ROOT / "runtime/c").glob("*.h")):
-            named |= set(re.findall(r"__builtin_([a-z_]*[a-z])", source.read_text()))
+            names = set(re.findall(r"__builtin_([a-z_]*[a-z])", source.read_text()))
+            if source.name == "c_wasm_tasks.h":
+                names -= {"wasm_memory_atomic_wait", "wasm_memory_atomic_notify"}
+            named |= names
         self.assertEqual(named - GCC_BUILTINS - GUARDED_BUILTINS, set(), "GCC has no such builtin, or its name is missing here")
         for name in ("assume", "elementwise_sqrt", "reduce_and", "rotate"):
             self.assertNotIn(name, GCC_BUILTINS)
+
+    def test_worker_atomics_are_only_visible_to_threaded_wasm32(self):
+        header = ROOT / "runtime/c/c_wasm_tasks.h"
+        for target in ([], ["--target=wasm32"], ["--target=wasm32", "-matomics"]):
+            for enabled in (False, True):
+                with self.subTest(target=target, enabled=enabled):
+                    flags = ["-DUNI_WASM_TASKS"] if enabled else []
+                    result = subprocess.run(["clang", *target, *flags, "-E", "-P", "-x", "c", header],
+                                            text=True, capture_output=True, timeout=30)
+                    threaded = enabled and "-matomics" in target
+                    if enabled and not threaded:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("require wasm32 with atomics enabled", result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    for name in ("wait32", "notify"):
+                        self.assertEqual("__builtin_wasm_memory_atomic_" + name in result.stdout, threaded)
 
     def test_a_compiler_without_the_clang_builtins_gets_plain_c(self):
         compiler = shutil.which("clang")

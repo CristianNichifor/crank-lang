@@ -2,6 +2,9 @@
  * Included after the scalar C runtime, before the generated task thunks.
  * One owner submits consecutive groups, with at most one peer. */
 #ifdef UNI_WASM_TASKS
+#if !defined(__wasm32__) || !defined(__wasm_atomics__)
+#error "Wasm task groups require wasm32 with atomics enabled"
+#else
 #undef UNI_THREADS
 #define UNI_THREADS 2
 typedef struct uni_task {
@@ -89,4 +92,5 @@ static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
     if (__atomic_load_n(JOIN_WORD, __ATOMIC_SEQ_CST) != (generation | 2))
         __builtin_trap();  /* The owner must discard this memory without replay. */
 }
+#endif
 #endif
