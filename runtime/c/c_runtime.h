@@ -867,6 +867,14 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
 #include <errno.h>
 #ifndef _WIN32
 #include <unistd.h>
+/* Keep interrupted reads off the inlined read-all path. */
+static __attribute__((unused,cold)) int uni_input_retry(uni_u8 *data, uni_u32 capacity) {
+    while (errno==EINTR) {
+        ssize_t n=read(STDIN_FILENO,data,capacity);
+        if (n>=0) return (int)n;
+    }
+    return -1;
+}
 #endif
 /* One read may return a short chunk while the writer is still open. Keep
    read-all on this same path so no bytes are stranded in a stdio buffer. */
@@ -878,8 +886,8 @@ static __attribute__((unused)) int uni_input(uni_u8 *data, uni_u32 capacity) {
     if (fd<0) return -1;
     do n=_read(fd,data,capacity); while (n<0 && errno==EINTR);
 #else
-    ssize_t n;
-    do n=read(STDIN_FILENO,data,capacity); while (n<0 && errno==EINTR);
+    ssize_t n=read(STDIN_FILENO,data,capacity);
+    if (n<0) return uni_input_retry(data,capacity);
 #endif
     return (int)n;
 }
