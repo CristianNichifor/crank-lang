@@ -1,5 +1,8 @@
 # Language gaps: what Crank lacks to be a production systems language
 
+> This is a historical inventory. For current coverage, see the
+> [feature matrix](production-readiness.md) and [roadmap](../../ROADMAP.md#where-the-language-stands).
+
 Status: inventory and design index, 2026-12-10; rows of section 3 refreshed 2026-12-14
 against batch 8 (#182). Checklist and lanes: [docs/status/completeness.md](completeness.md).
 The numbered phases and priorities here record the original inventory; the

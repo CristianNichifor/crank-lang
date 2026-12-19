@@ -1,5 +1,25 @@
 # Production readiness checks
 
+## Feature coverage on 2026-12-19
+
+The merged baseline is [dev at a25ef89f](https://github.com/CristianNichifor/crank-lang/commit/a25ef89f).
+The integration column describes the [#257 batch](https://github.com/CristianNichifor/crank-lang/pull/257)
+on nightly. Use the commands below from that tree. See the
+[roadmap](../../ROADMAP.md#phases-ahead) for the remaining work and the
+[checklist](completeness.md) for promotion criteria.
+
+| Capability | Merged through #256 | Integration additions | Limit |
+| --- | --- | --- | --- |
+| Borrowed trait dispatch | Shared parameters with inherited methods | Shared locals checked through last use and exclusive parameters on all four backends | Exclusive views last one call. Views cannot escape. |
+| Task file reads | Opt-in pairs of stable regular files on hosted Linux and macOS | Opt-in deadlines for eligible single native task reads on those hosts | Opening a file and system calls already in progress can outlast the deadline. Writes stay sequential. |
+| Wasm threads | Up to two Node workers for Clang Wasm | Up to eight workers plus the caller, with shared atomic cells | Compute only. Direct Wasm has no worker executor. |
+| Channels | No bounded channel API | One sender and one receiver with caller-provided storage on all four backends | Integer and boolean payloads only. Full and empty operations return checked errors. |
+| TCP | Host launcher supplies granted streams as standard I/O | Interpreter and native guests can claim one preconnected stream through `core:net` | Requires an explicit `--network` grant. No guest dial, listen or DNS. |
+| SIMD | Opt-in packed arithmetic and comparisons | Native floating-point selection, extrema, absolute value and square root | Scalar defaults remain. Wasm opcode prices need review. |
+| Direct Wasm debugging | Nested lexical scopes | Range variables, match payloads and nested frame-backed scalars | Aggregate and alias coverage remains incomplete. |
+
+## Running the checks
+
 Run these checks at the repository root with the [CI tools](../guides/ci.md).
 Each group exercises a specific contract. A skip leaves that host or tool
 unverified. Run the complete compiler suite and the benchmark gates on the
@@ -19,9 +39,10 @@ verify ordered delivery after sender cleanup and checked failures on
 closed, full and empty channels.
 
 ```sh
-python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
+python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
 ./crank test tests/pass/sync-channel.crk --backend all
+./crank test tests/pass/sync-channel-typed.crk --backend all
 ./crank test tests/pass/sync-channel-tasks.crk --backend all
 ```
 
@@ -57,7 +78,7 @@ Frame forwarding must agree across all four backends on short chunks,
 missing rights and partial frames.
 
 ```sh
-python3 -m pytest -rs tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
+python3 -m pytest -rs tests/test_net_connection.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
 ```
 
 ## SIMD
