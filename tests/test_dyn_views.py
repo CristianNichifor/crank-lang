@@ -42,10 +42,33 @@ class DynamicViews(unittest.TestCase):
                 "fn area(self: Self) -> i32", "fn area(self: mut Self) -> i32",
                 "fn area(self: ref Self) -> Self", "fn area(self: ref Self, x: ref Self) -> i32",
                 "fn area(self: ref Self) -> i32 using IO", "fn make(comptime T: Type, x: T) -> T",
-                "fn area(self: ref Self) -> i32 fn radius(self: ref Self) -> i32",
+                "fn area(self: ref Self) -> i32 fn reset(self: mut Self)",
+                "fn area(self: ref Self) -> i32 fn write(self: ref Self) using IO",
+                "fn area(self: ref Self) -> i32 fn eq(self: ref Self, other: ref Self) -> bool",
                 "type Item fn area(self: ref Self) -> Item", ""):
             with self.subTest(signature=signature):
                 self.rejected("trait Shape { " + signature + " }\n" + CONSUME + "fn main() {}", "E228")
+
+    def test_inherited_and_unused_methods_obey_all_view_restrictions(self):
+        self.rejected("""trait Reset { fn reset(self: mut Self) }
+trait Shape: Reset { fn area(self: ref Self) -> i32 }
+""" + CONSUME + "fn main() {}", "E228")
+        source = """trait Shape {
+    fn area(self: ref Self) -> i32
+    fn other(self: ref Self) -> i32 { return 7 }
+}
+type Circle { a: i32 }
+impl Shape for Circle { fn area(self: ref Self) -> i32 { return self.a } }
+""" + CONSUME + "fn main() { let c = Circle { a: 10 } print(consume(dyn(Shape, ref c))) }"
+        self.rejected(source, "E228")  # no concrete override for the second slot
+
+    def test_method_qualification_and_table_privacy(self):
+        base = "trait Shape { fn area(self: ref Self) -> i32 fn radius(self: ref Self) -> i32 }\n"
+        for code, body in (("E228", "return Foreign.area(s)"), ("E171", "print(s.table) return 1"),
+                           ("E171", "let leaked = s return Shape.area(leaked)")):
+            with self.subTest(body=body):
+                self.rejected(base + "trait Foreign { fn area(self: ref Self) -> i32 }\n"
+                              + "fn use(s: ref dyn Shape) -> i32 { " + body + " }\nfn main() {}", code)
 
     def test_loan_cannot_escape_or_expose_its_representation(self):
         for body in ("let x = s", "print(s.env)", "print(s.code)", "print(s)", "return s",

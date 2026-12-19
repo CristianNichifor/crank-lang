@@ -2745,6 +2745,8 @@ class MemoryEmitter(FunctionEmitter):
             buffer_type = args[0].attrs["resolved"]
             return self.base_place(args[0]) + load(Ty("u32"), self.layout(buffer_type).offset("data"))
         if name == "closure_env_read":
+            if "dyn_table" in n.attrs:
+                return const(self.backend.dyn_tables[n.attrs["dyn_table"]][0], "i32")
             # A ref is an address, so the environment word already is one.
             return self.expr(args[0])
         if name in {"buffer", "buffer.fill", "buffer.reserve", "slab_reserve", "clone",

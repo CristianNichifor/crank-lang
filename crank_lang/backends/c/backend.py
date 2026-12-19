@@ -2348,6 +2348,13 @@ class CBackend(NativeBoundsFacts):
             buffer = self.base_place(args[0])
             return self.temporary(ty, f"(void *)({buffer}).data")
         if name == "closure_env_read":
+            if "dyn_table" in n.attrs:
+                # Static storage keeps the table alive when the view maker returns.
+                table = self.fresh("dyn_table")
+                entries = ", ".join(f".f_{field}={self.function_symbols[ref.value]}"
+                                    for field, ref in args[0].attrs["fields"].items())
+                self.line(f"static const {self.ctype(self.ty(args[0]))} {table} = {{{entries}}};")
+                return self.temporary(ty, f"(void *)&{table}")
             # void * converts to the environment record pointer implicitly.
             return self.temporary(ty, f"(void *)({self.expr(args[0])})")
         if name in {"buffer.reserve", "slab_reserve"}:

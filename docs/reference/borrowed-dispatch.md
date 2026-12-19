@@ -37,16 +37,46 @@ forwarded to another parameter of the same type. The receiver must be a
 named plain record. Bind other argument expressions first so each sibling
 of a `dyn(...)` argument is a literal or name.
 
-This first slice accepts one shared, object-safe method with scalar arguments,
-a scalar or void result and no capability requirement. It requires a concrete
-implementation and an ordinary non-generic receiving function. Default and
-generic implementations, mutable views, storing or returning a view,
-capturing one and passing it to a task are outside this slice.
+## Multiple methods and supertraits
 
-Each view contains the borrowed address and a typed code reference. The
-single slot travels directly in the second word. Calling through it needs
-no allocation or type test. This representation is internal. The general
-multi-method table ABI remains unimplemented.
+Qualify each method with its declaring trait. A single shared receiver can
+serve methods with different arguments and results.
+
+```crk test
+trait Count { fn get(self: ref Self) -> i32 }
+trait Range: Count { fn contains(self: ref Self, n: i32) -> bool }
+
+type Span { length: i32 }
+impl Count for Span { fn get(self: ref Self) -> i32 { return self.length } }
+impl Range for Span {
+    fn contains(self: ref Self, n: i32) -> bool { return n >= 0 and n < self.length }
+}
+
+fn last_is_valid(s: ref dyn Range) -> bool {
+    return Range.contains(s, Count.get(s) - 1)
+}
+
+test "shared receiver for both methods" {
+    let span = Span { length: 5 }
+    assert(last_is_valid(dyn(Range, ref span)))
+}
+```
+
+The [diamond inheritance example](../../tests/pass/dyn-methods.crk)
+calls `Shift.apply` and `Check.apply` on the same view. Each has a separate
+typed entry. Their common parent contributes just one `Count.get` entry.
+
+A view holds two words. The first borrows the receiver. The second holds
+the code reference directly for a single method, or points to a static table
+shared by every view of the same trait and record type. Parent methods come
+first, followed by local methods in declaration order. Calling through the
+view needs no allocation or type test.
+
+Every method must be object-safe, take a shared receiver and by-value scalar
+arguments, return a scalar or void and require no capability. Each needs a
+concrete implementation, including overrides of defaults. The function
+receiving the view must be ordinary and non-generic. Mutable views, storing
+or returning a view, capturing one and passing it to a task are unsupported.
 
 ## Selecting ordinary trait calls at build time
 

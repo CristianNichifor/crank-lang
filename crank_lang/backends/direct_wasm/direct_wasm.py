@@ -232,6 +232,7 @@ class DirectWasmBackend:
         self.equalities = {}
         self.strings = {}
         self.tables = {}
+        self.dyn_tables = {}
         self.pool_end = STACK_TOP
         self.needs_allocator = self.needs_enlarge = False
         self.enlarge_alignments = set()  # the heap alignments (0: none above 16) of the buffers that grow
@@ -475,6 +476,18 @@ class DirectWasmBackend:
                 return
             if n.kind == "call":
                 name, args = self.ir.call_parts(n)
+                if name == "closure_env_read" and "dyn_table" in n.attrs:
+                    # Reserve immutable slots before finalizing memory bounds.
+                    key = n.attrs["dyn_table"]
+                    fields = args[0].attrs["fields"]
+                    layout = self.ir.records[args[0].attrs["resolved"].name]
+                    entries = tuple(fields[field.value].value for field in layout.children)
+                    # All wasm32 function references are i32 table indices.
+                    start = (self.pool_end + 3) & ~3
+                    self.pool_end = start + 4 * len(entries)
+                    if self.pool_end > 1 << 32:
+                        self.fail(n, "trait table exceeds wasm32 address space")
+                    self.dyn_tables[key] = (start, entries)
                 if name == "identity_token" and self.identity_global is None:
                     self.identity_global = self.module.declare_global("i64", 0)
                 if name in IO_INTRINSICS:
@@ -652,6 +665,11 @@ class DirectWasmBackend:
         for name, fn in self.ir.functions.items():
             params, result = self.signature(fn)
             self.functions[name] = self.module.declare_function(params, result)
+        # Adapter indices exist now. Taking their addresses also keeps the
+        # bodies alive through inlining and dead-function elimination.
+        for start, entries in self.dyn_tables.values():
+            slots = (self.module.table_slot(self.functions[entry]) for entry in entries)
+            self.module.add_data(start, b"".join(slot.to_bytes(4, "little") for slot in slots))
         if self.float_writers:
             from crank_lang.backends.direct_wasm.direct_wasm_io import define_float_writers
             define_float_writers(self)

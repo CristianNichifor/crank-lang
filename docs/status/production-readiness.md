@@ -29,11 +29,13 @@ must fail before producing artifacts. Repeat the build option for each trait
 and its fixed list of records. Shared parent methods use a single indirect caller.
 Source-level `ref dyn Trait` parameters work without build options. Check
 that forwarding preserves the loan and that capture or task transfer fails.
-Mutable views, stored views and multi-method views remain unsupported.
+Multi-method views keep a two-word layout and share one table per trait
+and concrete record. Mutable views and stored views remain unsupported.
 
 ```sh
 python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py tests/test_dyn_view*.py
 ./crank test tests/pass/traits-method-bounds.crk --backend all
+./crank test tests/pass/dyn-methods.crk --backend all
 ```
 
 ## Networking

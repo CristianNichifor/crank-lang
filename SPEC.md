@@ -4209,14 +4209,15 @@ Not provided yet: trait parameters, associated types of a concrete type,
 
 A non-generic ordinary function may take a shared `ref dyn Shape` parameter.
 Pass `dyn(Shape, ref c)` directly at the call site, where `c` names a plain
-record with a concrete implementation of the method (E223 for a missing
+record with concrete implementations of all methods (E223 for a missing
 implementation). Other arguments of a call creating a loan must be names
 or literals. Bind more complex expressions before the call. A callee may
-forward the view to the same trait parameter or call its method with the
-ordinary qualified spelling `Shape.area(s)`.
+forward the view to the same trait parameter or call a method by qualifying
+it with the trait that declares it, as in `Shape.area(s)`. An inherited
+method keeps its declaring trait, even when two parents use the same name.
 
-The trait, including inherited methods, must have exactly one method with
-a `ref Self` receiver. Additional arguments must be by-value integers,
+The trait must have at least one method. Each method, including inherited
+methods, must have a `ref Self` receiver. Additional arguments must be by-value integers,
 floats or booleans. The result must be one of those scalars or `void`.
 A method needing a capability, another occurrence of `Self`, an associated
 type, a compile-time argument or a mutable receiver cannot be called through
@@ -4224,7 +4225,11 @@ this view (E228). A concrete override is required for a default method.
 
 The view lasts only for the synchronous call. It cannot be stored, returned,
 captured or sent to a task (E171). The caller can change a mutable record
-after the call ends. A view contains two words, a borrowed address and a
-typed function reference. The latter selects the implementation at runtime.
+after the call ends. A view contains two words. The first is the borrowed
+address. For a single method the second word is its typed function reference.
+For multiple methods it points to a shared read-only table of typed function
+references for the trait and concrete record. A table lists supertraits
+recursively in source order before the trait's own methods in declaration
+order. A common ancestor contributes its methods only on its first visit.
 Constructing the view needs no allocator. See
 [borrowed dispatch](docs/reference/borrowed-dispatch.md).

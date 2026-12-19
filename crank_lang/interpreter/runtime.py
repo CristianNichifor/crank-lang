@@ -1702,6 +1702,14 @@ class Interpreter:
         if name == "closure_env_address":
             return EnvPointer(Ref(self.expr(args[0]).data, 0))
         if name == "closure_env_read":
+            if "dyn_table" in n.attrs:
+                key = n.attrs["dyn_table"]
+                if not hasattr(self, "dyn_tables"):
+                    self.dyn_tables = {}
+                if key not in self.dyn_tables:
+                    # Copies of the view share this immutable table.
+                    self.dyn_tables[key] = ReadonlyReference(Cell(self.expr(args[0])))
+                return self.dyn_tables[key]
             address = self.expr(args[0])
             # Erased receiver loans may retain, but never acquire, write access.
             if n.attrs.get("mut_place") and isinstance(address, MutReference): return address

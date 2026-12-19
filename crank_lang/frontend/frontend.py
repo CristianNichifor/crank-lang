@@ -5330,6 +5330,10 @@ class Checker(ViewTypes):
             if ty.name != "buffer" or is_slab(ty): self.fail("E108", "closure_env_address requires a Buffer", args[0])
             return Ty(ENV_POINTER)
         if name == "closure_env_read":
+            if "dyn_table" in n.attrs:
+                # The generated record contains typed adapter references only.
+                self.expr(args[0])
+                return Ty(ENV_POINTER)
             if "dyn_receiver" in n.attrs:
                 # The generated view maker erases a checked shared place.
                 self.expect_type(Ty("ref", n.attrs["dyn_receiver"]), self.expr(args[0]), args[0])
