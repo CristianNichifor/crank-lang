@@ -278,7 +278,7 @@ class Lowerer:
         """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
         if not mapping or not original.attrs.get("bounds"): return mapping
         from crank_lang.frontend.traits import associated_binding, associated_types
-        found = associated_types(self.checker, original)
+        found = associated_types(self.checker, original, concrete_self=original.attrs.get("trait_default"))
         if not found: return mapping
         mapping = dict(mapping)
         for name, (param, trait, method, index, path) in found.items():

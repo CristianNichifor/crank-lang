@@ -280,6 +280,42 @@ fn main() {}
         self.assertIn("Equal__Uid__equal", found)
         self.assertNotIn("Equal__equal", found)
 
+    def test_default_checks_associated_result_before_specialization(self):
+        source = """trait Source {
+    type Item
+    fn read(self: ref Self) -> Item
+    fn copy(self: ref Self) -> Item { return true }
+}
+fn main() {}
+"""
+        self.assertEqual(self.fault(source), "E103")
+
+    def test_default_does_not_conflate_supertrait_associated_names(self):
+        source = """trait Parent {
+    type Item
+    fn read(self: ref Self) -> Item
+}
+trait Child: Parent {
+    type Item
+    fn copy(self: ref Self) -> Item { return Parent.read(self) }
+}
+fn main() {}
+"""
+        self.assertEqual(self.fault(source), "E103")
+
+    def test_inherited_default_cannot_supply_its_own_associated_type(self):
+        source = """trait Source {
+    type Item
+    fn copy(self: ref Self, value: Item) -> Item { return value }
+}
+impl Source for i32 {}
+fn main() {
+    let n: i32 = 1
+    print(Source.copy(n, n))
+}
+"""
+        self.assertEqual(self.fault(source), "E221")
+
     def test_impl_method_overrides_the_default(self):
         ir = compile_source(DEFAULTS + "impl Equal for i32 { fn equal(self: ref i32, other: ref i32) -> bool { return self == other }\n"
                             " fn ne(self: ref i32, other: ref i32) -> bool { return true } }\n"
@@ -686,6 +722,7 @@ fn read_box(comptime T: Type, x: ref T) -> i32 where T: Child { return Child.rea
         from tools.checks import fuzz_differential as fuzz
         root = Path(__file__).resolve().parent / "pass"
         expected = {
+            "traits-default-associated.crk": ["4", "5", "42"],
             "traits-slice-arguments.crk": ["2", "3", "true", "-7", "42"],
             "traits-defaults.crk": ["true", "false", "7", "true", "false", "true", "false", "42", "7", "1", "2", "42", "true", "1"],
             "traits-defaults-modules.crk": ["true", "false", "true", "true", "8", "9", "true", "false", "1", "13"],

@@ -1,0 +1,34 @@
+type Row(comptime T: Type) { values: [2]T }
+
+trait Source {
+    type Item
+    fn copy(self: ref Self) -> Item { return Source.read(self) }
+    fn read(self: ref Self) -> Item
+}
+
+impl(comptime T: Type) Source for Row(T) {
+    fn read(self: ref Self) -> [2]T { return self.values }
+}
+
+impl Source for i32 {
+    fn read(self: ref Self) -> i32 { return self }
+}
+
+fn forward(comptime T: Type, s: ref T) -> T.Item where T: Source {
+    return Source.copy(s)
+}
+
+fn main() {
+    let row = Row(i32) { values: [2]i32 {4, 5} }
+    let n: i32 = 42
+    print(Source.copy(row)[0])
+    print(forward(row)[1])
+    print(forward(n))
+}
+test "defaults bind the associated result for each implementation" {
+    let row = Row(i32) { values: [2]i32 {4, 5} }
+    let n: i32 = 42
+    assert_equal(Source.copy(row)[0], 4)
+    assert_equal(forward(row)[1], 5)
+    assert_equal(forward(n), 42)
+}

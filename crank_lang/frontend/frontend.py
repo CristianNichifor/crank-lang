@@ -3442,6 +3442,7 @@ class Checker(ViewTypes):
                     # T.Item of a bounded parameter is opaque here and fixed per instance.
                     from crank_lang.frontend.traits import associated_types
                     self.generics |= set(associated_types(self, n))
+                    if n.attrs.get("trait_default"): self.generics.update(n.attrs.get("trait_types", ()))
                 self.integer_params = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE}
                 self.assumptions = []
                 try:
@@ -5528,9 +5529,6 @@ class Checker(ViewTypes):
                               "A cell holds bool or an integer of at most 64 bits.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
-                if p.value == "Self" and argument_type.name in self.generics:
-                    for associated in fn.attrs.get("trait_types", ()):
-                        mapping[associated] = Ty(f"{argument_type.name}.{associated}")
                 if fn.attrs.get("bounds"):
                     from crank_lang.frontend.traits import bind_associated, check_bound
                     check_bound(self, fn, p, argument_type, arg)
@@ -5735,9 +5733,6 @@ class Checker(ViewTypes):
                 and value not in self.reported_cell_elements:
             self.fail("E760", f"atomic.AtomicCell({value}) is not allowed", arg,
                       "A cell holds bool or an integer of at most 64 bits.")
-        if parameter == "Self" and value.name in self.generics:
-            for associated in fn.attrs.get("trait_types", ()):
-                mapping[associated] = Ty(f"{value.name}.{associated}")
         if fn.attrs.get("bounds"):
             from crank_lang.frontend.traits import bind_associated, check_bound
             check_bound(self, fn, p, value, arg)
