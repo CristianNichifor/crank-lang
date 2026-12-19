@@ -29,6 +29,82 @@ class LoopbackReadTests(unittest.TestCase):
                     if connection._socket.fileno() != -1:
                         self.assertEqual(connection._socket.gettimeout(), probe._TIMEOUT)
 
+    def test_writer_checks_bounds_and_deadline_before_sending(self):
+        with self.pair() as (client, peer):
+            writer = client.cancellable_writer(0)
+            with patch.object(socket.socket, 'send') as send:
+                for invalid in (b'', bytes(probe._LIMIT + 1), bytearray(1)):
+                    with self.assertRaises(ValueError):
+                        writer.write(invalid)
+                with self.assertRaises(probe._DeadlineExceeded):
+                    writer.write(b'a')
+                writer.cancel()
+                with self.assertRaises(CancelledError):
+                    writer.write(b'b')
+                send.assert_not_called()
+            self.assertEqual(client.cancellable_writer().write(b'c'), 1)
+            buf = bytearray(1)
+            self.assertEqual(peer.read_into(buf), 1)
+            self.assertEqual(buf, b'c')
+
+    def test_stale_writable_event_cannot_extend_deadline(self):
+        with self.pair() as (client, peer):
+            writer = client.cancellable_writer(100_000_000)
+            with (patch.object(probe, 'monotonic_ns', side_effect=[0, 0, 0, 1, 100_000_000]),
+                  patch.object(socket.socket, 'send', side_effect=BlockingIOError) as send):
+                with self.assertRaises(probe._DeadlineExceeded):
+                    writer.write(b'x')
+                send.assert_called_once_with(b'x')
+            self.assertEqual(client._socket.gettimeout(), probe._TIMEOUT)
+            client.close()
+            self.assertEqual(peer.read_into(bytearray(1)), 0)
+            with self.assertRaisesRegex(ValueError, 'closed'):
+                writer.write(b'y')
+
+    def test_partial_send_wins_cancel_and_is_never_replayed(self):
+        with self.pair() as (client, peer):
+            writer = client.cancellable_writer()
+            send = socket.socket.send
+
+            def partial(stream, data):
+                count = send(stream, data[:1])
+                writer.cancel()
+                return count
+
+            with patch.object(socket.socket, 'send', partial):
+                self.assertEqual(writer.write(b'ab'), 1)
+                with self.assertRaises(CancelledError):
+                    writer.write(b'b')
+            client.close()
+            buf = bytearray(2)
+            self.assertEqual(peer.read_into(buf), 1)
+            self.assertEqual(buf, b'a\0')
+            self.assertEqual(peer.read_into(buf), 0)
+
+    def test_busy_stream_refuses_overlapping_transfers_and_close(self):
+        with self.pair() as (client, peer):
+            writer = client.cancellable_writer()
+            reader = client.cancellable_reader()
+
+            def ready(selector, timeout):
+                for call in (client.close, lambda: client.write(b'a'),
+                             lambda: client.read_into(bytearray(1)),
+                             lambda: reader.read_into(bytearray(1)),
+                             lambda: writer.write(b'b')):
+                    with self.assertRaisesRegex(RuntimeError, 'busy'):
+                        call()
+                writer.cancel()
+                return [True]
+
+            with patch.object(selectors.DefaultSelector, 'select', ready):
+                with self.assertRaises(CancelledError):
+                    writer.write(b'c')
+            self.assertEqual(client._socket.gettimeout(), probe._TIMEOUT)
+            self.assertEqual(client.write(b'd'), 1)
+            buf = bytearray(1)
+            self.assertEqual(peer.read_into(buf), 1)
+            self.assertEqual(buf, b'd')
+
     def test_deadline_and_host_timeout_leave_stream_usable(self):
         with self.pair() as (client, peer):
             buf = bytearray(b'???')
@@ -61,6 +137,8 @@ class LoopbackReadTests(unittest.TestCase):
             with patch.object(selectors.DefaultSelector, 'select', wait):
                 pending = pool.submit(reader.read_into, buf)
                 self.assertTrue(entered.wait(2))
+                with self.assertRaisesRegex(RuntimeError, 'busy'):
+                    peer.cancellable_writer().write(b'x')
                 reader.cancel()
                 with self.assertRaises(CancelledError):
                     pending.result(timeout=2)

@@ -3,7 +3,7 @@ from concurrent.futures import CancelledError
 from contextlib import contextmanager
 import selectors
 import socket
-from threading import Event
+from threading import Event, Lock
 from time import monotonic_ns
 
 from crank_lang.interpreter._network_policy import _NetworkPolicy
@@ -60,6 +60,25 @@ class _Connection:
 
     def __init__(self, stream):
         self._socket = stream
+        self._busy = Lock()
+
+    @contextmanager
+    def _exclusive(self):
+        # Nonblocking mode is shared by every borrower of this socket.
+        if not self._busy.acquire(blocking=False):
+            raise RuntimeError("connection busy")
+        try:
+            yield
+        finally:
+            self._busy.release()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        # Let any outstanding bounded call restore the mode before teardown.
+        with self._busy:
+            self._socket.close()
 
     def _open(self):
         if self._socket.fileno() == -1:
@@ -67,7 +86,8 @@ class _Connection:
         return self._socket
 
     def close(self):
-        self._open().close()
+        with self._exclusive():
+            self._open().close()
 
     def _read_socket(self, buffer):
         # A zero result means peer EOF, so never issue a zero-length read.
@@ -77,27 +97,36 @@ class _Connection:
         return stream
 
     def read_into(self, buffer):
-        return self._read_socket(buffer).recv_into(buffer)
+        with self._exclusive():
+            return self._read_socket(buffer).recv_into(buffer)
 
     def cancellable_reader(self, deadline_ns=None):
         """Borrow this exact connection with an optional absolute monotonic deadline."""
         self._open()
         return _CancellableReader(self, deadline_ns)
 
-    def write(self, data):
+    def cancellable_writer(self, deadline_ns=None):
+        self._open()
+        return _CancellableWriter(self, deadline_ns)
+
+    def _write_socket(self, data):
         stream = self._open()
         if type(data) is not bytes or not 1 <= len(data) <= _LIMIT:
             raise ValueError("expected bounded nonempty bytes")
+        return stream
+
+    def write(self, data):
         # A short send belongs to the caller. Never retry a partial write.
-        return stream.send(data)
+        with self._exclusive():
+            return self._write_socket(data).send(data)
 
 
 class _DeadlineExceeded(TimeoutError):
     """The caller's deadline expired before the socket timeout."""
 
 
-class _CancellableReader:
-    """Exclusive stream access during read_into. Only cancel can run concurrently.
+class _CancellableTransfer:
+    """Exclusive stream access during each transfer. Only cancel can run concurrently.
 
     Check a sticky signal at most 20 ms of requested wait apart, without
     opening another socket. Scheduling delays can extend that interval.
@@ -123,17 +152,16 @@ class _CancellableReader:
                 raise _DeadlineExceeded
             return self._deadline_ns - now
         if now >= timeout_ns:
-            raise TimeoutError("socket read timed out")
+            raise TimeoutError("socket transfer timed out")
         return timeout_ns - now
 
-    def read_into(self, buffer):
-        stream = self._connection._read_socket(buffer)
+    def _transfer(self, stream, event, operation, data):
         timeout = stream.gettimeout()
         timeout_ns = monotonic_ns() + int(timeout * 1_000_000_000)
-        # A stopped read needs no selector and leaves socket mode untouched.
+        # A stopped transfer needs no selector and leaves socket mode untouched.
         self._remaining(timeout_ns)
         with selectors.DefaultSelector() as selector:
-            selector.register(stream, selectors.EVENT_READ)
+            selector.register(stream, event)
             stream.setblocking(False)
             try:
                 while True:
@@ -142,13 +170,27 @@ class _CancellableReader:
                         continue
                     self._remaining(timeout_ns)
                     try:
-                        # Once consumed, report bytes or EOF even if cancellation races.
-                        return stream.recv_into(buffer)
+                        # A completed transfer wins a racing cancellation.
+                        return operation(data)
                     except BlockingIOError:
                         # Readiness can go stale. Keep both absolute time limits.
                         continue
             finally:
                 stream.settimeout(timeout)
+
+
+class _CancellableReader(_CancellableTransfer):
+    def read_into(self, buffer):
+        with self._connection._exclusive():
+            stream = self._connection._read_socket(buffer)
+            return self._transfer(stream, selectors.EVENT_READ, stream.recv_into, buffer)
+
+
+class _CancellableWriter(_CancellableTransfer):
+    def write(self, data):
+        with self._connection._exclusive():
+            stream = self._connection._write_socket(data)
+            return self._transfer(stream, selectors.EVENT_WRITE, stream.send, data)
 
 
 @contextmanager
@@ -159,7 +201,8 @@ def _connect(policy: _NetworkPolicy, remote):
         stream.connect(target)
         if _wire(stream.getpeername()) != remote:
             raise PermissionError("connected endpoint differs")
-        yield _Connection(stream)
+        with _Connection(stream) as connection:
+            yield connection
 
 
 @contextmanager
@@ -180,7 +223,8 @@ def _accept(server, listener):
     with stream:
         stream.settimeout(_TIMEOUT)
         listener.accept(_wire(peer))
-        yield _Connection(stream)
+        with _Connection(stream) as connection:
+            yield connection
 
 
 def _require_datagram(sock):

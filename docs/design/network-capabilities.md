@@ -125,13 +125,21 @@ The enclosing scope closes any remaining connection even on failure.
 This models lifetime rules in a trusted Python harness. Checker enforcement
 and native and Wasm resource handling remain open.
 
+The probe also lends a cancellable reader or writer with an optional absolute
+monotonic deadline. A transfer holds the connection exclusively until it
+restores the socket timeout. Overlapping transfers and explicit close fail
+while it is busy. Scope exit waits for the bounded operation. Cancellation
+takes priority at readiness checkpoints. A completed send or receive always
+reports its byte count, even when cancellation races with a partial transfer.
+The probe never resends a suffix or runs writes in parallel.
+
 The TCP probe can consume one response from the offline resolver below.
 It checks every answer against the caller's outbound grants and the loopback
 restriction before opening a socket. It connects to the first numeric answer
 once, without a second lookup or fallback to another destination.
 
 Run the bounded fixtures with
-`python3 -m unittest discover -s tests -p test_loopback_probe.py`.
+`python3 -m unittest discover -s tests -p 'test_loopback_*.py'`.
 The Python test harness owns the sockets and policies. There is no guest
 socket API, DNS lookup, new permission or production runtime import.
 
