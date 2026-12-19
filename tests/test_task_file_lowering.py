@@ -157,20 +157,32 @@ class TaskFileLoweringTests(unittest.TestCase):
         expected = '98 121\n99 120\n97 120\n'
         self.run_generated(source, expected, 2, ('-O2',), 2 if sys.platform in ('linux', 'darwin') else 0)
 
-    def test_read_pair_rechecks_held_identity_each_iteration(self):
-        ir = checked(OFFSETS_FIXTURE)
+    def check_loop_pair(self, path, expected):
+        ir = checked(path)
         self.assertFalse(any('conditional' in entry for entry in report(ir)))
         preview = report(ir, experimental_file_pairs=True)
         self.assertEqual([entry['conditional']['companion'] for entry in preview], ['second', 'first'])
-        ordinary = self.generated(False, OFFSETS_FIXTURE)
-        source = self.generated(True, OFFSETS_FIXTURE)
+        ordinary = self.generated(False, path)
+        source = self.generated(True, path)
         self.assertEqual(source.count('uni_task_file_pair('), 2)  # helper and one static site
         # The third open uses a hardlink to the first file. Trace requires
         # worker dispatch twice, then source-order caller fallback. The last
         # byte on each iteration checks that read_at left the cursor alone.
-        expected = '97 122\n120\n98 120\n120\n99 98\n97\n'
         self.run_generated(ordinary, expected, 2, ('-O2',), 0)
         self.run_generated(source, expected, 2, ('-O2',), 3 if sys.platform in ('linux', 'darwin') else 0)
+
+    def test_read_pair_rechecks_held_identity_each_iteration(self):
+        self.check_loop_pair(OFFSETS_FIXTURE, '97 122\n120\n98 120\n120\n99 98\n97\n')
+
+    def test_range_rechecks_positions_and_identity_before_each_step(self):
+        # The defer around the right handle gives each iteration its own
+        # cleanup scope. Use the u64 counter directly as the read_at offset.
+        text = OFFSETS_FIXTURE.read_text().replace('let offsets = [3]u64 { 2, 0, 1 }', 'let limit: u64 = 3')
+        text = text.replace('for offset in offsets', 'for offset in 0..limit').replace('offset == 1', 'offset == 2')
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'range.crk'
+            path.write_text(text)
+            self.check_loop_pair(path, '97 120\n120\n98 121\n120\n99 99\n97\n')
 
     def test_private_driver_keeps_capability_checks(self):
         with tempfile.TemporaryDirectory() as temp:
