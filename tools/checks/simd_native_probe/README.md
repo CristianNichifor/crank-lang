@@ -147,8 +147,12 @@ minus one, unsigned wrap and a mismatch in the last lane.
 The floating-point fixture checks rounding, NaNs, signed zeros, subnormals,
 selection and extrema on both lane widths. The runner executes scalar and
 vector builds at `-O0` and `-O2` under QEMU. With automatic vectorization
-disabled it checks the unoptimized guest objects for packed add, subtract,
-multiply and divide on both widths before linking the C runtime.
+disabled it inspects each unoptimized specialization before linking the C
+runtime. Both lane widths must use packed arithmetic, square root, absolute
+value and comparison-based selection. Each minimum and maximum must perform
+a second packed blend for unordered inputs. The same operations in the
+scalar build must stay scalar. These checks require a Zig toolchain with
+the Clang elementwise square root builtin.
 
 The runner also cross-compiles all eight integer shapes in both modes
 for addition, subtraction, multiplication and comparison. It verifies

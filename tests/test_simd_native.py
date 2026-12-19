@@ -241,3 +241,33 @@ fn main() {
             wasm = subprocess.run(["clang", "--target=wasm32", "-ffreestanding", "-E", "-P", source],
                                   capture_output=True, check=True, timeout=30)
             self.assertNotIn(b"u_vector_", wasm.stdout)
+
+
+class Arm64FloatProbeTests(unittest.TestCase):
+    def test_packed_instructions_must_belong_to_the_right_specialization(self):
+        from tools.checks.simd_native_probe.arm64 import check_float_ops
+
+        def function(name, shape, *instructions):
+            symbol = f"u_function_core_simd_float_{name}_{'a' if shape == '4s' else 'b'}"
+            return f"0000 <{symbol}>:\n" + "".join(f"  00: deadbeef {op} v0.{width}, v1.{width}\n"
+                                                  for op, width in instructions)
+
+        asm = ""
+        for shape in ("4s", "2d"):
+            for name in ("add", "sub", "mul", "div"):
+                asm += function(name, shape, ("f" + name, shape))
+            asm += function("square_root", shape, ("fsqrt", shape))
+            asm += function("abs", shape, ("and", "16b"))
+            for name in ("select_less", "min", "max"):
+                blends = [("bsl", "16b")] * (1 if name == "select_less" else 2)
+                asm += function(name, shape, ("fcmgt", shape), *blends)
+        check_float_ops(asm, True)
+        with self.assertRaisesRegex(RuntimeError, "scalar build"):
+            check_float_ops(asm, False)
+        with self.assertRaisesRegex(RuntimeError, "lane width for square_root"):
+            check_float_ops(asm.replace("fsqrt v0.2d", "fsqrt v0.4s"), True)
+        with self.assertRaisesRegex(RuntimeError, "packed abs"):
+            check_float_ops(asm.replace("and v0", "mov v0", 1), True)
+        with self.assertRaisesRegex(RuntimeError, "blend count for max"):
+            missing, _, suffix = asm.rpartition("bsl v0")
+            check_float_ops(missing + "mov v0" + suffix + function("unused", "2d", ("bsl", "16b")), True)

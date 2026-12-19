@@ -88,6 +88,43 @@ def corners(qemu, enabled):
     execute(qemu, obj, driver)
 
 
+def check_float_ops(asm, vector):
+    """Match packed instructions inside each unoptimized Crank specialization."""
+    operations = {"add": "fadd", "sub": "fsub", "mul": "fmul", "div": "fdiv",
+                  "square_root": "fsqrt", "abs": "and|fabs",
+                  "select_less": "fcmgt", "min": "fcmgt", "max": "fcmgt"}
+    if not vector and re.search(r"\bf(?:add|sub|mul|div|sqrt)\s+v[0-9]+\.(4s|2d),", asm):
+        raise RuntimeError("Unexpected packed arithmetic in scalar build")
+    # A packed compare elsewhere in the program cannot prove that a
+    # particular select or extremum used a packed implementation.
+    bodies = re.findall(r"(?m)^[0-9a-f]+ <u_function_core_simd_float_(\w+)_[0-9a-f]+>:\n"
+                        r"((?:[ \t]*[0-9a-f]+:.*\n)+)", asm)
+    for name, opcode in operations.items():
+        functions = [body for operation, body in bodies if operation == name]
+        if len(functions) != 2:
+            raise RuntimeError(f"Expected two specializations for {name}, found {len(functions)}")
+        found = []
+        for body in functions:
+            shapes = re.findall(rf"\b(?:{opcode})\s+v[0-9]+\.(4s|2d|16b),", body)
+            blends = re.findall(r"\b(?:bsl|bit|bif)\s+v[0-9]+\.16b,", body)
+            if not vector:
+                if shapes or blends:
+                    raise RuntimeError(f"Unexpected packed {name} in scalar build")
+                continue
+            if len(shapes) != 1:
+                raise RuntimeError(f"Expected one packed {name} per specialization, got {shapes}")
+            # AArch64 bitwise AND clears sign bits as a byte vector.
+            if name == "abs":
+                continue
+            found.extend(shapes)
+            if name in ("select_less", "min", "max"):
+                # The second blend replaces unordered extrema with NaNs.
+                if len(blends) != (1 if name == "select_less" else 2):
+                    raise RuntimeError(f"Wrong blend count for {name} {shapes[0]}")
+        if vector and name != "abs" and sorted(found) != ["2d", "4s"]:
+            raise RuntimeError(f"Missing packed lane width for {name}, found {found}")
+
+
 def floating_point(qemu):
     """Run IEEE corner cases from public scalar and vector builds."""
     fixture = ROOT / "tests/pass/simd-float.crk"
@@ -109,11 +146,7 @@ def floating_point(qemu):
             if level == "-O0":
                 asm = run("llvm-objdump", "-d", obj, stdout=subprocess.PIPE).stdout
                 obj.with_suffix(".asm").write_text(asm)
-                for shape in ("4s", "2d"):
-                    for op in ("fadd", "fsub", "fmul", "fdiv"):
-                        packed = re.search(rf"\b{op}\s+v[0-9]+\.{shape},", asm)
-                        if bool(packed) != (mode == "vector"):
-                            raise RuntimeError(f"Unexpected {op} {shape} selection in {obj}")
+                check_float_ops(asm, mode == "vector")
             execute(qemu, obj, driver, ["-fsanitize=undefined"])
             passed.append(f"{mode}{level}")
     return passed
