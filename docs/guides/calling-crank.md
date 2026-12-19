@@ -34,7 +34,11 @@ where the tool is installed.
   - A record is a `ctypes.Structure`; its size, alignment and field offsets are asserted at import.
     A pointer field is a `ctypes.POINTER` of its type and a C function field a `ctypes.CFUNCTYPE`.
   - A slice takes `bytes`, a `bytearray`, a `memoryview`, a ctypes array or a sequence of values. A
-    `mut` slice is written in place, so it needs a writable buffer: `bytes` raises `TypeError`.
+    `mut` slice is written in place, so it needs a writable, C-contiguous buffer.
+    Read-only or strided buffers raise `TypeError`. The start of a nonempty buffer
+    passed directly to C must be aligned for the element type or the binding raises
+    `ValueError`. For example, a one-byte offset into a bytearray can misalign an
+    `i32` slice.
   - An export that can fail returns its value or raises the class of its error enum, a subclass of
     `CrankError` with `code`, `name` and the message as its text.
   - `on_trap(hook)` gives the report of a failed check to `hook` as text before the process ends;

@@ -265,7 +265,10 @@ class CrankError(Exception):
 
 def _slice(element, value, mutable):
     """The pointer and count of a slice parameter; a mutable one is written in place, so it needs a writable buffer."""
-    if isinstance(value, ctypes.Array) and value._type_ is element: return value, len(value)
+    if isinstance(value, ctypes.Array) and value._type_ is element:
+        if len(value) and ctypes.addressof(value) % ctypes.alignment(element):
+            raise ValueError(f"unaligned buffer for {{element.__name__}}")
+        return value, len(value)
     size = ctypes.sizeof(element)
     if mutable or isinstance(value, (bytes, bytearray, memoryview)):
         view = memoryview(value)
@@ -273,7 +276,12 @@ def _slice(element, value, mutable):
         if view.nbytes % size: raise ValueError(f"{{view.nbytes}} bytes are not a whole number of {{element.__name__}}")
         count = view.nbytes // size
         if not count: return None, 0
-        return ((element * count).from_buffer(value) if mutable else (element * count).from_buffer_copy(view.tobytes())), count
+        if not mutable: return (element * count).from_buffer_copy(view.tobytes()), count
+        if not view.c_contiguous: raise TypeError("a mut slice needs a C-contiguous buffer")
+        array = (element * count).from_buffer(view)
+        if ctypes.addressof(array) % ctypes.alignment(element):
+            raise ValueError(f"unaligned buffer for {{element.__name__}}")
+        return array, count
     values = list(value)
     return ((element * len(values))(*values) if values else None), len(values)
 '''
@@ -354,18 +362,27 @@ def python_binding(surface):
         raw, value = f"_{function.symbol}", None if function.value == VOID else typed(function.value)
         while raw in own or raw in taken: raw += "_"  # private to the binding, so it gives way to every other name
         taken[raw] = f"the C function of the export {function.symbol}"
-        argtypes, parameters, prepare, arguments = [], [], [], []
-        local = {"out", "code"}
+        argtypes, prepare, arguments = [], [], []
+        local = {"out", "code", raw}
+        if function.fallible:
+            local.add(enums.get(function.error, "CrankError"))
+            if value: local.update(("ctypes", value))
         for param in function.params:
-            name = _py_name(param.name)
+            if param.type.name == "slice":
+                local.update(("_slice", "ctypes", typed(param.type.elem)))
+        def fresh(name):
             while name in local: name += "_"
             local.add(name)
-            parameters.append(name)
+            return name
+        # Reserve public parameters before choosing hidden slice counts.
+        parameters = [fresh(_py_name(param.name)) for param in function.params]
+        for param, name in zip(function.params, parameters):
             if param.type.name == "slice":
                 element = typed(param.type.elem)
                 argtypes += [f"ctypes.POINTER({element})", "ctypes.c_size_t"]
-                prepare.append(f"    {name}, {name}_len = _slice({element}, {name}, {bool(param.mutable)})")
-                arguments += [name, f"{name}_len"]
+                count = fresh(f"{name}_len")
+                prepare.append(f"    {name}, {count} = _slice({element}, {name}, {bool(param.mutable)})")
+                arguments += [name, count]
             else:
                 argtypes.append(typed(param.type))
                 arguments.append(name)

@@ -108,6 +108,37 @@ class PythonBinding(CExportTestCase):
         self.assertEqual(self.call(BORDER, BORDER_HOST), [
             "2.0 1.0 6.0 6 12 b'\\x00\\x00\\x00' True 0", 'a mut slice needs a writable buffer, such as a bytearray'])
 
+    def test_typed_slice_buffers_and_hidden_length_names(self):
+        library = """error Bad { Empty }
+export extern "C" fn write_first(data: mut []i32, data_len: i32, ctypes: i32) -> Bad!i32 {
+    if data.len == 0 { fail Bad.Empty }
+    data[0] = data_len
+    return ctypes
+}
+export extern "C" fn read_first(data_len: i32, data: []i32) -> i32 {
+    return data[0] + data_len
+}
+"""
+        host = """import ctypes, sys
+from array import array
+sys.path.insert(0, sys.argv[1])
+import module_ctypes as module
+values = array("i", [11, 12, 13, 14])
+print(module.write_first(memoryview(values)[1:3], data_len=72, ctypes_=99), list(values))
+raw = bytearray(9)
+view = memoryview(raw)[1:]
+print(module.read_first(42, view))
+for buf in (view, (ctypes.c_int32 * 2).from_buffer(raw, 1), memoryview(values)[::2]):
+    try: module.write_first(buf, 77, 99)
+    except (ValueError, TypeError) as error: print(type(error).__name__)
+print(list(values), any(raw))
+try: module.write_first(memoryview(values)[:0], 77, 99)
+except module.Bad as error: print(error.name)
+"""
+        self.assertEqual(self.call(library, host), [
+            "99 [11, 72, 13, 14]", "42", "ValueError", "ValueError", "TypeError",
+            "[11, 72, 13, 14] False", "Empty"])
+
     def test_a_failed_call_raises_the_class_of_its_error_enum(self):
         self.assertEqual(self.call(SOURCE, ERRORS_HOST), [
             '420 None True', '3 104 0.5',
