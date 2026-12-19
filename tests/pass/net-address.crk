@@ -384,3 +384,51 @@ test "invalid network prefixes" {
     assert(!net_address.contains(net_address.Prefix { network, length: 24 }, network))
     assert(!net_address.contains(net_address.Prefix { network, length: 255 }, network))
 }
+
+fn check_prefix_text(input: []u8, expected: []u8) -> net_address.Error!void {
+    let range = try net_address.parse_prefix(input)
+    mut buf = [45]u8 { repeat 33 }
+    let count = try net_address.write_prefix(range, mut buf[1..expected.len + 1])
+    assert_equal(count, expected.len)
+    assert(buf[1..count + 1] == expected)
+    assert_equal(buf[0], 33)
+    assert_equal(buf[count + 1], 33)
+    assert(range == try net_address.parse_prefix(buf[1..count + 1]))
+    let saved = buf
+    let unused = net_address.write_prefix(range, mut buf[0..count - 1]) catch |why| {
+        assert(why == net_address.Error.NoRoom)
+        assert_equal(saved, buf)
+        return
+    }
+    assert(false)
+}
+
+test "canonical CIDR text with exact and short output buffers" {
+    try check_prefix_text("192.0.2.129/25", "192.0.2.128/25")
+    try check_prefix_text("255.255.255.255/32", "255.255.255.255/32")
+    try check_prefix_text("2001:DB8::1/0", "::/0")
+    try check_prefix_text("2001:0DB8:0:0:0001:0:0:FFFF/120", "2001:db8::1:0:0:ff00/120")
+    try check_prefix_text("::FFFF:C000:201/120", "::ffff:192.0.2.0/120")
+    let longest = view("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128")
+    try check_prefix_text(longest, longest)
+    assert_equal(live_allocations(), 0)
+}
+
+fn reject_prefix_text(range: net_address.Prefix) {
+    mut buf = [43]u8 { repeat 33 }
+    let unused = net_address.write_prefix(range, mut buf) catch |why| {
+        assert(why == net_address.Error.InvalidPrefix)
+        assert_equal(buf, [43]u8 { repeat 33 })
+        return
+    }
+    assert(false)
+}
+
+test "malformed prefixes cannot acquire valid network spellings" {
+    let v4 = try net_address.parse_address("192.0.2.1")
+    let v6 = try net_address.parse_address("::1")
+    reject_prefix_text(net_address.Prefix { network: v4, length: 24 })
+    reject_prefix_text(net_address.Prefix { network: v4, length: 33 })
+    reject_prefix_text(net_address.Prefix { network: v6, length: 0 })
+    reject_prefix_text(net_address.Prefix { network: v6, length: 129 })
+}

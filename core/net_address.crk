@@ -390,6 +390,22 @@ pub fn contains(range: Prefix, address: Address) -> bool {
     return candidate.network == range.network
 }
 
+/// Write a canonical CIDR prefix. 43 bytes always suffice. A malformed
+/// prefix matches nothing, so never silently turn it into a valid network.
+pub fn write_prefix(range: Prefix, out: mut []u8) -> Error!usize {
+    if !contains(range, range.network) { fail Error.InvalidPrefix }
+    mut buf = [43]u8 { repeat 0 }
+    mut at: usize = 0
+    match range.network {
+        Address.IPv4(value) { at = try dotted(mut buf, 0, value.octets) }
+        Address.IPv6(value) { at = try ipv6_body(mut buf, value.octets) }
+    }
+    buf[at] = '/'
+    at += 1
+    at += try write_decimal(mut buf, at, range.length as u16)
+    return finish(buf[0..at], mut out)
+}
+
 /// A numeric address prefix paired with an inclusive port interval.
 /// This value carries no host authority. Reversed intervals match nothing.
 pub type EndpointRange { addresses: Prefix, first: u16, last: u16 }
