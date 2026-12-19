@@ -12,6 +12,7 @@ from crank_lang.tooling.doc_tests import examples
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = examples(ROOT / 'docs/reference/wasm-workers.md')[0].source
+TRIPLE = ROOT / 'tools/checks/wasm_thread_probe/spawn_three.crk'
 TOOLCHAIN = all(shutil.which(name) for name in ('clang', 'wasm-ld', 'node'))
 
 
@@ -30,11 +31,113 @@ class WasmWorkersCliTests(unittest.TestCase):
             row = json.loads(result.stdout)
             self.assertEqual((row['result'], row['submissions']), (-37, 1))
             self.assertGreater(row['threadId'], 0)
+            self.assertNotIn('threadIds', row)
             plain = self.cli(folder, 'build', source.name, '--target', 'wasm', '-o', 'plain')
             self.assertEqual(plain.returncode, 0, plain.stderr)
             module = (Path(folder) / 'plain/module.wasm').read_bytes()
             self.assertNotIn(b'start_worker', module)
             self.assertNotIn(b'run_peer', module)
+
+    def test_bad_worker_count_rejected_before_compilation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for count in ('0', '3'):
+                result = self.cli(folder, 'run-wasm-workers', 'missing.crk', '--workers', count)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('--workers', result.stderr)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_two_workers_reuse_borrowed_frames_and_skip_pairs(self):
+        # Four triples, one pair, another four triples and a final pair.
+        # The second worker skips generations 5 and 10. check() verifies
+        # both joined values and the exact mutated ranges on each call.
+        pair = PROGRAM.split('fn main(')[0]
+        source = TRIPLE.read_text().split('fn main(')[0] + pair + """
+fn main(host: Host) -> i32 {
+    for i in 0..2 {
+        if check(task.parallel(host)) != 0 { return 1 }
+        let total = compute(task.parallel(host), 17) catch return 2
+        if total != 289 { return 3 }
+    }
+    return 0
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'mixed.crk'
+            program.write_text(source)
+            result = self.cli(folder, 'run-wasm-workers', program.name, '--workers', '2')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout)
+            self.assertEqual((row['result'], row['submissions']), (0, 10))
+            self.assertEqual(len(row['threadIds']), 2)
+            first, second = row['threadIds']
+            self.assertEqual(row['threadId'], first)
+            self.assertNotEqual(first, second)
+            self.assertGreater(min(first, second), 0)
+
+            # A limit of two workers does not create an idle second peer.
+            program.write_text(PROGRAM)
+            pair = self.cli(folder, 'run-wasm-workers', program.name, '--workers', '2')
+            self.assertEqual(pair.returncode, 0, pair.stderr)
+            row = json.loads(pair.stdout)
+            self.assertEqual((row['result'], row['submissions']), (0, 1))
+            self.assertEqual(row['threadIds'], [row['threadId']])
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_either_peer_can_trap_without_publishing_a_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'trap.crk'
+            # The right and middle frames receive 12 and 11 respectively.
+            for rounds in (11, 12):
+                with self.subTest(rounds=rounds):
+                    program.write_text(TRIPLE.read_text().replace(
+                        'return part[0] + part[1]', f'return part[0] / (rounds % {rounds})'))
+                    result = self.cli(folder, 'run-wasm-workers', program.name, '--workers', '2')
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertIn('Wasm worker trapped in task group 1', result.stderr)
+                    self.assertNotIn('Traceback', result.stderr)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_owner_trap_retires_both_pending_tickets(self):
+        from crank_lang.backends.c import wasm_tasks
+        from crank_lang.frontend.modules import compile_path
+
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'owner.crk'
+            program.write_text(TRIPLE.read_text().replace(
+                'return part[0] + part[1]', 'return part[0] / (rounds % 10)'))
+            _, checker, diagnostics, _ = compile_path(program, target='wasm')
+            self.assertEqual(diagnostics, [])
+            wasm_tasks.build(checker, Path(folder), workers=2)
+            # Delay both real workers' deliveries until the owner abandons
+            # its frame. Neither ticket may still be claimable on teardown.
+            harness = Path(folder) / 'hold.mjs'
+            harness.write_text("""
+import assert from 'node:assert/strict';
+import {Worker} from 'node:worker_threads';
+const {execute, load} = await import(process.argv[2]);
+const module = load('.', 'threaded');
+let memory;
+WebAssembly.Memory = class extends WebAssembly.Memory {
+    constructor(layout) { super(layout); memory = this; }
+};
+const held = [];
+const send = Worker.prototype.postMessage;
+Worker.prototype.postMessage = function(message, ...rest) {
+    if (message.ticket) held.push(message.ticket);
+    else send.call(this, message, ...rest);
+};
+await assert.rejects(execute(module, true, 2), WebAssembly.RuntimeError);
+assert.equal(held.length, 2);
+const words = new Uint32Array(memory.buffer, 65536, 2);
+const cancelled = (1 << 16) | 3;
+assert.deepEqual([...words], [cancelled, cancelled]);
+const late = new WebAssembly.Instance(module, {env: {memory, start_worker() {assert.fail();}}});
+assert.equal(late.exports.run_peer(held[0]), 0);
+assert.equal(late.exports.run_peer_second(held[1]), 0);
+""")
+            host = ROOT / 'runtime/js/wasm-tasks.mjs'
+            subprocess.run(['node', harness, host.as_uri()], cwd=folder, check=True, timeout=30)
 
     @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
     def test_peer_trap_wakes_join_and_identifies_failing_group(self):
