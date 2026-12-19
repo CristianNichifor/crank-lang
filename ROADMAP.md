@@ -5,7 +5,7 @@ cases, checked runtime failures, and ownership/lifetime sanitizer coverage.
 The implementation history up to 2026-12-10 is in
 [docs/history/roadmap-history.md](docs/history/roadmap-history.md).
 
-## Status through #246 (2026-12-19)
+## Status through #247 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -25,7 +25,11 @@ The latest merged changes on `dev` include the following.
   lifetime of by-value parameters.
 - [#246](https://github.com/CristianNichifor/crank-lang/pull/246) added
   internal opt-in integer SIMD lowering for Direct Wasm and native wrapping
-  addition on 8-bit and 16-bit lanes. Scalar builds remain the default.
+  addition on 8-bit and 16-bit lanes.
+- [#247](https://github.com/CristianNichifor/crank-lang/pull/247) added
+  opt-in Direct Wasm floating-point vector lowering, module feature
+  metadata and a checksum workload. Scalar builds remain the default.
+  The 51 experimental instruction prices still require review.
 
 The scheduler still runs host effects on the caller. Guarded parallel reads,
 Wasm worker startup, cancellable reads, file timestamps, locking and dynamic

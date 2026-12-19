@@ -309,8 +309,9 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
   `x86_64-pc-windows-msvc` rejects. `NativeTarget` in
   `crank_lang/backends/c/native_build.py` now picks the options per object
   format, and on Windows a build links `program.exe` with lld-link. The DLL
-  link explicitly exports entry points. Native LTO and tests that run
-  `output/program` by that name still need attention. The entries stay
+  link explicitly exports entry points. Explicit thin and full LTO builds
+  use `lld-link` on Windows. The default LTO selection is unchanged.
+  Tests that run `output/program` by that name still need attention. The entries stay
   until a Windows run shows which pass.
 - More test helpers import the POSIX `resource` module.
 - Host differences: the temporary folder is an 8.3 short path (`RUNNER~1`)
