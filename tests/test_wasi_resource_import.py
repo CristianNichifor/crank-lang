@@ -10,6 +10,7 @@ import unittest
 
 from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
+from tools.checks.wasm_input_component import encode_input, input_guest
 from tools.checks.wasm_pollable_component import encode_clock, encode_consumer
 
 
@@ -141,6 +142,22 @@ class WasiResourceImportTests(unittest.TestCase):
         with self.assertRaisesRegex(wasmtime.WasmtimeError, 'unknown handle index'):
             run(store)
 
+    @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
+    def test_input_component_import_scope(self):
+        import wasmtime
+        from wasmtime import component
+
+        engine = wasmtime.Engine()
+        loaded = component.Component(engine, encode_input(input_guest()))
+        self.assertEqual(set(loaded.type.imports(engine)), {
+            'wasi:cli/stdin@0.2.3', 'wasi:clocks/monotonic-clock@0.2.3',
+            'wasi:io/error@0.2.3', 'wasi:io/poll@0.2.3', 'wasi:io/streams@0.2.3',
+        })
+        with self.assertRaises(wasmtime.WasmtimeError):
+            component.Component(engine, encode_clock(input_guest()))
+        with self.assertRaisesRegex(ValueError, 'without imports'):
+            encode_component(input_guest(), [])
+
     @unittest.skipUnless(sys.platform == 'linux' and importlib.util.find_spec('wasmtime'),
                          'needs Linux pipes and Wasmtime Python bindings')
     def test_real_input_and_deadline_poll(self):
@@ -154,19 +171,20 @@ class WasiResourceImportTests(unittest.TestCase):
             (b'\x00\x80\xff', True, False, 5_000_000_000, [0, 128, 255]),
             (b'x', True, True, 5_000_000_000, [120, 257, 257]),
         ]
-        for data, consume, close, delay, expected in cases:
-            rd, wr = os.pipe()
-            with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
-                with self.subTest(data=data, consume=consume):
-                    writer.write(data)
-                    if close:
-                        writer.close()
-                    command = [sys.executable, str(helper), str(delay)]
-                    if consume:
-                        command.append('--read')
-                    result = subprocess.run(command, stdin=reader, text=True, capture_output=True, timeout=15)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.splitlines(), list(map(str, expected)))
+        for mode in ('--binary', '--wat'):
+            for data, consume, close, delay, expected in cases:
+                with self.subTest(data=data, consume=consume, mode=mode):
+                    rd, wr = os.pipe()
+                    with os.fdopen(rd, 'rb') as reader, os.fdopen(wr, 'wb', buffering=0) as writer:
+                        writer.write(data)
+                        if close:
+                            writer.close()
+                        command = [sys.executable, str(helper), str(delay), mode]
+                        if consume:
+                            command.append('--read')
+                        result = subprocess.run(command, stdin=reader, text=True, capture_output=True, timeout=15)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), list(map(str, expected)))
 
     @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_input_stream_cannot_close_with_a_live_subscription(self):
@@ -176,15 +194,18 @@ class WasiResourceImportTests(unittest.TestCase):
         engine = wasmtime.Engine()
         linker = component.Linker(engine)
         linker.add_wasip2()
-        store = wasmtime.Store(engine)
-        store.set_wasi(wasmtime.WasiConfig())
         wat = FIXTURE.with_name('wasi-pollable-input.wat').read_text(encoding='utf-8')
         leaked = wat.replace('(call $drop (i32.load (i32.const 0)))', '')
         self.assertNotEqual(leaked, wat)
-        invalid = component.Component(engine, wasmtime.wat2wasm(leaked))
-        run = linker.instantiate(store, invalid).get_func(store, 'run')
-        with self.assertRaisesRegex(wasmtime.WasmtimeError, 'resource has children'):
-            run(store, 1_000_000, True)
+        for mode, binary in [('wat', wasmtime.wat2wasm(leaked)),
+                             ('binary', encode_input(input_guest(leak_subscription=True)))]:
+            with self.subTest(mode=mode):
+                store = wasmtime.Store(engine)
+                store.set_wasi(wasmtime.WasiConfig())
+                invalid = component.Component(engine, binary)
+                run = linker.instantiate(store, invalid).get_func(store, 'run')
+                with self.assertRaisesRegex(wasmtime.WasmtimeError, 'resource has children'):
+                    run(store, 1_000_000, True)
 
     def run_guest(self, binary):
         with tempfile.TemporaryDirectory() as directory:

@@ -932,7 +932,7 @@ integer exists.
 
 The private [pollable encoder](../../tools/checks/wasm_pollable_component.py)
 wraps a core binary in either of two WASI 0.2.3 components. The consumer
-accepts one owned pollable, borrows it for `ready` and drops it. Only the
+accepts one owned pollable, borrows it for `ready` and drops it. The
 clock adapter imports `subscribe-duration` and the blocking method. The
 clock and poll interfaces share the same resource type through a type alias.
 [Wasmtime tests](../../tests/test_wasi_resource_import.py) compare these
@@ -940,6 +940,16 @@ adapters with WAT fixtures, run the real timer and check stale handles,
 double drops and undeclared imports. The adapters accept trusted probe
 guests and rely on engine validation before linking. Production
 `--component` builds still reject core imports.
+
+The private [stdin adapter](../../tools/checks/wasm_input_component.py)
+encodes a third component and its core guest directly as bytes. It requests
+stdin, a monotonic timer, streams, errors and polling. It borrows both
+subscriptions for one poll, checks the deadline before reading a byte and
+drops both subscription owners before closing the stream. The allocator
+provides eight bytes for the returned list of two indices. The next read
+reuses that space after the guest consumes the list. This fixed layout
+requires one invocation at a time. Linux pipe tests compare the binary
+and WAT paths for readiness, deadline expiry, byte values and EOF.
 
 Diagnostics: **E217** WIT construct with no mapping (e.g. `flags` until
 implemented, `future`/`stream` before phase 4), reported by the ingestion tool and
