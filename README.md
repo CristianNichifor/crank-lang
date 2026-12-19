@@ -70,6 +70,10 @@ included Wasm runners use Node:
 ./crank verify
 ```
 
+For compute-only programs with parallel task groups, the experimental
+[`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
+Clang Wasm with a single Node worker.
+
 Bound live heap bytes on any backend with `--memory-limit`; an allocation past
 it fails with `mem.Error.OutOfMemory`, and on Wasm it also sizes linear memory
 (see [SPEC.md](SPEC.md#memory-limit)):
