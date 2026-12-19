@@ -7,6 +7,16 @@ fn main(system: host.Host) -> fs.Error!void {
     mut room = [5]u8 { 33, 33, 33, 33, 33 }
     let before = live_allocations()
     try fs.read_exact(mut file, mut room[0..0])
+    try fs.read_exact_at(mut file, mut room[0..0], 18446744073709551615)
+    try fs.read_exact_at(mut file, mut room[1..4], 2)
+    assert(room == "!cde!")
+    mut failed = false
+    fs.read_exact_at(mut file, mut room[1..4], 4) catch |why| {
+        assert(why == fs.Error.ReadFailed)
+        failed = true
+    }
+    assert(failed)
+    assert(room == "!ede!")
     try fs.read_exact(mut file, mut room[1..4])
     assert(room == "!abc!")
     fs.read_exact(mut file, mut room[1..4]) catch |why| {

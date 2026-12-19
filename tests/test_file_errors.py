@@ -95,10 +95,17 @@ import {readFileSync} from 'node:fs';
 const {instantiate} = await import(process.argv[1]);
 const module = readFileSync(process.argv[2]);
 for (const terminal of [0, -1]) {
-    const sizes = [];
+    const sizes = [], positions = [];
     let closed = 0, output = '';
     const files = {
         openPath() { return 73; },
+        readAt(handle, into, at) {
+            assert.equal(handle, 73);
+            positions.push([Number(at), into.length]);
+            if (at >= 5n) return terminal;
+            into[0] = 97 + Number(at);
+            return 1;
+        },
         read(handle, into) {
             assert.equal(handle, 73);
             assert.ok(sizes.length < 6);
@@ -111,6 +118,7 @@ for (const terminal of [0, -1]) {
     };
     const instance = await instantiate(module, text => { output += text; }, {files});
     assert.equal(instance.exports.uni_run(), 0);
+    assert.deepEqual(positions, [[2,3], [3,2], [4,1], [4,3], [5,2]]);
     assert.deepEqual(sizes, [3, 2, 1, 3, 2, 1]);
     assert.equal(output.trim(), 'Error.ReadFailed');
     assert.equal(closed, 1);

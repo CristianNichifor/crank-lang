@@ -1692,6 +1692,11 @@ right, and `core:fs` streams through it:
 - `read_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!usize` is `read` from that
   byte of the file on; 0 means that the file ends there or before. It does not move the
   place where `read` goes on. A pipe or a device that has no positions fails with `ReadFailed`.
+- `read_exact_at(mut FileAccess, into: mut []u8, position: u64) -> fs.Error!void`
+  fills the slice by continuing short positioned reads. It leaves the sequential
+  read position unchanged even on failure. Early EOF, a failed read or overflow
+  of the next offset yields `ReadFailed` and preserves the prefix already read.
+  An empty slice checks the read right and performs no host call.
 - `write(mut FileAccess, data: []u8) -> fs.Error!void` writes every byte, continuing
   short writes, or fails with `NoWriteRight` or `WriteFailed`.
 - `sync(mut FileAccess) -> fs.Error!void` waits until the bytes are on the disk, or fails

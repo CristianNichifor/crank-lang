@@ -117,6 +117,20 @@ export fn read_at(file: mut host.FileAccess, into: mut []u8, position: u64) -> E
     return count as usize
 }
 
+/// Fill caller storage from a byte offset without moving the read cursor.
+/// On early EOF or failure the prefix already read remains in the slice.
+export fn read_exact_at(file: mut host.FileAccess, into: mut []u8, position: u64) -> Error!void {
+    if !host.file_can_read(file) { fail Error.NoReadRight }
+    mut filled: usize = 0
+    while filled < into.len {
+        let offset = filled as u64
+        if offset > 18446744073709551615 - position { fail Error.ReadFailed }
+        let count = try read_at(mut file, mut into[filled..], position + offset)
+        if count == 0 { fail Error.ReadFailed }
+        filled += count
+    }
+}
+
 // Read the rest of the file into space, with no temporary copy
 // (SPEC.md, "Reading into an allocator").
 export fn read_all(file: mut host.FileAccess, space: mut Allocator) -> Error!Buffer(u8) {
