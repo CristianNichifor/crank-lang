@@ -44,7 +44,9 @@ A successful invocation prints one JSON object, for example
 `{"result":0,"submissions":1,"threadId":1}`. The worker ID may vary.
 The exit status is zero for a successful invocation even when the signed
 Crank result is nonzero. A compilation error, unavailable worker, trap,
-timeout or missing completion report fails the command. The runner
+timeout or missing completion report fails the command. On a join timeout the
+caller cancels any still-pending ticket before trapping. A worker that
+already claimed the task can continue until the host stops it. The runner
 discards the memory and never retries a failed invocation on the caller.
 
 ## Which programs can run
