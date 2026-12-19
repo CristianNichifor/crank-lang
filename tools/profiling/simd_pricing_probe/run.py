@@ -4,9 +4,9 @@
 Run from any directory with Python, Clang, LLD, llvm-objdump and Node available.
 The candidate table is review data only. Production pricing is never modified.
 In outputs/simd-pricing-probe, candidate-counts.json records exact dynamic
-counts on the all-opcode loop and alternating division branches. With
---include-narrow it also records scalar and vector checksum results for
-Clang Wasm and Direct Wasm. Only compiler inventories contribute to coverage.json.
+counts on the all-opcode loop, alternating division branches and hosted Crank
+checksum builds. --include-narrow adds the isolated Clang vector experiment.
+Only compiler inventories contribute to coverage.json.
 """
 import argparse
 import csv
@@ -111,8 +111,8 @@ def llvm_counts(disassembly, *, by_index=False):
     for line in disassembly.splitlines():
         header = re.match(r'^\w+ <([^>]*)>:', line)
         if header:
-            # Direct Wasm has no name section. LLVM emits <> for its internal
-            # functions and export names for wrappers, all in code order.
+            # Release builds can lack function names. Use code order for
+            # import-free modules, with or without a debug name section.
             if by_index and header[1] != 'CODE':
                 current = f'function_{index}'
                 index += 1
@@ -226,6 +226,47 @@ def report_inventory(path, binary, functions, mnemonics, enabled, prices):
             'candidate_simd_static_cost': static_cost, 'opcodes': rows}
 
 
+def hosted_checksums(output, prices, review):
+    """Measure untouched Crank build artifacts, including debug custom sections."""
+    from crank_lang.backends.c.backend import build as clang_build
+    from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
+    from crank_lang.frontend.modules import compile_path
+
+    _, checker, diagnostics, _ = compile_path(ROOT / 'benchmarks/simd-checksum/narrow.crk')
+    if diagnostics:
+        raise ValueError(diagnostics)
+    reports, counts, modules = {}, {}, []
+    for mode in ('debug', 'release'):
+        debug = mode == 'debug'
+        for variant in ('clang', 'direct', 'direct-vector'):
+            name = f'hosted-{mode}-{variant}'
+            folder = output / name
+            enabled = variant == 'direct-vector'
+            if variant == 'clang':
+                clang_build(checker, folder, target='wasm', optimize=not debug, build_facts=True)
+            else:
+                direct_build(checker, folder, experimental_simd=enabled, trap_reports=debug,
+                             line_table=debug, build_facts=True)
+            path = folder / 'module.wasm'
+            binary = path.read_bytes()
+            reports[name] = inventory(path, enabled, prices, by_index=True)
+            if enabled and '0x8e i16x8.add' not in reports[name]['opcodes']:
+                raise ValueError(f'No vector addition in {name}')
+            counts[name] = dynamic.measure(review, binary, checksum=True)
+            modules.append(str(path))
+
+    # Instrumentation strips custom sections. Load the original binaries too.
+    run('node', '-e', """
+        const assert = require('node:assert/strict');
+        for (const path of process.argv.slice(1)) {
+            const module = new WebAssembly.Module(require('node:fs').readFileSync(path));
+            const guest = new WebAssembly.Instance(module).exports;
+            assert.equal(guest.verify(257n), 1107572n, path);
+        }
+    """, *modules)
+    return reports, counts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--include-narrow', action='store_true',
@@ -270,6 +311,9 @@ def main():
     divisions = dynamic.division_module()
     (output / 'candidate-divisions.wasm').write_bytes(divisions)
     counts['candidate-divisions'] = dynamic.measure_divisions(review, divisions)
+    hosted_reports, hosted_counts = hosted_checksums(output, prices, review)
+    reports.update(hosted_reports)
+    counts.update(hosted_counts)
     if args.include_narrow:
         # Always rebuild with this checkout and toolchain. Never count stale
         # observations from a previous checksum run as opcode coverage.
