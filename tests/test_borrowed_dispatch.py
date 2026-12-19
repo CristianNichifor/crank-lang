@@ -348,6 +348,75 @@ fn bump(a: mut Single, b: mut Single) { a.value += 1 b.value += 1 }
         self.assertEqual(place.cell.get()[1][1]["value"], 10)
         self.assertEqual(place.cell.get()[0][1]["value"], 9)
 
+    def test_subslice_receivers_match_checked_argument_ranges(self):
+        source = PROGRAM + """
+fn bump(a: mut []Single, b: mut []Single) {
+    Counter.step(mut a[0])
+    Counter.step(mut b[0])
+}
+"""
+        place = _Place(Ty("array", Ty("Single"), 4), [{"value": i} for i in range(4)])
+        with place.borrow(self.single, mutable=True, span=(0, 2), path=(0,)) as first:
+            for start, end, conflict in [(1, 3, True), (0, 1, True), (2, 4, False), (3, 4, False)]:
+                with self.subTest(start=start, end=end):
+                    call = f"fn both(r: mut [4]Single) {{ bump(mut r[0..2], mut r[{start}..{end}]) }}"
+                    _, _, _, diagnostics = compile_source(source + call + "\nfn main() {}")
+                    self.assertEqual([d.code for d in diagnostics], ["E112"] if conflict else [])
+                    if conflict:
+                        # Even distinct receiver indices cannot split overlapping arguments.
+                        with self.assertRaisesRegex(ValueError, "overlapping"):
+                            with place.borrow(self.single, mutable=True, span=(start, end), path=(0,)):
+                                self.fail()
+                    else:
+                        with place.borrow(self.single, mutable=True, span=(start, end), path=(0,)) as other:
+                            first.call(self.vm, "Counter", "step")
+                            other.call(self.vm, "Counter", "step")
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                with place.borrow(self.single, mutable=False, path=(3,)):
+                    self.fail()
+        self.assertEqual([v["value"] for v in place.cell.get()], [2, 1, 3, 4])
+
+    def test_only_the_outer_array_can_be_split_by_subslice(self):
+        row = Ty("array", Ty("Single"), 2)
+        values = [{"value": 4}, {"value": 9}]
+        place = _Place(Ty("array", row, 2), [values, values])
+        with place.borrow(self.single, mutable=True, span=(1, 2), path=(0, 0)) as writer:
+            writer.call(self.vm, "Counter", "step")
+            with place.borrow(self.single, mutable=False, span=(0, 1), path=(0, 1)) as sibling:
+                self.assertEqual(sibling.call(self.vm, "Read", "get"), 9)
+                with self.assertRaisesRegex(ValueError, "overlapping"):
+                    with place.borrow(self.single, mutable=True, span=(0, 1), path=(0, 0)):
+                        self.fail()
+        self.assertEqual(place.cell.get()[1], [{"value": 5}, {"value": 9}])
+        with self.assertRaisesRegex(ValueError, "indexed array root"):
+            with _Place(Ty("Single"), {"value": 5}).borrow(self.single, mutable=True, span=(0, 1), path=(0,)):
+                self.fail()
+
+    def test_subslice_bounds_shared_aliases_and_expiry(self):
+        place = _Place(Ty("array", Ty("Single"), 4), [{"value": i} for i in range(4)])
+        for span in [(-1, 2), (1, 5), (3, 2), (True, 2), (1,), [1, 3], (1, 2.0)]:
+            with self.subTest(span=span), self.assertRaises(ValueError):
+                with place.borrow(self.single, mutable=True, span=span, path=(0,)):
+                    self.fail()
+        for span, path in [((1, 3), (2,)), ((1, 3), (-1,)), ((1, 1), (0,)), ((1, 2), ())]:
+            with self.subTest(span=span, path=path), self.assertRaises(ValueError):
+                with place.borrow(self.single, mutable=True, span=span, path=path):
+                    self.fail()
+        with place.borrow(self.single, mutable=False, span=(1, 4), path=(1,)) as read:
+            with place.borrow(self.single, mutable=False, span=(2, 3), path=(0,)) as alias:
+                self.assertEqual(read.call(self.vm, "Read", "get"), 2)
+                self.assertEqual(alias.call(self.vm, "Read", "get"), 2)
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                with place.borrow(self.single, mutable=True, span=(3, 4), path=(0,)):
+                    self.fail()
+            with place.borrow(self.single, mutable=True, span=(0, 1), path=(0,)) as before:
+                before.call(self.vm, "Counter", "step")
+        with place.borrow(self.single, mutable=True, path=(2,)) as writer:
+            with self.assertRaisesRegex(ValueError, "expired"):
+                read.call(self.vm, "Read", "get")
+            writer.call(self.vm, "Counter", "step")
+        self.assertEqual([v["value"] for v in place.cell.get()], [1, 1, 3, 3])
+
     def test_rejects_bad_views_and_accepts_markers(self):
         layouts = _Layouts(self.checked("""
 trait Marker {}

@@ -1,15 +1,16 @@
 """Private interpreter probe for scalar arguments over borrowed G3 tables.
 
 The Python context manager models lexical loans on a root place, inline
-record fields and fixed-array elements. It does not expose a Crank constructor
-or change checking. Slices, buffers and dereferences remain outside the probe.
+record fields, fixed-array elements and subslice arguments of a named array.
+It does not expose a Crank constructor or change checking. Stored slices,
+buffers and dereferences remain outside the probe.
 """
 from contextlib import contextmanager
 
 from crank_lang.frontend.frontend import Fault, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _shape, impl_for, impl_self_type, implied
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.interpreter.runtime import Cell, InlineRef
+from crank_lang.interpreter.runtime import Cell, InlineRef, Ref, view_of
 
 
 def _target(table, slot):
@@ -76,7 +77,7 @@ class _Place:
         self.cell = Cell(_inline_copy(value))
         self._loans = {}
 
-    def _receiver(self, table, path):
+    def _receiver(self, table, path, span):
         checker = table.checker
         ty, cell = self.concrete, self.cell
         if path and not checker.view_free(ty):
@@ -85,12 +86,18 @@ class _Place:
             if type(key) is int:
                 if ty.name != "array" or type(ty.size) is not int:
                     raise ValueError("expected a fixed array")
-                if not 0 <= key < ty.size:
+                length = ty.size if span is None else span[1] - span[0]
+                if not 0 <= key < length:
                     raise ValueError("receiver index out of bounds")
                 values = cell.get()
                 if type(values) is not list or len(values) != ty.size:
                     raise ValueError("wrong array storage")
-                ty, cell = ty.elem, InlineRef(cell, key)
+                if span is not None:
+                    cell = Ref(view_of(values, *span), key)
+                    span = None  # Only the outermost array is sliced.
+                else:
+                    cell = InlineRef(cell, key)
+                ty = ty.elem
                 continue
             record = checker.records.get(ty.name)
             if record is None or record.kind != "type":
@@ -107,21 +114,32 @@ class _Place:
         return cell
 
     @contextmanager
-    def borrow(self, table, *, mutable, path=()):
+    def borrow(self, table, *, mutable, path=(), span=None):
+        """A span models a checked literal subslice argument. Its first index is relative."""
         if type(mutable) is not bool:
             raise ValueError("mutable must be a bool")
         if type(path) is not tuple or any(type(key) not in (str, int) for key in path):
             raise ValueError("expected a tuple of field names and integer indices")
+        if span is not None:
+            if (self.concrete.name != "array" or type(self.concrete.size) is not int
+                    or not path or type(path[0]) is not int):
+                raise ValueError("subslice requires an indexed array root")
+            if (type(span) is not tuple or len(span) != 2 or any(type(n) is not int for n in span)
+                    or not 0 <= span[0] <= span[1] <= self.concrete.size):
+                raise ValueError("invalid subslice bounds")
         # As in Checker.field_path, the first index ends the path used
         # for exclusivity. The full path still selects the actual receiver.
         prefix = next((path[:i] for i, key in enumerate(path) if type(key) is int), path)
-        for active, held in self._loans.items():
+        for active, (held, other) in self._loans.items():
             if active.table.checker is not table.checker:
                 raise ValueError("loan belongs to another checked program")
-            if (mutable or active.mutable) and not table.checker.paths_disjoint(prefix, held):
-                raise ValueError("overlapping loan")
-        view = _View(self._receiver(table, path), table, mutable)
-        self._loans[view] = prefix
+            if not (mutable or active.mutable) or table.checker.paths_disjoint(prefix, held):
+                continue
+            if span is not None and other is not None and (span[1] <= other[0] or other[1] <= span[0]):
+                continue
+            raise ValueError("overlapping loan")
+        view = _View(self._receiver(table, path, span), table, mutable)
+        self._loans[view] = prefix, span
         try:
             yield view
         finally:
