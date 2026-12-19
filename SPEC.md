@@ -4105,7 +4105,10 @@ module-qualified or instance names.
 A trait function without a `Self` receiver is an associated function. It is
 called with its type as the first operand: `Default.make(Id)`, or
 `Default.make(T)` for a `T` bounded by the trait (E231 when the type is left
-out, E223 when the type has no impl).
+out, E223 when the type has no impl). An associated function can also declare
+its own compile-time type parameters. A call must prove their trait bounds
+(E223). Both the default body and each implementation inherit those bounds.
+An implementation may repeat them but cannot require stronger bounds (E221).
 
 A trait method with a body is a default: an impl may leave it out or provide
 its own. The body is checked once, at the trait, against `Self: Trait`, so it

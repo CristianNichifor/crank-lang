@@ -657,6 +657,30 @@ fn main() {}
                                "impl(comptime T: Type, comptime U: Type) Key for Pair(U, T)")
         compile_source(valid + "impl(comptime T: Type) Key for Buffer(T) {}\n", imported)
 
+    def test_associated_function_bounds_follow_the_trait_across_modules(self):
+        traits = """pub trait Key {}
+pub trait Strong: Key {}
+pub trait Read {
+    fn take(comptime T: Type, x: T) -> T where T: Key
+    fn other(comptime T: Type, x: T) -> T where T: Key { return x }
+}
+"""
+        source = """type Data { x: i32 }
+impl Read for Data { fn take(comptime T: Type, x: T) -> T { return x } }
+fn main() { print(Read.take(Data, Data, Data { x: 3 }).x) }
+"""
+        for header, library in ((traits, None), ("import lib.{Read, Key, Strong}\n", {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(self.fault(header + source, library), "E223")
+                self.assertEqual(self.fault(header + source.replace("Read.take", "Read.other"), library), "E223")
+                good = header + "impl Key for Data {}\n" + source
+                self.assertEqual(run_main(compile_source(good, library)), ["3"])
+                explicit = good.replace("-> T { return x", "-> T where T: Key { return x")
+                self.assertEqual(run_main(compile_source(explicit, library)), ["3"])
+                stronger = explicit.replace("where T: Key { return x } }", "where T: Strong { return x } }")
+                self.assertEqual(self.fault(stronger, library), "E221")
+        self.assertEqual(self.fault(traits.replace("where T:", "where Missing:") + source), "E220")
+
     def test_generic_impl_methods_cannot_strengthen_the_impl_bounds(self):
         traits = """trait Key {}
 trait Strong: Key {}
@@ -749,6 +773,7 @@ fn read_box(comptime T: Type, x: ref T) -> i32 where T: Child { return Child.rea
         from tools.checks import fuzz_differential as fuzz
         root = Path(__file__).resolve().parent / "pass"
         expected = {
+            "traits-method-bounds.crk": ["42", "7"],
             "traits-associated-operands.crk": ["42", "true", "true", "false"],
             "traits-default-associated.crk": ["4", "5", "42"],
             "traits-slice-arguments.crk": ["2", "3", "true", "-7", "42"],
