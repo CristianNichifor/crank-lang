@@ -149,7 +149,7 @@ static void fallback(int left, int right, int executor, unsigned queries, unsign
     assert(first.result==1 && first.byte==a && second.result==1 && second.byte==b);
 }
 
-#if defined(TEST_HANDOFF) && EXPECT_POOL
+#if (defined(TEST_HANDOFF) || defined(TEST_QUEUE_PRESSURE)) && EXPECT_POOL
 typedef struct {
     uni_task task;
     int file, worker;
@@ -171,6 +171,33 @@ static void trial_pair(int left, int right, int caller_only) {
     assert(lookups==before+2 && a.byte=='a' && b.byte=='x');
     assert(!a.worker && (!caller_only || !b.worker));
     assert(a.task.ended && b.task.ended && b.task.state==2);
+}
+#endif
+
+#ifdef TEST_QUEUE_PRESSURE
+static int parked, release_worker, first_fd, second_fd;
+
+static void hold_worker(uni_task *task) {
+    assert(!pthread_equal(pthread_self(),caller));
+    __atomic_store_n(&parked,1,__ATOMIC_RELEASE);
+    wait_for(&release_worker);
+}
+
+static void repeated_pairs(uni_task *task) {
+    wait_for(&parked);
+    /* A third outer task must stay queued while the caller takes back
+       every nested read. The ring starts near its end to exercise wrap. */
+    for (unsigned i=0; i<=UNI_TASK_QUEUE; ++i) {
+        trial_pair(first_fd,second_fd,1);
+        UNI_POOL_LOCK();
+        assert(uni_pool.count==1 && uni_pool.queue[uni_pool.head]==task->batch[2]);
+        UNI_POOL_UNLOCK();
+    }
+    __atomic_store_n(&release_worker,1,__ATOMIC_RELEASE);
+}
+
+static void finish_outer(uni_task *task) {
+    assert(__atomic_load_n(&release_worker,__ATOMIC_ACQUIRE));
 }
 #endif
 
@@ -203,6 +230,14 @@ int main(void) {
 
 #if EXPECT_POOL
     caller=pthread_self();
+#ifdef TEST_QUEUE_PRESSURE
+    first_fd=left; second_fd=right;
+    uni_pool.head=UNI_TASK_QUEUE-2;
+    uni_task outer={.run=repeated_pairs}, busy={.run=hold_worker}, last={.run=finish_outer};
+    uni_task *batch[]={&outer,&busy,&last};
+    uni_task_group(batch,3,1);
+    assert(outer.ended && busy.ended && last.ended);
+#endif
     read_frame one={.file=left,.may_read=1};
     read_frame two={.file=right,.may_read=1,.wait_for_peer=1};
     unsigned distinct_lookups=lookups;
@@ -322,6 +357,8 @@ class TaskFileDispatchTests(unittest.TestCase):
         if posix:
             variants.extend([('-DUNI_THREADS=2', '-DFAIL_WORKER_START'),
                              ('-DUNI_THREADS=2', '-DSIMULATE_UNSUPPORTED_IDENTITY')])
+        if posix and runtime is None:
+            variants.append(('-DUNI_THREADS=2', '-DTEST_QUEUE_PRESSURE', '-O2'))
         if pause:
             variants = [('-DUNI_THREADS=2', '-DPAUSE_PUBLICATION')]
         if handoff:
