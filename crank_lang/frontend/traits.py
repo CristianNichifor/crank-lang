@@ -570,10 +570,11 @@ def bound_traits(checker, name):
 
 
 def associated_types(checker, fn):
-    """The associated types a bounded function can name: {"T.Item": ("T", trait, method)}.
+    """Map T.Item to its declaring trait, method and signature position.
 
-    method is one whose return type is the associated type, so an impl of the
-    trait for a concrete T fixes it."""
+    A parameter index counts from the first source parameter. None denotes
+    the return type. The impl signature check requires all uses to agree.
+    """
     out = {}
     for param, traits in fn.attrs.get("bounds", {}).items():
         if param == "Self": continue
@@ -581,23 +582,39 @@ def associated_types(checker, fn):
             for (owner, method), dispatcher in checker.trait_dispatch.items():
                 if owner != trait: continue
                 for name in dispatcher.attrs.get("trait_types", ()):
-                    if dispatcher.attrs["return"] == Ty(name): out.setdefault(f"{param}.{name}", (param, trait, method))
+                    key = f"{param}.{name}"
+                    if key in out: continue
+                    if dispatcher.attrs["return"] == Ty(name):
+                        out[key] = (param, trait, method, None)
+                    else:
+                        for index, operand in enumerate(dispatcher.attrs["params"][1:]):
+                            if operand.attrs["type"] == Ty(name):
+                                out[key] = (param, trait, method, index)
+                                break
     return out
+
+
+def associated_binding(checker, ty, trait, method, index, token):
+    """The impl type and substitutions for one associated type occurrence."""
+    impl, bindings = impl_for(checker, (trait, method), ty, token)
+    fn = checker.functions[impl]
+    if index is not None:
+        return fn.attrs["params"][len(bindings) + index].attrs["type"], bindings
+    returned = fn.attrs["return"]
+    # MutableIterable.item returns mut Item: a reference to the item type.
+    if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
+    return returned, bindings
 
 
 def bind_associated(checker, fn, param, ty, mapping, site):
     """At a call, fix the callee's param.Item types from the type argument ty."""
-    for name, (owner, trait, method) in associated_types(checker, fn).items():
+    for name, (owner, trait, method, index) in associated_types(checker, fn).items():
         if owner != param: continue
         if ty.name in checker.generics:
             mapping[name] = Ty(f"{ty.name}.{name.split('.', 1)[1]}")
         else:
-            impl, bindings = impl_for(checker, (trait, method), ty, site.token)
-            fn = checker.functions[impl]
-            returned = fn.attrs["return"]
-            # MutableIterable.item returns mut Item: a reference to the item type.
-            if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
-            mapping[name] = checker.substitute(returned, bindings)
+            actual, bindings = associated_binding(checker, ty, trait, method, index, site.token)
+            mapping[name] = checker.substitute(actual, bindings)
 
 
 TASK_PROPERTIES = ("Givable", "Shareable")

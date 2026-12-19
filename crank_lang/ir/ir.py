@@ -277,17 +277,14 @@ class Lowerer:
     def _with_associated_types(self, original, mapping, site):
         """Bind T.Item of each bounded parameter to the type its impl fixes for this instance."""
         if not mapping or not original.attrs.get("bounds"): return mapping
-        from crank_lang.frontend.traits import associated_types, impl_for
+        from crank_lang.frontend.traits import associated_binding, associated_types
         found = associated_types(self.checker, original)
         if not found: return mapping
         mapping = dict(mapping)
-        for name, (param, trait, method) in found.items():
-            impl, bindings = impl_for(self.checker, (trait, method), mapping[param], site or original.token)
-            fn = self.checker.functions[impl]
-            returned = fn.attrs["return"]
-            # MutableIterable.item returns mut Item: a reference to the item type.
-            if fn.attrs.get("mut_result") and fn.attrs.get("mut_return"): returned = returned.elem
-            mapping[name] = self.subst(returned, bindings)
+        for name, (param, trait, method, index) in found.items():
+            actual, bindings = associated_binding(self.checker, mapping[param], trait, method, index,
+                                                  site or original.token)
+            mapping[name] = self.subst(actual, bindings)
         return mapping
 
     def _record_reuse_recipe(self, original, mapping, site, generated_name):

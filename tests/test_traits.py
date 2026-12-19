@@ -339,6 +339,33 @@ fn main() {}
 """
         self.assertEqual(self.fault(source), "E229")
 
+    def test_associated_type_fixed_only_by_a_method_parameter(self):
+        traits = """pub trait Sink {
+    type Item
+    fn put(self: ref Self, value: Item)
+}
+pub trait Ready: Sink {}
+"""
+        source = """type Cell(comptime U: Type) { x: U }
+impl(comptime U: Type) Sink for Cell(U) {
+    fn put(self: ref Self, value: U) { print(value) }
+}
+impl(comptime U: Type) Ready for Cell(U) {}
+fn send(comptime T: Type, s: ref T, x: T.Item) where T: Sink { Sink.put(s, x) }
+fn forward(comptime T: Type, s: ref T, x: T.Item) where T: Ready { send(s, x) }
+fn main() {
+    let v = Cell(i32) { x: 2 }
+    send(v, 42)
+    forward(Cell(i32), v, 3)
+}
+"""
+        for header, library in ((traits, None), ("import lib.{Sink,Ready}\n", {"lib.crk": traits})):
+            with self.subTest(header=header):
+                self.assertEqual(run_main(compile_source(header + source, library)), ["42", "3"])
+                for bad in (source.replace("42", "true"), source.replace("v, 3", "v, false")):
+                    self.assertEqual(self.fault(header + bad, library), "E103")
+                self.assertEqual(self.fault(header + source.replace("T.Item", "T.Missing"), library), "E392")
+
     def test_associated_function_keeps_method_arguments_after_dispatch(self):
         trait = """pub trait Get {
     fn get(comptime T: Type, x: T) -> T
