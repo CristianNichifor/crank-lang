@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend, _link_reusing, _shared_link_options, build
-from crank_lang.backends.c.native_build import COFF, ELF, MACHO
+from crank_lang.backends.c.native_build import COFF, ELF, MACHO, publish_cache, thinlto_cache_options
 from tools.checks.conformance import checked
 
 FIXTURE = Path(__file__).parent / "fixtures/profiles/base-views.crk"
@@ -118,6 +118,57 @@ test "digit" { assert_equal(try digit(2), 2) }
                         symbols.write_bytes(b"replaced")
                         reuse()
                         self.assertEqual(symbols.read_bytes(), expected)
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("lld-link"), "requires Clang and lld-link")
+    def test_staged_windows_links_reuse_only_matching_images_and_symbols(self):
+        clang = ["clang", "--target=x86_64-pc-windows-msvc"]
+        with tempfile.TemporaryDirectory() as folder, patch(
+                "crank_lang.backends.c.native_build.host_target", return_value=COFF):
+            published = Path(folder).resolve() / "published, build"
+            published.mkdir()
+            first, second = published / "stage1", published / "stage2"
+            obj = first / ".native-cache" / "entry.o"
+            obj.parent.mkdir(parents=True)
+            second.mkdir()
+            subprocess.run([*clang, "-g", "-x", "c", "-", "-c", "-o", obj],
+                           input="int entry(void) { return 73; }", text=True, timeout=60, check=True)
+
+            def link(stage, source):
+                command = [*clang, *COFF.link_options(), "-g", "-Wl,/nodefaultlib,/entry:entry,/subsystem:console",
+                           *thinlto_cache_options("thin", stage), str(source), "-o", str(stage / "program.exe")]
+                _link_reusing(command, stage, reusable=True, published=published)
+
+            link(first, obj)
+            publish_cache(first, published)
+            obj = published / ".native-cache" / obj.name
+            names = ("program.exe", "program.pdb")
+            for name in names:
+                (first / name).replace(published / name)
+            expected = {name: (published / name).read_bytes() for name in names}
+            with patch("crank_lang.backends.c.compiler_process.run") as compiler:
+                link(second, obj)
+                compiler.assert_not_called()
+            for name in names:
+                self.assertEqual((second / name).read_bytes(), expected[name])
+                (second / name).unlink()
+
+            for name in names:
+                with self.subTest(damaged=name):
+                    (published / name).write_bytes(b"replaced")
+                    with patch("crank_lang.backends.c.compiler_process.run", wraps=subprocess.run) as compiler:
+                        link(second, obj)
+                        compiler.assert_called_once()
+                    self.assertEqual((published / name).read_bytes(), b"replaced")
+                    self.assertTrue((second / "program.exe").read_bytes().startswith(b"MZ"))
+                    self.assertTrue((second / "program.pdb").read_bytes().startswith(b"Microsoft C/C++"))
+                    (published / name).write_bytes(expected[name])
+
+            # A different object key must miss even when the image and PDB match.
+            changed = obj.with_name("changed.o")
+            shutil.copyfile(obj, changed)
+            with patch("crank_lang.backends.c.compiler_process.run", wraps=subprocess.run) as compiler:
+                link(second, changed)
+                compiler.assert_called_once()
 
     @unittest.skipUnless(shutil.which("clang"), "requires Clang")
     def test_load_shared_library_and_call_export(self):

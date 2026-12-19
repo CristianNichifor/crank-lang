@@ -304,6 +304,25 @@ def thinlto_cache_directory(cache_root):
     return Path(cache_root) / ".native-cache" / THINLTO_CACHE
 
 
+def coff_published_command(command, staging, published):
+    """Key a staged Windows link by the paths its outputs and objects will have.
+
+    The first link may read a mix of staged and previously published objects.
+    Only relocate generated paths, keeping flags, export names and tools intact.
+    """
+    prefix = str(Path(staging) / ".native-cache") + os.sep
+    thin = f"/lldltocache:{thinlto_cache_directory(staging)}"
+    result = list(command)
+    for index, arg in enumerate(command):
+        if arg.startswith(prefix):
+            result[index] = str(Path(published) / ".native-cache" / arg[len(prefix):])
+        elif arg == thin:
+            result[index] = f"/lldltocache:{thinlto_cache_directory(published)}"
+    dest = command.index("-o") + 1
+    result[dest] = str(Path(published) / Path(command[dest]).name)
+    return result
+
+
 def thinlto_cache_options(mode, cache_root):
     """Link options for LLD's persistent ThinLTO backend cache.
 
