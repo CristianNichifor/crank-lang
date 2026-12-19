@@ -45,7 +45,7 @@ static inline int uni_file_time_from_ticks(uint64_t ticks, int64_t *out) {
    signed range may also be a negative time wrapped by the provider. */
 static inline int uni_file_time_from_wasi(int cause, uint8_t kind, uint64_t nanos, int64_t *out) {
     if (cause==2 || cause==63 || cause==69 || cause==76) return UNI_FILE_TIME_DENIED;
-    if (cause==52 || cause==58) return UNI_FILE_TIME_UNAVAILABLE; /* nosys, notsup */
+    if (cause==52 || cause==58 || cause==61) return UNI_FILE_TIME_UNAVAILABLE; /* nosys, notsup, overflow */
     if (cause) return UNI_FILE_TIME_FAILED;
     if (kind!=4 || nanos>INT64_MAX) return UNI_FILE_TIME_UNAVAILABLE;
     *out=(int64_t)nanos;
@@ -66,7 +66,8 @@ static void uni_time_invalid_parameter(const wchar_t *expression, const wchar_t 
 
 static inline int uni_file_time_windows_error(DWORD cause) {
     if (cause==ERROR_ACCESS_DENIED || cause==ERROR_PRIVILEGE_NOT_HELD) return UNI_FILE_TIME_DENIED;
-    if (cause==ERROR_INVALID_FUNCTION || cause==ERROR_NOT_SUPPORTED || cause==ERROR_CALL_NOT_IMPLEMENTED)
+    if (cause==ERROR_INVALID_FUNCTION || cause==ERROR_NOT_SUPPORTED || cause==ERROR_CALL_NOT_IMPLEMENTED
+        || cause==ERROR_ARITHMETIC_OVERFLOW)
         return UNI_FILE_TIME_UNAVAILABLE;
     return UNI_FILE_TIME_FAILED;
 }
@@ -106,7 +107,8 @@ static inline int uni_file_modified_ns(int file, int64_t *out) {
     do failed=fstat(file,&info); while (failed && errno==EINTR);
     if (failed) {
         if (errno==EACCES || errno==EPERM || errno==EROFS) return UNI_FILE_TIME_DENIED;
-        if (errno==ENOSYS || errno==ENOTSUP || errno==EOPNOTSUPP) return UNI_FILE_TIME_UNAVAILABLE;
+        if (errno==ENOSYS || errno==ENOTSUP || errno==EOPNOTSUPP || errno==EOVERFLOW)
+            return UNI_FILE_TIME_UNAVAILABLE;
         return UNI_FILE_TIME_FAILED;
     }
     if (!S_ISREG(info.st_mode)) return UNI_FILE_TIME_UNAVAILABLE;

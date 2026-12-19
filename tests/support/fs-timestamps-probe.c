@@ -78,6 +78,7 @@ static void conversions(void) {
     assert(uni_file_time_from_wasi(8,4,0,&nanos)==-1 && nanos==INT64_MAX);
     assert(uni_file_time_from_wasi(76,4,0,&nanos)==-5 && nanos==INT64_MAX);
     assert(uni_file_time_from_wasi(58,4,0,&nanos)==-2 && nanos==INT64_MAX);
+    assert(uni_file_time_from_wasi(61,4,0,&nanos)==-2 && nanos==INT64_MAX);
 }
 
 #if defined(_WIN32) && defined(_MSC_VER)

@@ -41,5 +41,6 @@ int main(void) {
     check(13, -2, 42);  /* out of range */
     check(14, 0, -100);
     check(15, 0, 100);
+    check(16, -2, 42);  /* provider could not represent metadata */
     return 0;
 }

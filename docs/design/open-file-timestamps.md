@@ -16,7 +16,13 @@ covers September 1677 to April 2262. Out-of-range timestamps are unavailable.
 A pre-epoch value such as `-1` is legitimate. Keep status distinct from the
 value in the host ABI, with 0 for success, -1 for query failure, -2 for
 unavailable or out-of-range values and -5 for permission denial. Write the
-output only on success. A public API might return a `time.Duration` and
+output only on success. If a provider reports overflow while obtaining
+the metadata itself, the adapter also returns unavailable. This covers
+POSIX and Node `EOVERFLOW`, Windows `ERROR_ARITHMETIC_OVERFLOW` and
+[WASI preview 1 overflow](https://raw.githubusercontent.com/WebAssembly/wasi-libc/main/libc-bottom-half/headers/public/wasi/wasip1.h).
+An invalid descriptor still reports query failure.
+
+A public API might return a `time.Duration` and
 reuse `fs.Error` variants, as with the other metadata queries.
 
 This scope covers modification time. Access time can be changed by reading and

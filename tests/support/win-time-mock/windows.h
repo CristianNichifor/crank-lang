@@ -7,7 +7,7 @@ typedef struct {
 } BY_HANDLE_FILE_INFORMATION;
 enum {
     ERROR_SUCCESS = 0, ERROR_ACCESS_DENIED, ERROR_PRIVILEGE_NOT_HELD,
-    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED, ERROR_ARITHMETIC_OVERFLOW,
     FILE_TYPE_UNKNOWN = 0, FILE_TYPE_DISK = 1, FILE_TYPE_CHAR = 2,
     FILE_ATTRIBUTE_DIRECTORY = 16, FILE_ATTRIBUTE_DEVICE = 64
 };
@@ -38,6 +38,7 @@ static int GetFileInformationByHandle(HANDLE handle, BY_HANDLE_FILE_INFORMATION 
         case 113: ticks = UINT64_MAX; break;
         case 114: --ticks; break;
         case 115: ++ticks; break;
+        case 116: SetLastError(ERROR_ARITHMETIC_OVERFLOW); return 0;
         default: abort();
     }
     info->ftLastWriteTime.dwHighDateTime = (DWORD)(ticks >> 32);

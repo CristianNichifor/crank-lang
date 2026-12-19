@@ -70,7 +70,7 @@ export function fileModifiedNs(handle, stat = fstatSync, platform = process.plat
       return {status: UNAVAILABLE};
     return {status: 0, nanos};
   } catch (error) {
-    if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes(error.code)) return {status: UNAVAILABLE};
+    if (['ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EOVERFLOW'].includes(error.code)) return {status: UNAVAILABLE};
     return {status: failure(error) === -5 ? -5 : FAILED};
   }
 }

@@ -50,7 +50,7 @@ def modified_ns(handle):
     try:
         info = os.fstat(handle)
     except OSError as error:
-        if error.errno in {errno.ENOSYS, getattr(errno, "ENOTSUP", errno.ENOSYS),
+        if error.errno in {errno.ENOSYS, errno.EOVERFLOW, getattr(errno, "ENOTSUP", errno.ENOSYS),
                            getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
             return UNAVAILABLE, None
         return (DENIED if status(error) == DENIED else FAILED), None

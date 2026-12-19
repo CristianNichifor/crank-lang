@@ -63,7 +63,8 @@ class FileTimestampTests(unittest.TestCase):
 
     def test_interpreter_unsupported_and_failed_queries(self):
         for code, expected in ((errno.EACCES, -5), (errno.EPERM, -5), (errno.EROFS, -5),
-                               (errno.ENOSYS, -2), (errno.ENOTSUP, -2), (errno.EIO, -1)):
+                               (errno.ENOSYS, -2), (errno.ENOTSUP, -2), (errno.EOVERFLOW, -2),
+                               (errno.EIO, -1)):
             with self.subTest(errno=code), patch('os.fstat', side_effect=OSError(code, 'probe')):
                 self.assertEqual(os_dirs.modified_ns(3), (expected, None))
         for value in (None, 1 << 63, -(1 << 63) - 1):
@@ -142,7 +143,7 @@ closeSync(fd);
 assert.deepEqual(fileModifiedNs(fd), {status: -1});
 assert.deepEqual(fileModifiedNs(-1), {status: -1});
 for (const [code, status] of [['EACCES', -5], ['EPERM', -5], ['EROFS', -5],
-                              ['ENOSYS', -2], ['ENOTSUP', -2], ['EIO', -1]]) {
+                              ['ENOSYS', -2], ['ENOTSUP', -2], ['EOVERFLOW', -2], ['EIO', -1]]) {
     assert.deepEqual(fileModifiedNs(3, () => { throw Object.assign(new Error(), {code}); }), {status});
 }
 for (const nanos of [undefined, 1n << 63n, -(1n << 63n) - 1n]) {
