@@ -4,7 +4,7 @@
    The file descriptor must stay open with exclusive read access until the
    call returns. Readiness is dependable for a pipe with a single reader;
    a regular-file read may still block after poll and cannot be interrupted
-   by this prototype. No compiler lowering currently includes this header. */
+   by this prototype. Only private lowering experiments include this header. */
 #if (defined(__linux__) || defined(__APPLE__)) && !defined(__wasm__) && !defined(_WIN32)
 #define UNI_CANCEL_FILE_READ_SUPPORTED 1
 #include <errno.h>
