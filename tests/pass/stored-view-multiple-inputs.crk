@@ -72,3 +72,69 @@ test "both buffer owners survive the returned pair and drop after its last use" 
     assert_equal(both.right[1], 70)
     assert_equal(live_allocations(), 0)
 }
+
+fn branch(a: mut []u8, b: mut []u8, swap: bool) -> u8 {
+    mut both = pair(mut a, mut b, "a")
+    if swap {
+        b = a
+        return b[0]
+    }
+    both.left[0] = 9
+    return a[0]
+}
+
+fn sibling(a: mut []u8, b: mut []u8, swap: bool) -> u8 {
+    mut both = pair(mut a, mut b, "a")
+    if swap {
+        b = a
+    } else {
+        both.left[0] = 4
+        return a[0]
+    }
+    return b[0]
+}
+
+test "a redirect affects only paths that pass through it" {
+    mut a = [1]u8 { 1 }
+    mut b = [1]u8 { 2 }
+    assert_equal(branch(mut a[0..], mut b[0..], true), 1)
+    assert_equal(branch(mut a[0..], mut b[0..], false), 9)
+    assert_equal(sibling(mut a[0..], mut b[0..], true), 9)
+    assert_equal(sibling(mut a[0..], mut b[0..], false), 4)
+    assert_equal(b[0], 2)
+}
+
+fn single(a: mut []u8) -> Writer { return Writer { out: a } }
+
+test "scratch used by a helper leaves sibling reborrows disjoint" {
+    mut a = [1]u8 { 1 }
+    mut b = [1]u8 { 2 }
+    mut c = [1]u8 { 3 }
+    mut both = pair(mut a[0..], mut b[0..], "a")
+    mut one = writer(mut both.left, mut c[0..])
+    mut other = single(mut both.right)
+    one.out[0] = 9
+    other.out[0] = 8
+    assert_equal(both.right[0], 8)
+    assert_equal(a[0], 9)
+    assert_equal(c[0], 1)
+}
+
+fn until_break(a: mut []u8, b: mut []u8) -> u8 {
+    mut both = pair(mut a, mut b, "a")
+    for i in 0..2 {
+        if i == 1 {
+            b = a
+            break
+        }
+        both.left[0] = 9
+        assert_equal(a[0], 9)
+    }
+    return b[0]
+}
+
+test "a redirect before break reaches only the loop exit" {
+    mut a = [1]u8 { 1 }
+    mut b = [1]u8 { 2 }
+    assert_equal(until_break(mut a[0..], mut b[0..]), 9)
+}

@@ -279,6 +279,30 @@ class StoredViewTests(unittest.TestCase):
         for name, origins in [('writer', [0]), ('choose', [0, 1]), ('pair', [0, 1, 2])]:
             self.assertEqual(ir.functions[name].attrs['return_origins'], origins)
 
+    def test_reaching_redirects_invalidate_lenders(self):
+        write = ' both.left[0] = 9 print(b[0])'
+        for path in (
+                "if swap { b = a }" + write,
+                "if swap {} else { b = a }" + write,
+                "if swap { b = a } else { return }" + write,
+                "for i in 0..2 { if i == 1 { b = a break } }" + write,
+                "for i in 0..2 { if i == 0 { b = a continue } }" + write,
+                "for i in 0..2 { if i == 0 { b = a continue }" + write + " }",
+                "outer: for i in 0..2 { while swap { b = a break outer } }" + write,
+                "outer: for i in 0..2 { while swap { b = a continue outer } }" + write):
+            with self.subTest(path=path):
+                with self.assertRaises(Fault) as caught:
+                    self.compile("""
+type Pair { left: mut []u8, right: mut []u8 }
+fn pair(left: mut []u8, right: mut []u8) -> Pair { return Pair { left, right } }
+fn change(a: mut []u8, b: mut []u8, swap: bool) {
+    mut both = pair(mut a, mut b)
+    %s
+}
+fn main() {}
+""" % path)
+                self.assertEqual(caught.exception.diagnostic.code, 'E172')
+
     def test_recursive_mutable_origins(self):
         ir = self.compile("""
 type Writer { out: mut []u8 }

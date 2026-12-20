@@ -235,12 +235,17 @@ class Origins:
         a call, and every argument that can carry storage is a place. Nothing sets the record or the
         bindings of those places again in this function, so the places name that storage for good."""
         while value.kind == "prefix": value = value.children[0]
-        function = self.ir.functions.get(self.ir.call_parts(value)[0]) if value.kind == "call" and "indirect" not in value.attrs else None
+        if value.kind != "call" or "indirect" in value.attrs: return None
+        name, arguments = self.ir.call_parts(value)
+        function = self.ir.functions.get(name)
         if function is None or identity in self.rebound_bindings(): return None
+        returned = self.summaries.get(name) if self.mut_view_record(function.attrs["return"]) else None
         places = set()
-        for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"]):
+        for index, (argument, parameter) in enumerate(zip(arguments, function.attrs["params"])):
             ty = parameter.attrs["type"]
             if ty == BOOL or ty.name in NUMBERS: continue
+            # Scratch slices were exclusive during the call, but lend nothing to the record.
+            if returned is not None and ty.name == "slice" and parameter.attrs["mutable"] and index not in returned: continue
             place = self.access_path(argument)
             if place is None or place[1] in self.rebound: return None  # rebound_bindings() ran above
             places.add(place[1:])
@@ -952,6 +957,11 @@ class Origins:
         return {key: (roots | right[key][0], writable and right[key][1])
                 for key, (roots, writable) in left.items()}
 
+    @staticmethod
+    def common_lenders(first, second):
+        """A grant survives a join only if both incoming paths still have the same lender."""
+        return {held: lender for held, lender in first.items() if second.get(held) == lender}
+
     def leave_scope(self, active):
         # A loop can create a new binding at the same declaration on its next
         # iteration. A descriptor into the prior instance stays expired.
@@ -1039,6 +1049,8 @@ class Origins:
                 self.expression(source)
                 self.kept_temporaries = outer_temporaries  # destroyed before the body
             jumps = {"break": None, "continue": None}
+            if self.redirects and lent:
+                jumps["break_lenders"] = jumps["continue_lenders"] = lent
             self.loop_exits.append((len(self.scopes), self.active, jumps, node))
             reaches_back = self.block(node.attrs["body"], initial, live_out=node.attrs["live_before"])
             self.loop_exits.pop()
@@ -1047,12 +1059,20 @@ class Origins:
             if "rebound_continue" in jumps:
                 self.rebound_task_loans |= jumps["rebound_continue"].intersection(self.task_loans)
             next_head = self.join_redirects(entry, back)
-            # A binding from before the loop may lose its lender in the body, for the next step too.
+            # Only fallthrough and continue reach the next step. Break jumps
+            # contribute to the exit below once the loop head has settled.
+            if "continue_lenders" in jumps:
+                if not reaches_back:
+                    self.lent_by = jumps["continue_lenders"]
+                elif jumps["continue_lenders"] is not lent:
+                    self.lent_by = self.common_lenders(jumps["continue_lenders"], self.lent_by)
             settled = all(self.lent_by.get(held) == places for held, places in lent.items())
             # Shifting a slice can keep its root but change the next iteration's indices.
             if (next_head == head and self.static_views() == static and settled and self.locks == locks
                     and self.rebound_task_loans == rebound):
                 self.redirects = self.join_redirects(head, jumps["break"])
+                if "break_lenders" in jumps and jumps["break_lenders"] is not lent:
+                    self.lent_by = self.common_lenders(jumps["break_lenders"], self.lent_by)
                 if "rebound_break" in jumps:
                     self.rebound_task_loans |= jumps["rebound_break"].intersection(self.task_loans)
                 break
@@ -1183,6 +1203,7 @@ class Origins:
                 self.expression(node.children[0])
                 before, given_before = self.redirects.copy(), self.given
                 rebound_before = self.rebound_task_loans
+                lenders_before = self.lent_by.copy() if self.redirects and self.lent_by else None
                 test = node.children[0]
                 failed = {test.children[0].attrs.get("binding")} if test.kind == "enum_is" and test.attrs["tag"] == "error" else set()
                 # In the branch of a failed result there is no value to destroy, at any depth.
@@ -1192,9 +1213,13 @@ class Origins:
                 self.guards, self.pinned = guards, pinned
                 self.redirects, given_then, self.given = before, self.given, given_before
                 rebound_yes, self.rebound_task_loans = self.rebound_task_loans, rebound_before
+                if lenders_before is not None:
+                    lenders_yes, self.lent_by = self.lent_by, lenders_before
                 no = self.redirects if self.block(node.attrs["else"], live_out=node.attrs["live_after"]) else None
                 if no is None: self.rebound_task_loans = rebound_yes
                 elif yes is not None: self.rebound_task_loans |= rebound_yes
+                if lenders_before is not None and yes is not None:
+                    self.lent_by = lenders_yes if no is None else self.common_lenders(lenders_yes, self.lent_by)
                 self.given = self.given | given_then
                 joined = self.join_redirects(yes, no)
                 if joined is None:
@@ -1215,6 +1240,9 @@ class Origins:
                                                   if node.value in {None, frame[3].attrs.get("label")})
                 self.check_defers(scope, loop.attrs["live_after" if node.kind == "break" else "live_before"])
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
+                if "break_lenders" in jumps:
+                    key = node.kind + "_lenders"
+                    jumps[key] = self.common_lenders(jumps[key], self.lent_by)
                 if self.rebound_task_loans:
                     key = "rebound_" + node.kind
                     jumps[key] = jumps.get(key, frozenset()) | self.rebound_task_loans

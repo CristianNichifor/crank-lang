@@ -1,0 +1,23 @@
+// expect: E715
+type Writer { out: mut []u8 }
+type Pair { left: mut []u8, right: mut []u8 }
+
+fn writer(out: mut []u8, scratch: mut []u8) -> Writer {
+    scratch[0] = 1
+    return Writer { out }
+}
+
+fn single(a: mut []u8) -> Writer { return Writer { out: a } }
+
+fn pair(left: mut []u8, right: mut []u8) -> Pair { return Pair { left, right } }
+
+fn main() {
+    mut a = [1]u8 { 1 }
+    mut b = [1]u8 { 2 }
+    mut c = [1]u8 { 3 }
+    mut both = pair(mut a[0..], mut b[0..])
+    mut one = writer(mut both.left, mut c[0..])
+    mut other = single(mut both.left)
+    one.out[0] = 9
+    other.out[0] = 8
+}
