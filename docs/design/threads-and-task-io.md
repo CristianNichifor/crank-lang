@@ -1,9 +1,9 @@
 # Threads, Wasm threads and I/O inside tasks (design)
 
-Status: design only, 2026-12-17. Phase B of the [roadmap](../../ROADMAP.md) asks for
-"threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file
-and network I/O inside tasks". This note is that plan. Nothing here is built unless a
-"Today" paragraph says so with a file.
+This note covers the thread and task I/O work in phase B of the
+[roadmap](../../ROADMAP.md). Sections 1.1 and 3.1 describe current behavior.
+Section 3.2 documents the native file options and the proposed work on
+suspension. The build order below also includes unimplemented proposals.
 
 It extends [Concurrency](concurrency-design.md) (strategies A, B and C, slices C1 to C8),
 [Shared atomic cells](shared-atomics-design.md), [Parts of one slice](parallel-parts-design.md)
@@ -34,7 +34,7 @@ compatibility: an old form is deleted when its replacement lands.
   `task.sequential()`. The pool in `runtime/c/c_runtime.h` (`uni_pool_worker`) runs on
   pthreads, and on Windows on a slim reader-writer lock, condition variables and
   `CreateThread` (slice T1; `tests/test_windows_thread_pool.py`).
-- **Which tasks run beside others.** Only a task whose every effect the compiler knows
+- **Which tasks run beside others by default.** Only a task whose every effect the compiler knows
   and no other task can see: computation and storage from the system heap or a lent
   allocator. A task that may print, use the host, open an arena of its own, call a
   function only the running program knows, or fail under `fail_fast` runs on the
@@ -55,8 +55,9 @@ compatibility: an old form is deleted when its replacement lands.
 - **`base:atomic`** (`base/atomic.crk`): `AtomicCell(T)` with load, store, swap,
   compare-exchange and add; natively `__atomic_*` builtins, on Wasm the plain body
   because no Wasm memory is shared.
-- **Limits.** Only [guarded reads](#t3a-guarded-read-pairs) can dispatch
-  file I/O to workers. The number of tasks at a scope is fixed in the source
+- **Limits.** Native builds can opt in to [parallel file I/O](#parallel-file-io),
+  [read groups](#t3a-guarded-read-pairs) or [literal writes](#guarded-writes).
+  The number of tasks at a scope is fixed in the source
   (`spawn` in a loop is E309). See [channels](../reference/sync.md) and
   [Wasm workers](../reference/wasm-workers.md) for supported operations.
 
@@ -77,7 +78,7 @@ can use threads only if its caller handed it a parallel one. The build flag
 whether the program may also lower it.
 
 **T-3. A task may run beside others when its effects go only through what it holds alone.**
-Today any host effect keeps a task on the caller. The new rule: a task runs beside others
+By default a host effect keeps a task on the caller. Under this proposal a task runs beside others
 when every effect it has goes through a capability that was moved to it or lent `mut` to
 it, or through a `Shareable` capability whose operations do not depend on order.
 Opening a path under a `DirectoryAccess` can still conflict with a rename. An exclusive
@@ -275,22 +276,87 @@ how many threads ran them.
 `DirectoryAccess` and `AnywhereAccess` (no position, `Shareable`). `core:fs` and
 `core:io` calls are blocking host calls (`fs.read(file: mut host.FileAccess, into: mut
 []u8) -> Error!usize`). A token with a position is exclusive in a task (E172 even by
-`ref`). A task that uses the host runs on the caller. There is no `core:net`; it is
-phase C library breadth.
+`ref`). By default these calls run on the caller. The file options below
+leave [network operations](../reference/net.md) on the caller.
 
-### 3.2 Two ways to wait (proposal)
+### 3.2 Two ways to wait
 
-**Blocking host calls on pool threads (first).** The proposed first experiment is restricted
-to independent regular-file reads, described below. By default keep writes on the caller and
+**Blocking host calls on pool threads.** The opt-in file options below
+use the native task pool. By default keep writes on the caller and
 complete them before evaluating a later spawn argument or running an inline task
 that could observe them. The [file ordering fixture](../../tests/fixtures/task-file-order.crk)
 covers independent writes, appends through hard links and a size query in a spawn
 argument. By default file calls still run on the caller as specified today.
 
-A pool thread can block in the host call while the other threads keep running.
-Concurrency-design P11 still applies: a blocked worker occupies one of the bounded
-pool's threads until it returns. This experiment addresses reading a handful of files
-and leaves suspension for large numbers of network connections.
+A blocked worker occupies one of the bounded pool's threads until the
+host call returns. Other threads can keep running.
+
+#### Parallel file I/O
+
+On hosted Linux or macOS, `--parallel-io` lets one group of 2 to 32
+operations read, write or sync independent regular files. The
+[mixed example](../../tests/support/parallel-io.crk) appends to two files
+while reading from two others. Inspect the spawns and build it with
+
+```sh
+./crank effects tests/support/parallel-io.crk
+./crank build tests/support/parallel-io.crk --target native --threads 2 --parallel-io --build-facts -o outputs/parallel-io
+```
+
+**When to opt in.** The flag applies to every eligible scope in the
+build. Keep each input's contents, size and read-relevant metadata stable.
+Give writes and syncs exclusive access to their files. Reserve enough space
+and quota for each operation to succeed or fail independently. Other
+processes must tolerate reordered effects across files, including timestamps.
+For example, leave the flag off if a full disk could change which write
+succeeds or if a reader relies on one output appearing before another.
+The runtime cannot verify these guarantees.
+
+**Choosing a build.** Set `--threads N` to at least two. The thread count
+bounds the pool, so 32 operations can share a smaller pool. A build with
+no eligible group fails. The flag excludes `--memory-limit`, `--emit c`,
+`--parallel-file-reads`, `--parallel-file-writes` and `--file-read-deadlines`.
+Use the [read deadline options](#file-read-deadlines) for timed reads.
+Existing permissions for `files` and `threads` still apply.
+
+**Writing a group.** Use `task.scope(task.parallel(host), task.Policy.join_all)`.
+Place only adjacent direct spawns of the following bundled functions
+inside the scope, then let the closing brace join them in spawn order.
+You can repeat one operation or mix several. Use a distinct named mutable
+file binding for each spawn.
+
+| Call | Other arguments | Required file right |
+| --- | --- | --- |
+| `fs.read` | Named mutable byte destination | Read |
+| `fs.read_at` | Named mutable byte destination and a literal or named `u64` offset | Read |
+| `fs.write` | String literal or named `[]u8` slice with known backing storage | Write |
+| `fs.sync` | None | Write |
+
+The [compiler](../../crank_lang/semantics/task_io.py) checks all loans,
+including backing storage. Two writes can share an input slice. A read
+cannot change storage another task reads or writes. The same
+[placement rules as for read groups](#t3a-guarded-read-pairs) allow
+ordinary branches, by-value collection loops and checked range loops.
+Forwarding calls, computed arguments, intervening statements, explicit
+joins, `fail_fast`, cancellation and deadlines disqualify the scope.
+Ineligible scopes retain ordinary scheduling. A larger group is never
+split to run a qualifying prefix.
+
+**Dispatch and completion.** On each visit, the caller captures the
+arguments once. It checks each required right before inspecting any
+descriptor. The [identity check](../../runtime/c/c_task_file_identity.h)
+requires distinct regular files by device and inode. Hard links, repeated
+opens of one file, special files, uncertain identity, a missing right,
+a disabled executor or failure to start any worker keep the whole group on the
+caller in spawn order. Each call retains its ordinary rights checks.
+To sync the file just written, place the sync after the write group joins.
+
+Once dispatched, a call can block indefinitely. The caller retains every
+loan and waits for all results before propagating the first error in
+spawn order. A failed write may leave a prefix. A failed sync does not
+undo a write. No operation is replayed. See the
+[task report](../reference/function-effects.md#parallel-file-io) for
+`io_candidate` and the `guarded_io` build facts.
 
 #### Guarded writes
 
@@ -337,8 +403,8 @@ macOS. For example, from the repository root run
 ```
 
 The option requires at least two threads and rejects other targets, a
-memory limit or C-only emission. Without the option, `--threads` and
-`task.parallel(host)` still leave file operations on the caller. The
+memory limit or C-only emission. Without a file scheduling option,
+`--threads` and `task.parallel(host)` leave file calls on the caller. The
 `files` and `threads` permissions continue to apply. The private host
 cancellation adapter stays disabled. Use stable files and allow reordered
 access times, as described below.
@@ -659,7 +725,7 @@ sequential result of the same fixture.
 | T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
 | T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
 | T3a | Opt-in guarded groups of two to eight independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata |
-| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | literal write groups have an [opt-in contract](#guarded-writes). Broader file effects still need ordering, failure and cancellation decisions; corresponding four-backend fixtures and TSan clean |
+| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | [Literal writes](#guarded-writes) and [groups of 2 to 32 file operations](#parallel-file-io) have opt-in contracts. Other file effects still need ordering, failure and cancellation decisions, four-backend fixtures and a clean TSan run. |
 | T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |
 | W2 | Browser host: entry in a worker, cross-origin isolation documented in HOST-ABI.md | the JavaScript glue test runs a threaded fixture in a headless browser, or is listed as not covered with the reason |

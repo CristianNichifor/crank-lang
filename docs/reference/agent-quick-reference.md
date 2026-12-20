@@ -260,10 +260,17 @@ A full send or empty receive fails immediately. Either task may run first.
 Use [`base:atomic` with Wasm workers](wasm-workers.md#shared-counters-and-claims)
 for a fixed shared counter in the compute-only runner.
 
-For file I/O, `--threads` alone keeps reads on the caller. Hosted native
-Linux and macOS builds can request [groups of two to eight reads](../design/threads-and-task-io.md#t3a-guarded-read-pairs)
-and [single or grouped read deadlines](../design/threads-and-task-io.md#file-read-deadlines).
-Writes stay sequential unless the host can meet the [guarded write contract](../design/threads-and-task-io.md#guarded-writes) and selects `--parallel-file-writes`. For TCP, [the launcher](../../tools/connected_stream/README.md)
+For file I/O, `--threads` alone keeps calls on the caller. Hosted Linux
+and macOS builds can use [`--target native --threads 2 --parallel-io`](../design/threads-and-task-io.md#parallel-file-io)
+for 2 to 32 direct `fs.read`, `fs.read_at`, `fs.write` or `fs.sync` spawns
+in one parallel `join_all` scope. Leave joins implicit. Use stable inputs,
+exclusive outputs and independent storage budgets. Check
+`tasks[].io_candidate` in `crank effects FILE` before building.
+Separate options cover [read groups](../design/threads-and-task-io.md#t3a-guarded-read-pairs),
+[literal writes](../design/threads-and-task-io.md#guarded-writes) and
+[read deadlines](../design/threads-and-task-io.md#file-read-deadlines).
+
+For TCP, [the launcher](../../tools/connected_stream/README.md)
 must grant a connection. The `network` permission by itself cannot supply one.
 On the interpreter and hosted native backends, [`net.take`](net.md) claims a
 preconnected stream. POSIX launchers also support `net.dial` and
