@@ -515,13 +515,29 @@ class ThreadedHosts(unittest.TestCase):
             program = self.host(output, HOST, "clang", sanitizer, objects=[self.worn(output)])
             self.assertEqual(run(program, 8, 1000), "bad 0 live 0\n", sanitizer)
 
+    def test_host_team_public_api_works_across_translation_units(self):
+        probe = ROOT / "tools/checks/native_team"
+        output = self.build("public-team", (probe / "job.crk").read_text(), "--release")
+        self.assertNotIn("crank_team", (output / "module.c").read_text())
+        self.assertNotIn("crank_team", (output / "module.h").read_text())
+        implementation = output / "implementation.c"
+        implementation.write_text('#define CRANK_TEAM_IMPLEMENTATION\n#include "crank_team.h"\n')
+        for cc in COMPILERS:
+            with self.subTest(cc=cc):
+                program = output / "host"
+                run(cc, "-std=c11", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
+                    "-pthread", "-I", ROOT / "runtime/c", "-I", output,
+                    implementation, probe / "example.c", output / "module.so",
+                    f"-Wl,-rpath,{output}", "-o", program)
+                self.assertEqual(run(program, timeout=30), "54\n")
+
     def test_scoped_host_team_joins_cancelled_and_outstanding_exports(self):
         probe = ROOT / "tools/checks/native_team"
         output = self.build("team", (probe / "job.crk").read_text(), "--release")
         host = (probe / "check.c").read_text()
         for sanitizer in SANITIZERS:
             with self.subTest(sanitizer=sanitizer):
-                program = self.host(output, host, "clang", sanitizer, "-I", probe)
+                program = self.host(output, host, "clang", sanitizer, "-I", ROOT / "runtime/c")
                 self.assertEqual(run(program, timeout=60), "joined\n")
 
     def test_a_library_with_a_task_pool_can_be_closed(self):

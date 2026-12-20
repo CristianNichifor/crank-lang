@@ -184,6 +184,18 @@ A Wasm instance is for one thread. Any number of threads may call a native libra
 at once; memory that one call can write must not be passed to another call that runs
 at the same time.
 
+### Scoped native worker teams
+
+A POSIX C11 host may opt into [crank_team.h](runtime/c/crank_team.h) for
+pure, terminating Crank exports of shape `fn(i32) -> E!i64`. Define
+`CRANK_TEAM_IMPLEMENTATION` in one host translation unit. The owner calls
+`crank_team_scope` with one to eight participants, submits up to 64 copied
+inputs per batch and receives ordered values, errors or cancellations.
+Only unclaimed jobs can be cancelled. A normal return drains outstanding
+work and releases every worker. [The owner contract and example](tools/checks/native_team/README.md)
+cover explicit joins, early shutdown and serial fallback. Existing native
+libraries require no changes and retain the same no-reentry rule.
+
 ## Component exports
 
 `crank build --target wasm --component` is a build mode of the same
