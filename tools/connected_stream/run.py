@@ -112,8 +112,43 @@ def listen_once(local, policy, timeout):
         yield accepted
 
 
+def _pipe_available(fd):
+    # CPython on Windows. Peek the private pipe without consuming any bytes.
+    import _winapi
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)
+    return lambda: _winapi.PeekNamedPipe(handle)[0]
+
+
+def _request_reader(reader):
+    if os.name == 'nt':
+        available = _pipe_available(reader.fileno())
+
+        def read(size, budget):
+            try:
+                count = available()
+            except BrokenPipeError:
+                return b''
+            if not count:
+                time.sleep(min(budget, 0.01))
+                return None
+            # This pipe has a single reader. Leave any payload for the relay.
+            return reader.read(min(size, count))
+    else:
+        poll = select.poll()
+        poll.register(reader, select.POLLIN)
+
+        def read(size, budget):
+            if poll.poll(math.ceil(1000 * budget)):
+                return reader.read(size)
+            return None
+
+    return read
+
+
 class EndpointGrant:
-    """One launch, one frame and at most one socket attempt. POSIX only."""
+    """One launch, one frame and at most one socket attempt."""
 
     def __init__(self, peer, local):
         self.peer = endpoint(peer)
@@ -150,12 +185,11 @@ class EndpointGrant:
 
         expected = bytes([2 if self.local else 1]) + slot(self.peer) + slot(self.local)
         frame = bytearray()
-        poll = select.poll()
-        poll.register(child.stdout, select.POLLIN)
+        read = _request_reader(child.stdout)
         while len(frame) < len(expected):
-            if not poll.poll(math.ceil(1000 * remaining())):
+            chunk = read(len(expected) - len(frame), remaining())
+            if chunk is None:
                 continue
-            chunk = child.stdout.read(len(expected) - len(frame))
             if not chunk:
                 child.stdin.close()
                 finish_failure()
@@ -234,12 +268,10 @@ def read_share(available, read, deadline):
 def shared_socket(deadline):
     # CPython on Windows. The parent targets this process with socket.share(pid)
     # and writes the record on a dedicated pipe. Never parse a socket handle.
-    import _winapi
     import msvcrt
 
-    handle = msvcrt.get_osfhandle(0)
     msvcrt.setmode(0, os.O_BINARY)
-    record = read_share(lambda: _winapi.PeekNamedPipe(handle)[0], lambda n: os.read(0, n), deadline)
+    record = read_share(_pipe_available(0), lambda n: os.read(0, n), deadline)
     return socket.fromshare(record)
 
 
@@ -480,7 +512,7 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
                 continue
 
 
-def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None):
+def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
     """Relay one owned connection where socket polling cannot include pipes.
 
     Each pump holds at most one chunk. Killing the guest releases blocking pipe
@@ -488,7 +520,7 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
     """
     import threading
 
-    start = time.monotonic()
+    start = time.monotonic() if start is None else start
     end = start + timeout
     idle_end = end if idle_timeout is None else start + idle_timeout
     stopped = threading.Event()
@@ -584,7 +616,7 @@ def stop(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def main():
+def main(*, _windows_requests=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     transport = parser.add_mutually_exclusive_group(required=True)
@@ -618,7 +650,8 @@ def main():
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     request = args.guest_dial or args.guest_listen is not None
-    if request and (os.name != 'posix' or not args.network):
+    # Private target tests only until the Windows transport is verified.
+    if request and (not args.network or (os.name == 'nt' and not _windows_requests)):
         parser.error('guest endpoint requests require POSIX and --network')
     if args.network and args.backend not in ('native', 'interpreter'):
         parser.error('--network requires the interpreter or native backend')
