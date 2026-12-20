@@ -728,7 +728,7 @@ static __attribute__((noinline, unused)) void uni_integer(uni_i64 x, int is_unsi
         magnitude /= 10;
     } while (magnitude);
     if (negative) *--start = '-';
-    uni_write((uni_str){start, (uni_u64)(end - start)});
+    fwrite(start, 1, (size_t)(end - start), stdout);
 }
 #endif
 #if defined(__wasm__) || defined(UNI_FREESTANDING)
