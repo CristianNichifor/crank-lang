@@ -71,6 +71,63 @@ and exclusive until the iterator terminates or is closed. Closing the
 iterator discards pending data. The synchronous `transfer` method backs
 off for one millisecond between stalls.
 
+## Filtering files in a host with explicit preopens
+
+The internal [file adapter](../../crank_lang/tooling/wasm_preopen_streams.py)
+accepts exact WASI 0.2 guest directory labels. Run this Python example from
+the repository root with Wasmtime 51.0.0. It grants two temporary directories
+and inherits no standard streams.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import wasmtime
+from wasmtime import component
+from crank_lang.tooling.wasm_held_streams import build_filter, Progress
+from crank_lang.tooling.wasm_preopen_streams import PreopenedFilter
+
+binary = build_filter("tests/fixtures/wasi-stream-filter.crk")
+options = wasmtime.Config()
+options.consume_fuel = True
+engine = wasmtime.Engine(options)
+linker = component.Linker(engine)
+linker.add_wasip2()
+with TemporaryDirectory() as src, TemporaryDirectory() as dst, wasmtime.Store(engine) as store:
+    Path(src, "message").write_bytes(b"hello")
+    config = wasmtime.WasiConfig()
+    config.preopen_dir(src, "source", False)
+    config.preopen_dir(dst, "target", True)
+    store.set_wasi(config)
+    store.set_fuel(20_000_000)
+    adapter = PreopenedFilter(engine, linker, store, binary)
+    progress = adapter.transfer(input_dir="source", input_name="message",
+                                output_dir="target", output_name="reply",
+                                limit=4096, timeout_ms=5000)
+    assert progress == Progress(5, 5, "eof")
+    assert Path(dst, "reply").read_bytes() == b"HELLO"
+```
+
+Reuse one adapter for sequential calls in a store. Each call looks up both
+labels anew and requires exactly one match for each. Supply trusted directories
+and a single filename per side. The adapter opens an existing regular input
+without following a final symlink and creates a new output exclusively.
+The transform still sees only bytes. Missing WASI interfaces fail at linking.
+There is no fallback to host paths or standard streams.
+
+The preopen list including strings and padding must fit in 65528 bytes.
+The adapter releases stream, file and directory owners in reverse order
+on return or failure. Dispose of the store after a trap, which can retain
+a borrow. The store's fuel budget is shared across calls. A setup failure
+from the filesystem raises `FileStreamError` with the WASI error code.
+
+For a cancellable binary, pass a live `cancel` pollable as described below.
+The adapter checks the deadline and cancellation before each filesystem
+operation and before transfer. One timeout spans directory lookup through
+the final flush. Compilation, instantiation and cleanup are outside this
+budget. A stop before output creation leaves the destination untouched.
+Once created, the file remains even after failure and may be empty or
+partial. A stop during setup reports zero consumed and accepted bytes.
+
 ## Cancelling a transfer
 
 An embedding can build the adapter with `build_filter(source, cancellable=True)`

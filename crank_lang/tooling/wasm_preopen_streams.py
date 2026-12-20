@@ -1,7 +1,7 @@
 """Lend a pair of file streams to HeldFilter using a trusted host's WASI 0.2 preopens."""
 from contextlib import ExitStack, contextmanager
 
-from crank_lang.tooling.wasm_held_streams import _call
+from crank_lang.tooling import wasm_held_streams as held
 
 
 # This adapter lives in its own component. Only the host sees the directory
@@ -142,14 +142,30 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
     leaves any created file in place, possibly empty or partially written.
     The host must dispose of the store after a trap.
     """
+    _check_names(input_name, output_name)
+    files = _instantiate(engine, linker, store, _FILES)
+    with _streams(store, files, input_dir, input_name, output_dir, output_name) as pair:
+        yield pair
+
+
+def _instantiate(engine, linker, store, wat):
     import wasmtime
     from wasmtime import component
 
+    return linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(wat)))
+
+
+def _check_names(input_name, output_name):
     for name in (input_name, output_name):
         if (not isinstance(name, str) or name in ('', '.', '..') or any(c in name for c in '/\\:\0')
-                or len(name.encode('utf-8')) > 65528):
+                or len(name) > 65528 or len(name.encode('utf-8')) > 65528):
             raise ValueError('expected a single filename within the preopen')
-    files = linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(_FILES)))
+
+
+@contextmanager
+def _streams(store, files, input_dir, input_name, output_dir, output_name, checkpoint=lambda: None):
+    import wasmtime
+
     with ExitStack() as owners:
         def remember(resource):
             def release(exc_type, exc, traceback):
@@ -158,12 +174,13 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
                 except wasmtime.WasmtimeError:
                     # A trapped component can retain a borrow. Keep the
                     # original failure and let Store teardown reclaim it.
-                    if exc is None:
+                    if exc is None or isinstance(exc, _SetupStopped):
                         raise
             owners.push(release)
             return resource
 
-        directories = _call(store, files, 'directories')
+        checkpoint()
+        directories = held._call(store, files, 'directories')
         for directory, _ in directories:
             remember(directory)
 
@@ -174,7 +191,8 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
             return matches[0]
 
         def acquire(method, *args):
-            result = _call(store, files, method, *args)
+            checkpoint()
+            result = held._call(store, files, method, *args)
             if isinstance(result, str):
                 raise FileStreamError(method, result)
             return remember(result)
@@ -183,7 +201,8 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
         destination_dir = select(output_dir)
         source = acquire('open', source_dir, input_name, False)
         # Inspect the opened descriptor so a rename cannot race the check.
-        kind = _call(store, files, 'kind', source)
+        checkpoint()
+        kind = held._call(store, files, 'kind', source)
         if kind.tag == 'err':
             raise FileStreamError('kind', kind.payload)
         if kind.payload != 'regular-file':
@@ -191,4 +210,63 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
         reader = acquire('input', source)
         destination = acquire('open', destination_dir, output_name, True)
         writer = acquire('output', destination)
+        checkpoint()
         yield reader, writer
+
+
+# Setup must check the caller's pollable before creating any file. Keep
+# this import out of sessions built without cancellation.
+_READY = """(component
+  (import "wasi:io/poll@0.2.3" (instance $poll
+    (export "pollable" (type $item (sub resource)))
+    (export "[method]pollable.ready" (func (param "self" (borrow $item)) (result bool)))))
+  (alias export $poll "pollable" (type $item))
+  (alias export $poll "[method]pollable.ready" (func $ready))
+  (core func $check (canon lower (func $ready)))
+  (core func $end (canon resource.drop $item))
+  (core module $bridge
+    (import "host" "check" (func $check (param i32) (result i32)))
+    (import "host" "end" (func $end (param i32)))
+    (func (export "ready") (param i32) (result i32)
+      local.get 0 call $check local.get 0 call $end))
+  (core instance $host (export "check" (func $check)) (export "end" (func $end)))
+  (core instance $app (instantiate $bridge (with "host" (instance $host))))
+  (func (export "ready") (param "item" (borrow $item)) (result bool)
+    (canon lift (core func $app "ready"))))"""
+
+
+class _SetupStopped(Exception):
+    pass
+
+
+class PreopenedFilter:
+    """Reuse a fixed set of components for sequential requests in one store."""
+
+    def __init__(self, engine, linker, store, binary):
+        self._filter = held.HeldFilter(engine, linker, store, binary)
+        self._files = _instantiate(engine, linker, store, _FILES)
+        if self._filter.cancellable:
+            self._poll = _instantiate(engine, linker, store, _READY)
+
+    def transfer(self, *, input_dir, input_name, output_dir, output_name,
+                 limit, timeout_ms, frames=1, cancel=None):
+        """Use one deadline from preopen lookup through the last flush."""
+        _check_names(input_name, output_name)
+        adapter = self._filter
+        deadline = adapter._deadline(limit, timeout_ms, frames, cancel)
+
+        def checkpoint():
+            if held.monotonic_ns() >= deadline:
+                raise _SetupStopped('deadline')
+            if cancel is not None:
+                if held._call(adapter.store, self._poll, 'ready', cancel):
+                    raise _SetupStopped('cancelled')
+                if held.monotonic_ns() >= deadline:
+                    raise _SetupStopped('deadline')
+
+        try:
+            with _streams(adapter.store, self._files, input_dir, input_name,
+                          output_dir, output_name, checkpoint) as (source, destination):
+                return adapter._transfer_until(source, destination, limit, deadline, frames, cancel)
+        except _SetupStopped as stopped:
+            return held.Progress(0, 0, str(stopped))
