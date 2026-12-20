@@ -16,13 +16,17 @@ VIEWS_MAIN = legacy.BoundsReportTests.VIEWS_MAIN
 
 
 class ExplainBoundsTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
     def run_report(self, source, command="--explain-checks", *, text=False):
-        with TemporaryDirectory() as folder:
-            Path(folder, "prog.crk").write_text(source)
-            args = [sys.executable, ROOT / "crank.py", command, "prog.crk"]
-            if not text:
-                args.append("--json")
-            return subprocess.run(args, cwd=folder, capture_output=True, text=True, timeout=60)
+        (self.folder / "prog.crk").write_text(source)
+        args = [sys.executable, ROOT / "crank.py", command, "prog.crk"]
+        if not text:
+            args.append("--json")
+        return subprocess.run(args, cwd=self.folder, capture_output=True, text=True, timeout=60)
 
     def report(self, source, command="--explain-checks"):
         run = self.run_report(source, command)
