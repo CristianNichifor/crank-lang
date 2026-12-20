@@ -4,8 +4,8 @@
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
 `038f953a`. [#259](https://github.com/CristianNichifor/crank-lang/pull/259)
-merged as `af514bef` after 34 checks passed. The [local follow-up](#local-follow-up) has separate, limited test
-coverage. All four [self-hosting prerequisites](completeness.md) F22–F25
+merged as `af514bef` after 34 checks passed. The [nightly changes](#nightly) have separate
+tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
 | Capability | Merged through #258 | Added in #259 | Limit at #259 |
@@ -41,10 +41,9 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
   workflows passed at `bbb8c6fe`. macOS needs a host run at the same revision.
   Cross-compilation cannot establish platform parity.
 
-## Local follow-up
+## Nightly
 
-These features have local checks on the nightly implementation. CI for
-#259 covers the earlier snapshot. Check the target host before relying on
+These changes follow the snapshot verified by CI for #259. Check the target host before relying on
 an option that depends on its runtime.
 
 ### Language and libraries
@@ -55,6 +54,10 @@ an option that depends on its runtime.
   covers records and concrete enums. Each derivation requires `Equal`
   and suitable field implementations. Generic enums still need handwritten ordering and
   hashing. Generic equality derivation remains open.
+- [Derived descriptions](../reference/derived-describe.md) write records,
+  generic records and concrete enums to caller scratch. A named nongeneric
+  record or enum can refer to an [associated type](../reference/iteration.md)
+  when exactly one visible trait supplies a direct binding.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
   defaults, nested typed error results and flat record arguments with public
   scalar fields. Exclusive views remain call-scoped. The separate
@@ -66,13 +69,19 @@ an option that depends on its runtime.
   rule still applies. [Ordered map removal](../reference/map.md#removal) preserves
   iteration order. [UTF-8 validation](../reference/utf8.md#validate-a-stream-and-count-scalar-values) tracks byte
   offsets across chunk boundaries.
+- [Configuration diagnostics](../../examples/config-location.crk) report
+  a zero-based byte offset and one-based line and byte column in caller
+  storage. [Regex replacement](../reference/regex.md) can limit substitutions
+  to the number of match slots supplied. A search can still scan the full input.
 
 ### Execution and host access
 
 - [Wasm workers](../reference/wasm-workers.md) accept
   `crank run-wasm-workers FILE --wasm-backend direct`. Clang remains the
   default. Both runners require trusted compute-only programs and Node.
-  Ordinary Wasm builds stay sequential.
+  Both accept floating-point scalars and fields of flat records. The
+  [mixed-precision example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
+  checks both widths. Atomics remain integer-only. Ordinary Wasm builds stay sequential.
 - [Grouped read deadlines](../design/threads-and-task-io.md#file-read-deadlines)
   combine `--parallel-file-reads --threads 2 --file-read-deadlines` on
   hosted Linux and macOS native builds. An alias or FIFO keeps the whole
@@ -80,6 +89,13 @@ an option that depends on its runtime.
 - The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
   can accept up to eight explicitly granted peers in order on an inherited
   listener. Each client gets a fresh guest. The guest cannot reuse a listener.
+- On Linux with `/proc/self/fd`, `--scratch-files` gives each guest a fresh
+  directory. The [TCP example](../../tools/connected_stream/reverse.crk)
+  stages records and sends them in reverse order using sequential tasks
+  on all four backends. The launcher removes the directory after the
+  session. The caller must bound disk use.
+- [Host waits](../../tests/test_host_sleep.py) check clock failures and early
+  wakes. Environment lookup matches the full name before the first `=`.
 - On Linux, [process capture](../reference/process.md) with `run_limited`
   or `run_timeout` and a limit below the maximum `usize` stores at most
   `limit + 1` bytes per temporary file. `run_group_timeout` can stop the
@@ -103,6 +119,9 @@ an option that depends on its runtime.
   `--compiled-timeout-ms` to each compiled test result. The wait can
   include host startup and excludes compilation. Documentation tests
   inherit the budgets. The compiled wait does not cover an example's `main`.
+  [Native coverage](../../tests/test_native_coverage.py) counts emitted
+  statement lines with `--backend native --native-coverage`. Use the
+  interpreter for branch coverage.
   [Fuzz replay](../guides/fuzz-inputs.md) can minimize interpreter step
   exhaustion while preserving the original source location.
 - [Repeat builds](../../tests/test_reproduce_check.py) with
@@ -112,6 +131,10 @@ an option that depends on its runtime.
   skipping lowering and emission.
 
 ### Private experiments
+
+[Windows read groups](../../tests/test_task_file_windows_identity.py) and
+[Mach-O object and archive imports](../../tests/test_macho_objects.py)
+have cross-build checks. Both need native host execution before public use.
 
 The [native worker team](../../tools/checks/native_team/README.md),
 [guarded file writes](../../tests/test_task_file_writes.py),
@@ -163,6 +186,7 @@ without a newline.
 ```sh
 python3 -m pytest -rs tests/test_affine_subslices.py tests/test_derived_order.py tests/test_derived_generic_order.py tests/test_stored_views.py tests/test_owner_transfer_model.py tests/test_parse.py tests/test_json_differential.py
 python3 -m pytest -rs tests/test_generic_data_bounds.py tests/test_derived_hash.py tests/test_single_owner.py tests/test_map.py tests/test_utf8.py
+python3 -m pytest -rs tests/test_derived_describe.py tests/test_concrete_associated.py tests/test_config_detail.py tests/test_regex_differential.py
 ./crank test tests/pass/json-lines.crk --backend all
 ./crank test tests/pass/parse-detail.crk --backend all
 ```
@@ -228,7 +252,7 @@ during input, output and flush. Test `run-wasi-filter` on both Wasm backends wit
 grants. Track host-specific exclusions in the [CI guide](../guides/ci.md).
 
 ```sh
-python3 -m pytest -rs tests/test_native_lto.py tests/test_process_windows_*.py tests/test_process_timeout.py tests/test_process_capture.py tests/test_wasi_held_streams.py tests/test_wasi_preopen_streams.py tests/test_wasi_preopen_cli.py tests/test_fs_failures.py
+python3 -m pytest -rs tests/test_macho_objects.py tests/test_stream_scratch.py tests/test_host_sleep.py tests/test_native_lto.py tests/test_process_windows_*.py tests/test_process_timeout.py tests/test_process_capture.py tests/test_wasi_held_streams.py tests/test_wasi_preopen_streams.py tests/test_wasi_preopen_cli.py tests/test_fs_failures.py
 ```
 
 ## Tooling
@@ -239,5 +263,5 @@ identify stale compiler, root and file digests without rewriting the lock.
 
 ```sh
 python3 -m pytest -rs tests/test_direct_wasm_dwarf.py tests/test_crank_lock.py tests/test_build_facts.py tests/test_reproduce_check.py tests/test_fuzz_cli.py tests/test_fuzz_differential.py
-python3 -m pytest -rs tests/test_test_runner.py tests/test_doc_tests.py tests/test_direct_artifact_reuse.py tests/test_c_module_alignment.py tests/test_lsp_dependencies.py
+python3 -m pytest -rs tests/test_test_runner.py tests/test_doc_tests.py tests/test_native_coverage.py tests/test_direct_artifact_reuse.py tests/test_c_module_alignment.py tests/test_lsp_dependencies.py
 ```

@@ -10,7 +10,7 @@ The implementation history up to 2026-12-10 is in
 The [backend and feature matrix](docs/status/production-readiness.md) compares
 the features merged through [#258](https://github.com/CristianNichifor/crank-lang/pull/258)
 with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as `af514bef`.
-Only selected paths in the follow-up have been tested locally.
+Nightly changes have separate tests. The results for #259 apply to its merged snapshot.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -27,10 +27,10 @@ target. It leaves the rest of that prerequisite open.
 
 See [Phases ahead](#phases-ahead) for scope and sequencing.
 
-## Integration tree and pending changes
+## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #259, local follow-up work and private experiments.
+features merged through #259, nightly additions and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
@@ -39,32 +39,34 @@ features merged through #259, local follow-up work and private experiments.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
-  views remain call-scoped. Local changes support inherited defaults,
+  views remain call-scoped. Nightly supports inherited defaults,
   [typed errors](tests/pass/dyn-fallible.crk) and [flat records](tests/pass/dyn-record.crk)
   with public scalar fields as method arguments. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
-  Local work extends this to [generic records](tests/pass/traits-derived-generic-order.crk)
+  Nightly extends this to [generic records](tests/pass/traits-derived-generic-order.crk)
   with suitable field bounds and an `Equal` implementation. It also adds
-  [field-derived hashing](docs/reference/derived-hash.md) and
+  [field-derived hashing](docs/reference/derived-hash.md),
+  [streaming descriptions](docs/reference/derived-describe.md),
+  [concrete associated types](docs/reference/iteration.md) and
   [trait bounds on records and enums](docs/reference/generic-data-contract.md).
   The [borrow checker](docs/reference/stored-views.md) can prove more slices
-  disjoint using arithmetic on immutable bounds. Local changes also allow
+  disjoint using arithmetic on immutable bounds. Nightly also allows
   records to borrow from multiple disjoint mutable slice parameters.
 - [Wasm workers](docs/reference/wasm-workers.md) run compute groups with
-  up to eight Node workers alongside the caller. The local follow-up adds
+  up to eight Node workers alongside the caller. Nightly adds
   `--wasm-backend direct` to `crank run-wasm-workers`. Clang remains the
-  default. Both support shared atomic cells and plain integer or boolean
-  records. Wasm I/O stays sequential.
+  default. Both runners accept integers, booleans, `f32`, `f64` and flat records of
+  those types. Shared atomic cells remain integer-only. Wasm I/O stays sequential.
 - Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
-  eligible single-task reads from an exclusively held pipe. Local builds
+  eligible single-task reads from an exclusively held pipe. Nightly builds
   can combine the options for a [group with one deadline](tests/fixtures/task-file-deadline-group.crk).
   Writes stay sequential outside the [private probe](tests/test_task_file_writes.py).
 - [Bounded channels](docs/reference/sync.md) support one sender and one
   receiver. Messages can be integers, booleans or a four-field `sync.Record`
-  of those types. Local work adds fixed-width blocks of one scalar type.
+  of those types. Nightly adds fixed-width blocks of one scalar type.
   The caller supplies capacity and storage.
   A full or empty channel returns a checked error without blocking.
 - [TCP streams](tools/connected_stream/README.md) require explicit grants.
@@ -77,10 +79,12 @@ features merged through #259, local follow-up work and private experiments.
   numeric peer or accept the first client at an exact granted endpoint.
   A mismatched client ends the attempt. The POSIX launcher can also
   serve up to eight granted peers in order with a fresh guest per connection.
+  On Linux, [file tasks on a TCP stream](tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)
+  use a private scratch directory per guest with `--scratch-files`.
 - [Process capture](docs/reference/process.md) supports Windows and POSIX
   on native and interpreter targets. `process.run_limited` bounds retained
   output per stream. `process.run_timeout` also bounds the wait for the direct
-  child. Local Linux changes bound temporary file contents for limits
+  child. On Linux, nightly bounds temporary file contents for limits
   below the maximum `usize`. Linux `run_group_timeout` can terminate the
   original process group. Cleanup can take longer and helpers can leave the group.
 - [JSON Lines](docs/reference/json-children.md#reading-json-lines-in-bounded-space)
@@ -89,16 +93,22 @@ features merged through #259, local follow-up work and private experiments.
   that caused a failure. The [UTF-8 stream validator](docs/reference/utf8.md#validate-a-stream-and-count-scalar-values)
   handles split code points. [Ordered map removal](docs/reference/map.md#removal)
   preserves the iteration order of surviving entries.
+  [Configuration errors](examples/config-location.crk) carry a line and byte column
+  in caller-owned storage. [Regex replacement](docs/reference/regex.md) can
+  use caller-supplied slots to bound the number of substitutions.
 - [WASI filters](docs/guides/wasi-held-streams.md) transform bounded byte
   streams on both Wasm backends. The runner accepts explicit stdin and
   stdout grants or a pair of files under preopened directories.
+- [Native test coverage](tests/test_native_coverage.py) reports emitted
+  statement lines with `--backend native --native-coverage`. Branch coverage
+  remains available through the interpreter.
 - [Direct Wasm release builds](docs/guides/compiler-guide.md) can opt into
   `--reuse-direct` in a trusted, single-writer output directory. The compiler
   still checks the program before reusing matching artifacts.
 - Direct Wasm emits DWARF lexical scopes for nested blocks and tracks
   changes to outer locals across those blocks. The debugger can locate
   frame-backed scalars, eligible record parameters and locals, and selected
-  aliases. Local changes add eligible tagged enums, fixed arrays and
+  aliases. Nightly adds eligible tagged enums, fixed arrays and
   stable aliases of mutable slice elements.
   See [debug data](HOST-ABI.md#debug-data) for lifetime restrictions.
 

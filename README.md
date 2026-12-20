@@ -49,10 +49,11 @@ change. The Python compiler remains authoritative.
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
 | [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
 | [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · merged as `af514bef` | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
-| Nightly follow-up · local checks | Trait bounds on records and enums, field-derived hashing, flat record arguments in borrowed methods, grouped read deadlines, block channels, Direct Wasm workers and artifact reuse |
+| [Nightly](docs/status/production-readiness.md#nightly) | Trait bounds on records and enums, concrete associated types, derived hashing and descriptions, flat record arguments in borrowed methods, grouped read deadlines, block channels, floating-point Wasm workers, Direct Wasm artifact reuse and native statement coverage |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
-for backend coverage, opt-in features and remaining limits.
+for backend coverage, opt-in features and remaining limits. The 34 passing
+checks for #259 cover the merged snapshot. Nightly changes have separate tests.
 
 ## Choose a feature
 
@@ -62,6 +63,8 @@ for backend coverage, opt-in features and remaining limits.
 | Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. Writes stay sequential. |
 | Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or add it to the parallel options above for a checked group. A syscall can outlast the deadline. |
 | Compare and hash records | [Generic bounds](docs/reference/generic-data-contract.md) · [Derived hashing](docs/reference/derived-hash.md) | Field-derived ordering and hashing require equality and matching field implementations. |
+| Print a record or enum | [Derived descriptions](docs/reference/derived-describe.md) | Each field needs a compatible description. The caller supplies writer scratch space. |
+| Locate a configuration error | [Error context](docs/reference/error-context.md) · [Validator](examples/config-location.crk) | Lines and byte columns start at one. The absolute byte offset starts at zero. |
 | Validate UTF-8 across chunks | [Streaming validator](docs/reference/utf8.md#validate-a-stream-and-count-scalar-values) · [Count example](examples/utf8-count.crk) | A split sequence can continue in the next chunk. Finish the stream to detect incomplete input. |
 | Work with C | [Imports, headers and callbacks](docs/reference/c-interop.md) · [Calling Crank](docs/guides/calling-crank.md) | Foreign code is trusted. Pointer operations and C calls require lexical `unsafe`. |
 | Build a kernel | [Freestanding profiles](docs/reference/freestanding.md) | Native relocatable objects or host-independent Wasm, subject to the profile checks. |
