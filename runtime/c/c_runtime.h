@@ -716,8 +716,19 @@ static __attribute__((unused)) void uni_float(double x, int precision) {
     fwrite(text, 1, (size_t)uni_format_float(text, x, precision), stdout);
 }
 #endif
-static __attribute__((unused)) void uni_integer(uni_i64 x, int is_unsigned) {
-    if (is_unsigned) printf("%llu", (unsigned long long)x); else printf("%lld", (long long)x);
+/* Keep the formatter's stack buffer and digit loop out of each print caller. */
+static __attribute__((noinline, unused)) void uni_integer(uni_i64 x, int is_unsigned) {
+    char text[20]; /* UINT64_MAX needs 20 digits; INT64_MIN needs 19 plus its sign. */
+    char *end = text + sizeof text, *start = end;
+    int negative = !is_unsigned && x < 0;
+    uni_u64 magnitude = (uni_u64)x;
+    if (negative) magnitude = 0 - magnitude;
+    do {
+        *--start = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude);
+    if (negative) *--start = '-';
+    uni_write((uni_str){start, (uni_u64)(end - start)});
 }
 #endif
 #if defined(__wasm__) || defined(UNI_FREESTANDING)
