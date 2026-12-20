@@ -59,6 +59,7 @@ checks for #259 cover the merged snapshot. Nightly changes have separate tests.
 
 | Goal | Start here | Boundary |
 | --- | --- | --- |
+| Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
 | Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. |
 | Write to independent files | [Guarded writes](docs/design/threads-and-task-io.md#guarded-writes) | Use `--parallel-file-writes --threads 2` for eligible literal writes only when storage and failure budgets are independent. |

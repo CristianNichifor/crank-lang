@@ -76,6 +76,10 @@ an option that depends on its runtime.
 
 ### Execution and host access
 
+- [Runtime-sized work batches](../reference/work.md) divide a range among
+  structured tasks on all four engines. An atomic cursor hands each chunk
+  to one worker. Cancellation closes admission, and joining waits for
+  previously claimed work.
 - [Scoped worker teams](../../tools/checks/native_team/README.md) let a POSIX C11
   host submit bounded batches to a pure Crank export. Cancellation stops new
   claims. Jobs already running finish before the team releases their storage.
