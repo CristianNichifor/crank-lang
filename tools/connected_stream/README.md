@@ -312,6 +312,38 @@ including copies retained by the launcher. In listener mode only the
 accepted connection is affected. Without this option, output remains
 open for normal duplex use until the session ends.
 
+## File tasks on a TCP stream
+
+On Linux with `/proc/self/fd`, `--scratch-files` supplies a new empty
+working directory for each guest. This adds the `files` effect for
+directory-relative operations. The launcher continues to reject `anywhere`,
+including `fs.open_path`. Project permissions still apply. The guest sees
+neither the source directory nor build artifacts through its directory
+token. The launcher removes the temporary tree after the guest exits,
+including on an error or session timeout. This is scratch storage with no
+disk quota. Use trusted code and bound its writes.
+
+[reverse.crk](reverse.crk) receives a one-byte unsigned count followed by
+that many four-byte records. The answer contains just the records in
+reverse order, preserving byte order within each record. For example,
+the input `\x02abcd1234` yields `1234abcd`. An early EOF returns status 3
+with no response. A file or other I/O error returns 4. A send failure
+can leave a partial response.
+
+With a connected descriptor 3 and the peer below, run
+
+```sh
+./crank-stream tools/connected_stream/reverse.crk --scratch-files \
+  --backend direct-wasm --fd 3 --peer 127.0.0.1:9000
+```
+
+The example works with all four backends through the standard stream
+relay. Each sequential task scope writes a record to disk before reading
+the next from TCP. The guest checks the final close before reopening the
+file. It joins each positioned read before sending that record. This
+uses at most 1,020 bytes of file contents. The host can read ahead on
+the connection. It does not schedule guest I/O on worker threads.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -321,7 +353,7 @@ open for normal duplex use until the session ends.
   nonzero decimal port without leading zeroes. Unspecified addresses,
   IPv4-mapped IPv6 addresses and zone identifiers are refused.
 - Supply trusted Crank source. The tool checks reachable host effects and
-  permits input, output and the explicit network grant when requested.
+  permits input, output and the explicit network and scratch grants when requested.
   It also rejects native-only features. This check does not sandbox
   arbitrary code.
 - In the default relay mode, use `io.read` and `io.write_stream`.

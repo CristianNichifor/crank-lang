@@ -324,7 +324,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
             yield accepted
 
 
-def program(path, target, network=False):
+def program(path, target, network=False, scratch=False):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
@@ -340,18 +340,22 @@ def program(path, target, network=False):
     if not network and 'network' in used:
         raise PermissionError('core:net requires an explicit --network grant')
     denied = used - {'input', 'output', 'network'}
+    if scratch:
+        denied.discard('files')
     if denied or typed.source_native_only_token is not None:
         raise PermissionError('stream program has forbidden effects: ' +
                               ', '.join(sorted(denied) or ['native-only feature']))
     return typed
 
 
-def command(path, backend, folder, pipes=None, request=False):
+def command(path, backend, folder, pipes=None, request=False, scratch=False):
     if backend == 'interpreter':
         mode = ['--request'] if request else []
+        if scratch:
+            mode.append('--scratch-files')
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
-    typed = program(path, target, pipes is not None)
+    typed = program(path, target, pipes is not None, scratch)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder)
@@ -362,7 +366,8 @@ def command(path, backend, folder, pipes=None, request=False):
             build(typed, folder, target='native', _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
-    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
+    files = [(ROOT / 'runtime/js/wasm-node-files.mjs').as_uri()] if scratch else []
+    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder, *files]
 
 
 class NetworkPipes:
@@ -623,15 +628,21 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
         destination = policy.connect(endpoint(args.connect))
     # Reject a missing grant or forbidden effect before initiating
     # an outbound connection or relaying any inherited peer bytes.
+    scratch = getattr(args, 'scratch_files', False)
     if args.backend == 'interpreter':
-        program(path, 'native', args.network)
+        program(path, 'native', args.network, scratch)
     tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
     pipes = NetworkPipes(session) if args.network else None
-    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, grant is not None)
+    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, grant is not None, scratch)
+    # Never make the compiler outputs accessible via the guest directory token.
+    cwd = tmp
+    if scratch:
+        cwd = Path(tmp) / 'scratch'
+        cwd.mkdir(mode=0o700)
     if args.connect is not None:
         stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
-    guest = pipes.launch(argv, tmp) if pipes else subprocess.Popen(
-        argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
+    guest = pipes.launch(argv, cwd) if pipes else subprocess.Popen(
+        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
     with guest as child:
         try:
             options = {}
@@ -680,6 +691,8 @@ def main(*, _windows_requests=False):
                            help='allow net.dial once to --peer (POSIX, requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (POSIX, requires --network)')
+    parser.add_argument('--scratch-files', action='store_true',
+                        help='grant a fresh temporary working directory per session (Linux)')
     parser.add_argument('--network', action='store_true',
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
@@ -693,6 +706,8 @@ def main(*, _windows_requests=False):
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.scratch_files and (not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir()):
+        parser.error('--scratch-files requires Linux with /proc/self/fd')
     if os.name == 'nt':
         if args.fd is not None:
             parser.error('Windows requires --shared-socket instead of --fd')

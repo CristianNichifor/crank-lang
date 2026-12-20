@@ -52,3 +52,12 @@ host waits for the peer. The caller must still consume the connection with
 `net.close(move conn)` or `net.discard(move conn)` on every path. See the
 [four-byte echo fixture](../../tests/fixtures/stream-net-exact.crk) for an
 example that closes the connection after either success or failure.
+
+
+## Temporary files with the stream relay
+
+On Linux, [file tasks on a TCP stream](../../tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)
+shows a sequential task scope combining file operations and relayed
+`core:io` reads and writes on all four backends. Pass `--scratch-files`
+for a fresh per-session directory. The Wasm backends still use the
+standard stream relay and cannot import `core:net`.

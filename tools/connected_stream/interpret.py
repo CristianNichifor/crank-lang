@@ -1,4 +1,4 @@
-"""Private child process. The interpreter gets byte pipes only."""
+"""Private child process. The interpreter receives the checked session grants."""
 from contextlib import ExitStack
 from pathlib import Path
 import os
@@ -18,10 +18,12 @@ def write(data):
 
 def main(path):
     request = sys.argv[2:3] == ['--request']
-    pipes = tuple(map(int, sys.argv[3 if request else 2:]))
+    args = sys.argv[3 if request else 2:]
+    scratch = args[:1] == ['--scratch-files']
+    pipes = tuple(map(int, args[1:] if scratch else args))
     if pipes and (len(pipes) != 2 or min(pipes) <= 2 or pipes[0] == pipes[1]):
         raise ValueError('invalid network pipe grant')
-    typed = program(path, 'native', bool(pipes))
+    typed = program(path, 'native', bool(pipes), scratch)
     vm = Interpreter(typed, lambda text: write((text + '\n').encode()), limit=50_000_000,
                      input_reader=lambda n: os.read(0, n), byte_writer=write)
     with ExitStack() as resources:
