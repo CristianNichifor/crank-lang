@@ -388,6 +388,8 @@ MAIN_WORKLOADS = (
      b'square(12) = 144.0\nsum_to(100) = 5050\nclamp(20, 0, 10) = 10.0\n'),
     ('regex-replace', 'benchmarks/regex-replace/main.crk', b'', b'2584\n'),
     ('regex-replace-limit', 'benchmarks/regex-replace-limit/main.crk', b'', b'2584\n'),
+    ('worker-batch', 'tools/checks/wasm_thread_probe/spawn_batch.crk', b'', b''),
+    ('worker-float', 'tools/checks/wasm_thread_probe/spawn_float.crk', b'', b''),
     ('channel-scalar', 'tests/pass/sync-channel-tasks.crk', b'', b'2016\n'),
     ('channel-record', 'tests/pass/sync-channel-records.crk', b'', b'2016\n'),
     ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),

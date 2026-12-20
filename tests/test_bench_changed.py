@@ -59,6 +59,12 @@ class MainWorkloadTests(unittest.TestCase):
             path = f'benchmarks/{name}/main.crk'
             self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
 
+    def test_worker_programs_select_both_wasm_suites(self):
+        for name in ('spawn_batch', 'spawn_float'):
+            path = f'tools/checks/wasm_thread_probe/{name}.crk'
+            with self.subTest(path=path):
+                self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
+
     def test_channel_and_dispatch_paths_select_both_wasm_suites(self):
         for path in ('sync-channel-tasks', 'sync-channel-records', 'sync-channel-blocks',
                      'dyn-mutable', 'dyn-fallible', 'generic-data-bounds',
