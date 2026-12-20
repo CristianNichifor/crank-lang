@@ -25,6 +25,20 @@ class NativeCoverageTests(unittest.TestCase):
         for args in ([], ["--backend", "all"], ["--backend", "native", "--docs"]):
             self.assertIn("--native-coverage requires --backend native", run(MAIN, *args, status=2).stderr)
 
+    def test_json_stays_machine_readable_before_a_test_can_run(self):
+        for file, flags, detail in (
+            (MAIN, ["--filter", "no such test"], "matches none"),
+            (Path("tests/reject/allocator-missing.crk"), [], "E108"),
+            (MAIN.with_name("absent-coverage-file.crk"), [], "absent-coverage-file.crk"),
+        ):
+            with self.subTest(file=file):
+                failed = run(file, "--backend", "native", "--json", *flags, status=1)
+                result = json.loads(failed.stdout)
+                self.assertFalse(result["ok"])
+                self.assertNotIn("native_coverage", result)
+                self.assertEqual(result["failed"], [])
+                self.assertIn(detail, result["diagnostics"][0])
+
     def test_zero_sites_and_bad_bitmap(self):
         lines = NativeLines(MAIN)
         lines.collect(b"\0")

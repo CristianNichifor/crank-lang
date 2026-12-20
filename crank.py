@@ -676,6 +676,17 @@ def run_command(folders):
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
+    native_lines = None
+
+    def refused(*messages):
+        # A failed check, selection or build never produced a coverage bitmap.
+        if native_lines is not None and args.json:
+            details = [m.decode(errors="replace") if isinstance(m, bytes) else str(m) for m in messages]
+            print(json.dumps(dict(ok=False, failed=[], output=[], diagnostics=details)))
+        else:
+            for message in messages: print(message, file=sys.stderr)
+        return 1
+
     from crank_lang.frontend.frontend import compile_source, Fault
     # A platform (target_files.PLATFORMS) is checked as the target it belongs to.
     platform = None
@@ -724,7 +735,6 @@ def run_command(folders):
                 p.error("--compiled-timeout-ms must be between 1 and 2147483647")
             if args.backend == "interpreter":
                 p.error("--compiled-timeout-ms requires a compiled backend or all. Use --steps for the interpreter.")
-        native_lines = None
         if args.command == "test" and args.native_coverage:
             if args.backend != "native" or args.docs:
                 p.error("--native-coverage requires --backend native without --docs")
@@ -973,8 +983,7 @@ def run_command(folders):
         if selected!="interpreter" and args.command in {"run","test"}:
             if not (selected == "all" and args.command == "test"): report_warnings(checker, source, args.file)
             if diagnostics:
-                for d in diagnostics: print(d.render(source,args.file),file=sys.stderr)
-                return 1
+                return refused(*(d.render(source, args.file) for d in diagnostics))
             if args.command=="test":
                 from crank_lang.tooling.run_tests import cases, run_compiled, select
                 chosen, selection = select(cases([n for n in checker.program.children if n.kind=="test"], args.file),
@@ -1062,11 +1071,11 @@ def run_command(folders):
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1
         return also_doc_examples(args, display(result))
     except Fault as e:
-        print(e.diagnostic.render(source, args.file), file=sys.stderr); return 1
+        return refused(e.diagnostic.render(source, args.file))
     except subprocess.CalledProcessError as e:
-        print(e.stderr or str(e), file=sys.stderr); return 1
+        return refused(e.stderr or str(e))
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        print(f"error: {e}", file=sys.stderr); return 1
+        return refused(f"error: {e}")
     except KeyboardInterrupt:
         print("\nStopped.", file=sys.stderr); return 130
 
