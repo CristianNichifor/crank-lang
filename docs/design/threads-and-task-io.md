@@ -293,6 +293,10 @@ and leaves suspension for large numbers of network connections.
 
 #### T3a. Guarded read pairs
 
+The same guard covers pairs and larger groups of up to eight reads.
+[This four-read example](../../tests/fixtures/task-file-read-group.crk)
+mixes cursor and positioned reads, then checks the next byte at each cursor.
+
 **Activation.** Opt in per executable or library build on hosted Linux or
 macOS. For example, from the repository root run
 
@@ -307,52 +311,76 @@ memory limit or C-only emission. Without the option, `--threads` and
 cancellation adapter stays disabled. Use stable files and allow reordered
 access times, as described below.
 
-**Static eligibility.** Restrict the initial lowering to an entire checked
-`join_all` scope with exactly two consecutive direct spawns of the resolved bundled
+**Static eligibility.** Require an entire checked `join_all` scope with two
+to eight consecutive direct spawns of the resolved bundled
 `fs.read` or `fs.read_at` declarations, followed by their original implicit joins
 in source order. The executor must be the compiler-recognized explicit parallel
 executor. Each read must have the trusted signature and typed result, simple named
 mutable file and buffer arguments, and (for `read_at`) a literal or simple named
-position. Require complete, disjoint loan roots for both spawns, including backing
+position. Require complete, disjoint loan roots for all spawns, including backing
 storage for mutable views, and reject any position input that conflicts with the
-other read's loans. Confirm those facts after checked-function reuse as well as fresh
-checking. No intervening work, explicit joins, waits, other host effects,
-forwarding calls, fail-fast policy, cancellation or deadlines qualify. Capture
+loans of any other read. Reads can share an immutable position input. Confirm
+those facts after checked-function reuse as well as fresh checking.
+No intervening work, explicit joins, waits, other host effects, forwarding
+calls, fail-fast policy, cancellation or deadlines qualify. Capture
 only the validated arguments, without moving any potentially failing or observable
-argument evaluation ahead of the first call.
+argument evaluation ahead of the first call. The fixed limit bounds the
+frames and identity scratch storage on the caller's stack. Larger scopes stay
+on the caller in full. No eligible prefix runs separately.
 
 An eligible scope can occur in an ordinary conditional arm, a by-value
 collection loop or an integer range loop without a `continue` latch. For
 ranges, require the checked loop index, bound comparison and matching
-increment. Both reads finish before the increment and any deferred close
+increment. All reads finish before the increment and any deferred close
 at the end of the iteration. Each visit captures fresh arguments and repeats
 the guard on the current descriptors, even when an earlier open used the
 same descriptor number. A join error exits before the next iteration. Mutable or borrowed
 iteration, `while`, range-loop latches and enclosing task scopes remain
 outside the supported subset. No spawn can add tasks to an outer scope from a loop.
 
-**Runtime guard.** Use the live descriptors held by those same mutable file
-capabilities. Check both with the POSIX regular-file identity query on the
-descriptors (`fstat`), and require both to identify regular files and their device
-and inode pairs to differ; zero inode values are treated as unknown. Names, path
-resolution and separate Crank bindings
-cannot establish that two OS files differ. The guard checks identity without
-reopening or transferring either handle. A failed query, an invalid descriptor,
-nonregular file, equal identity, unavailable worker or other failure to establish
-safe dispatch falls back to executing both calls on the caller in source order.
-The pool remains bounded by the existing executor and need not run a second worker
-for every eligible pair.
+**Runtime guard.** Check every held capability for read rights before
+querying any file. Reject repeated or negative descriptors. At most one
+`fstat` per descriptor must establish a regular file with a nonzero inode.
+Compare each device and inode pair to every earlier one. This rejects
+duplicates, separate opens and hard links to the same object even when the
+first two reads would have passed alone. Replacing a name leaves the identity
+of the held object unchanged. The guard opens no files and moves no cursors.
 
-**Completion and observable behavior.** The two calls keep their original result
-types, file positions and destination buffer storage. Hold both loans and keep both
-frames live until all invocations complete. Only then perform the original implicit
-joins and propagate the first typed error in spawn order. A first read returning an
-error does not skip the second read. Fatal traps retain their existing termination
-semantics. No write, open, close, rename, resize, arbitrary host call or I/O
-cancellation is newly eligible.
+**Completion and observable behavior.** The caller owns the task handles,
+stack frames, file capabilities and buffer storage throughout. Each invocation
+borrows its inputs exclusively and is the sole writer of its own result.
+The transitions below apply to the entire scope unless they name a single task.
 
-The opt-in assumes that the contents, sizes and read-relevant metadata of both
-underlying files remain stable for the pair, including against modifications by
+| State | Next action and ownership |
+| --- | --- |
+| Eligible | Capture safe arguments once. Check the executor, rights and all held identities before submitting any task. |
+| Refused | If a check fails or no worker can start, the caller executes every call once in spawn order. A statically ineligible scope uses ordinary calls at their spawns. |
+| Queued | The pool lock gives one thread the right to start each task. The caller runs the first task and can take back unstarted tasks. If the queue fills, the caller takes the excess. |
+| Running | The selected thread runs the original bundled function once. It may block in the host call. No read is replayed after it starts. |
+| Cancelled or timed out | Only the private adapter below observes stops during a group. A stopped invocation still finishes its capability check and publishes its own result. |
+| Complete | After a thread finishes writing a result and buffer, it signals completion. The caller waits for every invocation, including after an error. |
+| Joined | The caller performs the original implicit joins in spawn order. The first typed error propagates. No worker can touch these frames or buffers after the wait. Ordinary scope cleanup runs once, including on an error exit. |
+
+A refused group cannot be partially submitted. Once admitted, the bounded
+pool can run tasks in any order even if the caller eventually takes them all
+back. Fatal traps retain their existing termination semantics. Writes,
+opens, closes, renames and resizes remain on the caller.
+
+**Private cancellation tests.** The public flag does not enable cancellation
+or deadlines. A test host may lend a wake descriptor and an absolute monotonic
+deadline until the group returns. Before dispatch, a stop observed before,
+between or after identity queries is latched for the whole group. If both are
+observed at one check, cancellation wins over timeout. A later wake cannot
+replace an already observed timeout. After dispatch, each read checks for a
+stop independently. An OS call already in progress may block past the
+deadline. Bytes read and cursor progress survive a racing wake. A denied
+capability keeps its normal error. The adapter records a stopped read's
+specific outcome in its private slot and the bundled call returns
+`fs.Error.ReadFailed`. This adapter does not change public
+[single-read deadlines](#file-read-deadlines).
+
+The opt-in assumes that the contents, sizes and read-relevant metadata of all
+underlying files remain stable for the group, including against modifications by
 other processes. There is no snapshot or lock of the file contents. Within that
 assumption, the byte results, typed errors, file positions and private buffer
 effects agree with sequential calls. Ordinary reads can update access times
@@ -365,13 +393,13 @@ The default contract and sequential fallback continue to preserve existing
 spawn and join ordering.
 
 **Reporting.** The version 3 `crank effects` report includes an optional
-`conditional` object on both eligible spawn entries. The
+`conditional` object on every eligible spawn entry. The
 [task report reference](../reference/function-effects.md#file-read-pairs)
 describes the fields and the `file_pair_excluded` explanation for reads
-outside a pair. The report uses the same checked-IR selector as the native
+outside an eligible group. The report uses the same checked-IR selector as the native
 build. The backend decides from checked IR and runtime guards independently
 of the report. The following excerpt shows the default scheduling and the
-opt-in conditions.
+opt-in conditions for a pair.
 
 ```json
 {
@@ -386,17 +414,19 @@ opt-in conditions.
 }
 ```
 
+Larger groups use `"kind": "guarded_file_read_group"` and a `companions`
+array of the other spawns in source order. Each item gives `task` and `line`.
 The existing `because`, `file_read` and identifying fields retain their
 meaning. A static report neither evaluates descriptors nor measures actual
 worker participation. Use `--build-facts` to see the selected candidates in
-`build.json` under `guarded_file_reads` when the build contains eligible pairs.
+`build.json` under `guarded_file_reads` when the build contains eligible groups.
 
 **Required evidence.** Demonstrate both actual worker participation on distinct
 regular files and caller fallback on aliases (including hard links) and uncertain
 identity. Compare bytes, typed results and subsequent file positions to sequential
-results on all four backends, including first-error propagation after both reads.
+results on all four backends, including first-error propagation after all reads.
 Keep the existing file-effect ordering fixture passing. Verify function and C
-emission reuse, including transitions from an eligible pair to an inline-effect
+emission reuse, including transitions from an eligible group to an inline-effect
 scope, and confirm ordinary artifacts omit the guard and remain byte-identical.
 Test threaded debug and release builds and unsupported-platform fallback, with
 sanitizer and count-gate evidence in CI. Measure elapsed time and instructions on a
@@ -557,7 +587,7 @@ sequential result of the same fixture.
 | --- | --- | --- |
 | T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
 | T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
-| T3a | Opt-in guarded pair of independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata |
+| T3a | Opt-in guarded groups of two to eight independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata |
 | T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | broader file effects and parallel writes require a separate ordering, failure and cancellation decision before implementation; corresponding four-backend fixtures and TSan clean |
 | T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |

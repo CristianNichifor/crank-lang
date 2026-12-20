@@ -1,0 +1,39 @@
+import "core:host" as core_host
+import "core:fs"
+
+error Error { include task.Error, include fs.Error }
+
+fn reads(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess,
+    middle: mut core_host.FileAccess, last: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8, c: mut []u8, d: mut []u8, offset: u64) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read_at(mut right, mut b, offset)
+        let third = try spawn tasks, fs.read(mut middle, mut c)
+        let fourth = try spawn tasks, fs.read(mut last, mut d)
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut middle = try fs.open_path(host.anywhere, "middle")
+    defer fs.discard(move middle)
+    mut last = try fs.open_path(host.anywhere, "last")
+    defer fs.discard(move last)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    mut c = [1]u8 { 0 }
+    mut d = [1]u8 { 0 }
+    let result = reads(ref host, mut left, mut right, mut middle, mut last,
+        mut a, mut b, mut c, mut d, 1)
+    result catch |why| { print(error_name(why)) }
+    print(a[0], b[0], c[0], d[0])
+    try fs.read(mut left, mut a)
+    try fs.read(mut right, mut b)
+    try fs.read(mut middle, mut c)
+    try fs.read(mut last, mut d)
+    print(a[0], b[0], c[0], d[0])
+}

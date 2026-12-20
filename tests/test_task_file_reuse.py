@@ -209,6 +209,29 @@ class TaskFileReuseTests(unittest.TestCase):
                 session.close()
         ''')
 
+    def test_group_scope_and_runtime_dependencies_are_recomputed_together(self):
+        fixture = ROOT / 'tests/fixtures/task-file-read-group.crk'
+        self.client(f"""
+            from unittest.mock import patch
+            from crank_lang.backends.c import backend
+            from crank_lang.backends.c.emitted_c import CEmissionSession
+
+            group = Path({str(fixture)!r}).read_text()
+            refused = group.replace('let fourth =', 'print("inline") let fourth =')
+            with patch.object(backend, 'TASK_FILE_PAIR_EXPERIMENT', True):
+                session = CEmissionSession()
+                for text, enabled in ((group, True), (refused, False), (group, True)):
+                    entry.write_text(text, encoding='utf-8')
+                    changed = session.emit(entry)
+                    assert not changed.bundle_reused
+                    assert ('uni_task_file_group(' in changed.native_header) == enabled
+                    assert any('uni_task_file_group(' in unit for unit in changed.native_modules.values()) == enabled
+                    warm = session.emit(entry)
+                    assert warm.bundle_reused and warm.source == changed.source
+                    assert ('uni_task_files_distinct(' in warm.native_header) == enabled
+                session.close()
+        """)
+
 
 if __name__ == '__main__':
     unittest.main()

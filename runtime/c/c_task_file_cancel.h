@@ -1,8 +1,11 @@
-/* Private host adapter for the guarded read-pair experiment. The caller
-   lends one control block to a pair, including its wake and optional
+/* Private host adapter for the guarded read experiment. The caller
+   lends one control block to a group, including its wake and optional
    monotonic deadline. Keep them live until the group returns. Only the
    signaller may signal the borrowed wake during execution. */
 #define UNI_TASK_FILE_CANCEL_ENABLED 1
+#ifndef UNI_TASK_FILE_LIMIT
+#define UNI_TASK_FILE_LIMIT 2
+#endif
 #ifdef UNI_TASK_WIN_PIPE
 #define UNI_CANCEL_READ_FAILED UNI_WIN_PIPE_FAILED
 #define UNI_CANCEL_READ_CANCELLED UNI_WIN_PIPE_CANCELLED
@@ -16,7 +19,7 @@ typedef struct {
     const uni_cancel_read_wake *wake;
     const struct timespec *deadline;
 #endif
-    int results[2];
+    int results[UNI_TASK_FILE_LIMIT];
     int stopped;  /* written by the caller before dispatch, then read-only */
 } uni_task_file_control;
 
@@ -33,22 +36,21 @@ UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_requested
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_slot uni_task_file_active UNI_RUNTIME_INIT(= {0});
 
 #ifndef UNI_TASK_WIN_PIPE
-static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_file_slot *right,
-                                          uni_u8 executor) {
+static inline uni_u8 uni_task_file_prepare(uni_task_file_slot **slots, unsigned count, uni_u8 executor) {
     uni_task_file_control *control = uni_task_file_requested;
     if (!control) return executor;
+    if (count > UNI_TASK_FILE_LIMIT) uni_trap();
     /* No host read if fs rejects the capability. Skip identity queries and
-       pool startup on an observed stop, but still execute both fs checks. */
-    control->results[0] = control->results[1] = INT_MIN;
+       pool startup on an observed stop, but still execute every fs check. */
+    for (unsigned i = 0; i < UNI_TASK_FILE_LIMIT; ++i) control->results[i] = INT_MIN;
+    for (unsigned i = 0; i < count; ++i) *slots[i] = (uni_task_file_slot){control, i, 0};
     control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED
         : uni_cancel_read_check(control->wake, control->deadline);
-    *left = (uni_task_file_slot){control, 0, 0};
-    *right = (uni_task_file_slot){control, 1, 0};
     return control->stopped ? 0 : executor;
 }
 
 /* Check between descriptor queries and before dispatch. Latch the first
-   observed stop for both slots, even if a wake follows an expired deadline. */
+   observed stop for all slots, even if a wake follows an expired deadline. */
 static inline int uni_task_file_guard_stopped(void) {
     uni_task_file_control *control = uni_task_file_requested;
     if (!control) return 0;
