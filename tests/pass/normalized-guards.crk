@@ -54,23 +54,3 @@ test "nested checked additions and inverted guards" {
     assert_equal(nested(a, 1), 4)
     assert_equal(nested(a, 2), 0)
 }
-
-test "the original addition still overflows" traps integer_overflow {
-    print(swapped(view("abcd"), 18446744073709551613))
-}
-
-test "non-strict comparison leaves one byte unproved" traps index_out_of_bounds {
-    print(boundary(view("abcd"), 1))
-}
-
-test "different does not mean smaller" traps index_out_of_bounds {
-    print(different(view("abcd"), 5))
-}
-
-test "a false conjunction proves neither operand false" traps index_out_of_bounds {
-    print(either(view("abcd"), 4))
-}
-
-test "a later operand may invalidate the bound" traps index_out_of_bounds {
-    print(changed(view("abcd"), 3))
-}

@@ -1,0 +1,10 @@
+// expect: R004
+// Non-strict comparison leaves one byte unproved.
+fn boundary(data: []u8, i: usize) -> u8 {
+    while i + 1 + 2 <= data.len { return data[i + 3] }
+    return 0
+}
+
+fn main() {
+    print(boundary(view("abcd"), 1))
+}
