@@ -8,7 +8,7 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
+from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages, is_id
 from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.frontend.range_loops import continues_loop
 from crank_lang.semantics.liveness import expression_children
@@ -399,6 +399,9 @@ class MemoryEmitter(FunctionEmitter):
         # (array, index, k) binding triples whose element address is held in a
         # local: the index is proven in range and unwritten since.
         self.element_addresses = {}
+        # A propagated slab push can leave both its immutable Id and its
+        # element address in locals. Key by binding, never by source spelling.
+        self.pushed_ids, self.slab_addresses = {}, {}
         # Immutable usize lets bound to `x & K`: binding -> K (see masked_limit).
         self.masked_bindings = {}
         loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
@@ -1342,10 +1345,18 @@ class MemoryEmitter(FunctionEmitter):
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
             if n.attrs.get("proof") == "slab-brand":
+                # A slab never reallocates. Clearing, moving or replacing it
+                # invalidates all its Ids (SPEC "Proven check elision"), so a
+                # branded use can reuse the push address even across calls.
+                id_cast = index.kind == "cast" and index.attrs.get("id_index")
+                if id_cast and source.kind == "name" and index.children[0].kind == "name":
+                    key = (source.attrs.get("binding"), index.children[0].attrs.get("binding"))
+                    if key in self.slab_addresses:
+                        return local_get(self.slab_addresses[key])
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 data = local_get(fields[0]) if fields is not None else self.data(self.base_place(source), source_type)
                 stride = self.layout(source_type.elem).size
-                if not (index.kind == "cast" and index.attrs.get("id_index")):
+                if not id_cast:
                     return data + indexed_offset(self.index_value(index), stride) + OP["i32.add"]
                 # An id is one u32 word: widening it to usize only to wrap it again is the identity.
                 scale = const(stride, "i32") + OP["i32.mul"] if stride != 1 else b""
@@ -2255,6 +2266,8 @@ class MemoryEmitter(FunctionEmitter):
         if value is None:
             part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
             code += part
+            if error_code is not None and destination.kind == "name" and id(n) in self.pushed_ids:
+                self.slab_addresses[destination.attrs["binding"], self.pushed_ids[id(n)]] = slot
             for local, offset, target in captured:
                 code += self.write(add_offset(local_get(slot), offset), local_get(local), target)
         else:
@@ -3185,6 +3198,8 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = word
                 return code
             if self.can_promote(n, ty):
+                if is_id(ty) and not n.attrs.get("mutable") and source.kind == "prefix" and source.value == "try":
+                    self.pushed_ids[id(source.children[0])] = n.attrs["binding"]
                 return super().statement(n)
             if self.element_alias(n, ty):
                 # The element cannot change while the binding is in scope, so

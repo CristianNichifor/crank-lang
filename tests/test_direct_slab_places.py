@@ -103,22 +103,51 @@ class SlabPlaceTests(unittest.TestCase):
         self.assertEqual(counts['build']['frame_bytes'], 0)
         self.assertGreater(counts['detach']['frame_bytes'], 0)
 
-    def test_by_value_match_loads_each_niche_scrutinee_once(self):
+    def tree_loads(self, name):
         ir = self.compile(TREE)
         generate = MemoryEmitter.generate
         loads = []
 
         def counted(emitter):
             code = generate(emitter)
-            if emitter.fn.value == 'check':
+            if emitter.fn.value == name:
                 loads.extend(op for op, _, _ in decode(code) if op == OP["i32.load"][0])
             return code
 
         with tempfile.TemporaryDirectory() as temporary, patch.object(MemoryEmitter, 'generate', counted):
             build_direct(ir, temporary)
+        return len(loads)
+
+    def test_push_address_survives_recursive_calls(self):
+        # The push loads the slab data pointer. Both child stores reuse
+        # its computed address, even after the recursive pushes.
+        self.assertEqual(self.tree_loads('build'), 1)
+
+    def test_by_value_match_loads_each_niche_scrutinee_once(self):
         # One load of the slab data pointer and one for each child. Reading a
         # payload in either match arm does not reload the scrutinee.
-        self.assertEqual(len(loads), 3)
+        self.assertEqual(self.tree_loads('check'), 3)
+
+    def test_reassigned_id_and_fresh_loop_bindings(self):
+        self.compare('''import "base:mem"
+error Error { include mem.Error, include mem.SlabError }
+type Row { value: usize }
+
+fn run() -> Error!usize {
+    mut heap = system_allocator()
+    mut rows = try slab_reserve(Row, mut heap, 4)
+    mut selected = try slab_push(mut rows, Row { value: 100 })
+    mut total: usize = 0
+    for i in 1..4 {
+        let fresh = try slab_push(mut rows, Row { value: i as usize })
+        selected = fresh
+        rows[selected].value += 10
+        total += rows[fresh].value
+    }
+    return total + rows[selected].value
+}
+export extern "C" fn probe() -> usize { return run() catch 0 }
+''', 11 + 12 + 13 + 13)
 
     def test_borrowed_niche_matches_agree_across_backends(self):
         source = TREE.replace('match node.left', 'match borrow node.left').replace(
