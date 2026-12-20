@@ -211,7 +211,7 @@ def _marker(impl, head):
     return m
 
 
-DERIVABLE = {"Equal", "Ordered"}
+DERIVABLE = {"Equal", "Hash", "Ordered"}
 
 
 def _lacks_equal(ty, decls, equal_types):
@@ -319,6 +319,41 @@ def _ordered_body(decl, trait, decls, sites):
     return "\n".join(lines)
 
 
+def _hash_body(decl, trait, decls, sites):
+    """Fold one hash per active field. Borrowing avoids copying or moving enum payloads."""
+    lines = ["mut m00__hash: u64 = 14695981039346656037"]
+
+    def mix(word):
+        lines.append(f"m00__hash = int.wrapping_mul(m00__hash ^ {word}, 1099511628211)")
+
+    def part(value, label, token):
+        sites[len(lines) + 2] = (label, token)
+        mix(f"{trait}.hash({value})")
+
+    def fields(record, owner, base):
+        for field in record.children:
+            part(f"{base}.{field.value}", f"Field {field.value} of {owner}", field.token)
+
+    if decl.kind == "type":
+        fields(decl, decl.value, "m00__self")
+    else:
+        lines.append("match borrow m00__self {")
+        for index, variant in enumerate(decl.children):
+            tag = f"{decl.value}.{variant.value}"
+            payload = variant.attrs["type"]
+            pattern = tag if payload == VOID else f"{tag}(m00__payload)"
+            lines.append(pattern + " {")
+            mix(index)
+            if "named_fields" in variant.attrs:
+                fields(decls[payload.name], tag, "m00__payload")
+            elif payload != VOID:
+                part("m00__payload", f"Variant {tag}", variant.token)
+            lines.append("}")
+        lines.append("}")
+    lines.append("return m00__hash")
+    return "\n".join(lines)
+
+
 def _from_fields(n, decls, equal_types, report, written=frozenset()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
@@ -326,38 +361,42 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     if trait not in DERIVABLE:
         report("E220", f"Only {', '.join(sorted(DERIVABLE))} can be implemented from fields", n.token); return False
     decl = decls.get(head.name)
-    if trait == "Ordered" and n.attrs["generics"]:
+    if trait in {"Hash", "Ordered"} and n.attrs["generics"]:
         if decl is None or decl.kind != "type" or not decl.attrs.get("type_params"):
-            report("E220", "A generic Ordered impl from fields needs a generic record declared in this module",
+            report("E220", f"A generic {trait} impl from fields needs a generic record declared in this module",
                    n.token); return False
     elif n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
     sites = {}
-    if trait == "Ordered":
-        name, prefix = "less", "m00__"
+    if trait == "Hash":
+        signature = f"hash(m00__self: ref {head}) -> u64"
+        body = _hash_body(decl, n.value, decls, sites)
+    elif trait == "Ordered":
+        signature = f"less(m00__self: ref {head}, m00__other: ref {head}) -> bool"
         body = _ordered_body(decl, n.value, decls, sites)
     else:
-        name, prefix = "equal", ""
+        signature = f"equal(self: ref {head}, other: ref {head}) -> bool"
         body = _equal_body(decl, head, decls, equal_types, report, written)
         if body is None: return False
-    text = f"fn {name}({prefix}self: ref {head}, {prefix}other: ref {head}) -> bool {{\n{body} }}"
+    text = f"fn {signature} {{\n{body} }}"
     method = Parser(text, internal=True).program().children[0]
     _retarget(method, n.token, sites)
     # Only generated equality gets structural comparison privileges.
-    method.attrs["from_fields" if trait == "Equal" else "derived_order"] = True
+    if trait == "Equal": method.attrs["from_fields"] = True
+    else: method.attrs["derived_trait"] = trait
     n.children = [method]
     return True
 
 
 def _retarget(root, token, sites=None):
-    """Point generated nodes at the impl, except comparisons mapped to a field or variant."""
+    """Point generated nodes at the impl, except calls mapped to a field or variant."""
     stack = [root]
     while stack:
         v = stack.pop()
         if isinstance(v, Node):
             if sites and v.kind == "call" and v.token.line in sites:
-                v.attrs["ordered_field"], v.token = sites[v.token.line]
+                v.attrs["derived_field"], v.token = sites[v.token.line]
             else:
                 v.token = token
             stack.extend(v.children); stack.extend(v.attrs.values())
@@ -491,13 +530,14 @@ def refuse_task_property_impls(checker):
                 "Remove the impl. A type that holds a C pointer cannot cross into a task; copy the data into a Buffer."))
 
 
-def _check_ordering_equal(checker, ordering, equal_impls):
-    """Prove Equal for every application covered by the derived ordering."""
-    head = impl_self_type(ordering)
-    message = f"Deriving Ordered for {show(checker, head)} requires an impl of Equal"
-    if ordering.attrs["trait_generic"]: message += " from base:equal"
+def _check_derived_equal(checker, derived, equal_impls):
+    """Prove Equal for every application covered by the generated impl."""
+    head = impl_self_type(derived)
+    trait = derived.attrs["derived_trait"]
+    message = f"Deriving {trait} for {show(checker, head)} requires an impl of Equal"
+    if derived.attrs["trait_generic"]: message += " from base:equal"
     for equal in equal_impls.get(head.name, ()):
-        if ordering.attrs["trait_generic"]:
+        if derived.attrs["trait_generic"]:
             dispatcher = checker.trait_dispatch.get(equal.attrs["trait_impl"])
             if dispatcher is None or dispatcher.attrs.get("trait_module") != "base.equal": continue
         args = match_impl(checker, equal, head)
@@ -505,16 +545,16 @@ def _check_ordering_equal(checker, ordering, equal_impls):
         # The two impls may rename or permute their parameters. Compare
         # bounds after unification, while both templates are still present.
         for name, arg in args.items():
-            provided = implied(checker, ordering.attrs.get("bounds", {}).get(arg.name, ()))
+            provided = implied(checker, derived.attrs.get("bounds", {}).get(arg.name, ()))
             for required in equal.attrs.get("bounds", {}).get(name, ()):
                 if required not in provided:
                     checker.diagnostics.append(Diagnostic(
-                        "E229", f"Derived Ordered for {show(checker, head)} does not satisfy "
-                        f"the Equal bound {arg}: {source_name(required)}", ordering.token,
-                        f"Add {arg}: {source_name(required)} to the bounds of the Ordered impl."))
+                        "E229", f"Derived {trait} for {show(checker, head)} does not satisfy "
+                        f"the Equal bound {arg}: {source_name(required)}", derived.token,
+                        f"Add {arg}: {source_name(required)} to the bounds of the {trait} impl."))
                     return
         return
-    checker.diagnostics.append(Diagnostic("E229", message, ordering.token, ""))
+    checker.diagnostics.append(Diagnostic("E229", message, derived.token, ""))
 
 
 def index(checker):
@@ -563,7 +603,7 @@ def index(checker):
         # Check before specializing, while trait declarations are still present.
         if trait in supers:
             dispatcher = dispatch.get(fn.attrs["trait_impl"])
-            if (fn.attrs.get("derived_order") and fn.attrs["trait_generic"]
+            if (fn.attrs.get("derived_trait") == "Ordered" and fn.attrs["trait_generic"]
                     and (not dispatcher or dispatcher.attrs.get("trait_module") != "core.sort")):
                 checker.diagnostics.append(Diagnostic(
                     "E220", "Generic ordering from fields requires Ordered from core:sort", fn.token, ""))
@@ -585,9 +625,10 @@ def index(checker):
                 checker.diagnostics.append(Diagnostic(diagnostic.code, source_name(diagnostic.message), fn.token, ""))
                 continue
         # After specialization an unused Equal method may have been discarded.
-        if (fn.attrs.get("derived_order") and not fn.attrs.get("specialization_identity")
+        if (fn.attrs.get("derived_trait")
+                and not fn.attrs.get("specialization_identity")
                 and not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
-            _check_ordering_equal(checker, fn, equal_impls)
+            _check_derived_equal(checker, fn, equal_impls)
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.
@@ -958,8 +999,8 @@ def resolve_call(checker, n):
     if actual.name == "ref" and value is receiver: actual = actual.elem
     # Resolve bounds as well as heads here so a missing impl on a generic
     # field argument is reported on the field, before specializing less().
-    if "ordered_field" in n.attrs and not implements(checker, owner.value, actual):
-        checker.fail("E223", f"{n.attrs['ordered_field']} has type {show(checker, actual)}, "
+    if "derived_field" in n.attrs and not implements(checker, owner.value, actual):
+        checker.fail("E223", f"{n.attrs['derived_field']} has type {show(checker, actual)}, "
                      f"which does not implement {source_name(owner.value)}", n)
     if actual.name in checker.generics:
         if checker.current.attrs.get("bounds", {}).get(actual.name) is None: return

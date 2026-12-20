@@ -1,0 +1,5 @@
+// expect: E229
+trait Hash { fn hash(self: ref Self) -> u64 }
+enum State { Pending, Ready }
+impl Hash for State from fields
+fn main() {}
