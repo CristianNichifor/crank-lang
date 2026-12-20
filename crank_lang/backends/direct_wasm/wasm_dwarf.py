@@ -11,12 +11,13 @@ import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_set, local_tee, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, RETURN,
+    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, MEMORY_FILL, RETURN,
     Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
 from crank_lang.frontend.frontend import VOID
 from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.ir.bounds_facts import descriptor_untouched
 
 
 def _name_map(reader, names, kind):
@@ -247,7 +248,9 @@ def _scope_bindings(fn, allocated, memory, memory_types):
     # A branch may skip an assignment, but every path reaching a visible
     # local must first execute its initializer in the declaring scope.
     declarations, paths = {}, {}
-    stable = {p.attrs['binding'] for p in fn.attrs['params'] if 'binding' in p.attrs}
+    parameters = {p.attrs['binding'] for p in fn.attrs['params'] if 'binding' in p.attrs}
+    stable = parameters.copy()
+    slice_stability = {}
 
     def stable_place(place):
         # A field or fixed array element shares its root's storage. A buffer
@@ -255,7 +258,16 @@ def _scope_bindings(fn, allocated, memory, memory_types):
         while place.kind in ('member', 'index'):
             parent = place.children[0]
             if place.kind == 'index' and parent.attrs['resolved'].name != 'array':
-                return False
+                # A slice parameter borrows caller storage for the call, but
+                # rebinding its descriptor can redirect it to a local buffer.
+                if parent.kind != 'name' or parent.attrs['resolved'].name != 'slice':
+                    return False
+                binding = parent.attrs.get('binding')
+                if binding not in parameters:
+                    return False
+                if binding not in slice_stability:
+                    slice_stability[binding] = descriptor_untouched(fn, binding)
+                return slice_stability[binding]
             place = parent
         return place.kind == 'name' and place.attrs.get('binding') in stable
 
@@ -356,7 +368,7 @@ class _FrameTrace:
     def record(self, pc, op, index, length, blocks):
         if op == LOCAL_GET and index == self.base:
             self.starts[pc] = tuple(blocks)
-        elif 0x36 <= op <= 0x3e or op == MEMORY_COPY:
+        elif 0x36 <= op <= 0x3e or op in (MEMORY_COPY, MEMORY_FILL):
             self.ends[pc + length] = tuple(blocks)
         elif op in (LOCAL_SET, LOCAL_TEE) and index == self.base:
             # Only the prologue may write the frame pointer.

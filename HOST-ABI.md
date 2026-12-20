@@ -377,7 +377,8 @@ and before the step writes the next index. A `continue` leaves the body
 before the step. Match arms expose scalar locals and positional payloads
 when the emitted branch bounds their lifetime.
 
-For an address-taken numeric or boolean local or an eligible record local,
+For an address-taken numeric or boolean local, an eligible record or a
+nonempty fixed array of supported elements without views,
 the debugger reads linear memory at the Wasm frame pointer plus the slot's
 byte offset. This includes updates through a mutable borrow. The location
 starts after the entire initializer matches uniquely in the declaring scope
@@ -389,7 +390,10 @@ initializes it.
 
 A scoped mutable alias of a stable place or an immutable record bound to
 a shared element can expose the captured address after its single verified
-pointer assignment. Writes through the alias update the displayed value.
+pointer assignment. This includes mutable element aliases of a slice
+parameter used only for indexing and length queries. Rebinding the
+descriptor disqualifies those aliases because the new backing storage
+may expire earlier. Writes through the alias update the displayed value.
 The location ends at the enclosing scope boundary or first possible stack
 restore. Local records and aliases containing views, aliases into resizable
 buffers, ambiguous initializers and declarations without a surviving scope

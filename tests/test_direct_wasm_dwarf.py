@@ -402,11 +402,88 @@ export extern "C" fn score(x: i32) -> i32 {
         self.assertEqual(stops, pcs)
         self.assertEqual(visible, [{'tail': 31, 'second': 31}, {'tail': 32, 'second': 32, 'changed': 32}])
 
-    def test_mutable_slice_copy_and_indirect_element_alias_keep_no_typed_location(self):
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_mutable_slice_alias_tracks_each_captured_element(self):
         source = self.root / 'main.crk'
         source.write_text("""type Row { value: i32 }
 
 fn adjust(items: mut []Row) -> i32 {
+    mut i: usize = 0
+    while i < items.len {
+        let element = mut items[i]
+        element.value = int.wrapping_add(element.value, 7)
+        let changed = element.value
+        i = int.wrapping_add(i, 1)
+    }
+    return items[1].value
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut rows = [2]Row { Row { value: x }, Row { value: 4 } }
+    return adjust(mut rows)
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 1, offsets)
+        self.assertEqual(offsets['element'], 0)
+        start, end, _ = locations['element']
+        self.assertEqual(dict(sections(self.original.read_bytes()))[10][end], 0x0b)
+        pcs = [start, locations['changed'][0]]
+        results, stops, visible = self.debugger_values(locations, pcs, [31], offsets)
+        self.assertEqual(results, [11])
+        self.assertEqual(stops, pcs * 2)
+        self.assertEqual([row['element'] for row in visible], [31, 38, 4, 11])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_frame_arrays_become_visible_after_stores_and_bulk_fill(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn score(x: i32) -> i32 {
+    let source = [2]i32 { x, 4 }
+    mut rows = [3]i32 { 0, 0, 0 }
+    let element = mut rows[1]
+    element = int.wrapping_add(source[0], source[1])
+    let changed = element
+    return changed
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 0, offsets)
+        code = dict(sections(self.original.read_bytes()))[10]
+        start, end, _ = locations['rows']
+        self.assertEqual(bytes(code[start - 3:start]), b'\xfc\x0b\x00')
+        self.assertEqual(end, locations['source'][1])
+        offsets['rows'] += 4  # Inspect the second i32 through the array and the alias.
+        pcs = [locations[name][0] for name in ('source', 'rows', 'element', 'changed')]
+        results, stops, visible = self.debugger_values(locations, pcs, [31], offsets)
+        self.assertEqual(results, [35])
+        self.assertEqual(stops, pcs)
+        self.assertEqual(visible, [
+            {'source': 31},
+            {'source': 31, 'rows': 0},
+            {'source': 31, 'rows': 0, 'element': 0},
+            {'source': 31, 'rows': 35, 'element': 35, 'changed': 35},
+        ])
+
+    def test_arrays_with_sentinel_or_unsupported_element_have_no_typed_location(self):
+        source = self.root / 'main.crk'
+        source.write_text("""export extern "C" fn score(x: i32) -> i32 {
+    let empty = [0]i32 {}
+    let labels = [2]str { "first", "second" }
+    return int.wrapping_add(x, (empty.len + labels.len) as i32)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = sections(self.original.read_bytes())[-1][1]
+        self.assertNotIn(b'\x08empty\0', info)
+        self.assertNotIn(b'\x08labels\0', info)
+
+    def test_rebound_mutable_slice_copy_and_element_alias_keep_no_typed_location(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Row { value: i32 }
+
+fn adjust(items: mut []Row) -> i32 {
+    mut local = [1]Row { Row { value: 1 } }
+    items = local[0..1]
     let element = mut items[0]
     while element.value < 0 { element.value = 3 }
     return element.value
@@ -1433,7 +1510,7 @@ export extern "C" fn score(x: i32) -> i32 {
         self.probe.write_bytes(extended)
         return binary, extended
 
-    def test_memory_module_shows_address_taken_scalars_but_omits_aggregates(self):
+    def test_memory_module_shows_address_taken_scalars_but_omits_unmatched_initializer(self):
         _, extended = self.memory_probe()
         info = sections(extended)[-1][1]
         for name in (b'total', b'twice', b'pinned'):

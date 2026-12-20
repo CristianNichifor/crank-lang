@@ -3297,7 +3297,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             debug_slot = self.backend.dwarf_slots is not None and (
-                ty.name in SCALARS or (ty.name in self.backend.ir.records and not self.owns(ty)))
+                ty.name in SCALARS or ((ty.name == "array" or ty.name in self.backend.ir.records) and not self.owns(ty)))
             if debug_slot:
                 # The initializer can reserve more storage. Capture this slot now.
                 frame_offset = self.frame_size - self.layout(ty).size
