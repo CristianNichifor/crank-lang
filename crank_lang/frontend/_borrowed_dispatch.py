@@ -79,15 +79,30 @@ class _Layouts:
         return table
 
 
-def _view_argument(checker, ty):
-    """Only flat public scalar fields can cross a source view slot by value."""
+def _view_width(checker, ty):
+    """Scalar words for a source view argument, or zero for an inadmissible shape."""
+    # Id(T) and nominal host values can share a scalar representation.
     if ty.name in _PLAIN_SCALARS:
-        return True
-    record = checker.records.get(ty.name)
-    return bool(record and record.kind == "type" and record.children
-                and all(not f.attrs.get("private") and f.attrs["type"].name in _PLAIN_SCALARS
-                        for f in record.children)
-                and checker.plain_value(ty))
+        return int(ty == Ty(ty.name))
+    # The storage checker rejects cycles and excessive depth before descent.
+    # Count shared subtrees once, even for an exponentially wide declaration.
+    if not checker.plain_value(ty):
+        return 0
+    widths = {}
+    def width(t):
+        if t.name in _PLAIN_SCALARS: return int(t == Ty(t.name))
+        if t in widths: return widths[t]
+        record = checker.records.get(t.name)
+        if not record or record.kind != "type" or record.attrs.get("distinct"): return 0
+        count = 0
+        for field in record.children:
+            if field.attrs.get("private"): return 0
+            words = width(field.attrs["type"])
+            if not words: return 0
+            count += words
+        widths[t] = count
+        return count
+    return width(ty)
 
 
 def _validate_target(table, slot, *, source_view=False):
@@ -123,6 +138,6 @@ def _validate_target(table, slot, *, source_view=False):
         raise ValueError("borrowed dispatch requires a scalar or void payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
         if mutable or readonly or comptime or (ty.name not in _PLAIN_SCALARS
-                                               and not (source_view and _view_argument(checker, ty))):
+                                               and not (source_view and _view_width(checker, ty))):
             raise ValueError("borrowed dispatch requires by-value scalar arguments")
     return expected

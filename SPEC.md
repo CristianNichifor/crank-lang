@@ -4769,9 +4769,11 @@ cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
 `mut Self`. Additional arguments are by-value integers, floats, booleans
-or nonempty plain records containing only public fields of those scalar
-types. The caller evaluates each record argument once and passes its
-fields in declaration order. A method taking records may have at most 998
+or nonempty plain records. Each field must be public and contain one of
+those scalars or another such record. The caller evaluates each argument
+once in source order. The slot takes its scalar leaves in depth-first
+declaration order, including each occurrence of a repeated record type.
+A method taking records may have at most 998
 scalar arguments after expansion, excluding the receiver (E228). This
 reserves two Wasm parameters for the receiver and a possible result address.
 The result is one of those scalars or `void`, optionally wrapped

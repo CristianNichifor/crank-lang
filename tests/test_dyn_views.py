@@ -50,13 +50,57 @@ fn main() {{
     print(Read.get(s, Cell {{ n: 2 }}))
 }}""", "E228")
 
-    def test_flat_record_slots_require_plain_public_by_value_fields(self):
-        for fields, mode in (("x: []u8", ""), ("x: Buffer(u8)", ""), ("x: Inner", ""),
+    def test_record_slots_require_plain_public_by_value_fields(self):
+        for fields, mode in (("x: []u8", ""), ("x: Buffer(u8)", ""), ("x: Inner", "ref "),
                              ("private x: i32", ""), ("x: i32", "ref "), ("x: i32", "mut ")):
             with self.subTest(fields=fields, mode=mode):
                 self.rejected("type Inner { v: i32 } type Arg { " + fields + " } "
                               "trait Use { fn read(self: ref Self, a: " + mode + "Arg) } "
                               "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
+
+    def test_every_level_requires_a_nonempty_plain_public_record(self):
+        for inner in ("type Inner { private v: i32 }", "type Inner { x: Outer }",
+                      "type Inner {}", "type Inner { x: []u8 }", "type Inner { x: Buffer(u8) }",
+                      "type Inner { x: [2]i32 }", "type Inner { x: str }", "type Inner { x: Host }",
+                      "distinct type Inner = i32", "enum Inner { One, Two }", "type Inner { x: Id(i32) }",
+                      'import "base:cleanup"\ntype Inner { x: i32 } '
+                      "impl cleanup.Cleanup for Inner { fn cleanup(self: mut Self) { print(self.x) } }"):
+            with self.subTest(inner=inner):
+                self.rejected(inner + " type Middle { x: Inner } type Outer { x: Middle } "
+                              "trait Use { fn read(self: ref Self, a: Outer) } "
+                              "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
+
+    def test_nested_width_counts_repeated_fields_and_scalar_siblings(self):
+        fields = ", ".join(f"x{i}: i32" for i in range(499))
+        source = ("type Half { " + fields + " } type Batch { left: Half, right: Half } "
+                  "trait Use { fn read(self: ref Self, a: Batch) } "
+                  "fn consume(s: ref dyn Use) {} fn main() {}")
+        self.compile(source)
+        self.rejected(source.replace("a: Batch", "a: Batch, n: bool"), "E228")
+
+    def test_nested_imported_arguments_preserve_depth_first_slot_order(self):
+        library = """pub type Pair { z: i32, a: bool }
+pub type Span { z: Pair, n: f64, a: Pair }
+pub trait Shift { fn shift(self: ref Self, p: Span, add: i64) -> i64 }
+pub type Point { x: i64 }
+impl Shift for Point {
+    fn shift(self: ref Self, p: Span, add: i64) -> i64 {
+        return self.x + ((p.z.z - p.a.z) as i64) + (p.n as i64) + add
+    }
+}"""
+        ir = self.compile("""import lib.{Pair, Span, Point, Shift}
+fn call(s: ref dyn Shift, p: Span) -> i64 { return Shift.shift(s, p, 3) }
+fn main() {
+    let v = Point { x: 11 }
+    let p = Span { a: Pair { a: true, z: 2 }, n: 5.0, z: Pair { z: 7, a: false } }
+    print(call(dyn(Shift, ref v), p))
+}""", library)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["24"])
+        view = next(record for key, record in ir.records.items() if key.startswith("dyn$"))
+        self.assertEqual([ty.name for ty in view.children[1].attrs["type"].args],
+                         ["EnvPtr", "i32", "bool", "f64", "i32", "bool", "i64"])
 
     def test_cleanup_and_excessive_record_expansion_are_rejected(self):
         self.rejected("""import "base:cleanup"
