@@ -449,10 +449,16 @@ def shared_socket(deadline):
 
 
 @contextmanager
-def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
+def granted_stream(fd, peer, accept_local, timeout, shared_mode=None, *, parent=None):
     deadline = time.monotonic() + timeout
     if shared_mode is None:
+        if parent is not None:
+            fd = os.dup(parent.fileno())
         inherited = socket.socket(fileno=fd)
+    elif parent is not None:
+        # A Winsock socket is not a CRT file descriptor. Duplicate the
+        # listener already received from the supervisor, never the handoff.
+        inherited = parent.dup()
     else:
         inherited = shared_socket(deadline)
     with inherited:
@@ -490,6 +496,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
                 else:
                     inherited.setblocking(blocking)
             inherited.close()
+            check_tcp(accepted)
             if wire(accepted, accepted.getsockname()) != listener.local:
                 raise PermissionError('accepted local endpoint differs')
             listener.accept(wire(accepted, address))
@@ -698,7 +705,7 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
                 continue
 
 
-def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
+def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None, cancelled=None):
     """Relay one owned connection where socket polling cannot include pipes.
 
     Each pump holds at most one chunk. Killing the guest releases blocking pipe
@@ -716,6 +723,8 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
 
     def remaining(progress=False):
         nonlocal idle_end
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('parallel session cancelled')
         with lock:
             now = time.monotonic()
             if now >= min(end, idle_end):
@@ -782,9 +791,12 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
             worker = threading.Thread(target=pump, args=(transfer,))
             worker.start()
             workers.append(worker)
-        while not stopped.wait(remaining()):
-            # Progress since the wait began can move the idle deadline.
-            pass
+        # Both pumps can be blocked on guest pipes. The supervising
+        # thread must still notice cancellation and kill the guest.
+        while True:
+            budget = remaining()
+            if stopped.wait(budget if cancelled is None else min(budget, 0.2)):
+                break
         if errors:
             raise errors[0]
         return child.returncode
@@ -861,6 +873,10 @@ def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled
                 child.kill()
 
 
+def next_stream(args, listener, peer):
+    return granted_stream(None, peer, args.accept_local, args.timeout, args.shared_socket, parent=listener)
+
+
 def serve_parallel(args, path, transfer, listener, peers):
     """Admit the whole ordered list before starting any guest. Join in grant order."""
     from concurrent.futures import ThreadPoolExecutor, wait
@@ -869,9 +885,7 @@ def serve_parallel(args, path, transfer, listener, peers):
     cancelled = Event()
     with ExitStack() as batch:
         prepared = [prepare_session(args, path, batch, False) for _ in peers]
-        streams = [batch.enter_context(granted_stream(os.dup(listener.fileno()), peer,
-                                                     args.accept_local, args.timeout))
-                   for peer in peers]
+        streams = [batch.enter_context(next_stream(args, listener, peer)) for peer in peers]
 
         def run_one(stream, job):
             # Close promptly on completion even while another peer is stalled.
@@ -917,8 +931,7 @@ def serve_workers(args, path, transfer, listener, peers):
                 resources = ExitStack()
                 batch.callback(resources.close)
                 job = prepare_session(args, path, resources, False)
-                stream = resources.enter_context(granted_stream(os.dup(listener.fileno()), peer,
-                                                                args.accept_local, args.timeout))
+                stream = resources.enter_context(next_stream(args, listener, peer))
                 future = pool.submit(run_one, resources, job, stream)
                 jobs.append(future)
                 active.add(future)
@@ -939,8 +952,14 @@ def serve_peers(args, path, transfer):
         raise ValueError('listener and peer must use the same address family')
     if len(set(remotes)) != len(peers):
         raise ValueError('each peer may be granted only once')
-    with socket.socket(fileno=args.fd) as listener:
+    source = (socket.socket(fileno=args.fd) if args.shared_socket is None
+              else shared_socket(time.monotonic() + args.timeout))
+    with source as listener:
         listener.set_inheritable(False)
+        if args.shared_socket is not None:
+            # fromshare assumes blocking. dup copies the Python timeout
+            # setting to the shared socket, so restore it before duplicating.
+            listener.setblocking(args.shared_socket == 'blocking')
         if args.peer_workers is not None:
             return serve_workers(args, path, transfer, listener, peers)
         if args.parallel_peers:
@@ -949,8 +968,7 @@ def serve_peers(args, path, transfer):
             # granted_stream owns and closes this duplicate, restoring the
             # shared blocking mode before any guest executes.
             with ExitStack() as session:
-                stream = session.enter_context(granted_stream(os.dup(listener.fileno()), peer,
-                                                              args.accept_local, args.timeout))
+                stream = session.enter_context(next_stream(args, listener, peer))
                 status = run_session(args, path, transfer, session, stream)
             if status:
                 return status
@@ -983,7 +1001,7 @@ def main():
     parser.add_argument('--accept-local', help='accept on a listener bound to this exact IP:port')
     scheduling = parser.add_mutually_exclusive_group()
     scheduling.add_argument('--peer-workers', type=int, metavar='N',
-                            help='run 1 to 8 sessions as peers arrive (POSIX listener, up to 32 grants)')
+                            help='run 1 to 8 sessions as peers arrive (inherited listener, up to 32 grants)')
     scheduling.add_argument('--parallel-peers', action='store_true',
                             help='admit the whole ordered listener grant list and run one guest per peer concurrently')
     parser.add_argument('--next-peer', action='append', metavar='PEER',
@@ -1029,8 +1047,8 @@ def main():
     if args.parallel_peers and not args.next_peer:
         parser.error('--parallel-peers requires --next-peer')
     if args.next_peer:
-        if args.fd is None or args.accept_local is None:
-            parser.error('--next-peer requires --fd and --accept-local')
+        if args.accept_local is None or (args.fd is None and args.shared_socket is None):
+            parser.error('--next-peer requires --accept-local and --fd or --shared-socket')
         limit = 31 if args.peer_workers is not None else 7
         if len(args.next_peer) > limit:
             parser.error(f'at most {limit} --next-peer grants are allowed')
