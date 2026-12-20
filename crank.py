@@ -466,6 +466,8 @@ def run_command(folders):
                            help="Wait 1 to 2147483647 ms for each native or Wasm test result, including host startup "
                                 "(default 15000 ms, excludes compilation and doc example main functions)")
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT; with --docs, the examples whose FILE:LINE does")
+            s.add_argument("--native-coverage", action="store_true",
+                           help="Instrument emitted native statement lines in user modules (--backend native)")
             s.add_argument("--coverage", action="store_true",
                            help="Report which statement lines of your modules the tests ran on the interpreter (--backend interpreter or all)")
             s.add_argument("--docs", action="store_true",
@@ -722,6 +724,12 @@ def run_command(folders):
                 p.error("--compiled-timeout-ms must be between 1 and 2147483647")
             if args.backend == "interpreter":
                 p.error("--compiled-timeout-ms requires a compiled backend or all. Use --steps for the interpreter.")
+        native_lines = None
+        if args.command == "test" and args.native_coverage:
+            if args.backend != "native" or args.docs:
+                p.error("--native-coverage requires --backend native without --docs")
+            from crank_lang.tooling import native_coverage
+            native_lines = native_coverage.NativeLines(args.file)
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
             return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json,
@@ -993,7 +1001,7 @@ def run_command(folders):
             else:
                 separate = wasm_checker is not checker
                 _,manifest=build(checker,folder,target="both" if selected=="all" and not separate else "native" if separate else selected,
-                                 memory_limit=getattr(args, "memory_limit", None),**linked)
+                                 memory_limit=getattr(args, "memory_limit", None),_native_lines=native_lines,**linked)
                 wasm_manifest = build(wasm_checker,wasm_folder,target="wasm",memory_limit=args.memory_limit)[1] if separate else manifest
             if args.command=="run":
                 from crank_lang.backends.c.native_build import host_target
@@ -1004,7 +1012,7 @@ def run_command(folders):
                 from crank_lang.tooling.run_tests import native_trap_status
                 return 1 if status < 0 or (selected == "native" and native_trap_status(status)) else status
             # Under --json the lines of the compiled backends join the interpreter's result instead of the terminal.
-            as_json, heard = selected == "all" and args.json, []
+            as_json, heard = (selected == "all" or native_lines is not None) and args.json, []
             def show(text, end="\n"):
                 if as_json: heard.append(text + end)
                 else: print(text, end=end, flush=True)
@@ -1019,7 +1027,12 @@ def run_command(folders):
             elif not chosen: show(f"no tests: {args.file} declares no test blocks")
             for backend in (["native","wasm"] if selected=="all" else [selected]):
                 at = (wasm_folder, wasm_manifest) if selected == "all" and backend == "wasm" else (folder, manifest)
-                failed+=run_compiled(backend,*at,chosen,show,show_error,timeout_ms=args.compiled_timeout_ms)
+                failed+=run_compiled(backend,*at,chosen,show,show_error,timeout_ms=args.compiled_timeout_ms,
+                                     native_lines=native_lines)
+            if native_lines is not None:
+                report = native_lines.report()
+                result = {"output": [], "native_coverage": report}
+                for line in native_coverage.render(report): show(line)
             if selected=="all":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 try: _,manifest=build_direct(wasm_checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)

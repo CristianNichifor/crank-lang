@@ -91,6 +91,27 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ./crank fmt --check examples/telemetry.crk
 ```
 
+For statement and branch coverage on the interpreter, run
+`./crank test tests/fixtures/coverage/main.crk --coverage`. To observe
+the code that Clang runs, use the native test runner.
+
+```sh
+./crank test tests/fixtures/coverage/main.crk --backend native --native-coverage --json
+```
+
+The `native_coverage` object gives covered and total emitted statement
+lines and each file's missed line numbers. This example covers six of ten.
+The native runner counts a user line when an instrumented statement starts.
+A hit survives an expected trap. The denominator includes emitted statements
+in unselected tests. A line with multiple statements counts once. Compiler
+lowering may introduce or remove statements. Bundled modules, branch counts,
+separate match arm and defer sites, and documentation examples are excluded.
+
+The runner compiles one instrumented C unit and uses a separate process and
+shared bitmap per test. The bitmap needs one host byte per emitted line,
+with a minimum of one byte. Its storage is outside the guest allocation budget.
+Use ordinary builds for performance measurements.
+
 Run the differential fuzzer on generated programs with a reproducible seed.
 Each seed compares printed bytes and outcomes across the interpreter, native
 C, Clang Wasm and Direct Wasm. Matching traps count as agreement.

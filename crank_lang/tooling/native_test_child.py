@@ -5,13 +5,17 @@ import json
 import sys
 
 
-def invoke(library, symbol):
+def invoke(library, symbol, bitmap=None):
     module = ctypes.CDLL(library)
     # Only a build that can tell a stack overflow from another fault has it.
     watch = getattr(module, "crank_watch_stack", None)
     if watch is not None:
         watch.restype = None
         watch()
+    if bitmap is not None:
+        setter = module.crank_set_test_hits
+        setter.argtypes, setter.restype = [ctypes.c_void_p], None
+        setter(ctypes.addressof(ctypes.c_ubyte.from_buffer(bitmap)))
     test = getattr(module, symbol)
     test.restype = None
     # The bytes have a reader only under --memory-limit.
@@ -29,7 +33,7 @@ def invoke(library, symbol):
     return [read and read() - start for read, start in zip(readers, before)]
 
 
-def main(library, symbol, receipt):
+def main(library, symbol, receipt, coverage=None):
     faulthandler.disable()
     if sys.platform == "win32":
         # No Windows Error Reporting dialog for a fault on a guest worker.
@@ -37,7 +41,12 @@ def main(library, symbol, receipt):
     else:
         import resource
         resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
-    counts = invoke(library, symbol)
+    if coverage is None:
+        counts = invoke(library, symbol)
+    else:
+        import mmap
+        with open(coverage, "r+b") as stream, mmap.mmap(stream.fileno(), 0) as bitmap:
+            counts = invoke(library, symbol, bitmap)
     # A separate channel prevents guest output from masquerading as counts.
     with open(receipt, "w", encoding="ascii") as stream:
         json.dump(counts, stream)

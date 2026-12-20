@@ -4301,7 +4301,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          _network_pipes=None, _network_request=False,
+          _network_pipes=None, _network_request=False, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4449,7 +4449,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
-    emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
+    emitter_type = CBackend
+    if _native_lines is not None:
+        if target != "native" or not getattr(checker, "include_tests", False):
+            raise ValueError("native coverage requires a native test build")
+        emitter_type = _native_lines.emitter(CBackend)
+    emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
                      borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,
                      experimental_narrow_compare=native_simd or experimental_narrow_compare,
@@ -4459,6 +4464,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    emitter.native_lines = _native_lines
     if _network_pipes is not None:
         if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
                 or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
@@ -4803,6 +4809,7 @@ def _shared_link_options(native, emitter, manifest, *, require_defined, publishe
     if emitter.ir.tests:
         if emitter.profile != "freestanding":
             names.append("crank_live_allocations")
+            if getattr(emitter, "native_lines", None) is not None: names.append("crank_set_test_hits")
             if emitter.memory_limit is not None:
                 names.append("crank_live_bytes")
         if emitter.watch_stack:
@@ -4884,7 +4891,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # cost a frame each. Debug and LTO builds keep per-module objects.
         # A static library is always one unit: only its exports are global then, so
         # two of them link into one program.
-        whole = native_artifact == "static" or (optimize and native_lto == "none")
+        # Coverage probes share a translation-unit-local pointer set by the test child.
+        whole = native_artifact == "static" or (optimize and native_lto == "none") or emitter.native_lines is not None
         watch = stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None
         if emitter.watch_stack and emitter.ir.tests and sys.platform == "darwin":
             # The isolated child installs its own hook. No signal handlers in macOS programs.
