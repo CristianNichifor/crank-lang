@@ -323,7 +323,50 @@ export function nodeRandomFill(destination) {
 export async function instantiate(bytes, write = text => console.log(text), io = {}) {
   let memory;
   const view = (ptr, len) => new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0);
+  // One explicit network grant per instance. A failed claim or close cannot
+  // be replayed, even if the host callback throws or returns an invalid status.
+  let attempted = false, network;
+  function transfer(ptr, length, reading) {
+    if (!network) return -1;
+    const offset = ptr >>> 0, count = length >>> 0;
+    const buffer = memory.buffer, size = buffer.byteLength;
+    if (offset > size || count > size - offset)
+      throw new WebAssembly.RuntimeError('Network range exceeds memory');
+    if (!count) return 0;
+    // Match the native single-call limit. Neither callback gets a view of
+    // guest memory. A short read publishes only its initialized prefix.
+    const limit = Math.min(count, 65536);
+    const guest = new Uint8Array(buffer, offset, limit);
+    const bytes = reading ? new Uint8Array(limit) : guest.slice();
+    const result = status(reading ? network.read(bytes) : network.write(bytes));
+    if (memory.buffer !== buffer || memory.buffer.byteLength !== size || bytes.byteLength !== limit)
+      throw new WebAssembly.RuntimeError('Network buffer changed during transfer');
+    if (result < -1 || result > limit) throw new TypeError('Invalid network transfer count');
+    if (reading && result > 0) guest.set(bytes.subarray(0, result));
+    return result;
+  }
   const imports = {env: {
+    net_take() {
+      if (attempted) return -1;
+      attempted = true;
+      const provider = Object.hasOwn(io, 'network') && io.network;
+      if (!provider || !['take', 'read', 'write', 'close'].every(name => typeof provider[name] === 'function'))
+        return -1;
+      const mode = status(provider.take());
+      if (mode < -1 || mode > 2) throw new TypeError('Invalid network grant mode');
+      if (mode >= 0) network = provider;
+      return mode;
+    },
+    net_read(ptr, length) { return transfer(ptr, length, true); },
+    net_write(ptr, length) { return transfer(ptr, length, false); },
+    net_close(handle) {
+      if (!network || handle !== 1) return -1;
+      const provider = network;
+      network = undefined;
+      const result = status(provider.close(handle));
+      if (result !== -1 && result !== 0) throw new TypeError('Invalid network close status');
+      return result;
+    },
     read(ptr, capacity) {
       if (!io.read) return -1;
       const count = status(io.read(view(ptr, capacity)));
