@@ -193,6 +193,16 @@ class ReproducibleEmissionTests(unittest.TestCase):
         self.assertEqual(len(summary["skipped"]), 2)
 
 
+def freestanding_library(output):
+    # Apple's system linker expects libSystem. ld64.lld can link a dylib
+    # directly from the object, without supplying any host runtime symbols.
+    options = ["-dynamiclib", "-fuse-ld=lld", "-Wl,-undefined,error"] if sys.platform == "darwin" else ["-shared"]
+    library = output / "module.so"
+    subprocess.run(["clang", *options, "-nostdlib", output / "module.o", "-o", library],
+                   check=True, timeout=60)
+    return ctypes.CDLL(str(library))
+
+
 class NativeFreestandingTests(unittest.TestCase):
     def test_integer_matrix(self):
         from test_kernel_k0_integers import matrix
@@ -253,10 +263,8 @@ class NativeFreestandingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             evidence = json.loads((native / "module.freestanding.json").read_text())
             self.assertEqual(evidence["trap_instructions"], 0)
-            library = native / "module.so"
-            subprocess.run(["clang", "-shared", "-nostdlib", str(native / "module.o"), "-o", str(library)],
-                           check=True, capture_output=True)
-            lib = ctypes.CDLL(str(library))
+            self.assertEqual(evidence["undefined_symbols"], [])
+            lib = freestanding_library(native)
             lib.at_max.argtypes, lib.at_max_i32.argtypes = [ctypes.c_uint8], [ctypes.c_int32]
             lib.nested.argtypes, lib.reversed.argtypes = [ctypes.c_size_t] * 2, [ctypes.c_size_t]
             lib.negative_start.restype = ctypes.c_int32
@@ -306,10 +314,7 @@ class NativeFreestandingTests(unittest.TestCase):
             undefined = subprocess.run(["nm", "-u", str(output / "module.o")], check=True,
                                        capture_output=True, text=True).stdout
             self.assertEqual(undefined.strip(), "")
-            library = output / "module.so"
-            subprocess.run(["clang", "-shared", "-nostdlib", str(output / "module.o"), "-o", str(library)],
-                           check=True, capture_output=True)
-            function = ctypes.CDLL(str(library)).mix_checksum
+            function = freestanding_library(output).mix_checksum
             function.argtypes, function.restype = [ctypes.c_uint64] * 2, ctypes.c_uint64
             for seed, rounds in [(0, 0), (7, 1000), (2**64 - 1, 300)]:
                 self.assertEqual(function(seed, rounds), mix_checksum(seed, rounds))
@@ -328,10 +333,7 @@ class NativeFreestandingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             evidence = json.loads((output / "module.freestanding.json").read_text())
             self.assertEqual((evidence["undefined_symbols"], evidence["trap_instructions"]), ([], 0))
-            library = output / "module.so"
-            subprocess.run(["clang", "-shared", "-nostdlib", str(output / "module.o"), "-o", str(library)],
-                           check=True, capture_output=True)
-            function = ctypes.CDLL(str(library)).checksum
+            function = freestanding_library(output).checksum
             function.argtypes, function.restype = [ctypes.c_uint32] * 2, ctypes.c_uint32
             self.assertEqual(kernel_checksum(0, 1), 33152)
             for seed, count in [(0, 1), (7, 1000), (2**32 - 1, 300), (12345, 2**32 - 1)]:

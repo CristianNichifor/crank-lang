@@ -245,9 +245,7 @@ PLATFORM_GAPS = {
         "tests/test_test_runner.py::LeakTests::test_native_tests_link_c": "foreign objects need a Linux ELF target",
         "tests/test_test_runner.py::LeakTests::test_storage_that_c_allocates_is_not_counted": "foreign objects need a Linux ELF target",
         "tests/test_threaded_hosts.py::ThreadedHosts::test_native_providers_of_several_threads": "foreign objects need a Linux ELF target",
-        # Explicit ELF linker assumptions and Mach-O debug/reproducibility checks
-        "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache": "the test selects the ELF ld.lld linker",
-        "tests/test_native_lto.py::NativeLTOTests::test_lld_symlink_preserves_invocation_flavor_and_hashes_resolved_binary": "the test selects the ELF ld.lld linker",
+        # Mach-O debug/reproducibility checks
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_full_lto": "Mach-O debug maps include build paths",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_thin_lto": "Mach-O debug maps include build paths",
         # the Node Wasm host requires Linux /proc/self/fd for descriptor-relative directory operations: 23 tests
@@ -283,10 +281,6 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        # clang -shared -nostdlib cannot link a Mach-O shared object: 3 tests
-        "tests/test_kernel_k0.py::NativeFreestandingTests::test_no_trap_object_has_no_libc_symbol_and_no_trap": "clang -shared -nostdlib cannot link a Mach-O shared object",
-        "tests/test_kernel_k0.py::NativeFreestandingTests::test_range_loop_step_is_proven_on_every_no_trap_target": "clang -shared -nostdlib cannot link a Mach-O shared object",
-        "tests/test_kernel_k0.py::NativeFreestandingTests::test_wrapping_shift_kernel_builds_without_traps": "clang -shared -nostdlib cannot link a Mach-O shared object",
         # go and zig are not installed on the macOS runner: 2 tests
         "tests/test_config_benchmarks.py::ConfigBenchmarkTests": "go and zig are not installed on the macOS runner",
         # gcc on macOS is Apple clang: 2 tests

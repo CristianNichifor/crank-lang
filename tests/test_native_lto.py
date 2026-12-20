@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -255,10 +256,20 @@ class NativeLTOTests(unittest.TestCase):
         directory = self.root / "toolchain"
         directory.mkdir()
         (directory / "lld").symlink_to(Path(generic).resolve())
-        alias = directory / "ld.lld"
+        alias = directory / LINKER
         alias.symlink_to("lld")
+        expected = ["-fuse-ld=" + str(alias)]
+        if sys.platform == "darwin":
+            # The Darwin driver needs the literal lld spelling. Put the
+            # alias ahead of a possible sibling ld64.lld for both Clang's
+            # -print-prog-name query and the actual links.
+            expected = ["-fuse-ld=lld"]
+            driver = directory / "clang"
+            command = shlex.join([shutil.which("clang"), "-B", str(directory)])
+            driver.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+            driver.chmod(0o755)
         with patch.dict(os.environ, {"PATH": str(directory) + os.pathsep + os.environ["PATH"]}):
-            self.assertEqual(native_build.lto_link_options("thin"), ["-fuse-ld=" + str(alias)])
+            self.assertEqual(native_build.lto_link_options("thin"), expected)
             self.compile(optimize=True, native_lto="thin")
             linker = self.report["link"]["linker"]
             self.assertEqual(linker["path"], str(alias))
@@ -365,13 +376,24 @@ class DefaultReleaseLTOTests(unittest.TestCase):
         # Auto only probes for ELF LLD on ELF hosts.
         self.assertEqual(which.call_count, int(native_build.host_target() == native_build.ELF))
 
-    @unittest.skipUnless(shutil.which("ld.lld"), "LLD required")
+    @unittest.skipUnless(shutil.which(LINKER), "LLD required")
     def test_auto_release_links_thin_with_the_persistent_cache(self):
-        self.assertEqual(len(self.compile(optimize=True, native_lto="auto")), self.split_units)
+        mode = "auto"
+        if sys.platform == "darwin":
+            # Auto is ELF-only. Verify the default even with ld64.lld
+            # installed, then request ThinLTO in the same output folder.
+            self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), self.whole_units)
+            self.assertFalse(any(arg.startswith("-flto") for arg in self.report["command"]))
+            self.assertFalse(native_build.thinlto_cache_directory(self.output).exists())
+            self.execute(22)
+            self.assertEqual(self.compile(optimize=True, native_lto=mode), [])
+            mode = "thin"
+        self.assertEqual(len(self.compile(optimize=True, native_lto=mode)), self.split_units)
         self.assertIn("-flto=thin", self.report["command"])
         self.assertTrue(native_build.thinlto_cache_directory(self.output).is_dir())
+        self.assertTrue(native_build.thinlto_cache_entries(self.output))
         self.execute(22)
-        self.assertEqual(self.compile(optimize=True, native_lto="auto"), [])
+        self.assertEqual(self.compile(optimize=True, native_lto=mode), [])
 
     def test_auto_release_without_lld_compiles_one_unit(self):
         with patch("crank_lang.backends.c.native_build.release_thinlto_linker", return_value=None):
