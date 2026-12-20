@@ -143,7 +143,10 @@ backend, use [`--network`](tools/connected_stream/README.md) with
 [`core:net`](tests/fixtures/stream-net.crk). Use `net.take` for one preconnected
 stream. On POSIX, [guest requests](tools/connected_stream/guest-endpoints.md)
 let a program dial one granted numeric peer or accept one connection from
-an exact source address and port. A `network` permission alone never opens a socket.
+an exact source address and port. For two to eight successive connections
+in the same guest, use [ordered batches](docs/reference/net.md#ordered-batches)
+and grant each additional peer with `--also-peer`. A `network` permission
+alone never opens a socket.
 For fixed-size messages, [`net.read_exact` and `net.write_all`](docs/reference/net.md)
 report how many bytes transferred even when a call fails.
 

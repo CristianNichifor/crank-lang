@@ -95,6 +95,9 @@ an option that depends on its runtime.
   combine `--parallel-file-reads --threads 2 --file-read-deadlines` on
   hosted Linux and macOS native builds. An alias or FIFO keeps the whole
   group on the caller. A blocking system call can outlast the deadline.
+- [Ordered TCP batches](../reference/net.md#ordered-batches) allow an
+  interpreter or hosted native guest on POSIX to keep application state
+  across two to eight granted connections. One socket is active at a time.
 - The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
   can accept up to eight explicitly granted peers in order on an inherited
   listener. Each client gets a fresh guest. With `--parallel-peers`, all
