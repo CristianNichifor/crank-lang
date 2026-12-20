@@ -1,0 +1,101 @@
+"""Public wait budgets, exactly-once launch and cleanup of a timed-out child."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.c.native_build import host_target
+from crank_lang.interpreter import os_process
+
+ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = r'''import "core:byte_builder"
+import "core:process"
+import "core:host" as host_api
+
+fn rejected(access: ref host_api.ProcessAccess, command: ref process.Command, budget: i32, expected: process.WaitError) -> process.WaitError!bool {
+    mut heap = system_allocator()
+    mut out = try byte_builder.new(mut heap)
+    mut err = try byte_builder.new(mut heap)
+    try byte_builder.append_byte(mut out, 65)
+    try byte_builder.append_byte(mut err, 66)
+    let unexpected = process.run_timeout(access, command, mut out, mut err, 3, budget) catch |why| {
+        let output = byte_builder.into_bytes(move out)
+        let errors = byte_builder.into_bytes(move err)
+        return why == expected and output.len == 1 and output[0] == 65 and errors.len == 1 and errors[0] == 66
+    }
+    return false
+}
+
+fn main(host: Host) -> process.WaitError!void {
+    mut heap = system_allocator()
+    let missing = try process.command(mut heap, "crank-no-such-child")
+    print(try rejected(host.process, missing, 0, process.WaitError.NotFound))
+    mut command = try process.command(mut heap, "PYTHON_EXE")
+    try process.add(mut command, "probe.py")
+    print(try rejected(host.process, command, -1, process.WaitError.Failed))
+    print(try rejected(host.process, command, 1500, process.WaitError.TimedOut))
+    try process.add(mut command, "finish")
+    mut out = try byte_builder.new(mut heap)
+    mut err = try byte_builder.new(mut heap)
+    let captured = try process.run_timeout(host.process, command, mut out, mut err, 3, 2147483647)
+    let output = byte_builder.into_bytes(move out)
+    let errors = byte_builder.into_bytes(move err)
+    print(captured.status, output.len, errors.len, captured.stdout_truncated, captured.stderr_truncated)
+}
+'''
+CHILD = r'''import os
+import sys
+import time
+with open("launches", "a") as log:
+    print(os.getpid(), *sys.argv[1:], file=log)
+os.write(1, b"abcd")
+os.write(2, b"xyz")
+if len(sys.argv) == 1:
+    time.sleep(30)
+sys.exit(37)
+'''
+
+
+class TimeoutTests(unittest.TestCase):
+    def test_interpreter_zero_wait_still_launches_once_and_transfers_no_handles(self):
+        handles = bytearray(b"????????" + bytes(4))
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired([], 0)) as run:
+            self.assertEqual(os_process.run(sys.executable.encode("utf-8") + b"\0", handles),
+                             os_process.TIMED_OUT)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.kwargs["timeout"], 0)
+            for stream in ("stdout", "stderr"):
+                self.assertTrue(run.call_args.kwargs[stream].closed)
+        self.assertEqual(handles, b"????????" + bytes(4))
+
+    def test_wait_expiry_leaves_builders_intact_and_reaps_only_launch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            executable = Path(sys.executable)
+            (folder / "main.crk").write_text(PROGRAM.replace("PYTHON_EXE", executable.name))
+            (folder / "probe.py").write_text(CHILD)
+            crank = [sys.executable, ROOT / "crank.py"]
+            subprocess.run([*crank, "build", "main.crk", "--target", "native", "-o", "out"],
+                           cwd=temp, stdout=subprocess.PIPE, check=True, timeout=120)
+            captures = folder / "captures"
+            captures.mkdir()
+            env = dict(os.environ, PATH=str(executable.parent) + os.pathsep + os.environ["PATH"],
+                       TMPDIR=str(captures))
+            for backend, command in (("native", [folder / "out" / host_target().program_name]),
+                                     ("interpreter", [*crank, "run", "--backend", "interpreter", "main.crk"])):
+                with self.subTest(backend=backend):
+                    done = subprocess.run(command, cwd=temp, env=env, stdin=subprocess.DEVNULL,
+                                          capture_output=True, text=True, timeout=25)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(done.stdout, "true\ntrue\ntrue\n37 3 3 true false\n")
+                    marker = folder / "launches"
+                    timed, completed = marker.read_text().splitlines()
+                    self.assertTrue(completed.endswith(" finish"))
+                    if os.name == "posix":
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(int(timed), 0)
+                    self.assertEqual(list(captures.iterdir()), [])
+                    marker.unlink()

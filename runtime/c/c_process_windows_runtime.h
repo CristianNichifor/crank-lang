@@ -108,6 +108,11 @@ static int uni_process_capture(uni_process_workspace *work, unsigned stream) {
 static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *handles, uni_u64 room) {
     if (room<8 || !length || length>3*UNI_PROCESS_LINE_UNITS || words[length-1]) return -1;
     if (!words[0]) return -4;
+    DWORD timeout_ms=INFINITE;
+    if (room==12) {
+        if (handles[11]&128) return -1;
+        timeout_ms=handles[8]|(handles[9]<<8)|(handles[10]<<16)|(handles[11]<<24);
+    }
     uni_process_workspace *work=malloc(sizeof *work);
     if (!work) return -1;
     int out=-1, err=-1, status=-1;
@@ -130,7 +135,18 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     HANDLE child=uni_process_windows_spawn(work->absolute,(WCHAR *)work->line,streams);
     if (!child) { status=uni_process_windows_error(GetLastError()); goto done; }
     DWORD code;
-    BOOL finished=WaitForSingleObject(child,INFINITE)==WAIT_OBJECT_0 && GetExitCodeProcess(child,&code);
+    DWORD waited=WaitForSingleObject(child,timeout_ms);
+    if (waited!=WAIT_OBJECT_0) {
+        /* TerminateProcess is asynchronous. Keep the handle until exit is
+           observed, also if the child exited between timeout and termination. */
+        BOOL stopped=TerminateProcess(child,1);
+        DWORD reason=stopped ? ERROR_SUCCESS : GetLastError();
+        DWORD reaped=WaitForSingleObject(child,INFINITE);
+        if (CloseHandle(child) && waited==WAIT_TIMEOUT && reaped==WAIT_OBJECT_0 &&
+            (stopped || reason==ERROR_ACCESS_DENIED)) status=-6;
+        goto done;
+    }
+    BOOL finished=GetExitCodeProcess(child,&code);
     if (!CloseHandle(child) || !finished || code>0x7fffffff || _lseeki64(out,0,SEEK_SET)<0 || _lseeki64(err,0,SEEK_SET)<0) goto done;
     for (int i=0; i<4; ++i) {
         handles[i]=(uni_u8)((unsigned)out>>(8*i));
@@ -139,9 +155,9 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     out=err=-1;
     status=(int)code;
 done:
-    if (empty) CloseHandle(empty);
-    if (out>=0) _close(out);
-    if (err>=0) _close(err);
+    if (empty && !CloseHandle(empty) && status==-6) status=-1;
+    if (out>=0 && _close(out)<0) status=-1;
+    if (err>=0 && _close(err)<0) status=-1;
     free(work);
     return status;
 }

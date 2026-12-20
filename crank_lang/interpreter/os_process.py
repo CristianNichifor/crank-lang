@@ -3,7 +3,7 @@ import os
 import subprocess
 import tempfile
 
-NOT_FOUND, PERMISSION_DENIED, FAILED = -4, -5, -1
+NOT_FOUND, PERMISSION_DENIED, TIMED_OUT, FAILED = -4, -5, -6, -1
 _WINDOWS = os.name == "nt"
 
 
@@ -54,6 +54,13 @@ def run(words, handles):
     start, are written to handles as two little-endian i32. The result is the exit
     status, 128 and the signal for one that a signal ended, or a negative status."""
     if len(handles) < 8 or not words or words[-1] != 0: return FAILED
+    # The optional third word supplies a finite wait budget. subprocess.run
+    # kills and waits for the direct child before raising TimeoutExpired.
+    timeout = None
+    if len(handles) == 12:
+        budget = int.from_bytes(bytes(handles[i] for i in range(8, 12)), "little", signed=True)
+        if budget < 0: return FAILED
+        timeout = budget / 1000
     if _WINDOWS and len(words) > 3 * 32767: return FAILED
     argv = words[:-1].split(b"\0")
     if not argv[0]: return NOT_FOUND
@@ -79,7 +86,8 @@ def run(words, handles):
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             try:
                 done = subprocess.run(argv, executable=executable, stdin=stdin, stdout=out, stderr=err,
-                                      close_fds=True, shell=False, check=False)
+                                      close_fds=True, shell=False, check=False, timeout=timeout)
+            except subprocess.TimeoutExpired: return TIMED_OUT
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
             # A Windows DWORD exit code is not a POSIX signal. Never confuse

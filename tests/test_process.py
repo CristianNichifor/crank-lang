@@ -338,11 +338,21 @@ static int set_flags(int fd, int op, int flags) {
     if (count == 2 && refuse_unlink == 0) { errno = EIO; return -1; }
     return fcntl(fd, op, flags);
 }
+#include <sys/wait.h>
+static int wait_fault;
+static pid_t check_wait(pid_t child, int *status, int flags) {
+    if (wait_fault == 2 && flags == WNOHANG) { errno = EIO; return -1; }
+    return waitpid(child, status, flags);
+}
+#define waitpid check_wait
+#define clock_gettime(id, ts) (wait_fault == 1 ? -1 : clock_gettime(id, ts))
 #define mkstemp capture
 #define unlink remove_name
 #define fcntl set_flags
 #include "c_process_runtime.h"
 #undef fcntl
+#undef waitpid
+#undef clock_gettime
 int main(void) {
     const uni_u8 words[] = "sh\0-c\0echo started > marker";
     uni_u8 handles[8];
@@ -354,6 +364,22 @@ int main(void) {
         assert(count == 2 && access("marker", F_OK) == -1);
         for (int i = 0; i < count; ++i)
             assert(files[i] >= 0 && fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+    }
+
+    /* A zero budget still launches. Before returning the timeout, the
+       runtime must collect the child, even if it is still starting. */
+    refuse_unlink = -1;
+    const uni_u8 slow[] = "sh\0-c\0exec sleep 30";
+    for (wait_fault = 0; wait_fault <= 2; ++wait_fault) {
+        count = 0;
+        uni_u8 timed[12] = "????????";
+        int expected = wait_fault ? -1 : -6;
+        assert(uni_process_run(slow, sizeof slow, timed, sizeof timed) == expected);
+        assert(!memcmp(timed, "????????", 8));
+        assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+        assert(count == 2);
+        for (int i = 0; i < count; ++i)
+            assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
     }
 
     /* The two captures must stay separate even if mkstemp can take fd 0
