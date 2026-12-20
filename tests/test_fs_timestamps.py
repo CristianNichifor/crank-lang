@@ -4,6 +4,7 @@ import os
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -102,6 +103,8 @@ class FileTimestampTests(unittest.TestCase):
                                (errno.EIO, -1)):
             with self.subTest(errno=code), patch('os.fstat', side_effect=OSError(code, 'probe')):
                 self.assertEqual(os_dirs.modified_ns(3), (expected, None))
+        with patch('os.fstat', side_effect=OverflowError('timestamp overflow')):
+            self.assertEqual(os_dirs.modified_ns(3), (-2, None))
         for value in (None, 1 << 63, -(1 << 63) - 1):
             with self.subTest(value=value), patch('os.fstat', return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_mtime_ns=value)):
                 self.assertEqual(os_dirs.modified_ns(3), (-2, None))
@@ -218,6 +221,43 @@ for (const nanos of [-(1n << 63n), -1n, 0n, (1n << 63n) - 1n]) {
                 root = Path(directory)
                 _, expected = held_file(root, requested)
                 self.run_ok(['node', '--input-type=module', '-e', script, NODE_FILES.as_uri(), str(expected)], root)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Linux wide filesystem timestamps')
+    def test_held_file_at_signed_timestamp_boundary(self):
+        script = """
+import assert from 'node:assert/strict';
+import {openSync, closeSync, readSync} from 'node:fs';
+const {fileModifiedNs} = await import(process.argv[1]);
+const nanos = BigInt(process.argv[2]);
+const fd = openSync('held', 'r');
+const bytes = Buffer.alloc(2);
+assert.equal(readSync(fd, bytes, 0, 1, null), 1);
+assert.deepEqual(fileModifiedNs(fd), nanos >= (1n << 63n) ? {status: -2} : {status: 0, nanos});
+assert.equal(readSync(fd, bytes, 1, 1, null), 1);
+assert.equal(bytes.toString(), 'ab');
+closeSync(fd);
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            native = self.compile_probe(folder)
+            wasm = self.compile_probe(folder, wasm=True)
+            node = ['node', ROOT / 'tools/wasi-run.mjs', f'--dir={folder}::.', wasm]
+            preferred = wasi_command(wasm, folder=folder)
+            commands = [node] if preferred[0] == 'node' else [node, preferred]
+            for requested in ((1 << 63) - 1, 1 << 63):
+                # Some filesystems clamp the requested value to their own maximum.
+                path, actual = held_file(folder, requested)
+                overflow = actual >= 1 << 63
+                with self.subTest(requested=requested, actual=actual):
+                    with path.open('rb', buffering=0) as rd:
+                        self.assertEqual(rd.read(1), b'a')
+                        self.assertEqual(os_dirs.modified_ns(rd.fileno()), (-2, None) if overflow else (0, actual))
+                        self.assertEqual(rd.read(1), b'b')
+                    self.run_ok(['node', '--input-type=module', '-e', script, NODE_FILES.as_uri(), str(actual)], folder)
+                    for command in commands:
+                        result = struct.unpack('<QQqq', self.run_ok(command, folder))
+                        self.assertEqual(result, (0, actual, -2, 42) if overflow else (0, actual, 0, actual))
+                    self.run_ok([native, 'overflow' if overflow else str(actual)], folder)
 
     def test_wasi_pre_epoch_provider_behavior(self):
         with tempfile.TemporaryDirectory() as directory:

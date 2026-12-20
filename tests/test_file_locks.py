@@ -460,16 +460,19 @@ class LockedUpdateTests(unittest.TestCase):
         moved = self.root / 'moved'
 
         def replace_before_truncate(fd, size):
-            self.file.rename(moved)
-            self.file.write_bytes(b'replacement')
+            if not moved.exists():
+                self.file.rename(moved)
+                self.file.write_bytes(b'replacement')
+                raise InterruptedError(errno.EINTR, 'interrupted')
             self.assertEqual(self.native(b'moved', mode='empty'), locks.BUSY)
             self.assertEqual(moved.read_bytes(), b'abc')
             truncate(fd, size)
 
-        with mock.patch.object(os, 'ftruncate', side_effect=replace_before_truncate):
+        with mock.patch.object(os, 'ftruncate', side_effect=replace_before_truncate) as attempt:
             status, held = locks._open_locked_empty(self.directory, 3, b'sub/file')
         self.assertEqual(status, locks.ACQUIRED)
         with os.fdopen(held, 'r+b', buffering=0) as owner:
+            self.assertEqual(attempt.call_args_list, [mock.call(held, 0)] * 2)
             self.assertEqual(owner.tell(), 0)
             self.assertEqual(owner.read(), b'')
             owner.write(b'new')
@@ -486,7 +489,8 @@ class LockedUpdateTests(unittest.TestCase):
                 self.assertEqual(locks._open_locked_empty(self.directory, rights, path), (expected, None))
         self.assertFalse((self.root / 'missing').exists())
         self.assertEqual(self.native(mode='deny'), locks.DENIED)
-        with mock.patch.object(os, 'ftruncate', side_effect=OSError(errno.EACCES, 'denied')) as attempt:
+        with mock.patch.object(os, 'ftruncate', side_effect=[
+                InterruptedError(errno.EINTR, 'interrupted'), OSError(errno.EACCES, 'denied')]) as attempt:
             self.assertEqual(locks._open_locked_empty(self.directory, 3, b'sub/file'), (locks.DENIED, None))
         with self.assertRaises(OSError) as closed:
             os.fstat(attempt.call_args.args[0])
