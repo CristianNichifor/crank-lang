@@ -61,8 +61,13 @@ class ReproducibleBuilds(unittest.TestCase):
         driver = ["clang", "--target=arm64-apple-macos11"]
         linker = subprocess.run([*driver, "-print-prog-name=ld64.lld"], check=True,
                                 capture_output=True, text=True, timeout=30).stdout.strip()
-        if not shutil.which(linker):
+        resolved = shutil.which(linker)
+        if not resolved:
             self.skipTest("Mach-O cross-linking requires ld64.lld")
+        # Clang can find its sibling linker outside PATH. Append its directory
+        # for the Darwin LTO check without shadowing the Clang we just queried.
+        path = os.pathsep.join((os.environ["PATH"], str(Path(resolved).parent)))
+        self.enterContext(patch.dict(os.environ, PATH=path))
         return driver
 
     def test_macho_lto_links_freestanding_dylibs_without_an_sdk(self):
