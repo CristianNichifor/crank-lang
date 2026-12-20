@@ -83,13 +83,28 @@ def _exclusive_arguments(checker, arg, args, params):
             checker.fail("E171", "Pass only scalar names, literals or arithmetic by value beside a mutable trait view", sibling)
 
 
+def arguments(checker, fn, args):
+    """Check sibling syntax before typing or specializing the call.
+
+    A name can become a dereference, a string literal a view() call, and a
+    disallowed operator a folded literal. Specialization removes callbacks.
+    """
+    params = fn.attrs["params"]
+    if len(args) != len(params): return  # ordinary arity diagnostic
+    for param, arg in zip(params, args):
+        if "dyn_trait" in param.attrs:
+            argument(checker, param, arg, args, params)
+
+
 def argument(checker, param, arg, args, params):
     from crank_lang.frontend import dyn_lowering
     trait, view = param.attrs["dyn_trait"], param.attrs["type"]
     exclusive = param.attrs.get("dyn_mut", False)
     mode = "mut" if exclusive else "ref"
     if arg.attrs.get("dyn_made"): return
-    if exclusive:
+    if exclusive and not arg.attrs.get("dyn_forwarded"):
+        # Like a constructor, an already forwarded argument passed the
+        # syntax check before implicit reads rewrote its siblings.
         _exclusive_arguments(checker, arg, args, params)
         if arg.kind == "prefix" and arg.value == "mut" and arg.children[0].kind == "name":
             # Forward the same loan. Consume the explicit mode once, before

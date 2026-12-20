@@ -5102,6 +5102,12 @@ class Checker(ViewTypes):
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
             from crank_lang.frontend import closures
+            template = self.closure_templates[callee.value]
+            # A ref fn is never a scalar, even if specialization removes it.
+            # Shared constructors check the literal's captures after specialization.
+            if template.attrs.get("dyn_params") and any(p.attrs.get("dyn_mut") for p in template.attrs["params"]):
+                from crank_lang.frontend.dyn_views import arguments
+                arguments(self, template, n.children[1:])
             checked = closures.specialise_call(self, n)
             if checked is not None: return checked
             callee = n.children[0]
@@ -5570,11 +5576,11 @@ class Checker(ViewTypes):
         if fn.attrs.get("base_atomic") and not self.same_module(fn):
             if unbound is None: self.check_atomic_orders(fn, params, args)
             else: self.check_atomic_orders(fn, [p for p, _ in pairs], [a for _, a in pairs])
+        if self.dyn_views and fn.attrs.get("dyn_params"):
+            from crank_lang.frontend.dyn_views import arguments
+            arguments(self, fn, args)
         mapping, accesses = {}, []
         for p, arg in pairs:
-            if self.dyn_views and "dyn_trait" in p.attrs:
-                from crank_lang.frontend.dyn_views import argument
-                argument(self, p, arg, args, params)
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)

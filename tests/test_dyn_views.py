@@ -86,6 +86,25 @@ impl Shape for Circle { fn area(self: ref Self) -> i32 { return self.a } }
                 self.rejected(pre + "fn main() { mut c = Circle { a: 2 }\nlet x = Square { x: 1 }\n"
                               + "let result = " + expr + " }", code)
 
+    def test_shared_constructor_rejects_expressions_even_when_folded(self):
+        source = TRAIT + "fn use(n: i32, s: ref dyn Shape) { print(n, Shape.area(s)) }\n"
+        for expression in ("~-1", "1 + 2", "c.a"):
+            with self.subTest(expression=expression):
+                self.rejected(source + "fn main() { let c = Circle { a: 2 } use(" + expression
+                              + ", dyn(Shape, ref c)) }", "E171")
+
+    def test_shared_constructor_checks_callback_captures(self):
+        prefix = TRAIT + """fn one() -> i32 { return 1 }
+fn apply(f: ref fn() -> i32, s: ref dyn Shape) { print(f() + Shape.area(s)) }
+fn main() { let c = Circle { a: 2 } apply("""
+        suffix = ", dyn(Shape, ref c)) }"
+        for callback in ("one", "fn () { return 1 }", "fn [ref c]() { return c.a - 1 }"):
+            with self.subTest(callback=callback):
+                lines = []
+                Interpreter(self.compile(prefix + callback + suffix), lines.append).run()
+                self.assertEqual(lines, ["3"])
+        self.rejected(prefix.replace("let c", "mut c") + "fn [mut c]() { c.a += 1 return c.a }" + suffix, "E171")
+
     def test_loan_cannot_overlap_writes_or_be_sent_to_tasks(self):
         self.rejected(TRAIT + """fn use(s: ref dyn Shape, x: mut Circle) { x.a += Shape.area(s) }
 fn main() { mut c = Circle { a: 2 }
