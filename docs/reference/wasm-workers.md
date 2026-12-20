@@ -96,12 +96,22 @@ task to run, since the caller can execute several tasks in sequence.
 ## Passing records between tasks
 
 Move a local record into a spawn with `move` and collect its result with
-`task.join`. Each field must be an integer or boolean. Keep shared atomic
+`task.join`. Each field must be an integer, `f32`, `f64` or boolean. Keep shared atomic
 cells in separate `ref` parameters. This [message and receipt example](../../tools/checks/wasm_thread_probe/spawn_records.crk)
 checks each reply and assigns 48 distinct tickets across 16 groups.
 
 ```sh
 ./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_records.crk --workers 2
+```
+
+The [signal example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
+runs nine independent summaries per group. Each task uses a local array
+of 32 `f32` samples and returns an `f64` sum and `f32` peak. The guest
+passes floating-point values through typed Wasm memory. The host only
+dispatches the frames. A cast of a NaN to an integer traps the invocation.
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_float.crk --wasm-backend direct --workers 8
 ```
 
 ## Which programs can run
@@ -110,7 +120,7 @@ checks each reply and assigns 48 distinct tickets across 16 groups.
   parallel group must execute. When the project sets `[permissions]`,
   the library using `task.parallel` needs `threads`. Each group needs two or more adjacent
   pool-eligible spawns. Check the task report with `crank effects sum.crk --target wasm`.
-- Use direct calls with integers, booleans, fixed arrays, slices,
+- Use direct calls with integers, floats, booleans, fixed arrays, slices,
   plain records as above and `base:atomic` cells. Both backends reject
   allocation, foreign code, exports, nested task groups and host effects
   other than thread selection, including output. Each checks its supported

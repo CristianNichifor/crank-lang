@@ -160,8 +160,8 @@ fn main(host: Host) -> i32 {
     def test_records_do_not_hide_unsupported_field_types(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'invalid.crk'
-            source.write_text(RECORDS.read_text().replace('ticket: u32 }', 'ticket: u32, weight: f32 }')
-                              .replace('Receipt { value, ticket }', 'Receipt { value, ticket, weight: 1.0 }'))
+            source.write_text(RECORDS.read_text().replace('ticket: u32 }', 'ticket: u32, nested: Message }')
+                              .replace('Receipt { value, ticket }', 'Receipt { value, ticket, nested: Message { value: 0, negate: false } }'))
             result = self.cli(folder, 'run-wasm-workers', source.name)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('unsupported task program type Receipt', result.stderr)

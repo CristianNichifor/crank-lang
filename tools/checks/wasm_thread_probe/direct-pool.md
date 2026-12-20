@@ -26,7 +26,7 @@ the lowered call graph and task report. Each batch needs at least two
 adjacent pool-eligible spawns. Nested worker submissions, external calls,
 host effects beyond executor selection, host capabilities passed to workers,
 allocation and active data are rejected before dispatch. The pool supports
-direct integer and boolean computation, plain records of those fields,
+direct integer, floating-point and boolean computation, flat records of those fields,
 arrays, slices, typed returns
 and calls through recursive functions. The compiler checks every generated
 group width against the task report.

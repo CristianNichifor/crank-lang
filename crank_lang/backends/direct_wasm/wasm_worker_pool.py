@@ -18,8 +18,8 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
     local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
-from crank_lang.frontend.frontend import TASK_EXECUTOR, Ty, core_module_path, expression_children
-from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES, LANGUAGE_INTEGERS
+from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
 
@@ -60,7 +60,7 @@ def validate_groups(ir, graph):
         widths[len(task['beside']) + 1] += 1
 
     def check_type(ty, worker):
-        if ty is None or ty.name in LANGUAGE_INTEGERS or ty.name in {'bool', 'void'}:
+        if ty is None or ty.name in NUMBERS or ty.name in {'bool', 'void'}:
             return
         if ty.name in {'error', 'array', 'slice', 'ref'}:
             return check_type(ty.elem, worker)
@@ -75,7 +75,7 @@ def validate_groups(ir, graph):
                     raise ValueError(f'unsupported worker host capability {ty}')
                 return
             if (record.kind == 'type' and not affine(ty, ir.records)
-                    and all(f.attrs['type'].name in LANGUAGE_INTEGERS | {'bool'} for f in record.children)):
+                    and all(f.attrs['type'].name in NUMBERS | {'bool'} for f in record.children)):
                 return
         raise ValueError(f'unsupported task program type {ty}')
 

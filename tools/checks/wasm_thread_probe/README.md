@@ -140,8 +140,8 @@ at least two adjacent spawns eligible for the compiler's pool. Groups may repeat
 and alternate on one worker and shared memory. Each group must join before
 the next submission, so a spawned job cannot start another group, even
 through helper functions. Use direct,
-nonrecursive functions on integers, booleans, fixed arrays, slices,
-atomic cells and plain records with integer and boolean fields.
+nonrecursive functions on integers, floats, booleans, fixed arrays, slices,
+atomic cells and plain records with integer, float and boolean fields.
 The runner checks the lowered call graph and task report. It rejects
 host effects beyond thread selection, foreign code, user exports,
 unsupported instructions and types, and programs whose generated C

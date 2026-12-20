@@ -7,8 +7,7 @@ import subprocess
 import tempfile
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.frontend.frontend import core_module_path, expression_children
-from crank_lang.integer_types import LANGUAGE_INTEGERS
+from crank_lang.frontend.frontend import NUMBERS, core_module_path, expression_children
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
@@ -82,7 +81,7 @@ def validate(ir):
     if any(total % width for width, total in counts.items()):
         raise ValueError('incomplete task group')
 
-    scalar_fields = LANGUAGE_INTEGERS | {'bool'}
+    scalar_fields = NUMBERS | {'bool'}
 
     def plain_record(ty):
         # Task frames may copy these records directly. Keep owners, nested
@@ -103,7 +102,7 @@ def validate(ir):
             return
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
-        elif ty.name not in LANGUAGE_INTEGERS and ty.name not in {'bool', 'void'} and not plain_record(ty):
+        elif ty.name not in NUMBERS and ty.name not in {'bool', 'void'} and not plain_record(ty):
             raise ValueError(f'unsupported task program type {ty}')
 
     for name in sorted(live):
