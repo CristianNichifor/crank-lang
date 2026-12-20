@@ -11,6 +11,10 @@ by revision. Use the reference for the checkout you build.
 | --- | --- | --- |
 | Lend an interface and update the receiver | [Mutable dispatch](../tests/pass/dyn-mutable.crk) | [Shared and exclusive trait views](reference/borrowed-dispatch.md) |
 | Transfer a signed value between tasks | [Typed channel](../tests/pass/sync-channel-typed.crk) | [Capacity, closure and failure](reference/sync.md) |
+| Transfer a sensor reading | [Four-field messages](../tests/pass/sync-channel-records.crk) | [Record channels](reference/sync.md#four-field-records) |
+| Sort by field order | [Records and enums](../tests/pass/traits-derived-order.crk) | [Deriving traits](reference/agent-quick-reference.md#generics-and-comptime) |
+| Process JSON Lines in chunks | [Sensor input](../examples/json-lines-stream.crk) | [Reader limits](reference/json-children.md#reading-json-lines-in-bounded-space) |
+| Report a bad decimal field | [Port validator](../examples/error-context.crk) | [Error details](reference/error-context.md) |
 | Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Experimental Wasm workers](reference/wasm-workers.md) |
 | Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
 | Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |
@@ -47,7 +51,10 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Read-only slices of owning elements](reference/owning-slices.md)
 - [Generational pools](reference/pool.md)
 - [Bounded channels](reference/sync.md)
-- [Preconnected streams and exact transfers](reference/net.md)
+- [TCP grants, connection requests and exact transfers](reference/net.md)
+- [Process capture and wait budgets](reference/process.md)
+- [Streaming JSON Lines](reference/json-children.md#reading-json-lines-in-bounded-space)
+- [Decimal error details](reference/error-context.md)
 - [Read-only library access](reference/readonly-library-access.md)
 - [Resource profiles](reference/resource-profiles.md)
 - [core.set](reference/set.md)

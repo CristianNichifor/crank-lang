@@ -47,7 +47,8 @@ change. The Python compiler remains authoritative.
 | --- | --- |
 | [#256](https://github.com/CristianNichifor/crank-lang/pull/256) (`a25ef89f`) | Shared trait parameters, structured tasks, guarded native file reads, integer and floating-point SIMD, WASI stream filters and a TCP host for standard streams |
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
-| This nightly | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
+| [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
+| Nightly · validation pending | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
 for backend coverage, opt-in features and remaining limits.
@@ -57,7 +58,7 @@ for backend coverage, opt-in features and remaining limits.
 | Goal | Start here | Boundary |
 | --- | --- | --- |
 | Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | Fixed capacity, one sender and one receiver. Operations can return `Full` or `Empty` immediately. |
-| Read two files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. Writes stay sequential. |
+| Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. Writes stay sequential. |
 | Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | `--file-read-deadlines` applies to eligible single reads on hosted Linux or macOS. It cannot interrupt an in-flight syscall. |
 | Work with C | [Imports, headers and callbacks](docs/reference/c-interop.md) · [Calling Crank](docs/guides/calling-crank.md) | Foreign code is trusted. Pointer operations and C calls require lexical `unsafe`. |
 | Build a kernel | [Freestanding profiles](docs/reference/freestanding.md) | Native relocatable objects or host-independent Wasm, subject to the profile checks. |
@@ -123,8 +124,10 @@ read and write through `core:io` on all four backends. Run
 
 For a separate application stream on the interpreter or hosted native
 backend, use [`--network`](tools/connected_stream/README.md) with
-[`core:net`](tests/fixtures/stream-net.crk). The host supplies one connected
-stream. A `network` permission alone never opens a socket.
+[`core:net`](tests/fixtures/stream-net.crk). Use `net.take` for one preconnected
+stream. On POSIX, [guest requests](tools/connected_stream/guest-endpoints.md)
+let a program dial one granted numeric peer or accept one connection from
+an exact source address and port. A `network` permission alone never opens a socket.
 For fixed-size messages, [`net.read_exact` and `net.write_all`](docs/reference/net.md)
 report how many bytes transferred even when a call fails.
 

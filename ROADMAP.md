@@ -8,8 +8,8 @@ The implementation history up to 2026-12-10 is in
 ## Where the language stands
 
 The [backend and feature matrix](docs/status/production-readiness.md) compares
-the features available at [#256](https://github.com/CristianNichifor/crank-lang/pull/256)
-with the additions merged in [#257](https://github.com/CristianNichifor/crank-lang/pull/257) and subsequent nightly work.
+the features merged through [#258](https://github.com/CristianNichifor/crank-lang/pull/258)
+with nightly changes pending validation.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -18,7 +18,7 @@ target. It leaves the rest of that prerequisite open.
 | --- | --- |
 | A2 · SIMD | Review Wasm instruction prices and validate packed lowering across targets before changing defaults. |
 | B · Language | Extend task I/O and cancellation across hosts, bring worker execution to Direct Wasm and extend checked borrowing for dynamic dispatch. |
-| C · Libraries | Add guest dial and listen operations with explicit authority, expand channel payloads and close filesystem differences. |
+| C · Libraries | Extend guest TCP requests beyond POSIX, support more channel payloads and close filesystem differences. |
 | D · Tooling | Extend WASI 0.2 integration and describe aggregate values and aliases in debugger output. |
 | E · Portability | Replace platform exclusions with equivalent passing tests on Windows and macOS. |
 | A · Performance | Meet the C target on each workload for both instruction count and elapsed time. |
@@ -26,25 +26,35 @@ target. It leaves the rest of that prerequisite open.
 
 See [Phases ahead](#phases-ahead) for scope and sequencing.
 
-## Available in the integration tree
+## Integration tree and pending nightly changes
+
+The [readiness checks](docs/status/production-readiness.md) distinguish
+merged features from nightly changes and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
-  default. Wasm instruction prices still require review.
+  default. The [Wasm price audit](tools/profiling/simd_pricing_probe/pricing.md)
+  leaves 51 proposed weights pending review.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
   views remain call-scoped. Both support inherited methods with scalar
   arguments and scalar or void results.
+- Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
+  The [borrow checker](docs/reference/stored-views.md) can prove more slices
+  disjoint using arithmetic on immutable bounds.
 - [Clang Wasm workers](docs/reference/wasm-workers.md) run compute groups
   with up to eight Node workers alongside the caller. Workers support
-  shared atomic cells. Wasm I/O stays sequential.
-  Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
-  for eligible pairs of stable regular files. A separate
+  shared atomic cells and plain integer or boolean records. The
+  [Direct Wasm pool](tools/checks/wasm_thread_probe/direct-pool.md) is a
+  private experiment. Wasm I/O stays sequential.
+- Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
+  for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
   eligible single-task reads from an exclusively held pipe. Writes stay sequential.
-- [Bounded channels](docs/reference/sync.md) send integer and boolean values between
-  a single sender and receiver. The caller supplies capacity and storage.
+- [Bounded channels](docs/reference/sync.md) support one sender and one
+  receiver. Messages can be integers, booleans or a four-field `sync.Record`
+  of those types. The caller supplies capacity and storage.
   A full or empty channel returns a checked error without blocking.
 - [TCP streams](tools/connected_stream/README.md) require explicit grants.
   Windows and POSIX support outbound connections, inherited connections and
@@ -52,20 +62,28 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
   while continuing to receive. `io.read_exact` reports progress on short
   input and errors. Native and interpreter guests can use `core:net` to
   claim one preconnected stream with an explicit `--network` grant.
-  Guest-initiated dial and listen operations remain open.
+  On POSIX, [guest requests](docs/reference/net.md) can instead dial one
+  numeric peer or accept the first client at an exact granted endpoint.
+  A mismatched client ends the attempt.
 - [Process capture](docs/reference/process.md) supports Windows and POSIX
   on native and interpreter targets. `process.run_limited` bounds retained
-  output per stream. Temporary disk usage and runtime remain unbounded.
+  output per stream. `process.run_timeout` also bounds the wait for the direct
+  child. Temporary storage and cleanup time remain unbounded. Descendants can survive.
+- [JSON Lines](docs/reference/json-children.md#reading-json-lines-in-bounded-space)
+  handles chunked input within a caller-supplied line buffer.
+  [Decimal parsing](docs/reference/error-context.md) can report the byte
+  that caused a failure.
 - [WASI filters](docs/guides/wasi-held-streams.md) transform bounded byte
   streams with explicit stdin and stdout grants on both Wasm backends.
 - Direct Wasm emits DWARF lexical scopes for nested blocks and tracks
   changes to outer locals across those blocks. The debugger can locate
-  frame-backed scalars in functions and nested blocks.
+  frame-backed scalars, eligible record parameters and locals, and selected
+  aliases. See [debug data](HOST-ABI.md#debug-data) for lifetime restrictions.
 
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
 
-## Status through #257 (2026-12-19)
+## Status through #258 (2026-12-20)
 
 The latest merged changes on `dev` include the following.
 
@@ -128,6 +146,10 @@ The latest merged changes on `dev` include the following.
   exclusive trait parameters, scoped shared views, bounded typed channels,
   up to eight Clang Wasm workers, single-read deadlines and guest access
   to a preconnected stream on native and the interpreter.
+- [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
+  `038f953a`. It added plain record arguments and results for Clang Wasm
+  workers, exact TCP transfers with partial progress, application fuzz
+  replay and Direct Wasm debug locations for shared flat records.
 
 ## Earlier milestones through #214 (2026-12-17)
 

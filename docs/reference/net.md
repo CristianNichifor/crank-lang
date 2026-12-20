@@ -1,10 +1,31 @@
-# Preconnected streams
+# TCP connections
 
-An interpreter or hosted native program can claim one preconnected byte
-stream with `net.take(move system)`. The host must explicitly grant it, for
-example with [crank-stream --network](../../tools/connected_stream/README.md).
-A permissions table must allow `network`. Programs cannot dial, listen or
-resolve names through this API. Both Wasm backends reject the import.
+The interpreter and hosted native backends can obtain one `net.Connection`
+from [crank-stream](../../tools/connected_stream/README.md). Use
+`--network` and allow `network` if the project has a permissions table.
+Both Wasm backends reject `core:net`. Numeric address parsing through
+`core:net_address` works on all four backends.
+
+| Call | Launcher grant in addition to `--network` | When TCP setup happens |
+| --- | --- | --- |
+| `net.take(move system)` | A preconnected stream on POSIX or Windows | The host supplies the stream before the guest claims it. |
+| `net.dial(move system, peer)` | `--guest-dial --peer PEER` on POSIX | The launcher connects after verifying the request. |
+| `net.accept_once(move system, local, peer)` | `--guest-listen LOCAL --peer PEER` on POSIX | The launcher binds and listens after verifying the request. The first client must match the granted source address and port. |
+
+Each call consumes the host even on failure. For guest requests, parse
+numeric endpoints with `net_address.parse_endpoint`. The launcher checks
+direction, family, address bytes and nonzero port before opening a socket.
+It rejects wildcard, scoped and IPv4-mapped IPv6 endpoints. Both listener
+endpoints must have the same family. There is no DNS, retry or peer
+authentication. See the [client and server examples](../../tools/connected_stream/guest-endpoints.md).
+
+Missing or mismatched grants and OS permission denial give `NotGranted`.
+The socket attempt has its own `--timeout` budget. Expiry gives `TimedOut`
+and other socket setup failures give `OpenFailed`. The control pipes can
+also report transfer errors. Failed guest setup makes the launcher exit
+with status 1 even if the program handles the error.
+
+## Transfers
 
 Use `net.read` and `net.write` for one transfer of up to 65,536 bytes.
 Use the following helpers for a fixed-size frame. They loop over short
