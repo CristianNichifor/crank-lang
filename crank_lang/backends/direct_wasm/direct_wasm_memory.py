@@ -2850,19 +2850,7 @@ class MemoryEmitter(FunctionEmitter):
                     if not params[i].mutable:
                         parts[i] = self.adapt(parts[i], step.source_type, step.target_type)
                 elif step.kind == StepKind.INVOKE:
-                    internal = name in self.backend.internal_results
-                    if into is not None:
-                        result = into
-                    else:
-                        result = self.slot(ty) if is_aggregate(ty) and not internal else b""
-                    code = result + b"".join(parts)
-                    required = fn.attrs.get("using")
-                    if required:
-                        code += next(address for cap, address in reversed(self.capabilities) if cap == required)
-                    code += call(self.backend.functions[name])
-                    if into is not None:
-                        return code
-                    return self.internal_result(n, code, ty) if internal else code + result
+                    return self.plain_call(n, name, parts, into)
                 elif step.kind not in {StepKind.CAPTURE_ADDRESS, StepKind.CAPTURE_VALUE}:
                     self.backend.fail(n, f"unsupported call step {step.kind}")
         code, values, originals, staged, fresh = b"", {}, {}, {}, {}
@@ -2953,6 +2941,24 @@ class MemoryEmitter(FunctionEmitter):
             else:
                 self.backend.fail(n, f"unsupported call step {step.kind}")
         return code
+
+    def plain_call(self, n, name, parts, into):
+        """Invoke a direct language call after planning its non-owning operands."""
+        fn = self.backend.ir.functions[name]
+        ty = n.attrs["resolved"]
+        internal = name in self.backend.internal_results
+        if into is not None:
+            result = into
+        else:
+            result = self.slot(ty) if is_aggregate(ty) and not internal else b""
+        code = result + b"".join(parts)
+        required = fn.attrs.get("using")
+        if required:
+            code += next(address for cap, address in reversed(self.capabilities) if cap == required)
+        code += call(self.backend.functions[name])
+        if into is not None:
+            return code
+        return self.internal_result(n, code, ty) if internal else code + result
 
     def argument(self, n, actual, step):
         """Code evaluating one EVALUATE, BORROW or MUTABLE_PLACE call operand."""

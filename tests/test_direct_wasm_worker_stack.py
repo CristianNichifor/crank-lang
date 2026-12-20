@@ -96,9 +96,22 @@ class WorkerStackTests(unittest.TestCase):
         with self.assertRaises(Unsupported):
             decode(code)
         for malformed in (b'\xfe', b'\xfe\x10', b'\xfe\x10\x02', b'\xfe\x10\x01\x00',
-                          b'\xfe\x10\x02\x01', b'\xfe\x11\x03\x00', b'\xfe\xff\x02\x00'):
+                          b'\xfe\x10\x02\x01', b'\xfe\x11\x02\x00', b'\xfe\x12\x03\x00',
+                          b'\xfe\x49\x03\x01', b'\xfe\xff\x02\x00'):
             with self.subTest(malformed=malformed), self.assertRaises(Unsupported):
                 decode_structure(malformed)
+
+    def test_full_width_worker_atomics_are_structural_only(self):
+        for op in (0x10, 0x17, 0x1e, 0x41, 0x48):
+            for width in (0, 1):
+                raw = bytes([0xfe, op + width, 2 + width, 0])
+                with self.subTest(op=op, width=width):
+                    self.assertEqual([x[0] for x in decode_structure(raw + call(0))],
+                                     [0xfe00 + op + width, 0x10])
+                    with self.assertRaises(Unsupported):
+                        decode(raw)
+                    with self.assertRaises(Unsupported):
+                        decode_structure(raw[:2] + bytes([3 - width, 0]))
 
     def test_framed_jobs_require_one_scalar_entry_and_only_stack_storage(self):
         cases = [

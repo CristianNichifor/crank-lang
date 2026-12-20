@@ -154,6 +154,9 @@ class DirectWasmBackend:
     # globals during validation. Its ticketed entry replaces C wrappers,
     # whose fixed stack reset would put every instance on page zero.
     worker_stacks = None
+    worker_emitter = None
+    worker_targets = frozenset()
+
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  borrowed_dispatch=None, wasi=False, whole=False, experimental_v128=False, experimental_float_v128=False):
@@ -649,6 +652,9 @@ class DirectWasmBackend:
                                  else self.worker_stacks.pointer)
             from crank_lang.backends.direct_wasm.wasm_abi import internal_result
             reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
+            # Workers publish the complete error union in the caller's frame.
+            # An instance-local payload global cannot cross that boundary.
+            reserved.update(self.worker_targets)
             # Table targets retain the ordinary caller-provided result address.
             # A local flag/global payload convention would change their signature.
             self.internal_results = frozenset(name for name, fn in self.ir.functions.items()
@@ -687,7 +693,7 @@ class DirectWasmBackend:
             if self.left_out is not None and name not in self.left_out: continue
             if self.memory:
                 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter
-                emitter = MemoryEmitter(self, fn)
+                emitter = (self.worker_emitter or MemoryEmitter)(self, fn)
                 # A function that requests no frame slot holds no address into
                 # its frame and passes none to a callee, so the frame is dead.
                 # One on a call cycle keeps its frame: the overflow guard is
@@ -745,7 +751,9 @@ class DirectWasmBackend:
                                     ("crank_live_bytes", self.allocator.live_bytes)):
                 if counter is not None:
                     self.module.define_function(self.module.declare_function((), "i64", export=reader), (), global_get(counter))
-        if "main" in self.ir.functions:
+        # A shared module must supply a guarded, caller-only entry. Never
+        # reset a worker instance to the top of page zero.
+        if self.worker_stacks is None and "main" in self.ir.functions:
             main = self.ir.functions["main"]
             index = self.module.declare_function((), "i32", export="uni_run")
             if main.attrs["return"].name == "error":

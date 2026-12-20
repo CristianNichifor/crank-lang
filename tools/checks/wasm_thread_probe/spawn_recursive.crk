@@ -1,0 +1,68 @@
+error SampleError { include task.Error, Omitted = "omitted" }
+type Message { value: i32, skip: bool }
+
+fn sample(message: Message, depth: i32, cancel: task.Cancel) -> SampleError!i32 {
+    let marker = message.value + depth
+    let values = [64]i32 { repeat marker }
+    let slot = (marker % 64) as usize
+    if depth == 0 {
+        try task.check(cancel)
+        if message.skip { fail SampleError.Omitted }
+        return values[slot]
+    }
+    let value = try sample(message, depth - 1, cancel)
+    assert_equal(values[slot], value + depth)
+    return value
+}
+
+fn extra(value: i32, depth: i32) -> SampleError!i32 {
+    let message = Message { value, skip: false }
+    return try sample(message, depth, task.never_cancelled())
+}
+
+fn check(executor: task.Executor, depth: i32, cancel: task.Cancel, stopped: bool) -> SampleError!i32 {
+    for i in 0 as i32..16 {
+        let first = Message { value: i, skip: false }
+        let second = Message { value: i + 1, skip: false }
+        let third = Message { value: i + 2, skip: i % 2 == 0 }
+        mut total = 0
+        try task_scope group = task.scope(executor, task.Policy.join_all) {
+            let a = try spawn group, sample(move first, depth, task.never_cancelled())
+            let b = try spawn group, sample(move second, depth + 1, task.never_cancelled())
+            let c = try spawn group, extra(i + 3, depth)
+            let d = try spawn group, extra(i + 4, depth)
+            let e = try spawn group, extra(i + 5, depth)
+            let f = try spawn group, extra(i + 6, depth)
+            let g = try spawn group, extra(i + 7, depth)
+            let h = try spawn group, extra(i + 8, depth)
+            let j = try spawn group, sample(move third, depth + 2, cancel)
+            let last = task.join(move j) catch -1
+            total = try task.join(move a) + try task.join(move b) + last
+            total += try task.join(move c) + try task.join(move d) + try task.join(move e)
+            total += try task.join(move f) + try task.join(move g) + try task.join(move h)
+        }
+        if stopped or i % 2 == 0 {
+            if total != 8 * i + 33 { return 1 }
+        } else {
+            if total != 9 * i + 36 { return 2 }
+        }
+    }
+    return 0
+}
+
+fn run(executor: task.Executor) -> SampleError!i32 {
+    mut status = 0
+    try task_scope control = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(control)
+        status = try check(executor, 4, cancel, false)
+        task.request_cancel(control)
+        status += try check(executor, 4, cancel, true)
+    }
+    return status
+}
+
+fn main(host: Host) -> i32 { return run(task.parallel(host)) catch 3 }
+
+test "join recursive tasks with typed errors and cancellation" {
+    assert_equal(try run(task.sequential()), 0)
+}
