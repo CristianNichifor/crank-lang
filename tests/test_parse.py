@@ -112,6 +112,21 @@ class ParseTests(unittest.TestCase):
                 program = f'fn main() {{\n    parse.value({ty}, view("1")) catch |e| {{\n        print(error_name(e))\n        return\n    }}\n}}\n'
                 self.assertEqual(entry in self.module(program, "--wasm-backend", "direct"), present)
 
+    def test_decimal_detail_needs_no_allocator_or_message_table(self):
+        program = """
+export fn read(limit: u64) -> u64 {
+    mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: false }
+    return parse.unsigned_decimal("256", limit, mut detail) catch |why| {
+        return detail.offset as u64
+    }
+}
+"""
+        for backend in ("clang", "direct"):
+            with self.subTest(backend=backend):
+                module = self.module(program, "--profile", "freestanding", "--wasm-backend", backend)
+                self.assertNotIn(b"bad character", module)
+                self.assertNotIn(b"value out of range", module)
+
     def test_parsing_never_allocates(self):
         # The freestanding profile rejects every allocation.
         program = ('export fn read() -> i32 {\n'
