@@ -344,12 +344,13 @@ def clashing_c_records(functions, c_records):
     Modules may each declare a C struct for themselves: equal fields are one
     definition, and an opaque handle agrees with any.
     """
-    def fields(record): return [(f.value, declared_c_type(str(c_field_type(f)))) for f in record.children]
+    def fields(record):
+        return [(f.value, declared_c_type(str(c_field_type(f))), _alignas(f, c_records)) for f in record.children]
     defined = {}
     for record in c_records_of(functions, c_records).values():
         if record.attrs.get("c_opaque"): continue
         first = defined.setdefault(declared_c_name(record.value), record)
-        if fields(first) != fields(record): yield record, first
+        if first is not record and fields(first) != fields(record): yield record, first
 
 
 def declared_c_type(text):
@@ -789,6 +790,7 @@ def c_header_definition(name, record, declared, c_records):
     # A raised alignment is the one layout fact a hand-written mirror easily
     # misses, so the header checks it in both languages.
     size, alignment, _ = c_record_layout(record, c_records)
+    name = declared_c_name(name)
     definition += ("\n#ifdef __cplusplus\n"
                    f"static_assert(sizeof(struct {name}) == {size} && alignof(struct {name}) == {alignment}, \"{name} layout\");"
                    "\n#else\n"
@@ -909,6 +911,7 @@ def c_struct_definitions(c_records, array_names):
 def _alignas(field, c_records):
     """_Alignas of an align(N) field when N is above the type's own C alignment, which C may not lower."""
     alignment = field.attrs.get("align", 1)
+    if alignment == 1: return ""
     natural = c_field_layout(field.attrs["type"], c_records)
     return f"_Alignas({alignment}) " if natural and alignment > natural[1] else ""
 
@@ -938,7 +941,7 @@ def c_field_type_asserts(name, record, c_records):
     return lines
 
 
-def foreign_header_probe(declarations, c_records, headers):
+def foreign_header_probe(declarations, c_records, headers, *, untagged=()):
     """C source that checks Crank's declarations against the user's headers.
 
     The headers define the structs, so only the prototypes and asserts remain: a
@@ -948,10 +951,16 @@ def foreign_header_probe(declarations, c_records, headers):
     from pathlib import Path
     lines = ["#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>"]
     lines += [f'#include "{Path(header).resolve()}"' for header in headers]
+    checks = []
     for name, record in c_records.items():
         if record.attrs.get("c_opaque"): continue
-        lines += c_layout_asserts(name, record, c_records) + c_field_type_asserts(name, record, c_records)
-    return declared_c_type("\n".join([*lines, *declarations])) + "\n"
+        checks += c_layout_asserts(name, record, c_records) + c_field_type_asserts(name, record, c_records)
+    # Loader prefixes belong to type names, never to the supplied include paths.
+    body = declared_c_type("\n".join([*checks, *declarations]))
+    if untagged:
+        import re
+        body = re.sub(rf"\bstruct ({'|'.join(sorted(untagged))})\b", r"\1", body)
+    return "\n".join([*lines, body]) + "\n"
 
 
 def foreign_header_mismatches(diagnostics):
@@ -994,9 +1003,10 @@ def run_foreign_header_probe(compiler, declarations, c_records, headers, directo
     mismatches = foreign_header_mismatches(result.stderr) or [result.stderr.strip()]
     # "typedef struct { ... } Name;" gives C no tag "struct Name". The layout is the same, so such a
     # record is compared under its typedef name; a name that is no typedef either stays "not defined".
-    untagged = set(re.findall(r"incomplete (?:definition of )?type 'struct (\w+)'", result.stderr)) & c_records.keys()
+    tags = {declared_c_name(name) for name in c_records}
+    untagged = set(re.findall(r"incomplete (?:definition of )?type 'struct (\w+)'", result.stderr)) & tags
     if untagged:
-        again = compiled(re.sub(rf"\bstruct ({'|'.join(sorted(untagged))})\b", r"\1", text))
+        again = compiled(foreign_header_probe(declarations, c_records, headers, untagged=untagged))
         if again.returncode == 0: return
         if not re.search(r"unknown type name|undeclared identifier", again.stderr):
             mismatches = foreign_header_mismatches(again.stderr) or [again.stderr.strip()]
