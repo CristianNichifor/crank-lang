@@ -184,10 +184,10 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
     def test_node_host_without_directory_support_still_reads_files(self):
-        # The Node adapter has no race-free descriptor-relative operations on
-        # macOS. A file opened by its host path still has a usable handle.
+        # FreeBSD has neither the Linux descriptor walk nor the Darwin
+        # single-name exception. Direct host-path reads still work.
         script = """
-            Object.defineProperty(process, 'platform', {value: 'darwin'});
+            Object.defineProperty(process, 'platform', {value: 'freebsd'});
             const {nodeFiles} = await import(process.argv[1]);
             const path = Buffer.from(process.argv[2]);
             const file = nodeFiles.openPath(path, false);
@@ -216,8 +216,8 @@ class HostCapabilityTests(unittest.TestCase):
         # for both emitters even when the tests run on Linux.
         script = """
             import {readFile} from 'node:fs/promises';
-            const [runtime, adapter, wasm, path] = process.argv.slice(1);
-            Object.defineProperty(process, 'platform', {value: 'darwin'});
+            const [runtime, adapter, wasm, path, platform] = process.argv.slice(1);
+            Object.defineProperty(process, 'platform', {value: platform});
             const {instantiate} = await import(runtime);
             const {nodeFiles} = await import(adapter);
             const input = new TextEncoder().encode(path);
@@ -241,13 +241,15 @@ class HostCapabilityTests(unittest.TestCase):
                 source.write_bytes(b'abc\x00\xff')
                 subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'wasm', '--wasm-backend', backend,
                                 '-o', folder, FILE_READ], check=True, capture_output=True, timeout=300)
-                run = subprocess.run(['node', '--input-type=module', '-e', script,
-                                      (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
-                                      (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri(),
-                                      str(Path(folder) / 'module.wasm'), str(source)],
-                                     capture_output=True, timeout=60)
-                self.assertEqual(run.returncode, 0, run.stderr.decode())
-                self.assertEqual(run.stdout, source.read_bytes())
+                for platform in ('freebsd', 'darwin'):
+                    with self.subTest(platform=platform):
+                        run = subprocess.run(['node', '--input-type=module', '-e', script,
+                                              (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(),
+                                              (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri(),
+                                              str(Path(folder) / 'module.wasm'), str(source), platform],
+                                             capture_output=True, timeout=60)
+                        self.assertEqual(run.returncode, 0, run.stderr.decode())
+                        self.assertEqual(run.stdout, source.read_bytes())
 
     def test_files_missing_write_right_fails(self):
         for backend in FILE_BACKENDS:

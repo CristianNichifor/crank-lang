@@ -229,7 +229,10 @@ class EndpointTests(unittest.TestCase):
         reserve.close()
         listen = socket.socket.listen
 
+        listeners = []
+
         def start(server, backlog):
+            listeners.append(server)
             listen(server, backlog)
             other.connect(address)
 
@@ -238,9 +241,12 @@ class EndpointTests(unittest.TestCase):
         with patch.object(socket.socket, 'listen', start), self.assertRaises(PermissionError):
             with run.listen_once(wire, policy, 2):
                 self.fail('unexpected peer')
+        self.assertEqual([server.fileno() for server in listeners], [-1])
         self.assertEqual(other.recv(1), b'')
         with socket.socket() as next_client, self.assertRaises(ConnectionRefusedError):
-            next_client.settimeout(2)
+            # Winsock can retry a refused loopback connect for more than two seconds.
+            # Require the actual refusal, never a timeout, even on a busy runner.
+            next_client.settimeout(15 if os.name == 'nt' else 2)
             next_client.connect(address)
 
     def test_dial_and_accept_on_both_hosts(self):
