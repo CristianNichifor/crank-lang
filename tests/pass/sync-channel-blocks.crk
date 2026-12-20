@@ -173,3 +173,57 @@ test "cancelling a pending producer preserves committed blocks and releases its 
     }
     assert(false)
 }
+
+type Halves(comptime T: Type) { a: mut []T, b: mut []T }
+
+fn halves(comptime T: Type, a: mut []T, b: mut []T) -> Halves(T) {
+    return Halves(T) { a, b }
+}
+
+fn transfer(comptime T: Type, ch: ref sync.BlockChannel(T), lo: T, hi: T) -> sync.BlockError!void {
+    let tx = try sync.block_sender(ch)
+    let rx = try sync.block_receiver(ch)
+    mut data = [4]T { lo, hi, hi, lo }
+    mut both = halves(T, mut data[0..2], mut data[2..])
+    // The sender copies before the source changes. The receiver writes only the other half.
+    for i in 0..5 {
+        try sync.send_block(tx, both.a)
+        both.a[0] = hi
+        both.a[1] = lo
+        try sync.receive_block(rx, mut both.b)
+        assert_equal(both.a[0], hi)
+        assert_equal(both.a[1], lo)
+        assert_equal(both.b[0], lo)
+        assert_equal(both.b[1], hi)
+        both.a[0] = both.b[0]
+        both.a[1] = both.b[1]
+    }
+    data[0] = hi
+    data[3] = lo
+    assert_equal(data[1], hi)
+    assert_equal(data[2], lo)
+}
+
+test "each scalar block copies between returned disjoint views and releases both loans" {
+    mut heap = system_allocator()
+    let ring_bool = try sync.block_channel(bool, 2, 1, mut heap)
+    try transfer(ring_bool, false, true)
+    let ring_u8 = try sync.block_channel(u8, 2, 1, mut heap)
+    try transfer(ring_u8, 0, 255)
+    let ring_i8 = try sync.block_channel(i8, 2, 1, mut heap)
+    try transfer(ring_i8, -128, 127)
+    let ring_u16 = try sync.block_channel(u16, 2, 1, mut heap)
+    try transfer(ring_u16, 0, 65535)
+    let ring_i16 = try sync.block_channel(i16, 2, 1, mut heap)
+    try transfer(ring_i16, -32768, 32767)
+    let ring_u32 = try sync.block_channel(u32, 2, 1, mut heap)
+    try transfer(ring_u32, 0, 4294967295)
+    let ring_i32 = try sync.block_channel(i32, 2, 1, mut heap)
+    try transfer(ring_i32, -2147483648, 2147483647)
+    let ring_u64 = try sync.block_channel(u64, 2, 1, mut heap)
+    try transfer(ring_u64, 0, 18446744073709551615)
+    let ring_i64 = try sync.block_channel(i64, 2, 1, mut heap)
+    try transfer(ring_i64, -9223372036854775808, 9223372036854775807)
+    let ring_usize = try sync.block_channel(usize, 2, 1, mut heap)
+    try transfer(ring_usize, 0, 18446744073709551615)
+}
