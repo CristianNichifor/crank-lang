@@ -59,6 +59,26 @@ fn main() {}
             self.assertEqual(errors[0].token.line, line)
             self.assertIn("str does not implement Ordered", errors[0].message)
 
+    def test_closed_applications_in_unused_templates(self):
+        source = """
+trait Allowed {}
+impl Allowed for i32 {}
+type Key(comptime T: Type) where T: Allowed { value: T }
+type Wrapper(comptime T: Type) { key: Key(T) }
+type Pair(comptime A: Type, comptime B: Type) { left: A, right: B }
+enum Pending(comptime V: Type) { Empty, Value(Pair(V, Wrapper(i32))) }
+fn main() {}
+"""
+        _, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(checker.data.instances, {})
+        self.assertFalse(any(name.startswith("@data_") for name in lower(checker).records))
+        for application in ("Key(bool)", "Wrapper(bool)", "Pair(V, Key(bool))", "Pair(V, Wrapper(bool))"):
+            with self.subTest(application=application):
+                errors = self.checked(source.replace("Pair(V, Wrapper(i32))", application))
+                self.assertEqual([e.code for e in errors], ["E223"])
+                self.assertIn("bool does not implement Allowed", errors[0].message)
+
     def test_editing_imported_bound_matches_fresh_check(self):
         with tempfile.TemporaryDirectory() as folder:
             entry = Path(folder) / "main.crk"

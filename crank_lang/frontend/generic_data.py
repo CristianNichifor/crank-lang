@@ -558,6 +558,25 @@ class GenericData(ViewTypes):
                 node.children[position] = Node("name", argument.token, ty.name,
                                         attrs={"comptime_type": ty} if ty.args else {})
 
+    def _with_closed_fields(self):
+        """Check concrete uses inside unused templates without emitting their layouts."""
+        probe = self
+        for declaration in self.templates.values():
+            symbolic = {param.value for param in self.parameters(declaration)}
+            for field in declaration.children:
+                pending = [field.attrs["type"]]
+                while pending:
+                    ty = pending.pop()
+                    if ty.name in self.templates and not self.depends(ty, symbolic):
+                        # Resolving the outer application also checks the types
+                        # introduced through substitution into nested fields.
+                        if probe is self: probe = self.fork()
+                        probe.resolve(ty, field, {}, symbolic)
+                    else:
+                        pending.extend(reversed(ty.args))
+                        if ty.elem is not None: pending.append(ty.elem)
+        return probe
+
     def check_bounds(self, checker):
         """Check each closed application, including those created during lowering.
 
@@ -566,15 +585,17 @@ class GenericData(ViewTypes):
         The final IR checker no longer has the source trait declarations.
         """
         from crank_lang.frontend.traits import check_bound
+        # Only the source checker needs to inspect unused declarations.
+        data = self._with_closed_fields() if checker.data is self else self
         context = copy.copy(checker)
-        context.data = self
+        context.data = data
         context.generics = set()
-        context.records = {**checker.records, **self.concrete}
-        for instance, (name, arguments) in self.applications.items():
+        context.records = {**checker.records, **data.concrete}
+        for instance, (name, arguments) in data.applications.items():
             declaration = self.templates[name]
             if declaration.attrs.get("bounds"):
                 for parameter, ty in zip(self.parameters(declaration), arguments):
-                    check_bound(context, declaration, parameter, ty, self.sites[instance])
+                    check_bound(context, declaration, parameter, ty, data.sites[instance])
 
     def fork(self):
         result = copy.copy(self)
