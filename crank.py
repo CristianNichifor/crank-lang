@@ -558,6 +558,8 @@ def run_command(folders):
                         "--release when ld.lld is on PATH and none otherwise); none compiles a release "
                         "build as one C unit; thin keeps per-module reuse through a persistent ThinLTO "
                         "backend cache")
+    s.add_argument("--reuse-direct", action="store_true",
+                   help="Reuse a matching hosted Direct Wasm release in a trusted, exclusive -o folder")
     s.add_argument("--wasm-fuse-try-push", action=argparse.BooleanOptionalAction, default=None,
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasi", action="store_true",
@@ -741,6 +743,12 @@ def run_command(folders):
             import gc
             gc.disable()
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            if args.reuse_direct and (args.target != "wasm" or args.wasm_backend != "direct" or not args.release
+                                      or args.output is None or args.profile != "hosted" or args.component
+                                      or args.no_trap or args.wasi or args.memory_limit is not None
+                                      or args.wasm_memory_pages is not None):
+                raise ValueError("--reuse-direct requires --target wasm --wasm-backend direct --release -o DIR "
+                                 "for a hosted core module without memory limits, --no-trap or --wasi")
             selection = None
             if args.borrowed_dispatch:
                 from crank_lang.ir.ir import BorrowedDispatch
@@ -866,7 +874,12 @@ def run_command(folders):
                     raise ValueError("--target-cpu requires --release and --target native or both")
                 from crank_lang.backends.direct_wasm.direct_wasm import build
 
+                reuse_key = None
+
                 def recompile(implicit_modules):
+                    nonlocal reuse_key
+                    # A second lowering discovered an extra input after lookup.
+                    reuse_key = None
                     checker, diagnostics, _ = _compile_path_owned(args.file, implicit_modules, args.library_name, target)
                     if diagnostics:
                         raise ValueError("bundled module failed to check: " + diagnostics[0].render(source, args.file))
@@ -876,6 +889,14 @@ def run_command(folders):
                     # Known from checking: lower and emit once, with the formatter in.
                     from crank_lang.backends.direct_wasm.direct_wasm import FLOAT_FORMATTER_MODULE
                     checker = recompile((FLOAT_FORMATTER_MODULE,))
+                if args.reuse_direct and not quiet:
+                    from crank_lang.backends.direct_wasm import artifact_reuse
+                    reuse_key = artifact_reuse.identity(args, checker)
+                    found = artifact_reuse.lookup(args.output, reuse_key)
+                    if found is not None:
+                        from crank_lang.tooling.compiler_profile import active
+                        if active(): active().add_counter("direct_artifacts_reused")
+                        return found
                 artifacts, _ = build(checker, args.output, profile=args.profile,
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
@@ -883,6 +904,8 @@ def run_command(folders):
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
                                      trap_reports=not args.release, component=args.component, line_table=args.line_table, dwarf=args.dwarf,
                                      build_facts=args.release or args.build_facts)
+                if reuse_key is not None:
+                    artifact_reuse.remember(args.output, reuse_key, artifacts)
             else:
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build

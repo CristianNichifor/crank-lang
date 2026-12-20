@@ -739,6 +739,20 @@ measure different costs.
   rule `module.d` names real folders and has no digest; a debug `module.c` names source
   folders, so its digest follows them.
 
+For repeated builds in a trusted output directory with a single writer, run
+`./crank build examples/word-count.crk --target wasm --wasm-backend direct --release --reuse-direct -o outputs/words`.
+Crank checks the source again. A matching `.direct-reuse` receipt lets it skip
+lowering and emission when the compiler, options, permissions, lock, imports,
+loaded sources and all four output digests match. The receipt is local to this
+build directory. Keep it with the outputs you built yourself. It detects
+accidental changes and cannot authenticate another writer. Deleting the receipt
+forces fresh emission. A compiler profile counts a hit as `direct_artifacts_reused`.
+
+This option covers hosted core modules without WASI, memory limits or
+`--no-trap`. A build that discovers an additional formatter input during
+emission leaves no new receipt. With `--reproduce-check`, the comparison
+build always emits into a fresh directory.
+
 `--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
 `--native-artifact static` writes `libmodule.a`, for the build system of another
 program: see [calling Crank](calling-crank.md).
