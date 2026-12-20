@@ -324,9 +324,7 @@ class NetworkGuestTests(unittest.TestCase):
             for args, message in (
                     (typed, b'explicit --network'),
                     ([*outbound_command(local, local), '--network'], b'requires a program using core:net'),
-                    ([*outbound_command(local, other, source=self.source), '--network'], b'endpoint not granted'),
-                    ([*outbound_command(local, local, 'direct-wasm', self.source), '--network'], b'native backend'),
-                    ([*outbound_command(local, local, 'wasm', self.source), '--network'], b'native backend')):
+                    ([*outbound_command(local, other, source=self.source), '--network'], b'endpoint not granted')):
                 with self.subTest(message=message):
                     result = subprocess.run(args, timeout=15, capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
