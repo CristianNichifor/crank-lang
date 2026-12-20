@@ -7,6 +7,17 @@ fn rejected(text: []u8, limit: u64, detail: mut parse.DecimalDetail) -> str {
     return "unexpected success"
 }
 
+// Exercise both outcomes in the standalone differential and UBSan runs.
+fn main() -> parse.Error!void {
+    mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: true }
+    assert_equal(rejected("65536", 65535, mut detail), "Error.OutOfRange")
+    assert_equal(detail.offset, 4)
+    assert_equal(detail.found, '6')
+    assert_equal(try parse.unsigned_decimal("65535", 65535, mut detail), 65535)
+    assert_equal(detail.offset, 4)
+    assert(!detail.at_end)
+}
+
 test "missing input and a NUL in the field have distinct locations" {
     mut detail = parse.DecimalDetail { offset: 7, found: 19, at_end: false }
     assert_equal(rejected("", 255, mut detail), "Error.Empty")
