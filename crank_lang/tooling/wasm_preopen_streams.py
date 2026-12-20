@@ -35,6 +35,15 @@ _FILES = """(component
       "no-tty" "no-such-device" "overflow" "not-permitted" "pipe" "read-only"
       "invalid-seek" "text-file-busy" "cross-device"))
     (export "error-code" (type $err (eq $code)))
+    (type $date (record (field "seconds" u64) (field "nanoseconds" u32)))
+    (export "datetime" (type $datetime (eq $date)))
+    (type $stat (record (field "type" $file-type) (field "link-count" u64) (field "size" u64)
+      (field "data-access-timestamp" (option $datetime))
+      (field "data-modification-timestamp" (option $datetime))
+      (field "status-change-timestamp" (option $datetime))))
+    (export "descriptor-stat" (type $metadata (eq $stat)))
+    (export "[method]descriptor.stat-at" (func (param "self" (borrow $fd))
+      (param "path-flags" $paths) (param "path" string) (result (result $metadata (error $err)))))
     (export "[method]descriptor.get-type" (func (param "self" (borrow $fd))
       (result (result $file-type (error $err)))))
     (export "[method]descriptor.open-at" (func (param "self" (borrow $fd))
@@ -45,18 +54,20 @@ _FILES = """(component
     (export "[method]descriptor.write-via-stream" (func (param "self" (borrow $fd))
       (param "offset" u64) (result (result (own $out) (error $err)))))))
   (alias export $fs "descriptor" (type $descriptor))
+  (alias export $fs "descriptor-stat" (type $metadata))
   (alias export $fs "descriptor-type" (type $kind))
   (alias export $fs "error-code" (type $error))
   (import "wasi:filesystem/preopens@0.2.3" (instance $preopens
     (export "descriptor" (type $dir (eq $descriptor)))
     (export "get-directories" (func (result (list (tuple (own $dir) string)))))))
   (alias export $preopens "get-directories" (func $directories))
+  (alias export $fs "[method]descriptor.stat-at" (func $stat))
   (alias export $fs "[method]descriptor.get-type" (func $type))
   (alias export $fs "[method]descriptor.open-at" (func $open))
   (alias export $fs "[method]descriptor.read-via-stream" (func $read))
   (alias export $fs "[method]descriptor.write-via-stream" (func $write))
 
-  ;; Bytes 0..7 hold one indirect result. The preopen list and its UTF-8
+  ;; An indirect result starts at offset 0. The preopen list and its UTF-8
   ;; names, or one incoming filename, occupy the rest of a single page.
   (core module $scratch
     (memory (export "memory") 1 1)
@@ -74,6 +85,7 @@ _FILES = """(component
   (alias core export $mem "alloc" (core func $alloc))
   (alias core export $mem "reset" (core func $reset))
   (core func $dirs (canon lower (func $directories) (memory $memory) (realloc $alloc)))
+  (core func $stat-at (canon lower (func $stat) (memory $memory)))
   (core func $get-type (canon lower (func $type) (memory $memory)))
   (core func $open-at (canon lower (func $open) (memory $memory)))
   (core func $input-stream (canon lower (func $read) (memory $memory)))
@@ -81,6 +93,7 @@ _FILES = """(component
   (core func $end (canon resource.drop $descriptor))
   (core module $bridge
     (import "host" "dirs" (func $dirs (param i32)))
+    (import "host" "stat" (func $stat (param i32 i32 i32 i32 i32)))
     (import "host" "type" (func $type (param i32 i32)))
     (import "host" "open" (func $open (param i32 i32 i32 i32 i32 i32 i32)))
     (import "host" "read" (func $read (param i32 i64 i32)))
@@ -95,6 +108,11 @@ _FILES = """(component
       i32.const 5 i32.const 0 local.get 3 select
       i32.const 2 i32.const 1 local.get 3 select
       i32.const 0 call $open local.get 0 call $end i32.const 0)
+    ;; stat-at consumes the name before writing the indirect result over
+    ;; the same scratch space.
+    (func (export "lookup") (param i32 i32 i32) (result i32)
+      local.get 0 i32.const 0 local.get 1 local.get 2 i32.const 0 call $stat
+      local.get 0 call $end i32.const 0)
     (func (export "kind") (param i32) (result i32)
       local.get 0 i32.const 0 call $type local.get 0 call $end i32.const 0)
     (func (export "input") (param i32) (result i32)
@@ -102,7 +120,7 @@ _FILES = """(component
     (func (export "output") (param i32) (result i32)
       local.get 0 i64.const 0 i32.const 0 call $write local.get 0 call $end i32.const 0))
   (core instance $host
-    (export "type" (func $get-type))
+    (export "stat" (func $stat-at)) (export "type" (func $get-type))
     (export "dirs" (func $dirs)) (export "open" (func $open-at))
     (export "read" (func $input-stream)) (export "write" (func $output-stream))
     (export "end" (func $end)))
@@ -112,6 +130,9 @@ _FILES = """(component
   (func (export "open") (param "directory" (borrow $descriptor)) (param "name" string)
     (param "create" bool) (result (result (own $descriptor) (error $error)))
     (canon lift (core func $app "open") (memory $memory) (realloc $alloc) (post-return $reset)))
+  (func (export "lookup") (param "directory" (borrow $descriptor)) (param "name" string)
+    (result (result $metadata (error $error)))
+    (canon lift (core func $app "lookup") (memory $memory) (realloc $alloc) (post-return $reset)))
   (func (export "kind") (param "file" (borrow $descriptor))
     (result (result $kind (error $error)))
     (canon lift (core func $app "kind") (memory $memory)))
@@ -199,6 +220,15 @@ def _streams(store, files, input_dir, input_name, output_dir, output_name, check
 
         source_dir = select(input_dir)
         destination_dir = select(output_dir)
+        # Even a read-only open of a FIFO can wait indefinitely for a writer.
+        checkpoint()
+        entry = held._call(store, files, 'lookup', source_dir, input_name)
+        if isinstance(entry, str):
+            raise FileStreamError('lookup', entry)
+        if entry.type == 'symbolic-link':
+            raise FileStreamError('lookup', 'loop')
+        if entry.type != 'regular-file':
+            raise ValueError(f'expected a regular input file, got {entry.type}')
         source = acquire('open', source_dir, input_name, False)
         # Inspect the opened descriptor so a rename cannot race the check.
         checkpoint()

@@ -67,9 +67,11 @@ cat "$work/out/reply"
 The output is `HELLO`. The host grants its WASI adapter read-only access to
 the input directory and mutable access to the output directory. The adapter
 opens a regular input without following a final symlink and creates a new
-output exclusively. Reusing an existing output name fails. Keep special
-files such as FIFOs out of the trusted directories. A blocking open can
-outlast the deadline.
+output exclusively. Reusing an existing output name fails. The adapter checks
+the input with WASI `stat-at` before opening it, so a FIFO cannot stall setup
+waiting for a writer. It checks the opened descriptor again before creating
+the output. Keep the directory stable during setup. A racing replacement
+with a special file can still block the open past the deadline.
 
 This mode excludes both standard stream flags. The WASI context inherits
 neither stream. The transform still receives only bytes. Missing preopens

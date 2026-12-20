@@ -1,6 +1,7 @@
 """Public file grants on the WASI filter command."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,6 +21,16 @@ def invoke(source, *options):
 
 
 class PreopenCLI(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, 'mkfifo') and importlib.util.find_spec('wasmtime'),
+                         'requires FIFOs and Wasmtime Python bindings')
+    def test_fifo_input_is_rejected_without_waiting_for_a_writer(self):
+        with tempfile.TemporaryDirectory() as root:
+            os.mkfifo(Path(root, 'pipe'))
+            result = invoke(FILTER, '--preopen-files', root, 'pipe', root, 'result')
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(b'expected a regular input file', result.stderr)
+            self.assertFalse(Path(root, 'result').exists())
+
     def test_validate_grants_before_compilation_or_optional_dependencies(self):
         for extra in ('--allow-stdin', '--allow-stdout'):
             with self.subTest(extra=extra):

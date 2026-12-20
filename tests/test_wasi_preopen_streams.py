@@ -109,12 +109,14 @@ class PreopenTests(unittest.TestCase):
         with self.filesystem() as (host, src, dst):
             adapter = PreopenedFilter(*host, build_filter(FILTER))
             (src / 'bytes').write_bytes(b'abcdef')
-            for phase in ('input', 'open-output', 'output', 'first-frame'):
+            for phase in ('lookup', 'input', 'open-output', 'output', 'first-frame'):
                 with self.subTest(phase=phase):
                     now = 0
 
                     def call(store, instance, name, *args):
                         nonlocal now
+                        if phase == 'lookup':
+                            self.assertNotEqual(name, 'open')
                         if name == 'run':
                             self.assertEqual(args[0], 1_000_000_000)
                         result = _call(store, instance, name, *args)
@@ -132,7 +134,7 @@ class PreopenTests(unittest.TestCase):
                         progress = adapter.transfer(**request)
                     done = 3 if phase == 'first-frame' else 0
                     self.assertEqual(progress, Progress(done, done, 'deadline'))
-                    if phase == 'input':
+                    if phase in ('lookup', 'input'):
                         self.assertFalse((dst / phase).exists())
                     else:
                         self.assertEqual((dst / phase).read_bytes(), b'ABC'[:done])
@@ -234,6 +236,24 @@ class PreopenTests(unittest.TestCase):
                     self.fail('unexpected symlink traversal')
             self.assertFalse((dst / 'result').exists())
 
+    def test_recheck_held_kind_after_replacement(self):
+        with self.filesystem() as (host, src, dst):
+            (src / 'bytes').write_bytes(b'abc')
+
+            def replace(store, instance, name, *args):
+                result = _call(store, instance, name, *args)
+                if name == 'lookup':
+                    (src / 'bytes').unlink()
+                    (src / 'bytes').mkdir()
+                return result
+
+            with patch('crank_lang.tooling.wasm_held_streams._call', replace), \
+                    self.assertRaises((FileStreamError, ValueError)):
+                with preopened_streams(*host, **GRANTS):
+                    self.fail('unexpected replacement stream')
+            self.assertTrue((src / 'bytes').is_dir())
+            self.assertFalse((dst / 'result').exists())
+
     def test_directory_input_does_not_create_output(self):
         with self.filesystem() as (host, src, dst):
             (src / 'bytes').mkdir()
@@ -273,6 +293,17 @@ class PreopenTests(unittest.TestCase):
                 return 'io'
             return component.ResourceHost.own(rep, kind)
 
+        def stat_at(store, directory, paths, name):
+            self.assertFalse(directory.owned)
+            self.assertEqual((directory.to_host(store).rep, paths, name), (1, set(), 'bytes'))
+            result = component.Record()
+            result.type = 'regular-file'
+            setattr(result, 'link-count', 1)
+            result.size = 3
+            for field in ('data-access', 'data-modification', 'status-change'):
+                setattr(result, field + '-timestamp', None)
+            return result
+
         def open_at(store, directory, paths, name, flags, rights):
             self.assertFalse(directory.owned)
             self.assertEqual(paths, set())
@@ -303,6 +334,7 @@ class PreopenTests(unittest.TestCase):
                 streams.add_resource('output-stream', component.ResourceType.host(writer), drop)
             with root.add_instance('wasi:filesystem/types@0.2.3') as fs:
                 fs.add_resource('descriptor', component.ResourceType.host(descriptor), drop)
+                fs.add_func('[method]descriptor.stat-at', stat_at)
                 fs.add_func('[method]descriptor.open-at', open_at)
                 fs.add_func('[method]descriptor.get-type', kind)
                 fs.add_func('[method]descriptor.read-via-stream', read)
@@ -330,7 +362,7 @@ class PreopenTests(unittest.TestCase):
         failed = None
         with wasmtime.Store(engine) as store:
             files = _instantiate(engine, linker, store, _FILES)
-            for stop, acquired in enumerate((0, 3, 4, 4, 5, 6, 7)):
+            for stop, acquired in enumerate((0, 3, 3, 4, 4, 5, 6, 7)):
                 dropped.clear()
                 next_operation = 0
 
