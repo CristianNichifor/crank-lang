@@ -675,17 +675,32 @@ def run_command(folders):
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: native)")
     collection_arguments(s)
-    s = sub.add_parser("bounds", help="List the element accesses whose bounds check the native build keeps, with the missing fact",
+    s = sub.add_parser("explain", help="Explain a diagnostic with --explain CODE [--json]",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("code", metavar="CODE", help="Diagnostic code, for example E160")
+    s.add_argument("--json", action="store_true", help="Print the explanation as one JSON document")
+    s = sub.add_parser("bounds", help="Use --explain-checks FILE for suggestions on retained native bounds checks",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Print the report as one JSON document")
     collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
+    # Only recognize leading aliases. A guest may receive these same words after --.
+    explain_checks = words[:1] == ["--explain-checks"]
+    if explain_checks:
+        words[0] = "bounds"
+    elif words[:1] == ["--explain"]:
+        words[0] = "explain"
+    elif words and words[0].startswith("--explain="):
+        words[:1] = ["explain", words[0].partition("=")[2]]
     if words[:1] == ["run"] and "--" in words:
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
+    if args.command == "explain":
+        from crank_lang.tooling.diagnostic_explanations import explain
+        return explain(args.code, as_json=args.json)
     native_lines = None
 
     def refused(*messages):
@@ -859,6 +874,8 @@ def run_command(folders):
             return report_unsafe(args.file, as_json=args.json, target=args.target, linked=linked, check=args.check)
         if args.command == "bounds":
             from crank_lang.tooling.bounds_report import bounds_report
+            if explain_checks:
+                return bounds_report(args.file, as_json=args.json, explain=True)
             return bounds_report(args.file, as_json=args.json)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
