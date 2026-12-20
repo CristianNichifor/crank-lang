@@ -1003,7 +1003,13 @@ class ModuleLoader:
                     check_function_operands(callee, arguments, parameters, strict, callee.value)
                 elif callee.kind == "member":
                     owner = callee.children[0]
-                    if callee.value in known_methods: n.attrs["trait_scope"] = trait_ids
+                    if callee.value in known_methods:
+                        # bind_namespace_members checked the export of ns.Trait. The call
+                        # can be its only use here, with no bound or impl in trait_ids.
+                        if owner.kind == "name" and owner.value in resolved_symbols and owner.value in self.trait_table:
+                            n.attrs["trait_scope"] = (owner.value,)
+                        else:
+                            n.attrs["trait_scope"] = trait_ids
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)

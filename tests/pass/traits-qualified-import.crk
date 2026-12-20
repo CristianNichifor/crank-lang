@@ -1,0 +1,13 @@
+// The client needs no local impl or bound to call an exported trait.
+import "core:sort" as order
+import support.derived_generic_order.{Row}
+
+fn main() {
+    let a = Row(i32) { key: -1, slot: 2 }
+    let b = Row(i32) { key: -1, slot: 3 }
+    assert(order.Ordered.less(a, b))
+    assert(order.Ordered.less(b, a) == false)
+    assert(order.Ordered.less(a.slot, b.slot))
+}
+
+test "qualified calls select the imported ordering" { main() }

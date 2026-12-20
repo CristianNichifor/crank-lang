@@ -174,6 +174,25 @@ class CrossModuleTraitTests(unittest.TestCase):
                             {"shapes.crk": LIB, "other.crk": other})
         self.assertEqual(run_main(ir), ["true", "true", "9"])
 
+    def test_qualified_call_alone_selects_only_the_named_export(self):
+        library = """pub trait Score {
+    fn points(self: ref Self) -> i32
+    fn twice(self: ref Self) -> i32 { return Score.points(self) * 2 }
+}
+impl Score for i32 { fn points(self: ref Self) -> i32 { return self + 1 } }
+trait Hidden { fn points(self: ref Self) -> i32 }
+"""
+        extra = {"one.crk": library + "impl Score for u8 { fn points(self: ref Self) -> i32 { return 7 } }\n",
+                 "two.crk": library.replace("self + 1", "self + 2")}
+        head = 'import "project:one" as first\nimport "project:two"\nfn main() { let n: i32 = 3\n'
+        source = head + "print(first.Score.points(n), two.Score.twice(n)) }"
+        self.assertEqual(run_main(compile_source(source, extra)), ["4 10"])
+        for call, code in (("two.Score.points(1 as u8)", "E223"),
+                           ("first.Hidden.points(n)", "E204"),
+                           ("Score.points(n)", "E295")):
+            with self.subTest(call=call):
+                self.assertEqual(self.fault(head + f"print(first.Score.points(n), {call}) }}", extra), code)
+
     def test_method_needs_its_trait_in_scope(self):
         with self.assertRaises(Fault):
             compile_source("module main\nimport shapes.{Tag}\nfn main() { let t = Tag { raw: 1 }\n print(Equal.equal(t, t)) }\n",
