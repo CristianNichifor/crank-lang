@@ -505,8 +505,12 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False):
             build(typed, folder, target='native', _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
-    files = [(ROOT / 'runtime/js/wasm-node-files.mjs').as_uri()] if scratch else []
-    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder, *files]
+    argv = ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
+    if pipes is not None:
+        argv.extend(['--network', str(int(request)), *map(str, pipes)])
+    if scratch:
+        argv.append((ROOT / 'runtime/js/wasm-node-files.mjs').as_uri())
+    return argv
 
 
 class NetworkPipes:
@@ -783,8 +787,17 @@ def prepare_session(args, path, session, request):
     if args.backend == 'interpreter':
         program(path, 'native', args.network, scratch)
     tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
-    pipes = NetworkPipes(session) if args.network else None
-    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request, scratch)
+    # Node on Windows cannot use inherited raw HANDLE values as file descriptors.
+    # Give the network adapter exclusive use of the child's two private stdio
+    # pipes there. The launcher never connects the guest's ordinary I/O to them.
+    pipes = handles = None
+    if args.network:
+        if os.name == 'nt' and args.backend in ('wasm', 'direct-wasm'):
+            handles = (0, 1)
+        else:
+            pipes = NetworkPipes(session)
+            handles = pipes.handles
+    argv = command(path, args.backend, Path(tmp), handles, request, scratch)
     # Never make the compiler outputs accessible via the guest directory token.
     cwd = tmp
     if scratch:
@@ -973,8 +986,6 @@ def main(*, _windows_requests=False):
     # Private target tests only until the Windows transport is verified.
     if request and (not args.network or (os.name == 'nt' and not _windows_requests)):
         parser.error('guest endpoint requests require POSIX and --network')
-    if args.network and args.backend not in ('native', 'interpreter'):
-        parser.error('--network requires the interpreter or native backend')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
     if args.peer_workers is not None:
