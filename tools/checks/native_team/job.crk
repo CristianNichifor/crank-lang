@@ -1,0 +1,12 @@
+error JobError { Negative = "negative input", Zero = "zero input" }
+
+export extern "C" fn evaluate(value: i32) -> JobError!i64 {
+    if value < 0 { fail JobError.Negative }
+    if value == 0 { fail JobError.Zero }
+    let wide = value as i64
+    return wide * wide
+}
+
+test "team job" {
+    assert_equal(try evaluate(3), 9)
+}

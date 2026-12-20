@@ -515,6 +515,15 @@ class ThreadedHosts(unittest.TestCase):
             program = self.host(output, HOST, "clang", sanitizer, objects=[self.worn(output)])
             self.assertEqual(run(program, 8, 1000), "bad 0 live 0\n", sanitizer)
 
+    def test_scoped_host_team_joins_cancelled_and_outstanding_exports(self):
+        probe = ROOT / "tools/checks/native_team"
+        output = self.build("team", (probe / "job.crk").read_text(), "--release")
+        host = (probe / "check.c").read_text()
+        for sanitizer in SANITIZERS:
+            with self.subTest(sanitizer=sanitizer):
+                program = self.host(output, host, "clang", sanitizer, "-I", probe)
+                self.assertEqual(run(program, timeout=60), "joined\n")
+
     def test_a_library_with_a_task_pool_can_be_closed(self):
         output = self.build("closed", TASKS, "--release", "--threads", "4")
         self.assertEqual(run(self.host(output, CLOSING_HOST, "clang", "plain", objects=["-ldl"]), output / "module.so"), "4285000\n" * 3)
