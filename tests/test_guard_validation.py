@@ -127,6 +127,18 @@ export extern "C" fn probe_at(i: usize) -> u8 {{ return probe("1234", i) }}
         binary, _ = direct.generate()
         self.assertEqual(b"R004" in binary, expected)
 
+    def test_a_proof_from_a_different_lowering_cannot_clear_the_check(self):
+        ir = self.program("!(i >= s.len)", "i")
+        self.assert_checked(ir, False)
+        normalizer = bounds_facts.normalized_guards
+        comparisons = normalizer.comparisons
+
+        def detached(root, holds):
+            return comparisons(deepcopy(root), holds)
+
+        with patch.object(normalizer, "comparisons", side_effect=detached):
+            self.assert_checked(ir, True)
+
     def test_stricter_comparison_cannot_prove_the_endpoint(self):
         ir = self.program("!(i > s.len)", "i")
         normalizer = bounds_facts.normalized_guards

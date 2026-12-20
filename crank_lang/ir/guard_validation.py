@@ -27,6 +27,8 @@ def _typed(item, ty):
 
 def _forced(root, holds, item, truth):
     """Check that the branch forces this exact occurrence and polarity."""
+    if root is item:
+        return holds is truth
     pending = [(root, holds)]
     found = False
     for _ in range(64):
@@ -58,6 +60,10 @@ def valid_comparison(root, holds, item, truth, left, relation, right):
             or type(relation) is not str or relation not in ("<", "<=", "==", "!=")
             or not _typed(left, _USIZE) or not _typed(right, _USIZE)):
         return False
+    for operand in (left, right):
+        if operand.kind == "literal" and (operand.children or type(operand.value) is not int
+                                          or not 0 <= operand.value <= _MAX):
+            return False
     first, second = item.children
     if left is first and right is second:
         swapped = False
