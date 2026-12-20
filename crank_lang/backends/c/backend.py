@@ -265,7 +265,9 @@ def without_unused_random(ir):
 class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
-    # Session factories bypass __init__. They always use scalar SIMD emission.
+    # Session factories bypass __init__ and build(). They use ordinary scalar
+    # emission without test coverage, including when reusing native objects.
+    native_lines = None
     _native_vector_add_widths = ()
     _native_vector_compare_widths = ()
     _native_simd_int = False

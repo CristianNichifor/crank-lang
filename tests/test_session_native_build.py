@@ -54,6 +54,7 @@ class SessionNativeBuildTests(unittest.TestCase):
                     'module.c', 'module.h', 'module.json', 'module.ir.json',
                     'module.layouts.json')}
                 assert actual == fresh()
+                assert b"crank_set_test_hits" not in actual["module.c"]
                 assert result.manifest == __import__('json').loads(
                     (cached_out / 'module.json').read_text())
 
