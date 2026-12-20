@@ -208,6 +208,9 @@ class WriteExecutionTests(unittest.TestCase):
         self.assertEqual(len(tasks), 3)
         for task in tasks:
             self.assertEqual(task["runs"], "caller")
+            io = task.pop("io_candidate")
+            self.assertEqual((io["kind"], io["operation"]), ("guarded_io_group", "write"))
+            self.assertEqual(len(io["companions"]), 2)
             condition = task["conditional"]
             self.assertEqual(condition["kind"], "guarded_file_write_group")
             self.assertEqual(condition.pop("fallback"), "caller in spawn order")

@@ -75,8 +75,34 @@ in the spawn call. It describes a possible read of the open file through a
 mutable `FileAccess` parameter. The read can advance the file position and
 write into the buffer. Calls with other effects, complex arguments or forwarding
 that the analysis cannot recognize omit the field. The report does not establish
-that the handles name distinct regular files, and these spawns still run on the
-caller. The analysis changes neither scheduling nor permissions.
+that the handles name distinct regular files. By default these spawns run
+on the caller. The analysis changes neither scheduling nor permissions.
+
+### Parallel file I/O
+
+Run `./crank effects tests/support/parallel-io.crk` to inspect a group
+with two reads and two writes. Each statically eligible spawn has an
+`io_candidate` object in `tasks`. The usual `runs` and `because` fields
+describe the default build, which keeps file calls on the caller.
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `guarded_io_pair` for two calls or `guarded_io_group` for 3 to 32 calls |
+| `operation` | `read`, `read_at`, `write` or `sync` for this spawn |
+| `companions` | The other spawns in source order, each with `task` and `line`. A pair has one array entry. |
+| `condition` | Build and runtime requirements for the entire group |
+| `fallback` | `caller in spawn order` if dispatch is refused |
+
+Check `io_candidate` when considering [`--parallel-io`](../design/threads-and-task-io.md#parallel-file-io).
+The separate `conditional` and `file_pair_excluded` fields in the
+effects report describe the narrower file options below. For instance,
+a read in a mixed group can have both `file_pair_excluded` and
+`io_candidate`.
+
+With `--parallel-io --build-facts`, `build.json` lists selected spawns
+in `guarded_io`. Each entry's `conditional` object has the same fields as
+`io_candidate`. Neither report observes live descriptors or records whether
+a worker ran.
 
 ### File read pairs
 

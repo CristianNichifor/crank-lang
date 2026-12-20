@@ -4206,6 +4206,28 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `--memory-limit` every task runs on the caller, since which allocation meets
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
+- With `crank build --target native --threads N --parallel-io`, hosted
+  Linux and macOS builds may run groups of 2 to 32 independent file
+  operations together. A group can repeat or mix direct calls to the
+  bundled `fs.read`, `fs.read_at`, `fs.write` and `fs.sync`. A complete
+  `task.parallel(host)` scope must use `join_all`, adjacent spawns and
+  implicit joins in spawn order. Each call takes a separate named mutable
+  file. Reads take named mutable destinations and `read_at` takes a literal
+  or named offset. Writes take a string literal or a named `[]u8` slice.
+  The compiler checks exclusive loans for overlap, including the storage
+  behind borrowed inputs. Writes can share read-only inputs.
+  The build requires at least one eligible group and N of at least two.
+  It excludes `--memory-limit`, `--emit c`, `--parallel-file-reads`,
+  `--parallel-file-writes` and `--file-read-deadlines`.
+  The option grants no permissions. The host must keep inputs stable,
+  give exclusive access to outputs, ensure independent storage and failure
+  budgets and allow inter-file effects to occur in any order. The runtime
+  checks read rights for reads and write rights for writes and syncs.
+  Every held file must be regular and distinct by device and inode.
+  If a check fails or no worker can start, the entire group runs on the
+  caller in spawn order. All calls finish before the first error propagates
+  in spawn order. No call is replayed or rolled back. See
+  [parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io).
 - With `crank build --target native --threads N --parallel-file-reads`,
   hosted Linux and macOS builds may run two to eight independent reads
   together. The flag requires at least two threads and excludes

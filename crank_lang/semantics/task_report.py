@@ -6,21 +6,46 @@ from crank_lang.semantics.task_file_candidates import (
 )
 
 
-def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadline_group=None, write_groups=False):
+def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadline_group=None, write_groups=False,
+           io_groups=False):
     """One entry per spawn, in source order: with the tasks it runs beside, or the reason that the caller runs it."""
     found = []
     for name in sorted(ir.task_functions):
         body = ir.functions[name].children
         companions = {}
-        if explain_file_pairs or (experimental_file_pairs and not write_groups):
+        if explain_file_pairs or (experimental_file_pairs and not write_groups and not io_groups):
             companions = _file_companions(body, ir, deadline_group)
         if explain_file_pairs or write_groups:
             from crank_lang.semantics.task_file_writes import native_file_write_groups
             for group in native_file_write_groups(body, ir).values():
                 for write in group[1:]:
                     companions[write.attrs["binding"]] = ("write", False, [peer for peer in group[1:] if peer is not write])
-        _block(body, name, found, ir, companions, explain_file_pairs)
+        candidates = _io_candidates(body, ir) if io_groups or explain_file_pairs else {}
+        _block(body, name, found, ir, companions, explain_file_pairs, candidates)
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
+
+
+def _io_candidates(body, ir):
+    """Describe full groups using the same checked spawns as native lowering."""
+    from crank_lang.semantics.task_io import io_operation, native_io_groups
+    candidates = {}
+    for group in native_io_groups(body, ir).values():
+        spawns = group[1:]
+        operations = [io_operation(node, ir) for node in spawns]
+        condition = ("--parallel-io, hosted Linux or macOS with at least two threads, "
+                     "enabled executor, no memory limit, required rights on each handle, "
+                     "distinct regular held files verified by device and inode, available worker")
+        if any(op in ("write", "sync") for op in operations):
+            condition += ", exclusive files, independent storage budgets, unobservable inter-file order"
+        for spawn, op in zip(spawns, operations):
+            candidates[spawn.attrs["binding"]] = {
+                "kind": "guarded_io_pair" if len(spawns) == 2 else "guarded_io_group",
+                "operation": op,
+                "companions": [{"task": peer.value, "line": peer.token.line} for peer in spawns if peer is not spawn],
+                "condition": condition,
+                "fallback": "caller in spawn order",
+            }
+    return candidates
 
 
 def _file_companions(body, ir, deadline_group):
@@ -36,7 +61,7 @@ def _file_companions(body, ir, deadline_group):
     return companions
 
 
-def _block(body, function, found, ir, companions, explain_file_pairs):
+def _block(body, function, found, ir, companions, explain_file_pairs, candidates):
     pending = {}  # handle -> its entry
     for node in body:
         waited = [handle for handle in node.attrs.get("task_wait", ()) if handle in pending]
@@ -76,11 +101,14 @@ def _block(body, function, found, ir, companions, explain_file_pairs):
             elif explain_file_pairs:
                 exclusion = _file_exclusion(node.children[0], reads, body, ir)
                 if exclusion: entry["file_pair_excluded"] = exclusion
+            if candidates and node.attrs.get("binding") in candidates:
+                key = "io_candidate" if explain_file_pairs else "conditional"
+                entry[key] = candidates[node.attrs["binding"]]
             found.append(entry)
             if "task_parallel" in node.attrs: pending[node.value] = entry
             else: entry.update(runs="caller", because=node.attrs["on_caller"])
         for key in ("body", "else"):
-            _block(node.attrs.get(key, ()), function, found, ir, companions, explain_file_pairs)
+            _block(node.attrs.get(key, ()), function, found, ir, companions, explain_file_pairs, candidates)
 
 
 def _file_exclusion(call, reads, body, ir):

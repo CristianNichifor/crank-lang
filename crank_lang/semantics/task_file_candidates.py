@@ -107,6 +107,16 @@ def native_file_read_groups(body, ir, *, deadline_group=None):
     frames and finish all joins before advancing to the next item. The optional
     private deadline query shares these placement checks, never the public report.
     """
+    def select(scope):
+        group = _native_file_read_group(scope, ir)
+        if group is None and deadline_group is not None and _file_scope(scope):
+            group = deadline_group(scope.attrs.get("body", ()), ir)
+        return group
+    return placed_file_groups(body, select)
+
+
+def placed_file_groups(body, select):
+    """Apply one complete-scope query only in branches or iterations with fresh frames."""
     groups = {}
     def visit(statements):
         for node in statements:
@@ -118,9 +128,7 @@ def native_file_read_groups(body, ir, *, deadline_group=None):
             if node.attrs.get("range_scope"):
                 visit(_range_iteration(node))
             elif node.attrs.get("match_scope"):
-                group = _native_file_read_group(node, ir)
-                if group is None and deadline_group is not None and _file_scope(node):
-                    group = deadline_group(node.attrs.get("body", ()), ir)
+                group = select(node)
                 if group is not None: groups[id(node)] = group
             else:
                 visit(node.attrs.get("body", ()))
