@@ -148,7 +148,9 @@ def argument(checker, param, arg, args, params):
     place = loan.children[0]
     concrete = checker.lookup(place.value, place).ty
     record = checker.records.get(concrete.name)
-    if not record or record.kind != "type" or not checker.plain_value(concrete):
+    # Distinct types are represented as hidden records until erasure. Their
+    # bases need not be records and cannot determine receiver eligibility.
+    if not record or record.kind != "type" or record.attrs.get("distinct") or not checker.plain_value(concrete):
         checker.fail("E228", "A borrowed trait argument requires a plain record", place)
     try:
         table = checker.dyn_layouts.table(trait, concrete)

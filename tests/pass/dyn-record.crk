@@ -62,3 +62,24 @@ test "a record expression is evaluated once before field projection" {
     assert_equal(Preview.preview(s, next(mut n), 4), 9)
     assert_equal(n, 1)
 }
+
+trait Combine {
+    fn combine(self: ref Self, before: Delta, middle: i32, after: Delta) -> i32
+}
+impl Combine for Count {
+    fn combine(self: ref Self, before: Delta, middle: i32, after: Delta) -> i32 {
+        return before.value * 100 + middle * 10 + after.value
+    }
+}
+
+fn edit(d: mut Delta) -> i32 {
+    d.value = 3
+    return 2
+}
+
+test "record arguments keep their values at each evaluation point" {
+    let c = Count { value: 0 }
+    let item: ref dyn Combine = dyn(Combine, ref c)
+    mut d = Delta { value: 1, enabled: true, scale: 1 }
+    assert_equal(Combine.combine(item, d, edit(mut d), d), 123)
+}

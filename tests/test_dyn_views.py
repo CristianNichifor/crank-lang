@@ -37,6 +37,19 @@ class DynamicViews(unittest.TestCase):
             self.compile(source)
         self.assertEqual(raised.exception.diagnostic.code, code, raised.exception.diagnostic)
 
+    def test_distinct_receiver_is_not_a_record_even_when_its_base_is(self):
+        for base, init in (("i32", "1"), ("Cell", "Cell { n: 1 }")):
+            with self.subTest(base=base):
+                self.rejected(f"""type Cell {{ n: i32 }}
+distinct type Ticket = {base}
+trait Read {{ fn get(self: ref Self, arg: Cell) -> i32 }}
+impl Read for Ticket {{ fn get(self: ref Self, arg: Cell) -> i32 {{ return arg.n }} }}
+fn main() {{
+    let t = Ticket.wrap({init})
+    let s: ref dyn Read = dyn(Read, ref t)
+    print(Read.get(s, Cell {{ n: 2 }}))
+}}""", "E228")
+
     def test_flat_record_slots_require_plain_public_by_value_fields(self):
         for fields, mode in (("x: []u8", ""), ("x: Buffer(u8)", ""), ("x: Inner", ""),
                              ("private x: i32", ""), ("x: i32", "ref "), ("x: i32", "mut ")):
