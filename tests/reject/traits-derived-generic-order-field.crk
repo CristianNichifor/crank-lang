@@ -1,0 +1,8 @@
+// expect: E223
+import "core:sort"
+type Row(comptime T: Type) { key: T }
+impl(comptime T: Type) Equal for Row(T) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) sort.Ordered for Row(K) from fields
+fn main() {}

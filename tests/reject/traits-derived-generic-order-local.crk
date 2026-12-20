@@ -1,0 +1,8 @@
+// expect: E220
+trait Ordered { fn less(self: ref Self, other: ref Self) -> bool }
+type Row(comptime T: Type) { key: T }
+impl(comptime T: Type) Equal for Row(T) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) Ordered for Row(K) where K: Ordered from fields
+fn main() {}

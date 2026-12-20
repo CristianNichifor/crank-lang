@@ -61,6 +61,9 @@ def parse_impl(parser, token):
     trait = trait_path(parser)
     parser.expect("for")
     self_type = parser.typ()
+    if parser.accept("where"):
+        parse_bound(parser, bounds)
+        while parser.accept(","): parse_bound(parser, bounds)
     if parser.t.text == "from":
         # impl Equal for Point from fields: the compiler writes the body; from and fields are contextual.
         parser.take()
@@ -69,9 +72,6 @@ def parse_impl(parser, token):
         parser.take(); parser.accept(";")
         return Node("impl", token, trait, [], {"self_type": self_type, "generics": generics, "bounds": bounds,
                                                "from_fields": True})
-    if parser.accept("where"):
-        parse_bound(parser, bounds)
-        while parser.accept(","): parse_bound(parser, bounds)
     if parser.t.text != "{":
         raise Fault("E220", "Malformed impl declaration: expected a method block", parser.t)
     parser.expect("{")
@@ -326,7 +326,11 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     if trait not in DERIVABLE:
         report("E220", f"Only {', '.join(sorted(DERIVABLE))} can be implemented from fields", n.token); return False
     decl = decls.get(head.name)
-    if n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
+    if trait == "Ordered" and n.attrs["generics"]:
+        if decl is None or decl.kind != "type" or not decl.attrs.get("type_params"):
+            report("E220", "A generic Ordered impl from fields needs a generic record declared in this module",
+                   n.token); return False
+    elif n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
     sites = {}
@@ -415,7 +419,6 @@ def expand(nodes, diagnostics, attrs):
                     report("E220", f"Bound on {name}, which is not a compile-time type parameter", n.token)
         if n.kind != "impl":
             out.append(n); continue
-        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report, written): continue
         trait, self_type = traits.get(n.value), n.attrs["self_type"]
         generics = [g.text for g in n.attrs["generics"]]
         if generics:
@@ -427,6 +430,7 @@ def expand(nodes, diagnostics, attrs):
             report("E220", "Only a generic impl takes bounds", n.token); continue
         elif self_type != Ty(self_type.name) or self_type.name == "Self":
             report("E220", "An impl head is a named type; a generic impl declares its parameters: impl(comptime T: Type)", n.token); continue
+        if n.attrs.get("from_fields") and not _from_fields(n, decls, equal_types, report, written): continue
         key = (n.value, self_type.name)
         if key in implemented:
             report("E226", f"Conflicting impls of {n.value} for {self_type}", n.token); continue
@@ -487,6 +491,32 @@ def refuse_task_property_impls(checker):
                 "Remove the impl. A type that holds a C pointer cannot cross into a task; copy the data into a Buffer."))
 
 
+def _check_ordering_equal(checker, ordering, equal_impls):
+    """Prove Equal for every application covered by the derived ordering."""
+    head = impl_self_type(ordering)
+    message = f"Deriving Ordered for {show(checker, head)} requires an impl of Equal"
+    if ordering.attrs["trait_generic"]: message += " from base:equal"
+    for equal in equal_impls.get(head.name, ()):
+        if ordering.attrs["trait_generic"]:
+            dispatcher = checker.trait_dispatch.get(equal.attrs["trait_impl"])
+            if dispatcher is None or dispatcher.attrs.get("trait_module") != "base.equal": continue
+        args = match_impl(checker, equal, head)
+        if args is None: continue
+        # The two impls may rename or permute their parameters. Compare
+        # bounds after unification, while both templates are still present.
+        for name, arg in args.items():
+            provided = implied(checker, ordering.attrs.get("bounds", {}).get(arg.name, ()))
+            for required in equal.attrs.get("bounds", {}).get(name, ()):
+                if required not in provided:
+                    checker.diagnostics.append(Diagnostic(
+                        "E229", f"Derived Ordered for {show(checker, head)} does not satisfy "
+                        f"the Equal bound {arg}: {source_name(required)}", ordering.token,
+                        f"Add {arg}: {source_name(required)} to the bounds of the Ordered impl."))
+                    return
+        return
+    checker.diagnostics.append(Diagnostic("E229", message, ordering.token, ""))
+
+
 def index(checker):
     """Impl and dispatcher tables, built once module resolution is done."""
     methods, dispatch, heads = {}, {}, {}
@@ -523,14 +553,21 @@ def index(checker):
     for trait in supers:
         if trait in implied(checker, supers[trait]):
             checker.diagnostics.append(Diagnostic("E230", f"Trait {source_name(trait)} is its own supertrait", dispatch[trait, ""].token, ""))
-    equal_types = {impl_self_type(fn) for fn in methods.get("equal", ())
-                   if source_name(fn.attrs["trait_impl"][0]) == "Equal"}
+    equal_impls = {}
+    for fn in methods.get("equal", ()):
+        if source_name(fn.attrs["trait_impl"][0]) == "Equal":
+            equal_impls.setdefault(impl_self_type(fn).name, []).append(fn)
     checked = set()
     for fn in heads.values():
         trait, ty = fn.attrs["trait_impl"][0], impl_self_type(fn)
         # Check before specializing, while trait declarations are still present.
         if trait in supers:
             dispatcher = dispatch.get(fn.attrs["trait_impl"])
+            if (fn.attrs.get("derived_order") and fn.attrs["trait_generic"]
+                    and (not dispatcher or dispatcher.attrs.get("trait_module") != "core.sort")):
+                checker.diagnostics.append(Diagnostic(
+                    "E220", "Generic ordering from fields requires Ordered from core:sort", fn.token, ""))
+                continue
             if dispatcher and len(dispatcher.attrs.get("bounds", {})) > 1:
                 _inherit_method_bounds(fn, dispatcher)
             if "method_bound_counts" in fn.attrs:
@@ -547,10 +584,10 @@ def index(checker):
                 diagnostic = error.diagnostic
                 checker.diagnostics.append(Diagnostic(diagnostic.code, source_name(diagnostic.message), fn.token, ""))
                 continue
-        if (fn.attrs.get("derived_order") and ty not in equal_types
+        # After specialization an unused Equal method may have been discarded.
+        if (fn.attrs.get("derived_order") and not fn.attrs.get("specialization_identity")
                 and not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
-            checker.diagnostics.append(Diagnostic(
-                "E229", f"Deriving Ordered for {show(checker, ty)} requires an impl of Equal", fn.token, ""))
+            _check_ordering_equal(checker, fn, equal_impls)
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.
@@ -919,6 +956,11 @@ def resolve_call(checker, n):
     actual = checker.expr(value, projection_base=True)
     # A ref T value calls the methods of T, as it passes to a ref T parameter.
     if actual.name == "ref" and value is receiver: actual = actual.elem
+    # Resolve bounds as well as heads here so a missing impl on a generic
+    # field argument is reported on the field, before specializing less().
+    if "ordered_field" in n.attrs and not implements(checker, owner.value, actual):
+        checker.fail("E223", f"{n.attrs['ordered_field']} has type {show(checker, actual)}, "
+                     f"which does not implement {source_name(owner.value)}", n)
     if actual.name in checker.generics:
         if checker.current.attrs.get("bounds", {}).get(actual.name) is None: return
         found = [trait for trait in bound_traits(checker, actual.name) if trait in dispatch]
@@ -926,11 +968,6 @@ def resolve_call(checker, n):
         n.children = [Node("name", callee.token, dispatch[found[0]].value),
                       Node("name", callee.token, actual.name), *operands]
         return
-    # Resolve bounds as well as heads here so a missing impl on a generic
-    # field argument is reported on the field, before specializing less().
-    if "ordered_field" in n.attrs and not implements(checker, owner.value, actual):
-        checker.fail("E223", f"{n.attrs['ordered_field']} has type {show(checker, actual)}, "
-                     f"which does not implement {source_name(owner.value)}", n)
     matches = [(fn, found) for fn in checker.trait_methods.get(method, []) if fn.attrs["trait_impl"][0] in dispatch
                for found in [match_impl(checker, fn, actual)] if found is not None]
     if not matches:

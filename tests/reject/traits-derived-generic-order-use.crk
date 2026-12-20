@@ -1,0 +1,11 @@
+// expect: E223
+import "core:sort"
+type Row(comptime T: Type) { key: T }
+impl(comptime T: Type) Equal for Row(T) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields
+fn main() {
+    let a = Row(str) { key: "a" }
+    print(sort.Ordered.less(a, a))
+}
