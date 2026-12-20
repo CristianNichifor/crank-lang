@@ -73,3 +73,23 @@ EXPORT(ambient_f32_div) void ambient_f32_div(float *restrict out, const float *r
 EXPORT(ambient_f64_div) void ambient_f64_div(double *restrict out, const double *restrict a, const double *restrict b, unsigned n) {
     for (unsigned i = 0; i < n; ++i) out[i] = a[i] / b[i];
 }
+
+/* Exercise both ordinary division loops with independent tail lengths. Keep
+ * the sums ordered so their exact integer results survive every build mode. */
+#define INPUT_33(x) LANES_16(x), LANES_16(x), x
+#define INPUT_65(x) LANES_16(x), LANES_16(x), INPUT_33(x)
+EXPORT(ambient_verify_divisions) unsigned long long ambient_verify_divisions(unsigned long long count) {
+    if (count > 65) return 0;
+    const unsigned n = (unsigned)count;
+    const unsigned m = (n + 1) / 2;
+    static const float a[] = { INPUT_65(6) }, b[] = { INPUT_65(2) };
+    static const double c[] = { INPUT_33(20) }, d[] = { INPUT_33(4) };
+    float single[65];
+    double dual[33];
+    ambient_f32_div(single, a, b, n);
+    ambient_f64_div(dual, c, d, m);
+    double sum = 0;
+    for (unsigned i = 0; i < n; ++i) sum += single[i];
+    for (unsigned i = 0; i < m; ++i) sum += dual[i];
+    return (unsigned long long)sum;
+}

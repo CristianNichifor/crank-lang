@@ -1,11 +1,14 @@
 """Review-only pricing checks, with no production weight changes."""
+import csv
 import json
+import platform
+import subprocess
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
 
-from tools.profiling.simd_pricing_probe import dynamic, run as probe
+from tools.profiling.simd_pricing_probe import audit, dynamic, run as probe
 
 
 class PricingProbeTests(unittest.TestCase):
@@ -24,6 +27,119 @@ class PricingProbeTests(unittest.TestCase):
                             if opcode not in probe.DIVISION_LANES))
         self.assertEqual(probe.profile.OP_WEIGHTS, production)
         self.assertFalse(any((0xfd, opcode) in production for opcode in prices))
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_all_candidates_are_individually_validated_and_rejected_by_production(self):
+        prices = probe.candidate_prices()
+        snapshot = probe.profile.OP_WEIGHTS.copy()
+        review = dynamic.candidate_profiler(prices)
+        audit.check_candidates(prices, review)
+        # A wrongly classified conversion can leave both raw and weighted
+        # totals unchanged, even if it executes on every round.
+        classify = review._simd_class
+        review._simd_class = lambda op: 'arithmetic' if op == 0xc9 else classify(op)
+        with self.assertRaisesRegex(ValueError, '0xc9 i64x2.extend_low_i32x4_u'):
+            audit.check_candidates(prices, review)
+        self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
+
+    @unittest.skipUnless(shutil.which('llvm-objdump') and shutil.which('node'), 'requires LLVM and Node')
+    def test_full_loop_reconciles_every_candidate_and_measures_sensitivity(self):
+        prices = probe.candidate_prices()
+        review = dynamic.candidate_profiler(prices)
+        binary = dynamic.loop_module()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'loop.wasm'
+            path.write_bytes(binary)
+            report = probe.inventory(path, True, prices, by_index=True)
+            rows = dynamic.measure_loop(review, binary, report, prices)
+            self.assertEqual(len(report['opcodes']), 51)
+            for row in rows:
+                n = row['rounds']
+                self.assertEqual(row['simd_executions'], {
+                    f'{op:#04x} {name}': n * (60 if op == 0x0c else 1)
+                    for op, (name, _, _) in prices.items()})
+                self.assertEqual((row['simd_raw'], row['simd_weighted']), (110 * n, 148 * n))
+            with self.assertRaisesRegex(ValueError, '0xae i32x4.add'):
+                dynamic.measure_loop(review, binary, report, {k: v for k, v in prices.items() if k != 0xae})
+            renamed = {**prices, 0x24: ('i8x16.eq', 'compare', 1)}
+            with self.assertRaisesRegex(ValueError, 'Candidate mnemonic/class'):
+                probe.inventory(path, True, renamed, by_index=True)
+            # Synthetic observations never imply a compiler has emitted the op.
+            evidence = dict.fromkeys(report['opcodes'], [])
+            table = Path(folder) / 'decisions.tsv'
+            counts = {'candidate-loop': rows,
+                      'direct-on': [{'rounds': 17, 'simd_executions': {'0xae i32x4.add': 34}}],
+                      'release-on': [{'rounds': 65, 'simd_executions': {'0xe7 f32x4.div': 16}}],
+                      'hosted-release-direct-vector': [{'rounds': 257, 'simd_executions': {}}]}
+            probe.write_decisions(table, prices, evidence, counts)
+            with table.open() as source:
+                decisions = {row['mnemonic']: row for row in csv.DictReader(source, delimiter='\t')}
+            self.assertEqual(len(decisions), 51)
+            for row in decisions.values():
+                self.assertEqual(row['production'], 'unpriced')
+                self.assertEqual(row['decision'], 'pending review')
+                self.assertEqual(row['compiler_builds'], '')
+            self.assertEqual(decisions['v128.const']['candidate_loop_257_delta_plus_one'], str(60 * 257))
+            self.assertEqual(decisions['i32x4.add']['direct_matrix_17_delta_plus_one'], '34')
+            self.assertEqual(decisions['f32x4.div']['clang_ambient_65_delta_plus_one'], '16')
+            self.assertEqual(decisions['f32x4.div']['loop_delta_if_unit'], str(-23 * 257))
+            self.assertEqual(decisions['f64x2.div']['loop_delta_if_unit'], str(-15 * 257))
+
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('clang', 'wasm-ld', 'llvm-objdump', 'node')),
+                         'requires Clang Wasm, LLVM and Node')
+    def test_clang_ambient_divisions_reconcile_vector_and_scalar_tail_costs(self):
+        prices = probe.candidate_prices()
+        review = dynamic.candidate_profiler(prices)
+        with tempfile.TemporaryDirectory() as folder:
+            for enabled in (False, True):
+                with self.subTest(enabled=enabled):
+                    path = Path(folder) / 'ambient.wasm'
+                    report, rows = probe.clang_probe(path, enabled, ['-O2'], prices, review)
+                    for row in rows:
+                        n = row['rounds']
+                        f32 = row['simd_executions'].get('0xe7 f32x4.div', 0)
+                        f64 = row['simd_executions'].get('0xf3 f64x2.div', 0)
+                        self.assertEqual(row['value'], 3 * n + 5 * ((n + 1) // 2))
+                        self.assertEqual(row['scalar_f32_div'] + 4 * f32, n)
+                        self.assertEqual(row['scalar_f64_div'] + 2 * f64, (n + 1) // 2)
+                        self.assertEqual(row['weighted'] - row['raw'],
+                                         n * 5 + ((n + 1) // 2) * 7 + 3 * f32 + f64)
+                    for name in ('0xe7 f32x4.div', '0xf3 f64x2.div'):
+                        if name in report['opcodes']:
+                            self.assertGreater(max(row['simd_executions'][name] for row in rows), 0)
+                    if not enabled:
+                        self.assertTrue(all(row['simd_raw'] == 0 for row in rows))
+
+    def test_missing_candidate_diagnostic_precedes_dynamic_profiling(self):
+        inventory = {'opcodes': {'0x6e i8x16.add': {}, '0xae i32x4.add': {}}}
+        with self.assertRaisesRegex(ValueError, 'missing candidate prices: 0x6e i8x16.add, 0xae i32x4.add'):
+            dynamic.measure_checksum(None, b'', inventory, {})
+
+    @unittest.skipUnless(shutil.which('clang') and platform.machine().lower() in
+                         {'x86_64', 'amd64', 'aarch64', 'arm64'}, 'requires native SIMD host')
+    def test_public_native_opt_in_preserves_unused_import_code_and_results(self):
+        from crank_lang.backends.c.backend import build
+        from crank_lang.backends.c.native_build import host_target
+        from crank_lang.frontend.modules import compile_path
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'out'
+            source = Path(folder) / 'main.crk'
+            generated = set()
+            for header, enabled in (('', False), ('import "base:simd"', True), ('import "base:simd"', False)):
+                with self.subTest(header=header, enabled=enabled):
+                    source.write_text(header + '\nfn main() { assert(int.wrapping_add(1 as u32, 2) == 3) }\n')
+                    _, checker, diagnostics, _ = compile_path(source)
+                    self.assertEqual(diagnostics, [])
+                    build(checker, output, target='native', optimize=True, native_artifact='exe',
+                          native_simd=enabled, build_facts=True)
+                    facts = json.loads((output / 'build.json').read_text())
+                    self.assertEqual('-DUNI_NATIVE_SIMD=1' in facts['compile'], enabled)
+                    code = (output / 'module.c').read_bytes()
+                    self.assertNotIn(b'vector_size(16)', code)
+                    generated.add(code)
+                    subprocess.run([output / host_target().program_name], timeout=30, check=True)
+            self.assertEqual(len(generated), 1)
 
     def test_candidate_loop_covers_every_price_without_modifying_production(self):
         prices = probe.candidate_prices()
