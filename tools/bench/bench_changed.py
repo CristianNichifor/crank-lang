@@ -37,7 +37,7 @@ native rows are skipped with a "native counts unavailable: <reason>" line and
 the gate does not fail.
 
 The direct-wasm and clang-wasm suites also count programs that have no verify
-export (MAIN_WORKLOADS: host start-up, formatted printing) over one whole run
+export (host start-up, printing, channels and trait dispatch) over one whole run
 of main with fixed stdin ("<label> <engine> executed total"), with
 wasm_instruction_profile.run_main(), gated like the other executed costs.
 
@@ -379,13 +379,22 @@ for workload in sys.argv[5].split(','):
 print(json.dumps(result))
 '''
 # Programs without a verify export, counted over one whole run of main with
-# fixed stdin: (label, source, stdin). Host start-up is utf8-echo on empty
-# input (instantiate, IO set-up, one empty read and write); print-numbers is
-# formatted output. A source missing from a tree is skipped in that tree, so
-# its rows appear only on the side that has it.
-MAIN_WORKLOADS = (('host-startup', 'examples/utf8-echo.crk', b''),
-                  ('print-numbers', 'examples/numeric.crk', b''))
-MAIN_SOURCES = tuple(source for _, source, _ in MAIN_WORKLOADS)
+# fixed stdin and exact stdout. Older trees without a fixture have no cost
+# for it. Each fixture is compared to itself across revisions, never to a
+# different payload or dispatch mode in the same revision.
+MAIN_WORKLOADS = (
+    ('host-startup', 'examples/utf8-echo.crk', b'', b''),
+    ('print-numbers', 'examples/numeric.crk', b'',
+     b'square(12) = 144.0\nsum_to(100) = 5050\nclamp(20, 0, 10) = 10.0\n'),
+    ('channel-scalar', 'tests/pass/sync-channel-tasks.crk', b'', b'2016\n'),
+    ('channel-record', 'tests/pass/sync-channel-records.crk', b'', b'2016\n'),
+    ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),
+    ('dyn-mutable', 'tests/pass/dyn-mutable.crk', b'', b'42\n'),
+    ('dyn-fallible', 'tests/pass/dyn-fallible.crk', b'', b'5\n25\n-2\n-3\n-3\n-7 0\n'),
+    ('data-bounds', 'tests/pass/generic-data-bounds.crk', b'', b'Slot(i32).Some(7)\n'),
+    ('generic-order', 'tests/pass/traits-derived-generic-order.crk', b'', b'true false true\n'),
+)
+MAIN_SOURCES = tuple(source for _, source, _, _ in MAIN_WORKLOADS) + ('tests/pass/support/derived_generic_order.crk',)
 MAIN_HELPER = r'''
 import base64, importlib.util, json, subprocess, sys
 from pathlib import Path
@@ -397,7 +406,7 @@ profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)
 MAIN_COUNTS_CODE
 result = {}
-for label, source, stdin in workloads:
+for label, source, stdin, expected in workloads:
     if not (tree / source).exists():
         continue
     out = work / f'main-{label}-{engine}'
@@ -405,8 +414,11 @@ for label, source, stdin in workloads:
         subprocess.run([sys.executable, 'crank', 'build', source,
                         '--target', 'wasm', *flags, '-o', str(out)],
                        cwd=tree, check=True, capture_output=True, timeout=600)
-    run = profile.run_main((out / 'module.wasm').read_bytes(), base64.b64decode(stdin),
-                           runtime=tree_runtime(tree))
+    data = base64.b64decode(stdin)
+    run = profile.run_main((out / 'module.wasm').read_bytes(), data, runtime=tree_runtime(tree))
+    if (run['status'], run['stdout'], run['consumed']) != (0, base64.b64decode(expected), len(data)):
+        raise SystemExit(f"{label}/{engine} unexpected main result: status {run['status']}, "
+                         f"consumed {run['consumed']}, stdout {run['stdout'][:160]!r}")
     result.update(main_counts(profile, f'{label} {engine}', run))
 print(json.dumps(result))
 '''
@@ -422,7 +434,8 @@ def _main_instructions(tree, work, engine, workloads=MAIN_WORKLOADS):
     """Executed instructions of one whole run of each MAIN_WORKLOADS program (no verify export)."""
     helper = work / f'main_helper_{engine}.py'
     helper.write_text(for_tree(_helper(MAIN_HELPER), tree))
-    encoded = [(label, source, base64.b64encode(stdin).decode()) for label, source, stdin in workloads]
+    encoded = [(label, source, base64.b64encode(stdin).decode(), base64.b64encode(expected).decode())
+               for label, source, stdin, expected in workloads]
     result = _run([sys.executable, helper, tree, work, engine, json.dumps(program_engines(tree)[engine]),
                    json.dumps(encoded), PROFILER], tree, timeout=1800)
     return json.loads(result.stdout)
@@ -811,7 +824,8 @@ def changed_files(base, candidate_commit=None, candidate_dir=None):
 
 def tool_identity():
     # A cached base counted by another profiler is not comparable.
-    identity = {'python': sys.version.split()[0], 'native profiler': _sha(NATIVE_PROFILER)}
+    identity = {'python': sys.version.split()[0], 'native profiler': _sha(NATIVE_PROFILER),
+                'wasm profiler': _sha(PROFILER), 'benchmark probes': _sha(__file__)}
     for name, args in (('node', ['--version']), ('clang', ['--version'])):
         try:
             identity[name] = subprocess.run([name, *args], capture_output=True, text=True).stdout.splitlines()[0]
@@ -908,7 +922,7 @@ def _cell(value):
         return '-'
     if isinstance(value, float):
         return f'{value:.3f}' if abs(value) < 1000 else f'{value:.0f}'
-    return str(value)
+    return str(value).replace('\n', r'\n')
 
 
 def render(rows, evidence):
