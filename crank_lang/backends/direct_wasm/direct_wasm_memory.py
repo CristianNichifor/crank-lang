@@ -2667,6 +2667,36 @@ class MemoryEmitter(FunctionEmitter):
                           for cache in lent)
         return self.flush_params(lent) + code + reload
 
+    def unused_variant(self, fn, index, value):
+        """May a payloadless constructor pass a dummy address to this direct call?
+
+        A by-value nonowner enum whose parameter never appears in the body
+        stays in the caller's slot (see parameter setup). It has no cleanup,
+        and a bare variant without operands has no evaluation effects. Keep
+        the ABI word, and keep real storage in debugger-visible builds.
+        """
+        if (value.children or not fn.children or self.backend.trap_reports
+                or self.backend.line_table or self.backend.dwarf_slots is not None):
+            return False
+        param = fn.attrs["params"][index]
+        ty = param.attrs["type"]
+        if ty != value.attrs["resolved"] or not is_aggregate(ty) or self.owns(ty):
+            return False
+        binding = param.attrs["binding"]
+        if binding in fn.children[0].attrs.get("live_before", ()):
+            return False
+        # Even unreachable address-taking can cause parameter setup to copy
+        # the value. Require no reference anywhere, as in address_taken_bindings.
+        pending = list(fn.children)
+        while pending:
+            node = pending.pop()
+            if node.kind == "name" and node.attrs.get("binding") == binding:
+                return False
+            pending.extend(expression_children(node))
+            pending.extend(node.attrs.get("body", ()))
+            pending.extend(node.attrs.get("else", ()))
+        return True
+
     def invoke_call(self, n, into=None):
         """Code calling `n`; an aggregate result lands in a fresh slot whose
         address is left on the stack, or, given `into`, at that address with
@@ -2859,6 +2889,9 @@ class MemoryEmitter(FunctionEmitter):
                 i = step.index
                 if step.kind == StepKind.READONLY_BORROW:
                     parts[i] = self.readonly_address(actuals[i], step.target_type)
+                elif (step.kind == StepKind.EVALUATE and actuals[i].kind == "variant"
+                      and self.unused_variant(fn, i, actuals[i])):
+                    parts[i] = const(0, "i32")
                 elif step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
                     parts[i] = self.argument(n, actuals[i], step)
                 elif step.kind == StepKind.ADAPT:
