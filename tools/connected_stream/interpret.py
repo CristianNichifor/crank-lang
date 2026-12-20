@@ -17,7 +17,7 @@ def write(data):
 
 
 def main(path):
-    request = sys.argv[2:3] == ['--request']
+    request = 2 if sys.argv[2:3] == ['--batch'] else sys.argv[2:3] == ['--request']
     args = sys.argv[3 if request else 2:]
     scratch = args[:1] == ['--scratch-files']
     pipes = tuple(map(int, args[1:] if scratch else args))

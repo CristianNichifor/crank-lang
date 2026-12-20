@@ -4019,7 +4019,7 @@ class CBackend(NativeBoundsFacts):
                 source, sink = self._network_pipes
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
                 if self._network_request:
-                    header += "#define UNI_NET_REQUEST 1\n"
+                    header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
             header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.

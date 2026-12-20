@@ -3,7 +3,7 @@
 This standalone host can connect once to an explicitly granted numeric
 TCP endpoint on Windows and POSIX. It can also use an inherited
 connection or accept explicitly granted peers on an inherited listener. The host checks
-the actual peer before reading or starting the guest. By default the guest
+the actual peer before handing it to the guest. By default the guest
 uses `core:io` streams. With `--network` it claims a typed `core:net`
 connection. It never inherits a TCP descriptor or selects a destination.
 
@@ -19,6 +19,7 @@ Choose one mode and replace the example source with your Crank entry file.
 
 | Mode | Required options |
 | --- | --- |
+| [Ordered guest batch (POSIX)](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
 | Connect once | `--connect DESTINATION --peer GRANT` |
 | [Connect by pinned name](names.md) | `--connect-name NAME:PORT --name-record NAME=ENDPOINT --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
@@ -57,6 +58,57 @@ connection. Ordinary execution without a grant returns `NotGranted` from
 `net.take`. The launcher rejects network programs without `--network`,
 rejects `--network` for programs without a network effect and rejects
 typed connections on the two Wasm backends.
+
+## Several connections in one guest
+
+On POSIX, the interpreter and native backends can keep one program running
+across two to eight explicitly authorized connections. For example, an
+aggregator can keep a running total while it reads one response from each
+service. Give each service a separate slot, in order, even when two slots
+use the same address.
+
+```sh
+./crank-stream aggregate.crk --backend native --network --guest-dial \
+  --peer 127.0.0.1:8080 --also-peer 127.0.0.1:8081 --timeout 15
+```
+
+The example reads one byte from each service. Only the launcher holds sockets.
+
+```crk
+import "core:host"
+import "core:net"
+import "core:net_address"
+
+fn main(system: host.Host) -> i32 {
+    let a = net_address.parse_endpoint("127.0.0.1:8080") catch return 1
+    let b = net_address.parse_endpoint("127.0.0.1:8081") catch return 1
+    mut group = net.batch(move system) catch return 2
+    defer net.discard_batch(move group)
+    mut total: u32 = 0
+    mut byte = [1]u8 { 0 }
+    for peer in [2]net_address.Endpoint { a, b } {
+        net.dial_next(mut group, peer) catch return 3
+        let n = net.receive(mut group, mut byte) catch return 4
+        if n == 0 { return 5 }
+        total += byte[0] as u32
+        net.disconnect(mut group) catch return 6
+    }
+    print(total)
+    return 0
+}
+```
+
+For a server, replace `--guest-dial` with `--guest-listen LOCAL` and
+`net.dial_next(mut group, peer)` with `net.accept_next(mut group, local, peer)`.
+Pass the same parsed local endpoint each time. Each peer must connect from
+the granted source IP and port. The launcher binds and starts listening
+only after the first matching request. It reuses that listener and closes
+it after the last accept. A wrong source closes the entire batch.
+
+A single `--timeout` covers the session after launch, including all requests
+and transfers. Batch mode rejects `--idle-timeout` and `--request-bytes`.
+A timeout may terminate the guest before it receives a typed error.
+See [batch transfer semantics](../../docs/reference/net.md#ordered-batches).
 
 ## Connect once
 

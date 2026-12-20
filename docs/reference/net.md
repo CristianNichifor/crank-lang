@@ -29,6 +29,33 @@ and other socket setup failures give `OpenFailed`. The control pipes can
 also report transfer errors. Failed guest setup makes the launcher exit
 with status 1 even if the program handles the error.
 
+## Ordered batches
+
+[One POSIX guest](../../tools/connected_stream/README.md#several-connections-in-one-guest)
+can claim an ordered batch of two to eight grants using
+`net.batch(move system) -> Error!Batch`. The launcher takes `--peer FIRST`
+and one to seven `--also-peer PEER` arguments, together with `--network`
+and either `--guest-dial` or `--guest-listen LOCAL`. All endpoint values
+come from `core:net_address`. The two launcher modes cannot be mixed.
+
+| Operation | Behavior |
+| --- | --- |
+| `net.dial_next(mut group, peer)` | Dial the next granted endpoint. |
+| `net.accept_next(mut group, local, peer)` | Accept the next peer through the same launcher-owned listener. |
+| `net.receive(mut group, mut into)` | Read up to 65,535 bytes. Zero for a nonempty slice means EOF. |
+| `net.send(mut group, data)` | Send up to 65,535 bytes. Return the number accepted by the TCP socket. |
+| `net.disconnect(mut group)` | Close the current socket. The next grant is then available. |
+| `net.discard_batch(move group)` | Consume the batch and release its channel. Unused grants expire. |
+
+Opening and disconnecting return `Error!void`. Transfers return `Error!usize`
+and can be short. Loop on the unprocessed suffix. An empty slice returns
+zero locally. One socket can be active at a time. Every request must match
+the next slot exactly. A request out of order or a socket failure terminates
+the batch. A failed transfer can have visible effects. Never resend it
+automatically. Use `defer net.discard_batch(move group)` immediately after
+the claim to cover early exits. The single session deadline includes guest
+execution, connection setup and all transfers.
+
 ## Transfers
 
 Use `net.read` and `net.write` for one transfer of up to 65,536 bytes.

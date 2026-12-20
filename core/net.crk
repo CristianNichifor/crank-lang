@@ -117,3 +117,83 @@ export fn close(connection: Connection) -> Error!void {
 export fn discard(connection: Connection) {
     let ignored = host_net_close(host.network_handle(connection.access))
 }
+
+/// A single guest can use the launcher's ordered grants, one socket at a time.
+pub type Batch { private control: Connection }
+impl cleanup.MustConsume for Batch {}
+
+export fn batch(system: host.Host) -> Error!Batch {
+    let control = try claim(move system, host_net_take(), 2)
+    return Batch { control: move control }
+}
+
+export fn dial_next(group: mut Batch, peer: net_address.Endpoint) -> Error!void {
+    try negotiate(mut group.control, 1, peer, peer)
+}
+
+export fn accept_next(group: mut Batch, local: net_address.Endpoint, peer: net_address.Endpoint) -> Error!void {
+    try negotiate(mut group.control, 2, local, peer)
+}
+
+// Each operation has one response. A refused operation ends the batch.
+// Transfer sizes and replies use two network-order bytes, capped at 65535.
+fn transfer_size(length: usize) -> usize {
+    if length > 65535 { return 65535 }
+    return length
+}
+
+fn transfer_command(group: mut Batch, operation: u8, size: usize) -> Error!void {
+    let header = [3]u8 { operation, (size / 256) as u8, (size % 256) as u8 }
+    mut count: usize = 0
+    try write_all(mut group.control, header, mut count)
+}
+
+fn transfer_reply(group: mut Batch, limit: usize, failure: Error) -> Error!usize {
+    mut reply = [3]u8 { repeat 0 }
+    mut count: usize = 0
+    try read_exact(mut group.control, mut reply[0..1], mut count)
+    if reply[0] == 1 { fail Error.NotGranted }
+    if reply[0] == 2 { fail Error.TimedOut }
+    if reply[0] != 0 { fail failure }
+    try read_exact(mut group.control, mut reply[1..3], mut count)
+    let size = (reply[1] as usize) * 256 + (reply[2] as usize)
+    if size > limit { fail failure }
+    return size
+}
+
+/// A short read is possible. Zero on a nonempty slice is TCP EOF.
+export fn receive(group: mut Batch, into: mut []u8) -> Error!usize {
+    if into.len == 0 { return 0 }
+    let limit = transfer_size(into.len)
+    try transfer_command(mut group, 3, limit)
+    let size = try transfer_reply(mut group, limit, Error.ReadFailed)
+    mut count: usize = 0
+    try read_exact(mut group.control, mut into[0..size], mut count)
+    return size
+}
+
+/// Send once. Advance by the returned count before sending the suffix.
+export fn send(group: mut Batch, data: []u8) -> Error!usize {
+    if data.len == 0 { return 0 }
+    let limit = transfer_size(data.len)
+    try transfer_command(mut group, 4, limit)
+    mut count: usize = 0
+    try write_all(mut group.control, data[0..limit], mut count)
+    let sent = try transfer_reply(mut group, limit, Error.WriteFailed)
+    if sent == 0 { fail Error.WriteFailed }
+    return sent
+}
+
+/// Close the current socket before requesting the next grant.
+export fn disconnect(group: mut Batch) -> Error!void {
+    let command = [1]u8 { 5 }
+    mut count: usize = 0
+    try write_all(mut group.control, command, mut count)
+    let ignored = try transfer_reply(mut group, 0, Error.CloseFailed)
+}
+
+/// Release the control channel. The launcher closes any remaining sockets.
+export fn discard_batch(group: Batch) {
+    let Batch { control } = move group
+    discard(move control)
+}

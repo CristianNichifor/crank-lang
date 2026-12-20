@@ -143,6 +143,14 @@ class EndpointGrant:
             raise ValueError('listener and peer must use the same address family')
         self.used = False
 
+    def frame(self):
+        # Compare the complete canonical frame, including family lengths and
+        # padding. Only the trusted grant bytes can reach a socket operation.
+        def slot(value):
+            return bytes([len(value)]) + value.ljust(18, b'\0')
+
+        return bytes([2 if self.local else 1]) + slot(self.peer) + slot(self.local)
+
     def open(self, resources, child, timeout, idle):
         if self.used:
             raise PermissionError('endpoint grant consumed')
@@ -164,12 +172,7 @@ class EndpointGrant:
             except subprocess.TimeoutExpired:
                 pass
 
-        # Compare the complete canonical frame, including family lengths and
-        # padding. Only the trusted grant bytes can reach a socket operation.
-        def slot(value):
-            return bytes([len(value)]) + value.ljust(18, b'\0')
-
-        expected = bytes([2 if self.local else 1]) + slot(self.peer) + slot(self.local)
+        expected = self.frame()
         frame = bytearray()
         read = _request_reader(child.stdout)
         while len(frame) < len(expected):
@@ -204,6 +207,156 @@ class EndpointGrant:
         resume = start + (time.monotonic() - setup)
         child.stdin.write(b'\0')
         return stream, resume
+
+
+class EndpointBatch:
+    """One bounded POSIX guest session, one live TCP stream, a fixed grant order."""
+
+    def __init__(self, peers, local):
+        self.grants = tuple(EndpointGrant(peer, local) for peer in peers)
+        if not 2 <= len(self.grants) <= 8:
+            raise ValueError('expected two to eight batch grants')
+        self.used = False
+
+    def serve(self, child, timeout):
+        if self.used:
+            raise PermissionError('batch grant consumed')
+        self.used = True
+        deadline = time.monotonic() + timeout
+
+        def remaining():
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise TimeoutError('batch deadline expired')
+            return budget
+
+        read = _request_reader(child.stdout)
+        writable = select.poll()
+        writable.register(child.stdin, select.POLLOUT)
+        os.set_blocking(child.stdin.fileno(), False)
+
+        def reply(data):
+            view = memoryview(data)
+            while view:
+                if not writable.poll(math.ceil(1000 * remaining())):
+                    continue
+                remaining()
+                count = child.stdin.write(view)
+                if count:
+                    view = view[count:]
+
+        def receive(size):
+            frame = bytearray()
+            while len(frame) < size:
+                chunk = read(size - len(frame), remaining())
+                if chunk is None:
+                    continue
+                if not chunk:
+                    raise PermissionError('incomplete batch operation')
+                frame.extend(chunk)
+            return bytes(frame)
+
+        def accept(grant, server, scope, active):
+            policy = _NetworkPolicy(local=[grant.local], peers=[grant.peer])
+            local = policy.bind(grant.local)
+            if server is None:
+                family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
+                server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
+                if family == socket.AF_INET6:
+                    server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
+                policy.listener(local, wire(server, server.getsockname()))
+                server.listen(1)
+            listener = policy.listener(local, wire(server, server.getsockname()))
+            server.settimeout(remaining())
+            stream, address = server.accept()
+            active.enter_context(stream)
+            check_tcp(stream)
+            if wire(stream, stream.getsockname()) != listener.local:
+                raise PermissionError('accepted local endpoint differs')
+            listener.accept(wire(stream, address))
+            listener.accept(wire(stream, stream.getpeername()))
+            return server, stream
+
+        def run(scope, active):
+            server = stream = None
+            index = 0
+            while True:
+                opcode = read(1, remaining())
+                if opcode is None:
+                    continue
+                if not opcode:
+                    if not index:
+                        raise PermissionError('missing batch request')
+                    return
+                if opcode in (b'\1', b'\2'):
+                    if stream is not None or index >= len(self.grants):
+                        raise PermissionError('batch already connected or grants exhausted')
+                    grant = self.grants[index]
+                    frame = opcode + receive(38)
+                    if frame != grant.frame():
+                        raise PermissionError('batch request differs from next grant')
+                    index += 1
+                    remaining()
+                    if grant.local:
+                        server, stream = accept(grant, server, scope, active)
+                        if index == len(self.grants):
+                            server.close()
+                    else:
+                        stream = active.enter_context(outbound_stream(
+                            grant.peer, _NetworkPolicy(outbound=[grant.peer]), remaining()))
+                    reply(b'\0')
+                    continue
+                if opcode == b'\5':
+                    if stream is None:
+                        raise PermissionError('no active batch connection')
+                    active.close()
+                    stream = None
+                    reply(b'\0\0\0')
+                    continue
+                if opcode not in (b'\3', b'\4'):
+                    raise PermissionError('invalid batch operation')
+                size = int.from_bytes(receive(2), 'big')
+                if not size:
+                    raise PermissionError('empty batch transfer')
+                # Drain a complete bounded write before replying, even on refusal.
+                # Otherwise the guest may still be blocked filling the command pipe.
+                if opcode == b'\4':
+                    data = receive(size)
+                if stream is None:
+                    raise PermissionError('no active batch connection')
+                if opcode == b'\3':
+                    stream.settimeout(remaining())
+                    data = stream.recv(size)
+                    reply(b'\0' + len(data).to_bytes(2, 'big') + data)
+                else:
+                    stream.settimeout(remaining())
+                    count = stream.send(data)
+                    if not count:
+                        raise BrokenPipeError('no TCP write progress')
+                    reply(b'\0' + count.to_bytes(2, 'big'))
+
+        try:
+            with ExitStack() as scope, ExitStack() as active:
+                run(scope, active)
+        except OSError as exc:
+            # One error terminates the whole batch. Never read or retry another
+            # command after an uncertain transfer. Give the guest time to clean up.
+            code = 1 if isinstance(exc, PermissionError) else 2 if isinstance(exc, TimeoutError) else 3
+            try:
+                # A deadline can expire partway through a reply. Never append
+                # an error byte that the guest could mistake for TCP payload.
+                if time.monotonic() < deadline:
+                    child.stdin.write(bytes([code]))
+            except BrokenPipeError:
+                pass
+            child.stdin.close()
+            try:
+                child.wait(timeout=min(1, max(0, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        return child.wait(timeout=remaining())
 
 
 def check_listener(stream):
@@ -336,7 +489,7 @@ def program(path, target, network=False, scratch=False):
 
 def command(path, backend, folder, pipes=None, request=False, scratch=False):
     if backend == 'interpreter':
-        mode = ['--request'] if request else []
+        mode = ['--batch'] if request == 2 else ['--request'] if request else []
         if scratch:
             mode.append('--scratch-files')
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
@@ -612,11 +765,12 @@ def stop(signum, frame):
 
 
 def run_session(args, path, transfer, session, stream=None, grant=None):
-    """Use fresh pipes, build directory and guest process for exactly one connection."""
+    """Use fresh pipes, build directory and guest process for one launch."""
     if args.connect is not None:
         policy = peer_grant(args.peer)
         destination = policy.connect(endpoint(args.connect))
-    prepared = prepare_session(args, path, session, grant is not None)
+    request = 2 if isinstance(grant, EndpointBatch) else grant is not None
+    prepared = prepare_session(args, path, session, request)
     if args.connect is not None:
         stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
     return exchange(args, transfer, session, prepared, stream, grant)
@@ -645,6 +799,9 @@ def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled
         argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
     with guest as child:
         try:
+            if isinstance(grant, EndpointBatch):
+                status = grant.serve(child, args.timeout)
+                return status if status >= 0 else 128 - status
             options = {}
             if cancelled is not None:
                 options['cancelled'] = cancelled
@@ -729,6 +886,8 @@ def main(*, _windows_requests=False):
                            help='allow net.dial once to --peer (POSIX, requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (POSIX, requires --network)')
+    parser.add_argument('--also-peer', action='append', metavar='PEER',
+                        help='authorize another exact peer in this guest batch (POSIX, up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
                         help='grant a fresh temporary working directory per session (Linux)')
     parser.add_argument('--network', action='store_true',
@@ -788,6 +947,11 @@ def main(*, _windows_requests=False):
         parser.error('use an fd between 3 and 2147483647')
     if args.request_bytes is not None and not 0 <= args.request_bytes < 1 << 64:
         parser.error('use a request size between 0 and 18446744073709551615 bytes')
+    if args.also_peer:
+        if os.name != 'posix' or not request:
+            parser.error('--also-peer requires POSIX and --guest-dial or --guest-listen')
+        if args.request_bytes is not None or args.idle_timeout is not None:
+            parser.error('batch requests use --timeout only')
     if not 0 < args.timeout <= 86400:
         parser.error('use a timeout in (0, 86400]')
     if args.idle_timeout is not None and not 0 < args.idle_timeout <= 86400:
@@ -800,7 +964,9 @@ def main(*, _windows_requests=False):
             return serve_peers(args, path, transfer)
         with ExitStack() as session:
             stream = grant = None
-            if request:
+            if args.also_peer:
+                grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen)
+            elif request:
                 grant = EndpointGrant(args.peer, args.guest_listen)
             elif args.connect is None:
                 stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local,

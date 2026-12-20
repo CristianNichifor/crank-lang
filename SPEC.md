@@ -1755,7 +1755,7 @@ waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
 
-`core:net` supports one explicitly granted connection on hosted native builds
+`core:net` supports explicitly granted connections on hosted native builds
 and the interpreter. Reachable operations require the `network` permission
 when a permissions table is present. Neither that permission, standard
 streams nor numeric addresses supply the grant. Importing `core:net` on
@@ -1803,6 +1803,24 @@ freestanding profile are **P001**.
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
+
+On POSIX, [ordered batches](docs/reference/net.md#ordered-batches) allow
+two to eight connections in the same guest. `net.batch(move system)`
+consumes the Host and returns `net.Error!net.Batch`. This affine
+`MustConsume` token requires a distinct launch grant. Single-connection
+claims cannot consume batch slots and batch claims cannot use a single
+stream. A mismatch consumes the launch grant and fails with `NotGranted`.
+
+`net.dial_next` and `net.accept_next` borrow the batch mutably and request
+only its next exact endpoint. All slots share one direction. For accepts
+the launcher owns one fixed listener and checks each peer's source address
+and port. No second socket may be active before `net.disconnect` succeeds.
+`net.send` and `net.receive` borrow the batch mutably and transfer at most
+65,535 bytes per call. The count reports a single TCP operation. Zero on
+a nonempty receive means EOF. Empty slices return zero locally. A denied
+request or failed socket operation ends the batch without replay.
+`net.discard_batch(move group)` consumes the token. The launcher closes
+remaining sockets on release, failure or expiry of the one session budget.
 
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
