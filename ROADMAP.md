@@ -63,7 +63,12 @@ features merged through #259, nightly additions and private experiments.
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
   eligible single-task reads from an exclusively held pipe. Nightly builds
   can combine the options for a [group with one deadline](tests/fixtures/task-file-deadline-group.crk).
-  Writes stay sequential outside the [private probe](tests/test_task_file_writes.py).
+  The deadline also applies to eligible positioned reads. A separate
+  [guarded write option](docs/design/threads-and-task-io.md#guarded-writes)
+  requires stable files and independent storage budgets.
+- [Scoped native teams](tools/checks/native_team/README.md) let a POSIX C host
+  submit bounded batches to a Crank export, cancel unclaimed jobs and join
+  in input order.
 - [Bounded channels](docs/reference/sync.md) support one sender and one
   receiver. Messages can be integers, booleans or a four-field `sync.Record`
   of those types. Nightly adds fixed-width blocks of one scalar type.
@@ -78,7 +83,8 @@ features merged through #259, nightly additions and private experiments.
   On POSIX, [guest requests](docs/reference/net.md) can instead dial one
   numeric peer or accept the first client at an exact granted endpoint.
   A mismatched client ends the attempt. The POSIX launcher can also
-  serve up to eight granted peers in order with a fresh guest per connection.
+  serve up to eight granted peers with a fresh guest per connection.
+  `--parallel-peers` runs them concurrently after ordered admission.
   On Linux, [file tasks on a TCP stream](tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)
   use a private scratch directory per guest with `--scratch-files`.
 - [Process capture](docs/reference/process.md) supports Windows and POSIX

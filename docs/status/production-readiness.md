@@ -76,6 +76,15 @@ an option that depends on its runtime.
 
 ### Execution and host access
 
+- [Scoped worker teams](../../tools/checks/native_team/README.md) let a POSIX C11
+  host submit bounded batches to a pure Crank export. Cancellation stops new
+  claims. Jobs already running finish before the team releases their storage.
+- [Guarded writes](../design/threads-and-task-io.md#guarded-writes) require
+  separate storage and failure budgets. Read deadlines also support
+  `fs.read_at` on regular files.
+- [Explicit name records](../../tools/connected_stream/names.md) select a
+  numeric destination already allowed by the host. No DNS lookup occurs.
+
 - [Wasm workers](../reference/wasm-workers.md) accept
   `crank run-wasm-workers FILE --wasm-backend direct`. Clang remains the
   default. Both runners require trusted compute-only programs and Node.
@@ -88,7 +97,9 @@ an option that depends on its runtime.
   group on the caller. A blocking system call can outlast the deadline.
 - The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
   can accept up to eight explicitly granted peers in order on an inherited
-  listener. Each client gets a fresh guest. The guest cannot reuse a listener.
+  listener. Each client gets a fresh guest. With `--parallel-peers`, all
+  sessions start after the entire grant list has been admitted. The first
+  failure in grant order determines the result after all sessions finish.
 - On Linux with `/proc/self/fd`, `--scratch-files` gives each guest a fresh
   directory. The [TCP example](../../tools/connected_stream/reverse.crk)
   stages records and sends them in reverse order using sequential tasks
@@ -136,12 +147,8 @@ an option that depends on its runtime.
 [Mach-O object and archive imports](../../tests/test_macho_objects.py)
 have cross-build checks. Both need native host execution before public use.
 
-The [native worker team](../../tools/checks/native_team/README.md),
-[guarded file writes](../../tests/test_task_file_writes.py),
-[service name table](../../tools/connected_stream/names.md) and
-[single owner](../../tools/checks/single_owner/README.md) remain test
-implementations. Public writes stay sequential. Name lookup grants no
-network access. The allocator tests do not permit transferring an arena.
+The [single owner](../../tools/checks/single_owner/README.md) remains a test
+implementation. The allocator tests do not permit transferring an arena.
 
 ## Running the checks
 
@@ -159,7 +166,8 @@ Reads run on the caller by default. Hosted Linux and macOS
 builds with `--parallel-file-reads --threads 2 --target native` can schedule
 eligible groups. If the first and last reads alias the same file, the entire
 group must run on the caller in spawn order. Check that each read runs
-once. Writes stay sequential. For both Wasm runners, check eight workers on groups
+once. Check independent writes and alias fallback separately with
+`--parallel-file-writes`. For both Wasm runners, check eight workers on groups
 of nine and the single worker used for pairs. For [channels](../reference/sync.md),
 verify ordered delivery after sender cleanup and checked failures on
 closed, full and empty channels.
@@ -167,6 +175,7 @@ closed, full and empty channels.
 ```sh
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
+PYTHONPATH=tests python3 -m unittest test_task_file_writes test_parallel_peers test_stream_names
 python3 -m pytest -rs tests/test_direct_wasm_worker_pool.py tests/test_direct_wasm_worker_stack.py
 python3 -m pytest -rs tests/test_threaded_hosts.py tests/test_native_task_execution.py
 ./crank test tests/pass/sync-channel-blocks.crk --backend all

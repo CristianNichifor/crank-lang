@@ -4163,7 +4163,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   pending ones. A task can run beside others when the compiler can account for
   its computation, storage and shared atomic accesses. Printing, opening an
   arena or using the host keeps it on the caller at its spawn, with the
-  guarded read exception below. A native task may open scopes of its own,
+  guarded file operations below. A native task may open scopes of its own,
   and their tasks use the same threads. `crank effects FILE` lists
   every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
   runs it. That
@@ -4189,7 +4189,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   for every spawn. Each held file must be readable, regular and distinct
   from every other file by device and inode. Refusal before dispatch keeps
   the whole group on the caller in spawn order. All reads finish before
-  the first error propagates in spawn order. Writes remain sequential.
+  the first error propagates in spawn order. This read option keeps writes sequential.
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
