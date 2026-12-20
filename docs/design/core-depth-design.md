@@ -155,51 +155,67 @@ with a `fn` field, counts gated; a program without `dyn` byte-identical.
 
 ## 3. Aliasing and provenance rules for `unsafe`
 
-**State.** unsafe-model-design already defines provenance per allocation
-(U4), metadata outside any provenance (U9), no type-based aliasing, and the
-author obligations A1-A4. The C backend emits `restrict` only on scalar
-`mut` parameters (crank_lang/backends/c/backend.py, "Scalars only");
-slices and records get none (ideas-review-2026-12.md E3; `restrict` on
-slices decided "later", 2026-12-14).
+**Proposed author contract.** The rules below refine
+[the unsafe allocation model](unsafe-model-design.md) for the operations in
+SPEC. They require no new runtime metadata. The
+[C wrapper checklist](../reference/c-interop.md#pointer-and-callback-lifetimes)
+applies the rules at a foreign call.
 
-**Pointer rules (proposed, stated once in SPEC.md).** Written as plain
-duties, using SPEC's shipped spellings (`c.pointer_of`, `c.read`,
-`c.write`), no new syntax:
+- **P1. Origin and extent.** A pointer designates a position in one live
+  allocation. The addressed place, array or slice determines the accessible
+  range within it. A foreign result needs an equivalent guarantee from its
+  producer. A copy, cast or offset preserves the origin and cannot enlarge the
+  range or grant write access. Compute offsets in elements of the current
+  pointee. Each intermediate position must be within the range or one past
+  its end, without address wrap. One past permits stepping back, never a load
+  or store. Adjacent allocations do not join. Neither headers nor unused
+  capacity belong to a view of the initialized elements.
+- **P2. Access.** Raw pointers may alias. An access must respect every active
+  checked loan, including during callbacks. Use an exclusive loan only
+  through that loan or a pointer derived from it. Never write through a
+  read-only pointer or change storage under an ordinary shared loan.
+  SPEC separately allows byte copies with `c.read` and `c.write` beside a
+  `c.slice_from` view of writable storage. Indexing the view is typed.
+  Do not mutate its bytes through a differently typed slice while it lives.
+  These operations supply no synchronization.
+- **P3. Representation.** A typed access needs the entire object in range.
+  Meet the target alignment for aligned operations and typed views. For C
+  pointer conversions also respect C's alignment requirements. A byte copy
+  does not establish a new allocation or validate the representation. Read
+  only initialized values, including valid live pointer fields where used.
+  Do not interpret struct padding as initialized data. Apply SPEC's C bool
+  normalization rule to C loads. A writable output region must be initialized
+  before any reader receives it.
+- **P4. Lifetime.** The author must keep the backing alive and stationary
+  through the last access. End use before scope exit of local storage,
+  replacement, relocation, release or reset. End affected element accesses
+  before removal. Reacquire from the new place after a move. A recycled
+  address or provider token does not revive an old pointer. Neither a pointer
+  copy nor a callback registration extends a loan or transfers ownership.
+  Slice arguments expire on return. A retained raw pointer needs a separate
+  registration lifetime and cleanup protocol.
+- **P5. Authority.** Numeric address equality proves neither origin nor
+  liveness. `ptr.from_address` is for explicitly mapped device memory in a
+  freestanding target. It cannot reconstruct a guest allocation. Foreign
+  code and native providers must honor the original storage authority and
+  release protocol. No alias may reach runtime metadata or free guest storage.
 
-- P1. Two pointers may point at the same memory. Nothing assumes they do not.
-- P2. Code inside `unsafe` must not touch memory that is lent `mut` to
-  someone else (A1), and must not write memory lent read-only (A2). This
-  is the only promise the optimizer takes from `unsafe` code.
-- P3. `c.pointer_of(mut s)` borrows `s` writably for as long as the
-  pointer is used (A3); `c.pointer_of(s)` is never written through.
-- P4. C does not keep a pointer after the call returns, unless the
-  `vendor:` wrapper says it keeps it and keeps the memory alive (A4).
-- P5. A number becomes a pointer only through `mmio.region` in `base:`;
-  there is no general cast, so where a pointer came from is never guessed.
+**Backend assumptions and checks.** P2 justifies C `restrict` on scalar
+`mut` parameters and Direct Wasm caching of those scalars. No such inference
+follows from distinct raw pointer values. The interpreter can diagnose some
+invalid accesses. Native code and Wasm need not reproduce those diagnostics.
+A successful unsafe compilation proves neither extent nor lifetime.
 
-**What the C backend's `restrict` relies on.** Exactly P2 for scalar
-`mut` parameters: during the call, the pointee is reached only through
-that parameter. Safe code guarantees it via E112/E172; unsafe code must not
-break it through a raw pointer to the same scalar. Direct Wasm's local
-caching of `mut` scalars relies on the same rule, so the four backends
-agree on what a violating program may observe: it is undefined, and the
-interpreter is the oracle only for programs that keep P1-P5.
-
-**Recommendation.** Fold P1-P5 into SPEC.md's unsafe section as the single
-contract, with one rejection fixture per checkable part (E371 and the
-existing E112/E172 cases) and a differential fixture that writes through a
-raw pointer outside any loan and agrees on all four backends. Keep
-`restrict` on slices off until a benchmark loses to C for that reason.
-No user-written `noalias`.
-
-**Open questions.**
-1. Make the interpreter detect P2 violations in a checked mode (shadow
-   loan map), not by default? *Recommended: yes, later, as a test aid.*
-2. Let a `vendor:` extern declare that C keeps a pointer, rather than say
-   it in prose? Candidates: `#[retains(cb)]` (an attribute; Crank has
-   none), `cb: retained CFn(...)` (reads as a type), **`... keeps cb`**
-   after the signature ("C keeps cb"); both words read correctly in the read test. *Recommended: `keeps cb`, when the
-   first `vendor:` binding needs it.*
+[The window model](../../tests/pass/ptr-window-model.crk) walks backward
+from one past each subrange and compares the entire array with checked
+indexing on all four backends. It uses `base:ptr`. Operations in `base:c`
+are native only (E212 elsewhere). The [native cleanup
+fixture](../../tests/native-c-interop/cleanup.crk) exercises a retained
+raw pointer and callback during a later import and unregisters on both
+ordinary return and propagated failure. The [cast](../../tests/reject/c-cast-read-only-view.crk)
+and [view escape](../../tests/reject/c-offset-view-escape.crk) fixtures
+pin the static checks. A checked shadow loan map and syntax for declaring
+retention remain open design questions.
 
 ## 4. Parallel tasks on Wasm
 

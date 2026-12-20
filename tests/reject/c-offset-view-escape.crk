@@ -1,0 +1,10 @@
+// expect: E371
+import "base:c"
+
+fn tail(p: Ptr(u32)) -> []u32 {
+    unsafe {
+        return c.slice_from(c.offset(p, 1), 2)
+    }
+}
+
+fn main() {}
