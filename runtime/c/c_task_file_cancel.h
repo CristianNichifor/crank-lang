@@ -18,6 +18,9 @@ typedef struct {
 #else
     const uni_cancel_read_wake *wake;
     const struct timespec *deadline;
+#if UNI_TASK_FILE_PAIR_ENABLED
+    uni_i64 group_deadline; /* snapshot for caller-side identity checks */
+#endif
 #endif
     int results[UNI_TASK_FILE_LIMIT];
     int stopped;  /* written by the caller before dispatch, then read-only */
@@ -36,28 +39,52 @@ UNI_RUNTIME_STORAGE _Thread_local uni_task_file_control *uni_task_file_requested
 UNI_RUNTIME_STORAGE _Thread_local uni_task_file_slot uni_task_file_active UNI_RUNTIME_INIT(= {0});
 
 #ifndef UNI_TASK_WIN_PIPE
-static inline uni_u8 uni_task_file_prepare(uni_task_file_slot **slots, unsigned count, uni_u8 executor) {
-    uni_task_file_control *control = uni_task_file_requested;
-    if (!control) return executor;
-    if (count > UNI_TASK_FILE_LIMIT) uni_trap();
-    /* No host read if fs rejects the capability. Skip identity queries and
-       pool startup on an observed stop, but still execute every fs check. */
-    for (unsigned i = 0; i < UNI_TASK_FILE_LIMIT; ++i) control->results[i] = INT_MIN;
-    for (unsigned i = 0; i < count; ++i) *slots[i] = (uni_task_file_slot){control, i, 0};
-    control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED
-        : uni_cancel_read_check(control->wake, control->deadline);
-    return control->stopped ? 0 : executor;
+static inline int uni_task_file_limit(const struct timespec **deadline, struct timespec *scope, uni_i64 limit) {
+    if (limit > 0) {
+        /* Use the earlier valid limit without changing borrowed host storage.
+           Leave invalid host deadlines for the normal error path. */
+        uni_i64 seconds = limit / 1000000000;
+        scope->tv_sec = (time_t)seconds;
+        scope->tv_nsec = (long)(limit % 1000000000);
+        if ((uni_i64)scope->tv_sec != seconds) return UNI_CANCEL_READ_FAILED;
+        const struct timespec *host = *deadline;
+        if (!host || (host->tv_nsec >= 0 && host->tv_nsec < 1000000000L &&
+            (host->tv_sec > scope->tv_sec ||
+             (host->tv_sec == scope->tv_sec && host->tv_nsec > scope->tv_nsec))))
+            *deadline = scope;
+    }
+    return 0;
 }
 
+#if UNI_TASK_FILE_PAIR_ENABLED
 /* Check between descriptor queries and before dispatch. Latch the first
    observed stop for all slots, even if a wake follows an expired deadline. */
 static inline int uni_task_file_guard_stopped(void) {
     uni_task_file_control *control = uni_task_file_requested;
     if (!control) return 0;
-    if (!control->stopped)
-        control->stopped = uni_cancel_read_check(control->wake, control->deadline);
+    if (!control->stopped) {
+        const struct timespec *deadline = control->deadline;
+        struct timespec scope;
+        control->stopped = uni_task_file_limit(&deadline, &scope, control->group_deadline);
+        if (!control->stopped) control->stopped = uni_cancel_read_check(control->wake, deadline);
+    }
     return control->stopped;
 }
+
+static inline uni_u8 uni_task_file_prepare(uni_task_file_slot **slots, unsigned count, uni_u8 executor,
+                                           uni_u8 clock, uni_i64 limit) {
+    uni_task_file_control *control = uni_task_file_requested;
+    if (!control) return executor;
+    if (count > UNI_TASK_FILE_LIMIT) uni_trap();
+    /* No host read if fs rejects the capability. Skip identity queries and
+       pool startup on an observed stop, but still execute every fs check. */
+    control->group_deadline = clock == 1 ? limit : 0;
+    for (unsigned i = 0; i < UNI_TASK_FILE_LIMIT; ++i) control->results[i] = INT_MIN;
+    for (unsigned i = 0; i < count; ++i) *slots[i] = (uni_task_file_slot){control, i, control->group_deadline};
+    control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED : 0;
+    return uni_task_file_guard_stopped() ? 0 : executor;
+}
+#endif
 
 #else
 /* Only for an exclusively read, synchronous byte pipe. Borrow the exact
@@ -95,20 +122,9 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
     uint64_t offset = at ? *at : 0;
     const struct timespec *deadline = slot.control->deadline;
     struct timespec scope;
-    if (slot.scope_deadline > 0) {
-        /* Use the earlier valid limit without changing borrowed host storage.
-           Leave invalid host deadlines for the normal error path. */
-        uni_i64 seconds = slot.scope_deadline / 1000000000;
-        scope.tv_sec = (time_t)seconds;
-        scope.tv_nsec = (long)(slot.scope_deadline % 1000000000);
-        if ((uni_i64)scope.tv_sec != seconds) {
-            slot.control->results[slot.index] = UNI_CANCEL_READ_FAILED;
-            return UNI_CANCEL_READ_FAILED;
-        }
-        if (!deadline || (deadline->tv_nsec >= 0 && deadline->tv_nsec < 1000000000L &&
-            (deadline->tv_sec > scope.tv_sec ||
-             (deadline->tv_sec == scope.tv_sec && deadline->tv_nsec > scope.tv_nsec))))
-            deadline = &scope;
+    if (uni_task_file_limit(&deadline, &scope, slot.scope_deadline)) {
+        slot.control->results[slot.index] = UNI_CANCEL_READ_FAILED;
+        return UNI_CANCEL_READ_FAILED;
     }
     int count = slot.control->stopped ? slot.control->stopped : uni_cancel_file_input_until(slot.control->wake, file, data,
         capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity,
@@ -164,13 +180,20 @@ static inline void uni_task_file_scope_deadline(uni_u8 clock, uni_i64 limit) {
     if (clock == 1) uni_task_file_active.scope_deadline = limit;
 }
 
-static inline uni_u32 uni_task_file_single_leave(uni_task_file_slot previous,
-                                                  uni_u32 cancelled, uni_u32 deadline) {
-    uni_task_file_control *control = uni_task_file_active.control;
-    uni_task_file_active = previous;
-    if (!control) return 0;
-    int result = control->results[0];
+/* A denied read or an expired spawn gate never reached host input.
+   Its untouched result slot (INT_MIN) leaves the original error intact. */
+static inline uni_u32 uni_task_file_outcome(uni_task_file_slot slot, uni_u32 original,
+                                             uni_u32 cancelled, uni_u32 deadline) {
+    if (!slot.control) return original;
+    int result = slot.control->results[slot.index];
     if (result == UNI_CANCEL_READ_CANCELLED) return cancelled;
     if (result == UNI_CANCEL_READ_DEADLINE) return deadline;
-    return 0;
+    return original;
+}
+
+static inline uni_u32 uni_task_file_single_leave(uni_task_file_slot previous,
+                                                  uni_u32 cancelled, uni_u32 deadline) {
+    uni_task_file_slot slot = uni_task_file_active;
+    uni_task_file_active = previous;
+    return uni_task_file_outcome(slot, 0, cancelled, deadline);
 }

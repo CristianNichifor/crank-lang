@@ -1,9 +1,12 @@
-"""Caller-thread cancellation for a single direct, implicitly joined read."""
+"""Cancellation for an implicitly joined read or private deadline group."""
+
+from dataclasses import dataclass
 
 from crank_lang.frontend.frontend import BOOL, TASK_CANCEL, TIME_CLOCK, Ty
 from crank_lang.frontend.modules import builtin_module_name
 from crank_lang.semantics.task_file_candidates import (
-    _implicit_join, _parallel_executor, _read_spawn, bundled_read, mut_name_binding, read_parameters,
+    MAX_FILE_READS, _implicit_join, _parallel_executor, _read_spawn, bundled_read, mut_name_binding,
+    native_file_parameter, read_parameters,
 )
 
 
@@ -20,26 +23,28 @@ def _forwarded_call(statement, params, ir):
     return ir.functions.get(name)
 
 
-def _deadline_read(body, ir):
+def _deadline_read(header, refresh, spawn, ir):
     """Recognize task_forms.cancel_after and its generated deadline gate.
 
     Ordinary fs.read returns fs.Error, so a deadline needs a forwarding
     function returning an error that also includes task.Error.
     """
-    clock, limit, live, expired, refresh, spawn, _ = body
+    clock, limit, live, expired = header
     for node, ty in ((clock, TIME_CLOCK), (limit, Ty("i64")), (live, TASK_CANCEL), (expired, BOOL)):
         if node.kind != "bind" or not node.attrs.get("task_follow_up") or node.attrs.get("resolved") != ty:
             return False
     if (refresh.kind != "assign" or not refresh.attrs.get("task_follow_up")
-            or refresh.children[0].attrs.get("binding") != expired.attrs["binding"]
-            or spawn.kind != "bind" or spawn.attrs.get("task_wait") or "task_parallel" in spawn.attrs):
+            or len(refresh.children) != 2 or refresh.children[0].attrs.get("binding") != expired.attrs["binding"]
+            or spawn.kind != "bind" or len(spawn.children) != 1
+            or spawn.attrs.get("task_wait") or "task_parallel" in spawn.attrs):
         return False
     call = spawn.children[0]
     if call.kind != "call" or not call.attrs.get("task_spawn") or "indirect" in call.attrs: return False
     name, args = ir.call_parts(call)
     gate = ir.functions.get(name)
     if (gate is None or not name.startswith("__task_spawn_deadline_") or len(gate.children) != 3
-            or len(args) != 3 or args[0].attrs.get("binding") != expired.attrs["binding"]):
+            or len(gate.attrs.get("params", ())) != 3 or gate.attrs.get("using")
+            or len(args) != 3 or args[0].kind != "name" or args[0].attrs.get("binding") != expired.attrs["binding"]):
         return False
     held = set(call.attrs.get("task_holds") or ())
     loans = {mut_name_binding(item) for item in args[1:]}
@@ -73,15 +78,23 @@ def single_read(body, emitter):
         return None
     scope = None
     if len(body) >= 7:
-        if not _deadline_read(body[-7:], ir): return None
+        if not _deadline_read(body[-7:-3], body[-3], spawn, ir): return None
         scope = body[-7].value, body[-6].value
     elif (emitter.file_read_deadlines or _read_spawn(spawn, ir) is None
           or len(ir.call_parts(spawn.children[0])[1]) != 2):
         return None
+    if "error_code" in join.children[0].attrs: return None
+    tags = _stop_tags(emitter.return_type, ir)
+    if tags is None: return None
+    return spawn, join.children[0], *tags, scope
+
+
+def _stop_tags(result, ir):
     # Look up the flattened tags in the actual return enum. Unrelated errors
     # with the same spelling must never be treated as cancellation.
-    error = ir.records.get(emitter.return_type.size.name)
-    if error is None or "error_code" in join.children[0].attrs: return None
+    if not isinstance(result.size, Ty): return None
+    error = ir.records.get(result.size.name)
+    if error is None: return None
     tags = {}
     for code, variant in enumerate(error.children, 1):
         if variant.value not in ("Cancelled", "DeadlineExceeded"): continue
@@ -89,7 +102,87 @@ def single_read(body, emitter):
         if origin is not None and builtin_module_name(origin.token.file) == "compiler.task":
             tags[variant.value] = code
     if len(tags) != 2: return None
-    return spawn, join.children[0], tags["Cancelled"], tags["DeadlineExceeded"], scope
+    return tags["Cancelled"], tags["DeadlineExceeded"]
+
+
+@dataclass(frozen=True)
+class DeadlineGroup:
+    group: tuple
+    clock: str
+    limit: str
+    tags: tuple
+
+
+def _clock_refresh(refresh, header, ir):
+    # Refreshes run after capturing previous frames. Never move an arbitrary
+    # expression or a second use of a loan ahead of a read.
+    check = refresh.children[1]
+    if (refresh.value != "=" or check.kind != "binary" or check.value != ">=" or len(check.children) != 2
+            or check.children[1].kind != "name" or check.children[1].attrs.get("binding") != header[1].attrs["binding"]):
+        return False
+    now = check.children[0]
+    if now.kind != "call" or "indirect" in now.attrs: return False
+    name, inputs = ir.call_parts(now)
+    helper = ir.functions.get(name)
+    return (name == "__time_now" and helper is not None and helper.attrs.get("compiler_helper")
+            and len(inputs) == 1 and inputs[0].kind == "name"
+            and inputs[0].attrs.get("binding") == header[0].attrs["binding"])
+
+
+def _pure_deadline_gate(gate, deadline):
+    """The two statements around the forwarding call must have no other effect."""
+    guard, value, result = gate.children
+    expired = gate.attrs["params"][0]
+    if (expired.attrs.get("type") != BOOL or expired.attrs.get("mutable") or expired.attrs.get("readonly")
+            or guard.kind != "if" or guard.attrs.get("else") or len(guard.children) != 1
+            or guard.children[0].kind != "name" or guard.children[0].attrs.get("binding") != expired.attrs["binding"]
+            or len(guard.attrs.get("body", ())) != 1 or result.kind != "return" or len(result.children) != 1
+            or result.children[0].kind != "name" or result.children[0].attrs.get("binding") != value.attrs["binding"]):
+        return False
+    failure = guard.attrs["body"][0]
+    if failure.kind != "return" or len(failure.children) != 1: return False
+    call = failure.children[0]
+    return (call.kind == "call" and call.attrs.get("callee") == "fail" and len(call.children) == 2
+            and call.children[1].kind == "variant" and call.children[1].attrs.get("tag") == deadline)
+
+
+def deadline_group(body, ir):
+    """Only generated clock refreshes may separate these forwarding calls."""
+    # executor, four cancel_after bindings, (refresh, spawn) pairs, joins
+    count, remainder = divmod(len(body) - 5, 3)
+    if remainder or not 2 <= count <= MAX_FILE_READS or not _parallel_executor(body[0], ir): return None
+    if any(n.attrs.get("task_wait") for n in body): return None
+    header = body[1:5]
+    refreshes, spawns, joins = body[5:-count:2], body[6:-count:2], body[-count:]
+    local = {n.attrs.get("binding") for n in (*body[:5], *spawns)}
+    if len(local) != count + 5 or not local <= ir.binding_info.keys(): return None
+    previous, held, tags = None, set(), []
+    for refresh, spawn, join in zip(refreshes, spawns, joins, strict=True):
+        if not _implicit_join(join, spawn.attrs.get("binding")) or not _deadline_read(header, refresh, spawn, ir):
+            return None
+        if not _clock_refresh(refresh, header, ir): return None
+        call = spawn.children[0]
+        identity = call.attrs["task_spawn"]
+        loans = set(call.attrs["task_holds"])
+        if (len(identity) != 2 or identity[0] != spawn.value or type(identity[1]) is not int
+                or (previous is not None and identity[1] != previous + 1)
+                or not loans <= ir.binding_info.keys() or loans & (held | local)):
+            return None
+        held.update(loans)
+        previous = identity[1]
+        name, _ = ir.call_parts(call)
+        gate = ir.functions[name]
+        result = gate.attrs.get("return")
+        if (result is None or result.name != "error" or result.elem != Ty("usize")
+                or spawn.attrs.get("resolved") != result or call.attrs.get("resolved") != result
+                or not native_file_parameter(gate.attrs["params"][1], ir)):
+            return None
+        # Map stops into each gate's own enum before the ordinary implicit
+        # join translates that enum into its enclosing function's error type.
+        codes = _stop_tags(result, ir)
+        if codes is None or not _pure_deadline_gate(gate, codes[1]): return None
+        tags.append(codes)
+    return DeadlineGroup((body[0], *spawns), header[0].value, header[1].value, tuple(tags))
 
 
 def emit_single_read(emitter, candidate):

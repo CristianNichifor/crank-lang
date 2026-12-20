@@ -3128,11 +3128,14 @@ class CBackend(NativeBoundsFacts):
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous_store = None
-        group_context = (file_group, []) if file_group is not None else None
-        single = None
-        if self.task_file_cancel_experiment and file_group is None:
-            from crank_lang.backends.c.task_file_single import single_read, emit_single_read
-            single = single_read(body, self)
+        single = deadline = None
+        if self.task_file_cancel_experiment:
+            from crank_lang.backends.c.task_file_single import DeadlineGroup, single_read, emit_single_read
+            if isinstance(file_group, DeadlineGroup):
+                deadline, file_group = file_group, file_group.group
+            elif file_group is None:
+                single = single_read(body, self)
+        group_context = (file_group, [], deadline) if file_group is not None else None
         for i, n in enumerate(body):
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
@@ -3176,7 +3179,7 @@ class CBackend(NativeBoundsFacts):
         counters = ["uni_live_allocations", *(["uni_native_provider_runtime.live_allocations"] if self.provider_enabled else [])]
         return " + ".join(map(self.counter_value, counters))
 
-    def task_spawn(self, n, file_executor=None):
+    def task_spawn(self, n, file_executor=None, deadline=None):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
         An ordinary pooled callee makes no observable effect (semantics/drop_calls.why_on_caller): it may
@@ -3229,6 +3232,10 @@ class CBackend(NativeBoundsFacts):
         self.line(condition)
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
+        # No private host control means the ordinary call at this spawn,
+        # before the next deadline refresh. Never replay it at the wait.
+        if deadline:
+            self.line(f"if (!uni_task_file_requested) {local} = {call(values)};")
         self.line("#else")
         self.line(f"{local} = {call(values)};")
         self.line("#endif")
@@ -3257,18 +3264,28 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
-    def task_file_wait(self, frames):
+    def task_file_wait(self, frames, deadline=None):
         """Finish all reads and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         count = len(frames)
-        files = [self.temporary(Ty("i32"), f"{frame}.a0->f_handle") for frame, _, _ in frames]
+        if deadline:
+            self.line("if (uni_task_file_requested) {")
+            self.indent += 1
+        # The generated deadline gate prepends its captured expiry flag.
+        argument = "a1" if deadline else "a0"
+        files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle") for frame, _, _ in frames]
         # Check all rights before a single identity query. On refusal each
         # bundled function still performs its own rights check in spawn order.
-        rights = " & ".join(f"{frame}.a0->f_rights" for frame, _, _ in frames)
+        rights = " & ".join(f"{frame}.{argument}->f_rights" for frame, _, _ in frames)
         executor = f"({frames[0][2]} && ({rights} & 1u))"
         if self.task_file_cancel_experiment:
             slots = ", ".join(f"&{frame}.slot" for frame, _, _ in frames)
-            executor = f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor})"
+            clock, limit = "0", "0"
+            if deadline:
+                clock, limit = self.env[deadline.clock], self.env[deadline.limit]
+                live = " && ".join(f"!{frame}.a0" for frame, _, _ in frames)
+                executor = f"({live} && {executor})"
+            executor = f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, {clock}, {limit})"
         if count == 2:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
@@ -3277,8 +3294,14 @@ class CBackend(NativeBoundsFacts):
             tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
             self.line(f"uni_task *{group}[] = {{{tasks}}};")
             self.line(f"uni_task_file_group({group}, (int[]){{{', '.join(files)}}}, {count}, {executor});")
-        for frame, local, _ in frames:
+        for i, (frame, local, _) in enumerate(frames):
             self.line(f"{local} = {frame}.result;")
+            if deadline:
+                cancelled, expired = deadline.tags[i]
+                self.line(f"{local}.failed = uni_task_file_outcome({frame}.slot, {local}.failed, {cancelled}u, {expired}u);")
+        if deadline:
+            self.indent -= 1
+            self.line("}")
         self.line("#endif")
 
     def stmt(self, n, file_group=None, previous=None):
@@ -3308,11 +3331,11 @@ class CBackend(NativeBoundsFacts):
 
     def emit_statement(self, n, file_group=None, previous=None):
         if file_group is not None:
-            group, frames = file_group
+            group, frames, deadline = file_group
             if any(n is spawn for spawn in group[1:]):
-                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value]))
+                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value], deadline=deadline))
                 if n is group[-1]:
-                    self.task_file_wait(frames)
+                    self.task_file_wait(frames, deadline)
                 return
         k = n.kind
         if n.attrs.get("task_wait"):
@@ -3810,7 +3833,10 @@ class CBackend(NativeBoundsFacts):
                 self.file_groups = None
                 if self.task_file_pair_experiment and self.memory_limit is None:
                     from crank_lang.semantics.task_file_candidates import native_file_read_groups
-                    self.file_groups = native_file_read_groups(fn.children, self.ir)
+                    deadline_group = None
+                    if self.task_file_cancel_experiment:
+                        from crank_lang.backends.c.task_file_single import deadline_group
+                    self.file_groups = native_file_read_groups(fn.children, self.ir, deadline_group=deadline_group)
                 vector_body = self._native_simd_int and self.native_simd_body(fn)
                 self.block(fn.children)
                 if vector_body:
