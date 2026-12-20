@@ -29,7 +29,7 @@ def _project_associated(loader, sites, scope, aliases, program):
     """Resolve concrete Name.Item annotations after all impl signatures are qualified."""
     from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
     concrete = {n.value for n in loader.units
-                if n.kind in {"type", "enum"} and not n.attrs.get("type_params")}
+                if n.kind in {"type", "enum"} and not n.attrs.get("type_params") and not n.attrs.get("distinct")}
     candidates = {}
     for fn in loader.units:
         tag = fn.attrs.get("trait_impl")

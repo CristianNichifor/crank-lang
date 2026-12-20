@@ -6051,9 +6051,10 @@ def compile_source(source):
     diagnostics = list(parser.diagnostics)
     from crank_lang.frontend.modules import PRELUDE_NAMES
     if not diagnostics and (re.search(rf"\b(?:{'|'.join(PRELUDE_NAMES)})", source) or program.attrs.get("enums_read")
+                            or any(trait.attrs["types"] for trait in program.attrs.get("traits", {}).values())
                             or any(node.kind == "import" for node in program.children)):
-        # Imports, the prelude (Host, stdio, Equal) and the error enums of the builtins
-        # need the module loader, which takes the source as an in-memory entry.
+        # The loader binds concrete associated types even in a single file.
+        # It also resolves imports, the prelude and the error enums of builtins.
         from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
         from pathlib import Path

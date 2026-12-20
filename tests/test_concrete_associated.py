@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.frontend import Fault, compile_source as check_inline
 from crank_lang.frontend.modules import ParseCache, compile_path
 from test_traits import compile_source, run_main
 
@@ -34,6 +34,37 @@ class ConcreteAssociatedTests(unittest.TestCase):
     def reject(self, code, source, extra=None):
         with self.assertRaises(Fault) as caught: compile_source(source, extra)
         self.assertEqual(caught.exception.diagnostic.code, code)
+
+    def test_inline_uses_the_same_bindings_as_a_file_without_imports(self):
+        path = Path(__file__).parent / "pass" / "traits-concrete-associated.crk"
+        source = path.read_text()
+        _, _, _, diagnostics = check_inline(source)
+        self.assertEqual(diagnostics, [])
+        _, _, _, diagnostics = check_inline(source.replace("Source.Item", "Source.Unknown"))
+        self.assertEqual([d.code for d in diagnostics], ["E392"])
+
+    def test_distinct_wrapper_is_not_a_record(self):
+        lib = LIB.replace("type Source { value: i32 }", "distinct type Source = i32")
+        lib = lib.replace("self.value", "Source.unwrap(self)")
+        self.reject("E392", MAIN.replace("Source { value: 42 }", "Source.wrap(42)"), {"lib.crk": lib})
+
+    def test_describe_accepts_imported_projection_as_generic_field(self):
+        source = """import lib.{Source, Read}
+import "core:format" as fmt
+type Key(comptime T: Type) { value: T }
+impl(comptime T: Type) fmt.Describe for Key(T) where T: fmt.Describe from fields
+fn main() -> fmt.Error!void {
+    mut scratch = [64]u8 { repeat 0 }
+    mut out = fmt.Writer { out: scratch[0..], used: 0 }
+    let item = Key(Source.Item) { value: 42 }
+    try fmt.Describe.describe(item, mut out)
+    print(out.used)
+}
+"""
+        library = {"lib.crk": LIB}
+        self.assertEqual(run_main(compile_source(source, library)), [str(len("Key { value: 42 }"))])
+        self.reject("E392", source.replace(", Read", ""), library)
+        self.reject("E204", source, {"lib.crk": LIB.replace("pub trait", "trait")})
 
     def test_selected_owner_needs_a_visible_trait(self):
         library = {"lib.crk": LIB}
