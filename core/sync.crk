@@ -311,3 +311,120 @@ test "an occupied endpoint refuses use and close while its peer progresses" {
     assert_equal(try receive(rx), 8)
     try close_receiver(rx)
 }
+
+// A block ring reuses the scalar storage and leases. The cursors are cell
+// offsets, always multiples of width, and the spare slot is a whole block.
+pub error BlockError {
+    include Error,
+    WrongWidth = "channel block width mismatch",
+}
+pub type BlockChannel(comptime T: Type) {
+    private ring: TypedChannel(T),
+    private width: usize
+}
+pub type BlockSender(comptime T: Type) {
+    private end: TypedSender(T),
+    private width: usize
+}
+pub type BlockReceiver(comptime T: Type) {
+    private end: TypedReceiver(T),
+    private width: usize
+}
+
+export fn block_channel(comptime T: Type, width: usize, capacity: usize, allocator: mut Allocator) -> Error!BlockChannel(T)
+where T: Payload {
+    if width == 0 or capacity == 0 or capacity == 18446744073709551615 { fail Error.InvalidCapacity }
+    let count = capacity + 1
+    if width > 18446744073709551615 / count { fail Error.InvalidCapacity }
+    // channel_of adds the last cell itself.
+    let ring = try channel_of(T, width * count - 1, mut allocator)
+    return BlockChannel(T) { ring: move ring, width }
+}
+
+export fn block_sender(comptime T: Type, ch: ref BlockChannel(T)) -> Error!BlockSender(T) {
+    let end = try sender(ch.ring)
+    return BlockSender(T) { end: move end, width: ch.width }
+}
+
+export fn block_receiver(comptime T: Type, ch: ref BlockChannel(T)) -> Error!BlockReceiver(T) {
+    let end = try receiver(ch.ring)
+    return BlockReceiver(T) { end: move end, width: ch.width }
+}
+
+fn next_block(offset: usize, width: usize, length: usize) -> usize {
+    if offset + width == length { return 0 }
+    return offset + width
+}
+
+export fn send_block(comptime T: Type, tx: ref BlockSender(T), values: []T) -> BlockError!void {
+    if values.len != tx.width { fail BlockError.WrongWidth }
+    let cells = view(tx.end.lease.cells)
+    try enter(cells, TX, BUSY)
+    defer store(cells, TX, LIVE)
+    if load(cells, RX) == CLOSED { fail BlockError.Closed }
+    let tail = load(cells, TAIL) as usize
+    let after = next_block(tail, tx.width, tx.end.slots.len)
+    if after == load(cells, HEAD) as usize { fail BlockError.Full }
+    for i in 0..tx.width {
+        atomic.store(T, tx.end.slots[tail + i], values[i], atomic.MemoryOrder.sequentially_consistent)
+    }
+    store(cells, TAIL, after as u64)
+}
+
+export fn receive_block(comptime T: Type, rx: ref BlockReceiver(T), values: mut []T) -> BlockError!void {
+    if values.len != rx.width { fail BlockError.WrongWidth }
+    let cells = view(rx.end.lease.cells)
+    try enter(cells, RX, BUSY)
+    defer store(cells, RX, LIVE)
+    let closed = load(cells, TX) == CLOSED
+    let head = load(cells, HEAD) as usize
+    if head == load(cells, TAIL) as usize {
+        if closed { fail BlockError.Closed }
+        fail BlockError.Empty
+    }
+    for i in 0..rx.width {
+        values[i] = atomic.load(T, rx.end.slots[head + i], atomic.MemoryOrder.sequentially_consistent)
+    }
+    store(cells, HEAD, next_block(head, rx.width, rx.end.slots.len) as u64)
+}
+
+export fn close_block_sender(comptime T: Type, tx: ref BlockSender(T)) -> Error!void {
+    try close_sender(tx.end)
+}
+
+export fn close_block_receiver(comptime T: Type, rx: ref BlockReceiver(T)) -> Error!void {
+    try close_receiver(rx.end)
+}
+
+fn block_refused(result: BlockError!void, expected: BlockError) -> bool {
+    result catch |why| { return why == expected }
+    return false
+}
+
+test "partial blocks stay invisible until publication and an occupied end refuses entry" {
+    mut heap = system_allocator()
+    let ch = try block_channel(u8, 2, 1, mut heap)
+    let tx = try block_sender(ch)
+    let rx = try block_receiver(ch)
+    let cells = view(ch.ring.control)
+    mut output = [2]u8 { repeat 255 }
+
+    try enter(cells, TX, BUSY)
+    atomic.store(u8, tx.end.slots[0], 1, atomic.MemoryOrder.sequentially_consistent)
+    assert(block_refused(send_block(tx, view("hi")), BlockError.Busy))
+    expect_busy(close_block_sender(tx))
+    assert(block_refused(receive_block(rx, mut output), BlockError.Empty))
+    assert_equal(output[0], 255)
+    atomic.store(u8, tx.end.slots[1], 2, atomic.MemoryOrder.sequentially_consistent)
+    store(cells, TAIL, 2)
+    store(cells, TX, LIVE)
+
+    try enter(cells, RX, BUSY)
+    assert(block_refused(receive_block(rx, mut output), BlockError.Busy))
+    expect_busy(close_block_receiver(rx))
+    assert(block_refused(send_block(tx, view("hi")), BlockError.Full))
+    store(cells, RX, LIVE)
+    try receive_block(rx, mut output)
+    assert_equal(output[0], 1)
+    assert_equal(output[1], 2)
+}
