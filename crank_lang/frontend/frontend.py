@@ -3562,10 +3562,11 @@ class Checker(ViewTypes):
                     if self.index_sink is not None and n.kind == "fn":
                         self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
                     if self.mut_view_record(self.ret):
-                        # The caller's one exclusive argument becomes the record's only writable source.
+                        # Calls must lend disjoint slices. The origin checker pins only those the result borrows.
                         mutable = [p for p in params if p.attrs["mutable"]]
-                        if len(mutable) != 1 or mutable[0].attrs["type"].name != "slice":
-                            self.fail("E713", f"View-carrying record {self.ret} has a mut view field and can be returned only from a function with exactly one mut parameter, a mut []T", n, "Keep it in a local or pass it as a parameter.")
+                        if not mutable or any(p.attrs["type"].name != "slice" for p in mutable):
+                            self.fail("E713", f"Returning {self.ret} with a mut view field requires at least one mut parameter, and every mut parameter must be a slice", n,
+                                      "Borrow the writable fields from mut []T parameters.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     self.c_boundary = False

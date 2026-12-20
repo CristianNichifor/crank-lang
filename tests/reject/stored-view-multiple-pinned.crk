@@ -1,0 +1,15 @@
+// expect: E715
+type Writer { out: mut []u8 }
+
+fn choose(a: mut []u8, b: mut []u8, first: bool) -> Writer {
+    if first { return Writer { out: a } }
+    return Writer { out: b }
+}
+
+fn main() {
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    mut w = choose(mut a[0..], mut b[0..], true)
+    b[0] = 1
+    w.out[0] = 2
+}

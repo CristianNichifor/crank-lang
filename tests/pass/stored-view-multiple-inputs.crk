@@ -1,0 +1,74 @@
+type Writer { out: mut []u8 }
+type Sink(comptime T: Type) { out: mut []T }
+type Pair { left: mut []u8, right: mut []u8, label: []u8 }
+
+fn writer(out: mut []u8, scratch: mut []u8) -> Writer {
+    scratch[0] = 1
+    return Writer { out }
+}
+
+fn sink(comptime T: Type, a: mut []T, b: mut []T) -> Sink(T) {
+    b[0] = a[0]
+    return Sink(T) { out: a }
+}
+
+fn choose(a: mut []u8, b: mut []u8, first: bool) -> Writer {
+    if first { return writer(mut a, mut b) }
+    return writer(mut b, mut a)
+}
+
+fn pair(a: mut []u8, b: mut []u8, label: []u8) -> Pair {
+    return Pair { left: a, right: b, label }
+}
+
+fn update(a: mut []u8, b: mut []u8, label: []u8) {
+    mut both = pair(mut b, mut a, label)
+    both.left[0] = both.label[0]
+    both.right[0] = both.left[0] + 1
+    a[0] += 1
+    b[0] += 1
+}
+
+fn main() {
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    mut one = writer(mut a[0..], mut b[0..])
+    b[0] += 3
+    one.out[0] = b[0]
+    assert_equal(a[0], 4)
+    mut other = choose(mut a[0..], mut b[0..], false)
+    other.out[0] = 7
+    assert_equal(a[0], 1)
+    assert_equal(b[0], 7)
+    update(mut a[0..], mut b[0..], "A")
+    assert_equal(a[0], 67)
+    assert_equal(b[0], 66)
+    let n: usize = 1
+    mut bytes = [4]u8 { repeat 0 }
+    mut split = pair(mut bytes[0..2 * n], mut bytes[n + n..], "B")
+    split.left[1] = split.label[0]
+    split.right[0] = split.left[1] + 1
+    assert_equal(bytes[1], 66)
+    assert_equal(bytes[2], 67)
+    mut src = [1]u32 { 17 }
+    mut dst = [1]u32 { 0 }
+    mut output = sink(u32, mut src[0..], mut dst[0..])
+    dst[0] += 1
+    output.out[0] = dst[0] + 1
+    assert_equal(src[0], 19)
+    assert_equal(live_allocations(), 0)
+}
+
+test "returned records pin each possible source until last use" { main() }
+
+test "both buffer owners survive the returned pair and drop after its last use" {
+    mut heap = system_allocator()
+    mut a = try buffer.fill(mut heap, 2, 1 as u8)
+    mut b = try buffer.fill(mut heap, 2, 2 as u8)
+    mut both = pair(mut a[0..], mut b[0..], "C")
+    assert_equal(live_allocations(), 2)
+    both.left[0] = both.right[0] + both.label[0]
+    both.right[1] = both.left[0] + 1
+    assert_equal(both.right[1], 70)
+    assert_equal(live_allocations(), 0)
+}

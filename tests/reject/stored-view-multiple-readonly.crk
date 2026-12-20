@@ -1,0 +1,9 @@
+// expect: E172
+type Pair { left: mut []u8, right: mut []u8 }
+
+fn pair(left: mut []u8, right: mut []u8, text: []u8, reuse: bool) -> Pair {
+    if reuse { right = text }
+    return Pair { left, right }
+}
+
+fn main() {}

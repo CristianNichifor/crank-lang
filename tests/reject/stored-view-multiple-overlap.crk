@@ -1,0 +1,13 @@
+// expect: E112
+type Pair { left: mut []u8, right: mut []u8 }
+
+fn pair(left: mut []u8, right: mut []u8) -> Pair {
+    return Pair { left, right }
+}
+
+fn main() {
+    mut bytes = [4]u8 { repeat 0 }
+    let n: usize = 1
+    mut split = pair(mut bytes[0..2 * n + 1], mut bytes[n + n..])
+    split.left[0] = 1
+}

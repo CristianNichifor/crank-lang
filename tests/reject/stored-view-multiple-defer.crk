@@ -1,0 +1,11 @@
+// expect: E172
+type Pair { left: mut []u8, right: mut []u8 }
+
+fn touch(out: mut []u8) { out[0] = 1 }
+
+fn pair(left: mut []u8, right: mut []u8) -> Pair {
+    defer touch(mut right)
+    return Pair { left, right }
+}
+
+fn main() {}

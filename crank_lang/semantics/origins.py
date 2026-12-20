@@ -1,6 +1,6 @@
-"""Inferred origin sets for non-owning, read-only views.
+"""Inferred origin sets for borrowed views.
 
-A returned view may originate only from read-only slice parameters. Local views
+Returned records with writable fields can borrow mut slice parameters. Local views
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
@@ -389,8 +389,8 @@ class Origins:
         return found
 
     def lend(self, identity, value):
-        """Record where the mut slices in a new binding were taken from: {field: place}, or {None: place},
-        and whether no two fields can write the same storage."""
+        """Record where the mut slices in a new binding were taken from: by literal field,
+        by returned parameter index for calls, or {None: place} for a single place."""
         lent, written = self.lending_places(value), self.field_writes.get(id(value), {})
         apart = sum(map(len, written.values())) == len(set().union(*written.values()))
         if None in lent.values(): self.lent_by.pop(identity, None)
@@ -401,6 +401,15 @@ class Origins:
             fields = {field.value: field.attrs for field in self.ir.records[value.attrs["resolved"].name].children}
             return {name: self.lending_place(held) for name, held in value.attrs["fields"].items()
                     if fields[name]["type"].name == "slice" and fields[name]["mutable"]}
+        if value.kind == "call" and self.mut_view_record(value.attrs["resolved"]):
+            name, arguments = self.ir.call_parts(value)
+            if name in self.summaries:
+                # The call checked these arguments pairwise exclusive. A write through
+                # any result field may therefore use their grants, until a descriptor
+                # is redirected. A scratch argument absent from the summary lends nothing.
+                params = self.ir.functions[name].attrs["params"]
+                return {i: self.lending_place(arguments[i]) for i in self.summaries[name]
+                        if i >= 0 and params[i].attrs["mutable"]}
         return {None: self.lending_place(value)}
 
     def lending_place(self, value):
@@ -843,8 +852,8 @@ class Origins:
             # E!mut V projects from the one mut parameter; the caller pins its argument.
             return info['kind'] == 'parameter' and info['mutable']
         if info['kind'] == 'parameter' and info['mutable'] and info['type'].name == 'slice':
-            # A record with a mut view field returns its function's single mut []T
-            # parameter (frontend E713); the caller pins that argument while it is live.
+            # Only records with writable view fields may return mutable slice
+            # origins. The caller pins the union across all return paths.
             return self.mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
                 and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
@@ -1161,7 +1170,8 @@ class Origins:
                 result = self.function.attrs["return"]
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
-                    self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
+                    self.fail("E713", "A returned record contains a view that cannot leave this function", node,
+                              "Borrow from read-only parameters or static storage. A record with mut view fields may also borrow mut []T parameters.")
                 returns_view = result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result)
                 if returns_view:
                     if roots or result.name != "error": self.validate_view(roots, node, returned=True)
@@ -1251,7 +1261,7 @@ class Origins:
         self.path_views = set()
         self.parents = {}
         self.locks = {}
-        self.lent_by = {}  # a binding -> ({field, or None: the place that its mut slice was taken from}, apart)
+        self.lent_by = {}  # a binding -> (lending_places, apart)
         self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
         # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).
         self.rebound, self.rebound_roots = None, function.children
