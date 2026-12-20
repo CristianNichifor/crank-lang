@@ -35,8 +35,9 @@ Choose one mode and replace the example source with your Crank entry file.
 Add `--network` to any mode for a program using
 [`core:net`](../../docs/reference/net.md). Choose `--backend interpreter`,
 `native`, `wasm` or `direct-wasm`. The two Wasm backends use Node and
-[hosted `env` imports](../../HOST-ABI.md#network-channel). For example, with a service listening
-on the granted loopback endpoint, run the [echo guest](../../tests/fixtures/stream-net.crk).
+[hosted `env` imports](../../HOST-ABI.md#network-channel). With a service
+listening on the granted loopback endpoint, run the
+[echo guest](../../tests/fixtures/stream-net.crk).
 
 ```sh
 ./crank-stream tests/fixtures/stream-net.crk --backend native --network \
@@ -114,6 +115,8 @@ it after the last accept. A wrong source closes the entire batch.
 A single `--timeout` covers the session after launch, including all requests
 and transfers. Batch mode rejects `--idle-timeout` and `--request-bytes`.
 A timeout may terminate the guest before it receives a typed error.
+On Windows the launcher also enforces this budget while a guest has
+stopped reading replies from the private pipe.
 See [batch transfer semantics](../../docs/reference/net.md#ordered-batches).
 
 ## Connect once
@@ -245,6 +248,8 @@ host restores the original mode on success, refusal or timeout and closes
 its inherited copy before launching the guest. The caller retains its
 own listener.
 
+<a id="accept-in-order-on-posix"></a>
+
 ## Accept in order
 
 For a known sequence of clients, add one `--next-peer` per additional
@@ -254,8 +259,8 @@ reserves each client's exact source port. Use `--fd FD` on POSIX or
 Each grant starts a fresh guest. Use [`--also-peer`](#several-connections-in-one-guest)
 instead to retain state in one guest.
 
-This POSIX example serves two
-clients using the [four-byte echo program](../../tests/fixtures/stream-net-exact.crk).
+This POSIX example serves two clients using the
+[four-byte echo program](../../tests/fixtures/stream-net-exact.crk).
 The supervisor passes its listening socket as descriptor 3.
 
 ```sh
@@ -297,8 +302,8 @@ After admission, the host runs a separate relay and guest process per
 peer. Each session closes its own socket on completion, even if a sibling
 has yet to receive input. The host waits for all sessions and reports the
 first failure in grant order. A guest failure leaves siblings running under
-their own timeouts. SIGINT or SIGTERM to the launcher cancels active relays,
-terminates unfinished guests and waits for cleanup. OS operations may delay
+their own timeouts. On POSIX, SIGINT or SIGTERM to the launcher cancels
+active relays, terminates unfinished guests and waits for cleanup. OS operations may delay
 shutdown. Bytes already sent stay delivered. There is no replay.
 
 On Linux, this example uses two independent scratch directories. Each
@@ -311,16 +316,15 @@ client can stage the first record while the other waits for further bytes.
 ```
 
 All four backends support both the standard stream protocol and
-`--network`. Local diagnostics from simultaneous
-guests can interleave. Budget memory, disk and descriptors per guest.
+`--network`. Local diagnostics from simultaneous guests can interleave. Budget memory, disk and descriptors per guest.
 The flag changes scheduling across connections only. Within a guest, task
 execution follows its usual backend rules.
 
 ### Start guests as peers arrive
 
 Use `--peer-workers N` with an inherited POSIX listener or a Windows
-shared listener and 2–32 exact grants. Set N from 1 to 8. This mode is mutually exclusive with
-`--parallel-peers`. Clients connect in grant order. Each admitted guest
+shared listener and 2–32 exact grants. Set N from 1 to 8. This mode is
+mutually exclusive with `--parallel-peers`. Clients connect in grant order. Each admitted guest
 can start before the next peer arrives.
 
 ```sh
@@ -340,7 +344,7 @@ at each accept. Waiting for a slot and compilation are outside that budget.
 A guest or relay failure leaves other grants eligible. After all sessions
 finish, the launcher reports the first failure in grant order. This also
 applies at width one. A build or admission error stops admission and
-cancels active sessions, as do SIGINT and SIGTERM. Previously sent bytes
+cancels active sessions. On POSIX, SIGINT and SIGTERM do the same. Previously sent bytes
 remain delivered. Active relays, guests and private scratch files are
 cleaned up before exit. The supervisor retains the original listener and
 any unaccepted connections.

@@ -1770,8 +1770,8 @@ native builds are **P001**.
   accepted source address and port must match the next grant. Each
   connection gets a fresh guest. No guest receives the listener.
   By default the launcher serves up to eight peers sequentially, stopping
-  on failure. `--parallel-peers` admits all two to eight peers before
-  starting guests. `--peer-workers N` admits up to 32 peers in order and
+  on failure. With `--parallel-peers`, all 2 to 8 peers must be admitted
+  before any guest starts. `--peer-workers N` admits up to 32 peers and
   runs at most N guests at a time, with N from one to eight.
 - On POSIX and Windows the launcher can authorize one
   [guest endpoint request](tools/connected_stream/guest-endpoints.md).

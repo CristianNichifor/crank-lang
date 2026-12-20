@@ -144,10 +144,10 @@ component builds reject the import with E209.
 
 | Import | Core signature | Result |
 | --- | --- | --- |
-| `net_take` | `() -> i32` | −1 for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
-| `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or −1 on failure |
-| `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or −1 on failure |
-| `net_close` | `(i32 handle) -> i32` | Consume handle 1 and return 0 on success or −1 on failure |
+| `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
+| `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or `-1` on failure |
+| `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or `-1` on failure |
+| `net_close` | `(i32 handle) -> i32` | Consume handle 1 and return 0 on success or `-1` on failure |
 
 One claim attempt consumes the grant, including a failed attempt.
 A valid mode that differs from the guest request causes the guest to
@@ -163,8 +163,8 @@ bytes per command by their separate two-byte length field.
 
 ### JavaScript provider
 
-Pass `{ network: provider }` as the third argument of
-[`instantiate(bytes, write, options)`](runtime/js/wasm-runtime.mjs).
+Set `options.network` to an explicit provider and pass the options as
+the third argument of [`instantiate(bytes, write, options)`](runtime/js/wasm-runtime.mjs).
 The provider implements synchronous `take()`, `read(bytes)`,
 `write(bytes)` and `close(handle)` callbacks with the return values
 above. All four must be present for a grant. Supply a separate provider
@@ -177,7 +177,8 @@ returns the number of initialized bytes. Only that prefix reaches the
 guest. A write receives a copy of the input. Return a signed integer
 status. Out-of-range counts, promises and changes to guest memory size
 during a transfer violate the contract. The adapter releases its claim
-before invoking `close`, even if that callback fails. The embedding host
+before invoking `close`, even if that callback fails. Closing an invalid
+handle returns `-1` and leaves the live claim unchanged. The embedding host
 must also release its resources when an instance traps or is abandoned.
 
 ## C exports

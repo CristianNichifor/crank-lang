@@ -81,8 +81,8 @@ an option that depends on its runtime.
   to one worker. Cancellation closes admission, and joining waits for
   previously claimed work.
 - [Scoped worker teams](../../tools/checks/native_team/README.md) let C11 hosts on
-  Windows and POSIX submit bounded batches to a pure Crank export. Cancellation stops new
-  claims. Jobs already running finish before the team releases their storage.
+  Windows and POSIX submit bounded batches to a pure Crank export.
+  Cancellation stops new claims. Jobs already running finish before the team releases their storage.
 - [Parallel file I/O](../design/threads-and-task-io.md#parallel-file-io)
   supports groups of 2 to 32 direct reads, positioned reads, writes and
   syncs with `--target native --threads 2 --parallel-io` on hosted Linux
@@ -109,14 +109,15 @@ an option that depends on its runtime.
   four backends. Hosted Clang and Direct Wasm use the [`env` network
   channel](../../HOST-ABI.md#network-channel) with Node. WASI Preview 1,
   freestanding Wasm and component builds reject `core:net`.
-- On POSIX and Windows guests can request a single dial or accept.
+- On POSIX and Windows, guests can request a single dial or accept.
   [Ordered TCP batches](../reference/net.md#ordered-batches) keep
   application state across two to eight explicitly granted connections.
   One socket is active at a time.
 - The [launcher](../../tools/connected_stream/README.md#accept-in-order)
   can accept up to eight explicitly granted peers in order on an inherited
-  POSIX listener or a Windows shared listener. Each client gets a fresh guest. With `--parallel-peers`, all
-  sessions start after the entire grant list has been admitted. With
+  POSIX listener or a Windows shared listener. Each client gets a fresh
+  guest. With `--parallel-peers`, sessions start after the entire grant
+  list has been admitted. With
   [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
   the launcher admits up to 32 exact grants as slots become available.
   It runs at most eight guests at once. The first
@@ -205,7 +206,7 @@ python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_c
 python3 tools/checks/wasm_thread_probe/run.py
 PYTHONPATH=tests python3 -m unittest test_task_file_writes test_parallel_peers test_stream_names
 python3 -m pytest -rs tests/test_direct_wasm_worker_pool.py tests/test_direct_wasm_worker_stack.py
-python3 -m pytest -rs tests/test_threaded_hosts.py tests/test_native_task_execution.py
+python3 -m pytest -rs tests/test_threaded_hosts.py tests/test_native_task_execution.py tests/test_windows_native_team.py
 ./crank test tests/pass/sync-channel-blocks.crk --backend all
 ./crank test tests/pass/sync-channel-records.crk --backend all
 python3 -m unittest discover -s tests -p 'test_task_scope.py' -k private_record_channel
@@ -268,7 +269,8 @@ with a denied final peer. Run the Windows cases on Windows before
 claiming host parity.
 
 ```sh
-python3 -m pytest -rs tests/test_net_batch.py tests/test_wasm_network_adapter.py
+python3 -m pytest -rs tests/test_net_batch.py tests/test_net_batch_windows.py tests/test_shared_socket_peers.py
+python3 -m pytest -rs tests/test_wasm_net.py tests/test_wasm_network_adapter.py
 python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py tests/test_stream_peers.py tests/test_stream_names.py
 ```
 
