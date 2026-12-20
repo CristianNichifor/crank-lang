@@ -95,3 +95,56 @@ Both parsers reuse the integer conversions in `parse.value` and revisit
 input only on failure. No parser allocation, message formatting, hidden
 error chain or source stack is involved. Programs needing only the type's
 own bounds and a code can continue to call `parse.value`.
+
+## Locating errors in a configuration file
+
+Use [the configuration validator](../../examples/config-location.crk) when
+the input comes from standard input. It reports the duplicate key in
+[malformed.cfg](../../examples/config/malformed.cfg) after the input buffer
+has been released.
+
+```sh
+./crank run examples/config-location.crk <examples/config/malformed.cfg
+```
+
+```text
+line 4 column 1 offset 41 duplicate key
+```
+
+`config_detail.parse(mut allocator, input, mut place)` uses the
+[configuration grammar](../reports/config-format.md) and returns the same
+owned entries in source order. The caller supplies a
+`config_detail.Location`. On a format error it records the zero-based
+byte offset and one-based line and byte column. Each LF starts a line,
+including the LF of CRLF. A tab counts as one byte. An error at the end of
+a line can point just beyond the final byte of content.
+
+| Error | Position |
+| --- | --- |
+| `InvalidUtf8` | First byte of the first invalid or incomplete sequence, even if a syntax error appears earlier |
+| `Syntax` | Start of the syntax diagnostic from `config.parse` |
+| `InvalidEscape` | Backslash of the invalid escape |
+| `DuplicateKey` | First byte of the repeated key |
+
+Successful parsing and `OutOfMemory` leave the record untouched. Create a
+fresh `config_detail.location()` before each independent load if line zero
+will signal a failure without a location. Computing a position rereads the
+prefix only on format errors. Invalid UTF-8 also requires a scan to find
+the invalid sequence because the original diagnostic covers the whole file.
+
+```crk test
+import "core:config_detail"
+
+test "find a duplicate key across sections" {
+    mut heap = system_allocator()
+    mut place = config_detail.location()
+    let data = "[db]\nport=\"1\"\n[db]\n  port=\"2\""
+    config_detail.parse(mut heap, view(data), mut place) catch |why| {
+        assert(why == config_detail.Error.DuplicateKey)
+        assert_equal(place.line, 4)
+        assert_equal(place.column, 3)
+        return
+    }
+    assert(false)
+}
+```
