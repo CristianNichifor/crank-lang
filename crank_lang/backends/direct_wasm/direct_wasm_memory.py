@@ -1600,8 +1600,23 @@ class MemoryEmitter(FunctionEmitter):
             code += part
         return code
 
+    def can_fill_array(self, n, ty):
+        """Small repeat initializers arrive expanded, just like explicit lists.
+        Only coalesce exact integer literals with a uniform byte pattern.
+        Expressions (including traps) still run once per written element."""
+        if n.attrs.get("filled"):
+            return True
+        # At three stores even eight-byte elements save work after charging fill bytes.
+        if len(n.children) < 3 or ty.elem.name not in INTEGER_TYPES:
+            return False
+        first = n.children[0]
+        if first.kind != "literal" or (first.value != 0 and self.layout(ty.elem).size != 1):
+            return False
+        return all(item.kind == "literal" and item.attrs["resolved"] == ty.elem and item.value == first.value
+                   for item in n.children)
+
     def fill_array(self, destination, n, ty):
-        """Code storing the one value of a large { repeat value } in every element at `destination`."""
+        """Store the common value in every element at `destination`."""
         value, size, done = n.children[0], self.layout(ty).size, self.layout(ty.elem).size
         source = value.attrs["resolved"]
         if source != ty.elem:
@@ -1629,7 +1644,7 @@ class MemoryEmitter(FunctionEmitter):
         k = n.kind
         if k not in {"array", "record", "variant"} or n.attrs["resolved"] != ty or self.owns(ty):
             return None
-        if n.attrs.get("filled"): return self.fill_array(destination, n, ty)
+        if k == "array" and self.can_fill_array(n, ty): return self.fill_array(destination, n, ty)
         layout = self.layout(ty)
         written = []
         if k == "variant":
@@ -1955,7 +1970,7 @@ class MemoryEmitter(FunctionEmitter):
                 # already is a valid snapshot; consumers only read or copy it.
                 return storage
             return self.read(storage, ty)
-        if k == "array" and n.attrs.get("filled"):
+        if k == "array" and self.can_fill_array(n, ty):
             destination = self.slot(ty)
             return self.fill_array(destination, n, ty) + destination
         if k in {"array", "record", "variant"}:
