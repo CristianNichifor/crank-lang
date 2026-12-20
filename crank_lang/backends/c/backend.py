@@ -3270,8 +3270,19 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
+    # The private write probe overrides selection and the required FileAccess
+    # right together. Public builds only admit reads.
+    task_file_right = 1
+
+    def task_file_groups(self, fn):
+        from crank_lang.semantics.task_file_candidates import native_file_read_groups
+        deadline_group = None
+        if self.task_file_cancel_experiment:
+            from crank_lang.backends.c.task_file_single import deadline_group
+        return native_file_read_groups(fn.children, self.ir, deadline_group=deadline_group)
+
     def task_file_wait(self, frames, deadline=None):
-        """Finish all reads and publish every result before the first implicit join."""
+        """Finish all operations and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         count = len(frames)
         if deadline and self.file_read_deadlines:
@@ -3290,7 +3301,7 @@ class CBackend(NativeBoundsFacts):
         # Check all rights before a single identity query. On refusal each
         # bundled function still performs its own rights check in spawn order.
         rights = " & ".join(f"{frame}.{argument}->f_rights" for frame, _, _ in frames)
-        executor = f"({frames[0][2]} && ({rights} & 1u))"
+        executor = f"({frames[0][2]} && ({rights} & {self.task_file_right}u))"
         if self.task_file_cancel_experiment:
             slots = ", ".join(f"&{frame}.slot" for frame, _, _ in frames)
             clock, limit = "0", "0"
@@ -3849,11 +3860,7 @@ class CBackend(NativeBoundsFacts):
                 self.joined, self.joined_exit = self.joined_arm(fn.children), None
                 self.file_groups = None
                 if self.task_file_pair_experiment and self.memory_limit is None:
-                    from crank_lang.semantics.task_file_candidates import native_file_read_groups
-                    deadline_group = None
-                    if self.task_file_cancel_experiment:
-                        from crank_lang.backends.c.task_file_single import deadline_group
-                    self.file_groups = native_file_read_groups(fn.children, self.ir, deadline_group=deadline_group)
+                    self.file_groups = self.task_file_groups(fn)
                 vector_body = self._native_simd_int and self.native_simd_body(fn)
                 self.block(fn.children)
                 if vector_body:
