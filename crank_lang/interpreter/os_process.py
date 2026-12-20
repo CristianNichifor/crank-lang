@@ -138,8 +138,15 @@ def run(words, handles):
     if len(handles) < 8 or not words or words[-1] != 0: return FAILED
     # Timed calls put the budget after the descriptors. The extended forms
     # also carry an eight-byte prefix limit at the end.
+    group = len(handles) == 24
+    if group:
+        import signal
+        if _WINDOWS or sys.platform != "linux" or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+            return FAILED
+        if bytes(handles[i] for i in range(12, 16)) != b"\x01\0\0\0":
+            return FAILED
     timeout = None
-    if len(handles) in (12, 20):
+    if len(handles) in (12, 20, 24):
         budget = int.from_bytes(bytes(handles[i] for i in range(8, 12)), "little", signed=True)
         if budget < 0: return FAILED
         timeout = budget / 1000
@@ -167,28 +174,42 @@ def run(words, handles):
             except OSError: stdin = subprocess.DEVNULL
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             limit = (1 << 64) - 1
-            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20):
+            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20, 24):
                 limit = int.from_bytes(bytes(handles[i] for i in range(len(handles) - 8, len(handles))), "little")
             bounded = limit < (1 << 64) - 1
-            if bounded and 0 in (out.fileno(), err.fileno()):
+            if (bounded or group) and 0 in (out.fileno(), err.fileno()):
                 stdin = subprocess.DEVNULL
             try:
-                if bounded:
-                    done = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE,
-                                            stderr=subprocess.PIPE, bufsize=0)
+                if bounded or group:
+                    done = subprocess.Popen(argv, stdin=stdin, start_new_session=group,
+                                            stdout=subprocess.PIPE if bounded else out,
+                                            stderr=subprocess.PIPE if bounded else err, bufsize=0)
                 else:
                     done = subprocess.run(argv, executable=executable, stdin=stdin, stdout=out, stderr=err,
                                           close_fds=True, shell=False, check=False, timeout=timeout)
             except subprocess.TimeoutExpired: return TIMED_OUT
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
-            if bounded:
+            if bounded or group:
                 with done:
                     try:
-                        _bounded(done, out, err, limit, timeout)
+                        if bounded:
+                            _bounded(done, out, err, limit, timeout)
+                        else:
+                            done.wait(timeout=timeout)
                     except BaseException as error:
                         # Popen.__exit__ waits for the child even if kill fails.
-                        done.kill()
+                        try:
+                            # The leader pins this ID only until poll/wait reaps it.
+                            if group and done.returncode is None and done.pid > 1:
+                                # An interrupted poll may have collected the PID before
+                                # setting returncode. Confirm ownership without reaping.
+                                os.waitid(os.P_PID, done.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                                os.killpg(done.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        finally:
+                            done.kill()
                         if isinstance(error, subprocess.TimeoutExpired):
                             return TIMED_OUT
                         raise

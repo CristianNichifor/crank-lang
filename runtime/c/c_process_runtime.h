@@ -123,7 +123,7 @@ static int uni_process_finish(uni_process_stream streams[2]) {
 /* The spawning thread exclusively owns this child until waitpid reaps it.
    A finite wait polls only that PID, leaving the host's SIGCHLD handler alone.
    Recheck completion before acting on expiry, even for a zero budget. */
-static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_process_stream *streams, int result) {
+static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_process_stream *streams, int result, int group) {
     uni_u64 start=0, budget=(uni_u64)timeout_ms*1000000, step=1000000;
     if (!result && timeout_ms>=0) result=uni_process_now(&start);
     while (!result && (timeout_ms>=0 || streams)) {
@@ -166,7 +166,12 @@ static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_proces
         if (nanosleep(&nap,NULL)<0 && errno!=EINTR) result=-1;
     }
     /* Still reap after a racing exit or a failed termination request. */
-    if (result && kill(child,SIGKILL)<0 && errno!=ESRCH) result=-1;
+    if (result) {
+        /* Only the unreaped session leader can pin this group ID. Never
+           signal a group after waitpid has collected the leader. */
+        if (group && child>1 && kill(-child,SIGKILL)<0 && errno!=ESRCH) result=-1;
+        if (kill(child,SIGKILL)<0 && errno!=ESRCH) result=-1;
+    }
     while (waitpid(child,status,0)<0) if (errno!=EINTR) return -1;
     return result;
 }
@@ -177,9 +182,20 @@ static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_proces
    and reap). Extended forms end in a little-endian 64-bit prefix limit. */
 static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *handles, uni_u64 room) {
     if (room<8 || length==0 || length>(1u<<30) || words[length-1]!=0) return -1;
+    int group=room==24;
+    if (group) {
+#if defined(__linux__) && defined(POSIX_SPAWN_SETSID)
+        struct sigaction action;
+        if (handles[12]!=1 || handles[13] || handles[14] || handles[15] ||
+            sigaction(SIGCHLD,NULL,&action)<0 || action.sa_handler!=SIG_DFL ||
+            (action.sa_flags&SA_NOCLDWAIT)) return -1;
+#else
+        return -1;
+#endif
+    }
     if (words[0]==0) return -4;
     int timeout_ms=-1;
-    if (room==12 || room==20) {
+    if (room==12 || room==20 || group) {
         if (handles[11]&128) return -1;
         timeout_ms=handles[8]|(handles[9]<<8)|(handles[10]<<16)|(handles[11]<<24);
     }
@@ -193,7 +209,7 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     uni_process_stream pair[2]={{-1,-1,out,0},{-1,-1,err,0}}, *streams=NULL;
     int prepared=out>=0 && err>=0;
 #ifdef __linux__
-    if (prepared && (room==16 || room==20)) {
+    if (prepared && (room==16 || room==20 || group)) {
         uni_u64 limit=0;
         for (int i=1; i<=8; ++i) limit=(limit<<8)|handles[room-i];
         if (limit!=(uni_u64)-1) {
@@ -208,6 +224,17 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     if (prepared && !posix_spawn_file_actions_init(&actions)) {
         cause=posix_spawn_file_actions_adddup2(&actions,streams ? pair[0].writer : out,1);
         if (!cause) cause=posix_spawn_file_actions_adddup2(&actions,streams ? pair[1].writer : err,2);
+#if defined(__linux__) && defined(POSIX_SPAWN_SETSID)
+        if (!cause && group) {
+            posix_spawnattr_t attrs;
+            cause=posix_spawnattr_init(&attrs);
+            if (!cause) {
+                cause=posix_spawnattr_setflags(&attrs,POSIX_SPAWN_SETSID);
+                if (!cause) cause=posix_spawnp(&child,argv[0],&actions,&attrs,argv,environ);
+                posix_spawnattr_destroy(&attrs);
+            }
+        } else
+#endif
         if (!cause) cause=posix_spawnp(&child,argv[0],&actions,0,argv,environ);
         posix_spawn_file_actions_destroy(&actions);
     }
@@ -215,7 +242,7 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     int status=0, failed=0;
     for (int i=0; i<2; ++i)
         if (pair[i].writer>=0 && close(pair[i].writer)<0) failed=-1;
-    if (!cause) cause=uni_process_wait(child,&status,timeout_ms,streams,failed);
+    if (!cause) cause=uni_process_wait(child,&status,timeout_ms,streams,failed,group);
     for (int i=0; i<2; ++i)
         if (pair[i].reader>=0 && close(pair[i].reader)<0) cause=-1;
     if (cause || lseek(out,0,SEEK_SET)<0 || lseek(err,0,SEEK_SET)<0) {

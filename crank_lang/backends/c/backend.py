@@ -4050,6 +4050,8 @@ class CBackend(NativeBoundsFacts):
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
+            # POSIX_SPAWN_SETSID for Linux group timeouts.
+            header = "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE 1\n#endif\n" + header
             header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
             for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
                 header += self.runtime_text(runtime) + "\n"
