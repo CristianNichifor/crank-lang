@@ -4907,15 +4907,23 @@ def _link_reusing(command, output, *, reusable, published=None):
     edited or replaced output is linked again. Foreign inputs always relink.
     """
     import os
-    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
-                                                    host_target, write_atomic)
+    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, MACHO, TOOL_ENV, compiler_limit,
+                                                    content_key, digest_file, host_target, write_atomic)
     dest = Path(command[command.index("-o") + 1])
+    native = host_target()
+    # ld64 writes object modification times into N_OSO. The object names
+    # already identify their contents, so use deterministic debug maps.
+    # Limit the override to this linker process, including its children.
+    link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
+            compiler_process.run(command, check=True, capture_output=True, text=True,
+                                 timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
-    native = host_target()
+    environment = {name: os.environ.get(name) for name in TOOL_ENV}
+    if link_env is not None:
+        environment["ZERO_AR_DATE"] = link_env["ZERO_AR_DATE"]
     linker = shutil.which(native.system_linker)
     keyed_command = command
     if published is not None:
@@ -4924,7 +4932,7 @@ def _link_reusing(command, output, *, reusable, published=None):
     key = content_key({"format": "unified.native-link.v1", "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
-                       "environment": {name: os.environ.get(name) for name in TOOL_ENV}})
+                       "environment": environment})
     def receipt_for_outputs():
         record = {"key": key, "output": digest_file(dest)}
         if native == COFF:
