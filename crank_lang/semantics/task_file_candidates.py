@@ -225,6 +225,14 @@ def _read_spawn(node, ir):
     if (file is None or into is None or file == into or not {file, into} <= held
             or not held <= ir.binding_info.keys() or handle.get("origins") != held):
         return None
+    position = read_position(args, ir)
+    if position is None: return None
+    return spawn[1], held, position
+
+
+def read_position(args, ir):
+    """Roots read when capturing a simple offset, or None for an unsafe capture."""
+    if len(args) not in (2, 3): return None
     position = set()
     if len(args) == 3:
         argument = args[2]
@@ -240,7 +248,7 @@ def _read_spawn(node, ir):
             if not roots <= ir.binding_info.keys(): return None
             position = {binding} | roots
         elif argument.kind != "literal" or type(argument.value) is not int: return None
-    return spawn[1], held, position
+    return position
 
 
 def _implicit_join(node, binding):

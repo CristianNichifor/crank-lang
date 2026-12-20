@@ -16,6 +16,9 @@ from tools.checks.conformance import checked
 FIXTURE = Path(__file__).parent.resolve() / 'fixtures/task-file-deadline-group.crk'
 
 
+POSITIONED = FIXTURE.with_name('task-file-deadline-at.crk')
+
+
 def generate(ir, pair=True, cancel=True):
     with patch.object(backend, 'TASK_FILE_PAIR_EXPERIMENT', pair), \
             patch.object(backend, 'TASK_FILE_CANCEL_EXPERIMENT', cancel):
@@ -80,6 +83,25 @@ fn main() {{}}
                     file = ir.functions['read'].attrs['params'][0]
                     ir.records[file.attrs['type'].name].attrs['capability'] = False
                 self.assertIsNone(deadline_group(body, ir))
+
+    def test_position_requires_a_simple_independent_offset_and_exact_forwarding(self):
+        source = POSITIONED.read_text()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'at.crk'
+            for old, new in (('mut b, pos)', 'mut b, pos + 1)'),
+                             ('mut into, position)', 'mut into, position + 1)'),
+                             ('mut into, position)', 'mut into, 0)')):
+                with self.subTest(change=new):
+                    path.write_text(source.replace(old, new))
+                    self.assertNotIn('uni_task_file_requested', generate(checked(path)))
+        ir = checked(POSITIONED)
+        body = ir.functions['reads'].children[1].attrs['body']
+        self.assertIsNotNone(deadline_group(body, ir))
+        offset = ir.call_parts(body[8].children[0])[1][-1]
+        roots = ir.binding_info[offset.attrs['binding']]
+        for other in (6, 8, 10):
+            roots['origins'] = set(body[other].children[0].attrs['task_holds'])
+            self.assertIsNone(deadline_group(body, ir))
 
     def test_reject_other_effects_and_policies(self):
         source = FIXTURE.read_text()
@@ -203,7 +225,13 @@ class DeadlineGroupExecutionTests(unittest.TestCase):
         return source
 
     def test_public_group_lifetime_and_dispatch(self):
-        emitter = backend.CBackend(checked(FIXTURE))
+        self.check_public_group(FIXTURE, b'97 120 49\n98 121 50\n', b'0 120 0\n97 121 49\n')
+
+    def test_positioned_progress_does_not_move_the_cursor(self):
+        self.check_public_group(POSITIONED, b'97 121 50\n98 120 49\n', b'0 121 0\n97 120 49\n')
+
+    def check_public_group(self, fixture, success, partial):
+        emitter = backend.CBackend(checked(fixture))
         emitter.task_file_pair_experiment = emitter.task_file_cancel_experiment = emitter.file_read_deadlines = True
         source = self.instrument(emitter.generate()[0], AFTER)
         host = r"""
@@ -232,9 +260,9 @@ int main(int argc, char **argv) {
                     run = subprocess.run([binary, mode], cwd=folder, capture_output=True, timeout=10)
                     self.assertEqual(run.returncode, 0, run.stderr)
                     if mode == 'a':
-                        expected = b'97 120 49\n98 121 50\n'
+                        expected = success
                     else:
-                        progress = b'0 120 0\n97 121 49\n' if mode == 'p' else b'0 0 0\n97 120 49\n'
+                        progress = partial if mode == 'p' else b'0 0 0\n97 120 49\n'
                         expected = b'Error.DeadlineExceeded\n' + progress
                     self.assertEqual(run.stdout, expected)
 

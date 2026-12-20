@@ -4034,12 +4034,12 @@ class CBackend(NativeBoundsFacts):
             if not any(re.search(r"(?m)^[ \t]*uni_task_file_control \*\w+ = uni_task_file_group_enter\(", body)
                        for body in bodies):
                 raise ValueError("--file-read-deadlines with --parallel-file-reads requires a time.cancel_after "
-                                 "parallel group of 2 to 8 implicitly joined tasks forwarding fs.read")
+                                 "parallel group of 2 to 8 implicitly joined tasks forwarding fs.read or fs.read_at")
         if self.file_read_deadlines and not self.task_file_pair_experiment:
             if not any(re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_deadline_enter\(", body)
                        for body in bodies):
                 raise ValueError("--file-read-deadlines requires a time.cancel_after scope with one implicitly joined "
-                                 "task forwarding fs.read")
+                                 "task forwarding fs.read or fs.read_at")
             header += "\n" + self.runtime_text("c_cancel_file_read.h")
             header += "\n" + self.runtime_text("c_task_file_cancel.h")
         elif has_pair or has_group or has_single:

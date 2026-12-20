@@ -513,6 +513,14 @@ thread grant. The build rejects programs with no eligible scope and rejects
 `--memory-limit` and `--emit c`. Build facts record `file_read_deadlines`
 when enabled.
 
+For a positioned read, add a third parameter `position: u64` to the
+forwarding function and use `return try fs.read_at(mut file, mut data, position)`.
+Pass a literal or simple name at the spawn. The captured value must be
+independent of all mutable loans in the group. A positioned read leaves the
+cursor unchanged and needs a regular file. It fails on a FIFO without
+waiting for data. The same rules apply to [mixed groups of cursor and
+positioned reads](../../tests/fixtures/task-file-deadline-at.crk).
+
 For [several reads sharing a deadline](../../tests/fixtures/task-file-deadline-group.crk),
 enable both options together. Build from the repository root with
 
@@ -522,8 +530,8 @@ enable both options together. Build from the repository root with
 
 This combination requires at least one eligible deadline group. In a
 `task.parallel(host)` scope with `join_all`, set one deadline and spawn
-two to eight tasks forwarding `fs.read` as above. Use simple names, disjoint
-loans and implicit joins. The [placement and held-file checks](#t3a-guarded-read-pairs)
+two to eight tasks forwarding `fs.read` or `fs.read_at`. Use simple names,
+disjoint loans and implicit joins. The [placement and held-file checks](#t3a-guarded-read-pairs)
 apply. A FIFO or duplicate identity keeps the whole group on the caller in
 source order. Exclude competing FIFO readers even on fallback. Stable,
 distinct regular files may run together when access times can be reordered.

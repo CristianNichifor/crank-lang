@@ -171,3 +171,54 @@ class FileReadDeadlineTests(unittest.TestCase):
                 check(fifo, 'Error.DeadlineExceeded\n0 0 0\n0 120 49\n', '--release', '--native-lto', 'none')
             finally:
                 os.close(writer)
+
+    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    def test_positioned_deadline_fallback_uses_held_files_once(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / 'out'
+            fixture = FIXTURE.with_name('task-file-deadline-at.crk')
+            built = self.build(fixture, out, FLAG, '--parallel-file-reads', '--threads', '2',
+                               '--release', '--native-lto', 'none')
+            self.assertEqual(built.returncode, 0, built.stderr)
+            def run(expected):
+                result = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
+
+            (root / 'left').write_bytes(b'ab')
+            (root / 'right').write_bytes(b'12')
+            middle = root / 'middle'
+            os.link(root / 'left', middle)
+            # Duplicate file identity serializes all reads. Only the first
+            # read advances its cursor, even when both names refer to one file.
+            run('97 98 50\n98 97 49\n')
+            middle.unlink()
+            os.mkfifo(middle)
+            writer = os.open(middle, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                # A position is invalid for a FIFO. Its pending byte survives
+                # until the ordinary read after the failed group's joins.
+                os.write(writer, b'x')
+                run('Error.ReadFailed\n97 0 50\n98 120 49\n')
+            finally:
+                os.close(writer)
+
+    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    def test_single_positioned_deadline_keeps_offset_and_cursor(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'held').write_bytes(b'ab')
+            source, out = root / 'main.crk', root / 'out'
+            original = (FIXTURE.read_text().replace('into: mut []u8) ->', 'into: mut []u8, pos: u64) ->')
+                        .replace('fs.read(mut file, mut into)', 'fs.read_at(mut file, mut into, pos)')
+                        .replace('tasks, read(mut file, mut into)', 'tasks, read(mut file, mut into, 1)')
+                        .replace('task.parallel(host)', 'task.sequential()'))
+            source.write_text(original.replace('mut into, 1)', 'mut into, 1 + 0)'))
+            self.assertIn(FLAG + ' requires', self.build(source, out, FLAG).stderr)
+            source.write_text(original.rstrip()[:-1] + '    try fs.read(mut file, mut a) print(a[0])\n}\n')
+            built = self.build(source, out, FLAG)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            result = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, 'Error.DeadlineExceeded\n33\n98\n98\n97\n')

@@ -4420,8 +4420,12 @@ descends from the `Host` token like `stdio`.
   input on an exclusively read FIFO. The caller must exclude competing
   readers, including through other handles. The eligible scope sets
   `time.cancel_after` and spawns one implicitly joined task whose entire
-  body forwards `fs.read` with `return try`. Both file and destination
-  are simple mutable loans. The read runs on the caller. Expiry before
+  body forwards `fs.read` or `fs.read_at` with `return try`. Both file and
+  destination are simple mutable loans. For a positioned read, pass a
+  `u64` literal or simple name as the third argument and forward it unchanged
+  by value. A positioned read preserves the cursor and requires a regular
+  file. A positioned FIFO read fails with `ReadFailed` without waiting for
+  data. The read runs on the caller. Expiry before
   reading propagates `task.Error.DeadlineExceeded` at the join and leaves
   the destination untouched. The flag cannot interrupt a syscall already
   in progress or bound an open. Other reads keep their usual behavior.
@@ -4430,7 +4434,9 @@ descends from the `Host` token like `stdio`.
 - Combining `--file-read-deadlines` with `--parallel-file-reads --threads N`
   requires at least one eligible deadline group. Such a group uses
   `task.parallel(host)`, `join_all`, one `time.cancel_after` and two to eight
-  implicitly joined spawns of the forwarding form above. Each forwarding
+  implicitly joined spawns of the forwarding form above. A group can mix
+  cursor and positioned reads. Each captured position must be independent
+  of all the group's mutable loans. Each forwarding
   function returns an error union including both `task.Error` and `fs.Error`.
   The usual independent loan, stability and held-file checks apply. Every
   spawn captures its expiry gate before dispatch. The reads share one
