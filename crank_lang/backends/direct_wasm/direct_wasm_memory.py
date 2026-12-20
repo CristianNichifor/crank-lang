@@ -502,6 +502,13 @@ class MemoryEmitter(FunctionEmitter):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
 
+            if (self.backend.dwarf_slots is not None and is_aggregate(ty)
+                    and self.env[p.value] == local_get(i) and not self.owns(ty)):
+                # By-value parameters can either keep the caller's snapshot
+                # or use a new descriptor in the frame. Only mark the former.
+                from crank_lang.backends.direct_wasm.wasm_dwarf import DIRECT_ADDRESS
+                self.backend.dwarf_slots[id(p)] = DIRECT_ADDRESS
+
     def element_alias(self, binding, ty):
         """An immutable aggregate bound straight from an element of a shared slice parameter."""
         init = binding.children[0]
@@ -3124,6 +3131,12 @@ class MemoryEmitter(FunctionEmitter):
             code += self.release_temporaries(mark)
         return code
 
+    def bind_address(self, binding, pointer):
+        self.env[binding.value] = local_get(pointer)
+        if self.backend.dwarf_slots is not None:
+            from crank_lang.backends.direct_wasm.wasm_dwarf import AliasSlot
+            self.backend.dwarf_slots[id(binding)] = AliasSlot(pointer, self.backend.stack_global)
+
     def emit_statement(self, n):
         k = n.kind
         if k == "drop":
@@ -3186,7 +3199,7 @@ class MemoryEmitter(FunctionEmitter):
                 self.masked_bindings = {**self.masked_bindings, n.attrs["binding"]: mask}
             if n.attrs.get("borrow_alias"):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
-                self.env[n.value] = local_get(pointer)
+                self.bind_address(n, pointer)
                 return code
             if n.attrs.get("match_scrutinee") and niche_tag(self.backend.ir.records.get(ty.name)) and not self.owns(ty):
                 # A by-value niche match only tests this word or extracts its
@@ -3205,11 +3218,11 @@ class MemoryEmitter(FunctionEmitter):
                 # The element cannot change while the binding is in scope, so
                 # bind its address instead of copying it into the frame.
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
-                self.env[n.value] = local_get(pointer)
+                self.bind_address(n, pointer)
                 return code
             if self.plain_alias(n, ty):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
-                self.env[n.value] = local_get(pointer)
+                self.bind_address(n, pointer)
                 self.frozen.add(n.attrs["binding"])
                 return code
             if self.held_in_locals(n, ty): return self.hold_result(n, ty)
@@ -3262,7 +3275,9 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
-            if self.backend.dwarf_slots is not None and ty.name in SCALARS:
+            debug_slot = self.backend.dwarf_slots is not None and (
+                ty.name in SCALARS or (ty.name in self.backend.ir.records and not self.owns(ty)))
+            if debug_slot:
                 # The initializer can reserve more storage. Capture this slot now.
                 frame_offset = self.frame_size - self.layout(ty).size
             if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
@@ -3270,12 +3285,19 @@ class MemoryEmitter(FunctionEmitter):
                 code = self.write_into(address, init, ty)
             else:
                 code = self.transfer(address, init, ty)
-            if self.backend.dwarf_slots is not None and ty.name in SCALARS:
+            if debug_slot and code.startswith(address):
                 from crank_lang.backends.direct_wasm.wasm_dwarf import FrameSlot
-                # A rewrite can fold the address addition into the store.
-                if code.startswith(address) and code.endswith(store(ty)):
+                from crank_lang.backends.direct_wasm.wasm_code import fold_offsets
+                # Match the entire initializer, including every field store.
+                # A rewrite can fold address additions into the stores.
+                if ty.name not in SCALARS:
+                    folded = fold_offsets(code)
+                elif code.endswith(store(ty)):
                     value = code[len(address):-len(store(ty))]
                     folded = local_get(self.frame) + value + store(ty, frame_offset)
+                else:
+                    folded = None
+                if folded is not None:
                     self.backend.dwarf_slots[id(n)] = FrameSlot(
                         self.frame, self.backend.stack_global, frame_offset, (bytes(code), bytes(folded)))
             # Generate initializer before shadowing its name.
