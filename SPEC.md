@@ -402,16 +402,16 @@ intrinsic there is judged for each instance (E172). The order counts: a `mut`
 argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
 every refused argument, bind the value with `let` before the call.
 
-Mutable parameter exclusivity: for the duration of a call, the storage of a
-`mut` argument is reachable only through that parameter. No other argument of
-the call shares its root, except at a field path that diverges from the `mut`
-argument's (disjoint field borrows above) or as a settled read, which is over
-before the callee starts (E112, `Checker.call` in `crank_lang/frontend/frontend.py`, including roots
-nested in argument expressions and the `using` context), no read-only view of the
-root is live (E172), views cannot be stored in mutable bindings (E170) or
-in records except as view fields borrowed from named slice or array bindings,
-pinned while the record is live and returned, also through an error union, only when they borrow read-only
-slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/reference/stored-views.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+During a call, the storage of a `mut` argument is reachable only through
+that parameter. No other argument may share its root except through disjoint
+field paths, provably disjoint subslices or a settled read that finishes
+before the call (E112). This includes roots nested in argument expressions
+and the `using` context. No read-only view of the root may remain live
+(E172). Bare slice views cannot be stored in mutable bindings (E170).
+View fields in records pin their backing storage while the record is live.
+Returned fields follow the origin rules below (E120, E245, E713, E714,
+E715, [stored views](docs/reference/stored-views.md)). There are no mutable
+globals. Backends rely on this exclusivity. Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -751,7 +751,8 @@ each local one must still be live at the assignment (E172).
 No partial moves, implicit owner duplication, replacement of owning bindings,
 slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
-below. Mutable returned views are not supported. A function result may be a
+below. A bare slice result is read-only. Writable slices can be returned
+as fields of a record under the origin rules below. A function result may be a
 fallible view `E![]T` (as `E!ref T`), or `E!Record` or `E!Enum` whose views are all
 read-only: the success value follows the origin rules of the bare `[]T` or
 record, and `try` and every form of `catch` keep those origins, a fallback
@@ -1227,19 +1228,32 @@ stays E110.
 Read-only `for` iteration over a borrowed collection of plain elements copies
 each element out.
 
-Views into locals, value/owning parameters, mutable parameters, temporaries, or
-contexts cannot escape through a return. Local views of temporaries or contexts
+Views into locals, value/owning parameters, temporaries or contexts cannot
+escape through a return. A mutable parameter may back a returned view only
+in a record with writable slice fields, as described below. Local views of temporaries or contexts
 are also rejected, and so is a view of an owned or inline field of a temporary record,
-whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
+whatever the record's own views borrow. A view field may borrow static bytes or a named
 slice or array binding, pinned while the record is live, including view fields of generic
 records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, a field, an
 enum payload and the value of an error union; it is stored in no array, buffer or view (E713).
+
+A function returning a record with a writable slice field must have at least
+one `mut` parameter and every `mut` parameter must be a slice (E713). Such
+a record cannot be the success value of an error union. Read-only fields
+may still borrow read-only slice parameters. The caller must prove exclusive
+access for every mutable argument (E112), even one used only for scratch.
+Disjoint subslices of one root can satisfy this check. At construction, each
+writable field must be disjoint from every other view field (E172), taking
+any reassignment of the slice parameters into account. The caller pins all
+possible result origins across all return paths until the record's last use
+(E715). An argument used only for scratch contributes no result origin.
+
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
 its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
 assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached
 through a mutable place: a view field without `mut` is read-only whatever holds it (E172), and a
-record or enum that was ever assigned a literal may hold static bytes (E171). Views are still rejected in mutable bindings
+record or enum that was ever assigned a literal may hold static bytes (E171). Bare slice views are still rejected in mutable bindings
 (E170), buffer and array elements and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
@@ -1715,7 +1729,17 @@ launch. Zero requests an immediate completion check. At expiry the host
 terminates and reaps the direct child and discards both captures.
 `WaitError.TimedOut` leaves the output builders unchanged. Termination and
 reaping may extend past the budget. The host never relaunches automatically.
-The budget does not bound descendants or temporary storage.
+The time budget does not bound descendants or temporary storage.
+
+For `process.run_limited` and `process.run_timeout`, `limit` bounds the
+bytes appended from each stream separately. On Linux, with a limit below
+the maximum `usize`, the interpreter and hosted native runtime drain both
+streams through nonseekable pipes. Each temporary file holds at most
+`limit + 1` bytes to detect truncation. After the direct child exits, the
+host samples the bytes pending on each pipe and finishes capture without
+waiting for descendants to close their ends. Later writes may fail with a
+broken pipe. Other hosts, `process.run` and the maximum limit use seekable
+temporary files with no bound on the size of the full output.
 
 `core:net` supports one explicitly granted connection on hosted native builds
 and the interpreter. Reachable operations require the `network` permission
@@ -2392,6 +2416,28 @@ descriptors only (E002). `pub(package)` limits importers to the declaring file's
 constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
 
+A command-line collection overrides the manifest entry of the same name.
+Each effective root must name a local directory. Empty paths, embedded NUL
+and URLs are rejected. Crank never downloads a collection or resolves a
+missing root from notes in `crank.lock`. Lock entries use root-relative
+source paths with forward slashes and lowercase SHA-256 digests of the exact
+file bytes. Paths cannot contain empty or hidden components, colons,
+backslashes, NUL, tabs or line breaks. A recorded tree digest must agree
+with the file list. A build verifies source bytes only for dependencies
+it reads. When checking a locked import,
+a file digest mismatch identifies the collection and relative path (E802).
+`crank lock --check` leaves the lock unchanged and returns status 1 for a
+stale lock or 2 for malformed input.
+
+`crank build --reproduce-check` writes `build.json` and repeats the source
+check and build in a fresh temporary directory. The two copies of
+`build.json` must match byte for byte, including the compiler and source
+digests, lock identity, recorded tool versions, flags and output digests.
+Each build's output digests must match its actual artifacts. The check
+excludes the machine-specific make rule `module.d` and never runs commands
+from `build.json`. A mismatch fails the command with E817. Only the first
+build's output remains.
+
 Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file
 of the module for the target.
 
@@ -2634,8 +2680,18 @@ have `try@C error` (the error left the function, or the fallback or handler ran)
 
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
-runs each in a forked process, and Wasm gives each a fresh instance. A compiled
-test has 15 seconds. Standard input is empty on compiled backends. The run ends
+runs each in a forked process, and Wasm gives each a fresh instance.
+`--steps N` sets the interpreter budget per test (default 200000 steps).
+Exhaustion fails that test with R001. For `--backend native`, `wasm`,
+`direct-wasm` or `all`, `--compiled-timeout-ms MS` sets the wall-clock wait
+for each compiled test result (1–2147483647 ms, default 15000). The wait
+can include host startup and excludes compilation. A timeout fails even a
+test expecting a trap. Later tests still run. The two budgets apply
+independently with `all`. An interpreter-only run rejects the compiled
+timeout. Documentation tests inherit these budgets. The compiled timeout
+does not apply to a documentation example's `main`.
+
+Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
@@ -3150,6 +3206,29 @@ pointer operation below is **E212** on every other target, with or without an
 - Casting between a pointer and a function or `CFn` is **E377**.
 - `core:` modules declare no `extern "C"` item (**E374**).
 
+The author of unsafe code must uphold these [pointer lifetime
+rules](docs/reference/c-interop.md#pointer-and-callback-lifetimes).
+
+- A copy, offset or cast preserves the original allocation and cannot
+  extend the accessible range or confer write access. Every intermediate
+  offset must stay in range or one past the end without wrapping. A pointer
+  one past the end can step back but cannot be dereferenced.
+- Raw pointers may alias. Access must respect active checked loans, even
+  during callbacks. Access an exclusive loan only through that loan or a
+  pointer derived from it. The typed-view rule above still applies.
+- The whole object must fit in the authorized range. Meet the target's
+  alignment requirements for conversions, typed views and accesses. Read
+  only initialized values. Struct padding is not initialized data.
+- Keep the backing storage alive and stationary through the last access.
+  Relocation, release or reset invalidates existing pointers. Reusing the
+  address does not revive them. A slice argument to C expires on return.
+  Retaining a callback does not retain its data. A separately retained raw
+  pointer needs an explicit lifetime agreement with C. Revoke access before
+  cleanup on both ordinary and error exits. A trap promises no cleanup.
+- Foreign code and native providers must respect the original storage
+  permissions and release protocol. A raw alias grants no right to access
+  runtime metadata or free guest storage.
+
 ### Declarations from a C header: `crank bindgen`
 
 `./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
@@ -3512,6 +3591,17 @@ points to the first non-digit after the optional sign, or the end for a lone
 sign. OutOfRange points to the minus sign for negative values or the first
 digit that puts the prefix above limit. No input borrow survives in the
 record. See [error context](docs/reference/error-context.md).
+
+`parse.signed_decimal(text: []u8, lower: i64, upper: i64, detail: mut
+parse.DecimalDetail) -> parse.Error!i64` accepts signed decimal integers
+in the inclusive interval from `lower` through `upper`. Success leaves the
+record unchanged. Failure copies the same fields as `unsigned_decimal`.
+Syntax errors take precedence, with the same Empty and BadCharacter
+locations. For well-formed input, an empty interval gives OutOfRange at
+the end. Otherwise OutOfRange points to byte zero if the sign (including
+an implicit plus) excludes the interval, to the first digit that puts the
+magnitude above the allowed maximum for that sign, or to the end if the
+magnitude falls short.
 
 ## JSON library
 
@@ -3939,13 +4029,21 @@ computations keep their results across executors. The order of competing
 atomic operations can vary, including which task wins a compare-exchange.
 
 The experimental [Wasm worker command](docs/reference/wasm-workers.md)
-runs eligible compute-only groups on Clang Wasm with the caller and one to
-eight Node workers. It uses shared memory and Wasm atomic instructions for
+runs eligible compute-only groups with the caller and one to eight Node
+workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
+Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
 are integers or booleans. The command rejects allocation, nested groups
-and host I/O. It grants no parallel
-execution to ordinary Wasm builds.
+and host I/O. Ordinary Wasm builds remain sequential.
+
+Clang excludes recursion. Direct supports guarded recursion on a separate
+64,512-byte stack per participant. The caller initializes fresh fixed shared
+memory once. Workers start on demand and cannot receive host capabilities.
+Cancellation tokens carry their value at spawn. Published work is never
+retried. After 65,535 submissions, later groups run on the caller. A worker
+trap, timeout or invalid completion fails the invocation. Its shared memory
+is discarded after teardown.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -4358,6 +4456,16 @@ to the next field. An empty record or a complete tie returns false.
 Enums compare variants in declaration order and then the active payload,
 comparing named fields as for records. E226 and E227 apply. Only `Equal`
 and `Ordered` support `from fields` (E220 for another trait).
+
+A generic record declared in this module can also derive `Ordered`, as in
+`impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields`.
+The usual generic impl head and coherence rules apply. Bounds precede
+`from fields` and must establish `Ordered` for every field even when the impl
+is unused (E223). The record must implement the standard `Equal` trait for
+every type argument covered by the ordering. After matching the two impl
+heads, the ordering bounds must imply the equality bounds (E229). Calls
+specialize the generated method like any other generic impl. Deriving
+`Ordered` for generic enums or `Equal` for generic types remains E220.
 
 Trait parameters, associated types of a concrete type, field derivation
 for `Hash` and `Describe`, and bounds on data declarations remain open.
