@@ -7,6 +7,7 @@ import unittest
 from crank_lang.tooling.bindgen import Unmapped, generate
 
 LAYOUT = Path(__file__).resolve().parent / 'fixtures/bindgen/layout.h'
+PROMOTION = LAYOUT.with_name('promotion.h')
 
 
 @unittest.skipUnless(shutil.which('clang'), 'needs clang')
@@ -78,6 +79,31 @@ type AlignedPayload = aligned_payload
         self.assertEqual(text.count('extern "C" type aligned_payload {'), 1)
         self.assertIn('type AlignedPayload = aligned_payload', text)
         self.assertIn('extern "C" fn read_aligned(payload: aligned_payload) -> u64;', text)
+
+    def test_included_records_complete_only_for_successful_by_value_uses(self):
+        self.header = PROMOTION
+        for target in ('x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'):
+            with self.subTest(target=target):
+                text, skipped = self.generate(target, pattern='^packet_(read|take)$')
+                self.assertEqual(skipped, [])
+                self.assertNotIn('extern "C" type packet;', text)
+                self.assertEqual(text.count('extern "C" type packet {'), 1)
+                self.assertIn('type Packet = packet', text)
+                self.assertIn('fn packet_read(p: NullablePtr(Packet)) -> u64;', text)
+                self.assertIn('fn packet_take(p: Packet) -> u64;', text)
+
+                text, skipped = self.generate(target, pattern='^packet_compare$')
+                self.assertEqual(skipped, [])
+                self.assertNotIn('extern "C" type packet;', text)
+                self.assertEqual(text.count('extern "C" type packet {'), 1)
+                self.assertIn('fn packet_compare(left: NullablePtr(packet), right: packet) -> u64;', text)
+
+                text, skipped = self.generate(target, pattern='^(packet_read|envelope_take)$')
+                self.assertEqual(skipped, ["envelope_take: struct envelope has the bit field 'flag'"])
+                self.assertEqual(text.count('extern "C" type packet;'), 1)
+                self.assertNotIn('extern "C" type packet {', text)
+                self.assertNotIn('fn envelope_take(', text)
+                self.assertIn('fn packet_read(p: NullablePtr(Packet)) -> u64;', text)
 
     def test_flags_cannot_silently_change_the_data_model(self):
         for target in ('x86_64-pc-windows-msvc', 'i386-unknown-linux-gnu', 'arm64-apple-macosx14.0'):

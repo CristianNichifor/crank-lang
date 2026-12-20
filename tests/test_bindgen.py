@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'tests/fixtures/bindgen/demo.h'
 LAYOUT = HEADER.with_name('layout.h')
+PROMOTION = HEADER.with_name('promotion.h')
 
 
 def crank(*words):
@@ -161,6 +162,28 @@ fn main() -> i32 {
                         self.assertNotEqual(built.returncode, 0)
                         self.assertIn('E213', built.stdout + built.stderr)
                         self.assertIn(problem, built.stdout + built.stderr)
+
+    def test_included_record_builds_with_pointer_and_by_value_imports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source, obj = folder / 'main.crk', folder / 'promotion.o'
+            subprocess.run(['clang', '-c', str(PROMOTION.with_suffix('.c')), '-o', str(obj)], check=True)
+            bound = crank('bindgen', str(PROMOTION), '--match', '^packet_(ref|read|take)$')
+            self.assertEqual(bound.returncode, 0, bound.stderr)
+            self.assertEqual(bound.stderr, '')
+            source.write_text(bound.stdout + """
+fn main() -> i32 {
+    unsafe {
+        print(packet_read(packet_ref()) + packet_take(Packet { count: 40 }))
+    }
+    return 0
+}
+""")
+            built = crank('build', str(source), '--target', 'native', '--foreign-object', str(obj),
+                          '--foreign-header', str(PROMOTION), '-o', str(folder / 'out'))
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True, check=True)
+            self.assertEqual(ran.stdout, '42\n')
 
     def test_aligned_record_builds_and_passes_by_value(self):
         with tempfile.TemporaryDirectory() as temp:

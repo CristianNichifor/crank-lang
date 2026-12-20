@@ -207,9 +207,9 @@ class Header:
         if decl is None: raise Unmapped(f"struct {name} is not declared")
         if decl.get("tagUsed") == "union": raise Unmapped(f"'{name}' is a union")
         name = _name(name)
-        if name in self.emitted:
-            if self.emitted[name] == "opaque" and not by_pointer and decl.get("completeDefinition"): pass
-            else: return name
+        emitted = self.emitted.get(name)
+        if emitted and not (emitted == "opaque" and not by_pointer and decl.get("completeDefinition")):
+            return name
         if not decl.get("completeDefinition") or (by_pointer and not decl["_main"]):
             if not by_pointer: raise Unmapped(f"struct {name} is incomplete and passed by value")
             self.emitted[name] = "opaque"
@@ -317,7 +317,10 @@ class Header:
                 self.published.update(self.pending_emitted)
                 self.names.update(self.pending_names)
                 self.lines.extend(self.pending)
-        return self.lines
+        # A later by-value use can complete an earlier opaque dependency.
+        # Retire the opaque declaration only after the definition is published.
+        completed = {f'extern "C" type {name};' for name, kind in self.published.items() if kind == "record"}
+        return [line for line in self.lines if line not in completed]
 
     def declaration(self, decl, wanted):
         kind, name = decl.get("kind"), decl.get("name")
