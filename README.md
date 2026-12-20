@@ -49,16 +49,20 @@ change. The Python compiler remains authoritative.
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
 | [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
 | [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · merged as `af514bef` | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
-| [Nightly](docs/status/production-readiness.md#nightly) | Trait bounds on records and enums, concrete associated types, derived hashing and descriptions, flat record arguments in borrowed methods, grouped read deadlines, block channels, floating-point Wasm workers, Direct Wasm artifact reuse and native statement coverage |
+| [#260](https://github.com/CristianNichifor/crank-lang/pull/260) · merged as `679d3855` | Record and enum bounds, concrete associated types, derived hashing and descriptions, scoped POSIX worker teams, ordered TCP batches and guarded file writes |
+| [#261](https://github.com/CristianNichifor/crank-lang/pull/261) · merged as `5ce5d339` | Mixed file operations with `--parallel-io`, rolling TCP admission with `--peer-workers` |
+| [Nightly](docs/status/production-readiness.md#nightly) | Windows worker teams, hosted Wasm network grants, nested record arguments in borrowed methods, record-valued function calls and checked guard normalization |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
-for backend coverage, opt-in features and remaining limits. The 34 passing
-checks for #259 cover the merged snapshot. Nightly changes have separate tests.
+for backend coverage, opt-in features and remaining limits. All 34 checks
+passed on #261. Nightly changes have separate tests.
 
 ## Choose a feature
 
 | Goal | Start here | Boundary |
 | --- | --- | --- |
+| Understand a diagnostic | [`./crank --explain E172`](docs/reference/diagnostic-explanations.md) | Add `--json` for editor integration. Some codes have several meanings. |
+| Find a retained bounds check | `./crank --explain-checks FILE --json` | Reports native element accesses. The [source-shape inventory](tools/checks/rule_inventory/README.md) compares equivalent programs across spellings. |
 | Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
 | Mix reads, writes and syncs on independent files | [Parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io) | Use `--parallel-io --threads 2` for groups of 2 to 32 on hosted native Linux or macOS. Check file stability, exclusive output access and independent storage budgets first. |

@@ -4,8 +4,10 @@
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
 `038f953a`. [#259](https://github.com/CristianNichifor/crank-lang/pull/259)
-merged as `af514bef` after 34 checks passed. The [nightly changes](#nightly) have separate
-tests. All four [self-hosting prerequisites](completeness.md) F22–F25
+merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianNichifor/crank-lang/pull/260) and
+[#261](https://github.com/CristianNichifor/crank-lang/pull/261) merged as
+`679d3855` and `5ce5d339`. Both passed 34 checks. The [nightly changes](#nightly)
+have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
 | Capability | Merged through #258 | Added in #259 | Limit at #259 |
@@ -43,8 +45,21 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-These changes follow the snapshot verified by CI for #259. Check the target host before relying on
-an option that depends on its runtime.
+This section includes the features merged in #260 and #261. The Windows
+team adapter and Windows guest endpoint requests, the two hosted Wasm
+network adapters and the following compiler changes came after #261.
+
+- [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
+  comparisons and literal offsets against the original typed expressions.
+  [Fault injection tests](../../tests/test_guard_validation.py) verify that
+  rejected proposals leave the runtime checks in place. Other analyses still
+  have their own proof rules.
+- [Function values](../../tests/test_function_record_abi.py) can receive and
+  return nonempty plain records with public scalar fields. Borrowed trait
+  methods can also receive nested plain records.
+- [Diagnostic explanations](../reference/diagnostic-explanations.md) and
+  [source-shape comparisons](../../tools/checks/rule_inventory/README.md)
+  distinguish program rejection from checks kept in valid code.
 
 ### Language and libraries
 
@@ -59,8 +74,8 @@ an option that depends on its runtime.
   record or enum can refer to an [associated type](../reference/iteration.md)
   when exactly one visible trait supplies a direct binding.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
-  defaults, nested typed error results and flat record arguments with public
-  scalar fields. Exclusive views remain call-scoped. The separate
+  defaults, nested typed error results and nested record arguments with public
+  scalar leaves. Exclusive views remain call-scoped. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
   mutable slice parameters when the checker proves disjointness.

@@ -10,7 +10,10 @@ The implementation history up to 2026-12-10 is in
 The [backend and feature matrix](docs/status/production-readiness.md) compares
 the features merged through [#258](https://github.com/CristianNichifor/crank-lang/pull/258)
 with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as `af514bef`.
-Nightly changes have separate tests. The results for #259 apply to its merged snapshot.
+[#260](https://github.com/CristianNichifor/crank-lang/pull/260) added scoped teams and ordered TCP batches.
+[#261](https://github.com/CristianNichifor/crank-lang/pull/261) added mixed file scheduling
+and streaming peer admission. Both merged after 34 checks passed per PR.
+Nightly changes have separate tests.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -30,7 +33,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #259, nightly additions and private experiments.
+features merged through #261, nightly additions and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
@@ -40,8 +43,8 @@ features merged through #259, nightly additions and private experiments.
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
   views remain call-scoped. Nightly supports inherited defaults,
-  [typed errors](tests/pass/dyn-fallible.crk) and [flat records](tests/pass/dyn-record.crk)
-  with public scalar fields as method arguments. The separate
+  [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
+  with public scalar leaves as method arguments. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
   Nightly extends this to [generic records](tests/pass/traits-derived-generic-order.crk)

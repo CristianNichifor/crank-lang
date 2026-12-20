@@ -1543,6 +1543,16 @@ its address taken in the function holds none, but a read-only record parameter.
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
   dropped when another operand of the same condition may write the index.
+- Native and Direct Wasm can use the same guard facts for reversed or
+  negated comparisons and for nested checked `usize` additions of literal
+  offsets. For example, `!(i >= s.len)` implies `i < s.len`, while
+  `i != s.len` alone does not. Normalization leaves the evaluated expressions
+  intact. A separate validator checks that the original branch forces the
+  comparison, the comparison has the same truth value for every ordering,
+  and the offset matches the same binding and literal sum. Validation
+  examines at most 64 guard nodes and eight literal additions per offset.
+  If validation fails, that proposal supplies no fact. The ordinary rules
+  for writes and stable views still apply.
 - Length facts: `a.len <= b.len`, `<` or `==` between two stable views (also `!=`
   negated) records `(("covers", b), a, 0)`, so an index proven below `a.len` is
   below `b.len`, also through a chain of views. `a.len >= L` with a literal `L`
