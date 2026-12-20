@@ -182,8 +182,9 @@ extern void uni_host_sleep_ns(uni_i64);
 C_WASI_SLEEP = """__attribute__((import_module("wasi_snapshot_preview1"), import_name("poll_oneoff")))
 extern int uni_wasi_poll_oneoff(const void *, void *, uni_u32, uni_u32 *);
 static void uni_host_sleep_ns(uni_i64 nanos) {
-    uni_u64 subscription[6] = { 0, 0, 1, (uni_u64)nanos, 0, 0 }, event[4]; uni_u32 count = 0;
-    if (uni_wasi_poll_oneoff(subscription, event, 1, &count)) __builtin_trap();
+    uni_u64 subscription[6] = { 0, 0, 1, (uni_u64)nanos, 0, 0 }, event[4] = { 0, 0xffff, 0, 0 }; uni_u32 count = 0;
+    /* Exactly one clock event with no error. Ignore padding above the tag. */
+    if (uni_wasi_poll_oneoff(subscription, event, 1, &count) || count != 1 || (event[1] & 0xffffff)) __builtin_trap();
 }
 """
 # WASI preview 1 errno: ACCES, PERM, NOTCAPABLE; NOSYS, NOTSUP.
@@ -295,6 +296,7 @@ def _op(code):
 
 
 I32_EQZ, I32_ADD, I32_SUB, I64_EQZ, I64_LT_S, I64_LE_S, I64_SUB = 0x45, 0x6a, 0x6b, 0x50, 0x53, 0x57, 0x7d
+I32_NE, I32_OR = 0x47, 0x72
 I64_DIV_U, I64_REM_U, I32_WRAP_I64 = 0x80, 0x82, 0xa7
 
 
@@ -393,8 +395,14 @@ def install_wasi_io(backend, needed, node):
         code = (local_get(0) + const(0, "i64") + _op(I64_LE_S) + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
                 + const(sleep_base + 16, "i32") + const(MONOTONIC_CLOCK, "i32") + memory_op("i32.store")
                 + const(sleep_base + 24, "i32") + local_get(0) + memory_op("i64.store")
+                # Poison the event errno and reset the count before every poll, including retries.
+                + const(sleep_base + 56, "i32") + const(65535, "i32") + memory_op("i32.store")
+                + const(sleep_base + 80, "i32") + const(0, "i32") + memory_op("i32.store")
                 + const(sleep_base, "i32") + const(sleep_base + 48, "i32") + const(1, "i32") + const(sleep_base + 80, "i32")
                 + call(imports["poll_oneoff"])
+                + const(sleep_base + 80, "i32") + memory_op("i32.load") + const(1, "i32") + _op(I32_NE) + _op(I32_OR)
+                + const(sleep_base + 56, "i32") + memory_op("i32.load16_u") + _op(I32_OR)
+                + const(sleep_base + 58, "i32") + memory_op("i32.load8_u") + _op(I32_OR)
                 + OP["if"] + BLOCK_VOID + OP["unreachable"] + OP["end"])
         backend.module.define_function(sleep, (), code)
         functions["sleep_ns"] = sleep

@@ -20,8 +20,14 @@ Elapsed time is `time.now(clock) - start`; wall-clock seconds and nanoseconds
 are `time.as_seconds(wall)` and `time.as_nanos(wall) - time.as_seconds(wall) *
 1000000000`. Natively the calls are `clock_gettime`, `timespec_get` and
 `nanosleep`; under `--wasi` they are `clock_time_get` and `poll_oneoff`; other
-Wasm hosts serve `env.monotonic_ns`, `env.wall_ns` and `env.sleep_ns`. A host
-that refuses a clock call traps: no time is better than a wrong one.
+Wasm hosts serve `env.monotonic_ns`, `env.wall_ns` and `env.sleep_ns`. A refused
+clock call traps, including an error in a WASI clock event. A nonpositive
+sleep or a sleep on the test clock makes no clock or wait call.
+
+The JavaScript runner accepts synchronous `io.monotonic_ns()`, `io.wall_ns()`
+and `io.sleep_ns(nanos)` callbacks. Use nanoseconds as BigInt values and throw
+on refusal. A simulated wait should advance the simulated monotonic clock.
+An early wake causes another wait for the remaining span.
 
 ```crk
 fn main(host: Host) -> task.Error!void {

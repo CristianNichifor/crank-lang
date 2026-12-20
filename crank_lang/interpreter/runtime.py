@@ -1549,7 +1549,8 @@ class Interpreter:
             try: raw = self.random_bytes(len(into))
             except PermissionError: return -5
             except NotImplementedError: return -2
-            except OSError as error: return -2 if error.errno == errno.ENOSYS else -1
+            except OSError as error:
+                return -2 if error.errno in (errno.ENOSYS, getattr(errno, "ENOTSUP", errno.ENOSYS)) else -1
             if len(raw) != len(into): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return 0
@@ -1643,10 +1644,14 @@ class Interpreter:
             self.identity_counter += 1
             return self.identity_counter
         if name == "live_allocations": return self.live
-        if name == "__time_monotonic_ns": return self.monotonic_ns()
-        if name == "__time_wall_ns": return self.wall_ns()
-        if name == "__time_sleep_ns":
-            self.sleep_ns(self.expr(args[0]))
+        if name in {"__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns"}:
+            nanos = self.expr(args[0]) if name == "__time_sleep_ns" else None
+            try:
+                if name == "__time_monotonic_ns": return self.monotonic_ns()
+                if name == "__time_wall_ns": return self.wall_ns()
+                self.sleep_ns(nanos)
+            except (OSError, OverflowError) as error:
+                raise Fault("R003", "Host clock operation failed", n.token) from error
             return None
         if name == "byte_builder.with_capacity_in":
             arena = self.ref(args[0].children[0]).get()

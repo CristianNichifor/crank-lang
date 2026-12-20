@@ -179,6 +179,8 @@ function status(value) {
 }
 
 const utf8 = new TextDecoder('utf-8');
+// Environment names match exactly. Preserve a leading BOM and never substitute U+FFFD.
+let envName;
 const encodeStrings = text => new TextEncoder().encode(text);
 
 export function decodeOutput(bytes) {
@@ -350,7 +352,14 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       return payload.length;
     },
     env(namePtr, nameLength, ptr, capacity) {
-      const name = utf8.decode(view(namePtr, nameLength).slice());
+      const key = view(namePtr, nameLength).slice();
+      let name;
+      envName ??= new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+      try { name = envName.decode(key); }
+      catch (error) {
+        if (error instanceof TypeError) return -1; // No JS string has this UTF-8 encoding.
+        throw error;
+      }
       const value = io.env && Object.hasOwn(io.env, name) ? io.env[name] : undefined;
       if (value === undefined) return -1;
       const payload = encodeStrings(value);
@@ -439,6 +448,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       return io.wall_ns ? BigInt.asIntN(64, BigInt(io.wall_ns())) : BigInt(Date.now()) * 1000000n;
     },
     sleep_ns(nanos) {
+      if (io.sleep_ns) return synchronous(io.sleep_ns(nanos));
       const milliseconds = Math.ceil(Number(nanos) / 1e6);
       if (milliseconds > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
     },
