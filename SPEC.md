@@ -2294,7 +2294,8 @@ The bundled modules that allocate or write into given space fail with few enums:
 | --- | --- | --- |
 | `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
-| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
+| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `utf8_stream.finish`, `text.from_bytes`, `text_builder.finish` |
+| `utf8_stream.Error` | `utf8.Error`, `StreamTooLong` | `utf8_stream.feed` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
 | `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
@@ -2968,7 +2969,9 @@ With `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT`, the host opens a regular
 input file and creates a new output file exclusively. Each name must be a
 single filename in its granted directory. This mode inherits no standard
 streams. The transform receives bytes only. A failure can leave partial
-output in the new file.
+output in the new file. The host checks the input type before opening it
+and checks the held descriptor again. A concurrent replacement can still
+block the open beyond the deadline.
 
 ## Native scalar C imports
 
@@ -3440,7 +3443,9 @@ A generic record or enum may put trait bounds after its parameter list, as in
 traits with `+`. Each bound names a declared type parameter and a trait
 visible in the declaring module (E220). Every concrete application must
 satisfy all its bounds (E223), including nested applications and those first
-formed during function specialization. A symbolic use can defer that check
+formed during function specialization. A concrete application in a field
+of a generic data declaration is checked even when that declaration is
+unused. A use that depends on a type parameter can defer the check
 until specialization. A function's own bounds determine the methods it may
 use on its type parameters.
 
@@ -3558,6 +3563,17 @@ including truncation, overlong forms, surrogate encodings and values above U+10F
 Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validation
 performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
+
+For chunked input, `utf8_stream.new()` in `core:utf8_stream` creates a
+`Validator`. Each `feed(mut state, chunk)` continues the previous chunk
+without allocating or retaining the input. `valid_bytes(state)` returns
+the `u64` byte length of the complete valid prefix. It excludes any pending
+or malformed sequence. Malformed input causes `InvalidUtf8` on this and
+all subsequent calls to `feed` or `finish`. If the total byte count including
+pending bytes would exceed the `u64` limit, `feed` fails with `StreamTooLong`
+before consuming the chunk. The read-only `finish(state)` returns the
+`u64` count of Unicode scalars or `InvalidUtf8` for malformed or incomplete
+input. An incomplete sequence can still be completed by a later chunk.
 See the [library and echo protocol](docs/reference/utf8.md).
 
 ## Format writer library
@@ -4029,6 +4045,17 @@ Provider resource effects are tracked separately from owner lifetime provenance.
 Freestanding programs must prove all reachable allocations fixed-region-only,
 and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
 See docs/reference/allocator-authority.md for the closed-provider boundary.
+
+## String map removal
+
+In [`core:map`](docs/reference/map.md), `map.take_ordered(V, mut m, key)`
+removes an entry and transfers its value to the caller, preserving the
+relative iteration order of all surviving entries. Like `take`, it compares
+key bytes without validation. A missing or malformed key returns
+`KeyNotFound` and leaves the map unchanged. Ordered removal needs no extra
+allocation. It can shift the remaining suffix and scan the full index.
+Ordinary `take` and `remove` fill the gap with the last entry. Reinserting
+an absent key appends it.
 
 ## Nominal copyable-key policies
 
@@ -4518,8 +4545,8 @@ and positional payload must satisfy `Ordered`, including generic bounds
 which `less` succeeds in either direction decides the order. Ties advance
 to the next field. An empty record or a complete tie returns false.
 Enums compare variants in declaration order and then the active payload,
-comparing named fields as for records. E226 and E227 apply. Only `Equal`
-and `Ordered` support `from fields` (E220 for another trait).
+comparing named fields as for records. E226 and E227 apply. Only `Equal`,
+`Hash` and `Ordered` support `from fields` (E220 for another trait).
 
 A generic record declared in this module can also derive `Ordered`, as in
 `impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields`.
@@ -4531,8 +4558,24 @@ heads, the ordering bounds must imply the equality bounds (E229). Calls
 specialize the generated method like any other generic impl. Deriving
 `Ordered` for generic enums or `Equal` for generic types remains E220.
 
+For a declared or imported trait named `Hash` with
+`fn hash(self: ref Self) -> u64`, `impl Hash for T from fields` generates
+a shared method for a record or non-generic enum declared in this module.
+T must implement `Equal` (E229). Each field and positional payload must
+implement `Hash` (E223). Generic records follow the same bound and
+coherence rules as derived ordering. Generic enums require a handwritten
+implementation (E220).
+
+The [derived hash](docs/reference/derived-hash.md) starts at
+`14695981039346656037`. Each word updates the accumulator with
+`int.wrapping_mul(accumulator ^ word, 1099511628211)`. Records contribute
+one hash per field in declaration order. Enums contribute the zero-based
+variant index, followed by the active positional payload hash or one hash
+per named payload field in declaration order. This mix is unkeyed. Authors
+of custom implementations must ensure that equal values have equal hashes.
+
 Trait parameters, associated types of a concrete type and field derivation
-for `Hash` and `Describe` remain open.
+for `Describe` remain open.
 
 ## Borrowed trait parameters
 
@@ -4555,15 +4598,21 @@ Other arguments in a call creating a shared view must be names or literals.
 For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
 A mutable capture is rejected (E171). These restrictions apply in either
 argument order, before implicit conversions and constant folding.
-When creating or forwarding an exclusive view or calling a method through
-one, other arguments must be by-value scalars. They may use names, literals,
+When creating or forwarding an exclusive view, other arguments must be
+by-value scalars. A method call through an exclusive view may also take
+records by name. In both cases scalar arguments may use names, literals,
 unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
 Ordinary typing and loan rules still apply. In particular a scalar name
 cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
-`mut Self` and any additional arguments are by-value integers, floats or
-booleans. The result is one of those scalars or `void`, optionally wrapped
+`mut Self`. Additional arguments are by-value integers, floats, booleans
+or nonempty plain records containing only public fields of those scalar
+types. The caller evaluates each record argument once and passes its
+fields in declaration order. A method taking records may have at most 998
+scalar arguments after expansion, excluding the receiver (E228). This
+reserves two Wasm parameters for the receiver and a possible result address.
+The result is one of those scalars or `void`, optionally wrapped
 in one or more typed error results. Each layer retains its declared error
 type. A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method
