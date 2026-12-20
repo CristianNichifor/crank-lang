@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from crank_lang.backends.c.backend import CBackend, module_header
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.c_interop import foreign_prototype, run_foreign_header_probe
 from crank_lang.frontend.modules import compile_path
 
@@ -112,7 +113,9 @@ int main(void) {
                 if standard == "c++17":
                     args = ["-x", "c++", "-fsyntax-only", "host.c"]
                 else:
-                    args = ["-O2", "module.c", "host.c", "-o", driver + "-host.exe"]
+                    # Windows CI provides lld-link. The default MSVC linker may be absent.
+                    linker = host_target().link_options() if driver == "clang" else []
+                    args = ["-O2", "module.c", "host.c", *linker, "-o", driver + "-host.exe"]
                 subprocess.run([driver, "-std=" + standard, *args], cwd=self.folder, check=True, timeout=60)
                 if standard == "c11":
                     subprocess.run([self.folder / (driver + "-host.exe")], check=True, timeout=10)
