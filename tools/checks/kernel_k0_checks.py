@@ -104,10 +104,15 @@ def tracked_copy(destination):
     files = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True, capture_output=True).stdout
     for name in files.decode().split("\0"):
         source = ROOT / name
-        if name and source.is_file():
+        if name and (source.is_file() or source.is_symlink()):
             target = destination / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+            # Preserve the checkout's relative links, including the directory
+            # used for graph-analyzer imports. Only tracked files are copied.
+            if source.is_symlink():
+                target.symlink_to(source.readlink(), target_is_directory=source.is_dir())
+            else:
+                shutil.copy2(source, target)
 
 
 def reproducible_case(source, scratch, checkouts):
