@@ -48,6 +48,29 @@ def _windows_executable(program, path):
     raise FileNotFoundError(program)
 
 
+def _store(fd, data):
+    """Keep an RLIMIT_FSIZE failure local to this capture, even in an embedder."""
+    import errno
+    import signal
+    blocked = {signal.SIGXFSZ}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+    try:
+        pending = signal.sigpending()
+        offset = 0
+        while offset < len(data):
+            try:
+                n = os.write(fd, data[offset:])
+            except OSError as error:
+                if error.errno == errno.EFBIG and signal.SIGXFSZ not in pending:
+                    signal.sigtimedwait(blocked, 0)
+                raise
+            if not n:
+                raise OSError("short capture write")
+            offset += n
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
 def _bounded(child, out, err, limit, timeout):
     """Drain fairly until direct-child exit, then only its pending snapshot."""
     import array
@@ -74,12 +97,8 @@ def _bounded(child, out, err, limit, timeout):
             del streams[fd]
             return 0
         keep = min(remaining[fd], len(data))
-        offset = 0
-        while offset < keep:
-            n = os.write(streams[fd].fileno(), data[offset:keep])
-            if not n:
-                raise OSError("short capture write")
-            offset += n
+        if keep:
+            _store(streams[fd].fileno(), data[:keep])
         remaining[fd] -= keep
         return len(data)
 

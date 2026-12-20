@@ -339,6 +339,7 @@ static int set_flags(int fd, int op, int flags) {
     return fcntl(fd, op, flags);
 }
 #include <sys/wait.h>
+#include <sys/resource.h>
 static int wait_fault;
 static pid_t check_wait(pid_t child, int *status, int flags) {
     if (wait_fault == 2 && flags == WNOHANG) { errno = EIO; return -1; }
@@ -400,6 +401,25 @@ int main(void) {
         assert(lseek(files[i], 0, SEEK_END) == 4);
         assert(close(files[i]) == 0);
     }
+
+    /* The backing file belongs to this process. Exceeding its file limit
+       must fail the capture without signalling the host or losing the child. */
+    struct rlimit original;
+    assert(getrlimit(RLIMIT_FSIZE, &original) == 0);
+    struct rlimit small = {8, original.rlim_max};
+    assert(setrlimit(RLIMIT_FSIZE, &small) == 0);
+    assert(signal(SIGXFSZ, SIG_DFL) != SIG_ERR);
+    const uni_u8 too_large[] = "sh\0-c\0printf x >> attempts; exec /usr/bin/printf abcdefghi";
+    count = 0;
+    memset(bounded, '?', 8);
+    bounded[8] = 16;
+    assert(uni_process_run(too_large, sizeof too_large, bounded, sizeof bounded) == -1);
+    assert(!memcmp(bounded, "????????", 8));
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    assert(setrlimit(RLIMIT_FSIZE, &original) == 0);
+    int attempts = open("attempts", O_RDONLY);
+    assert(attempts >= 0 && lseek(attempts, 0, SEEK_END) == 1 && close(attempts) == 0);
+    assert(unlink("attempts") == 0);
 
     /* Once the first byte arrives, failure must kill and reap, never retry. */
     count = 0;

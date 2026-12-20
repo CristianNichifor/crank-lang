@@ -53,6 +53,32 @@ static int uni_process_pipe(uni_process_stream *stream) {
     return stream->writer<0 || fcntl(stream->reader,F_SETFL,O_NONBLOCK)<0 ? -1 : 0;
 }
 
+/* A short write at RLIMIT_FSIZE can be followed by EFBIG and SIGXFSZ.
+   Leave the process disposition alone. Block only on this thread, and
+   consume only a new signal from a failed write before restoring the mask.
+   The kernel enforces the current limit even if it changes mid-capture. */
+static int uni_process_store(int fd, const char *data, ssize_t keep) {
+    sigset_t blocked, previous, pending;
+    sigemptyset(&blocked);
+    sigaddset(&blocked,SIGXFSZ);
+    if (pthread_sigmask(SIG_BLOCK,&blocked,&previous)) return -1;
+    int result=sigpending(&pending);
+    for (ssize_t at=0; !result && at<keep;) {
+        ssize_t written=write(fd,data+at,keep-at);
+        if (written<0 && errno==EINTR) continue;
+        if (written<=0) {
+            if (written<0 && errno==EFBIG && !sigismember(&pending,SIGXFSZ)) {
+                struct timespec zero={0,0};
+                while (sigtimedwait(&blocked,NULL,&zero)<0 && errno==EINTR) {}
+            }
+            result=-1;
+            break;
+        }
+        at+=written;
+    }
+    return pthread_sigmask(SIG_SETMASK,&previous,NULL) ? -1 : result;
+}
+
 /* Always consume a chunk, even if the prefix and truncation byte are full. */
 static int uni_process_chunk(uni_process_stream *stream, int available) {
     char data[16384];
@@ -65,12 +91,7 @@ static int uni_process_chunk(uni_process_stream *stream, int available) {
         return close(fd)<0 ? -1 : 0;
     }
     ssize_t keep=(uni_u64)n>stream->remaining ? (ssize_t)stream->remaining : n;
-    for (ssize_t at=0; at<keep;) {
-        ssize_t written=write(stream->file,data+at,keep-at);
-        if (written<0 && errno==EINTR) continue;
-        if (written<=0) return -1;
-        at+=written;
-    }
+    if (keep && uni_process_store(stream->file,data,keep)<0) return -1;
     stream->remaining-=keep;
     return (int)n;
 }

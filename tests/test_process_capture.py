@@ -68,6 +68,42 @@ EXPECTED = """37 1 0 true true
 
 class CaptureTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
+    def test_file_size_limit_is_a_capture_failure_even_with_default_sigxfsz(self):
+        subprocess.run([sys.executable, "-c", r"""
+import os
+import resource
+import signal
+import tempfile
+from crank_lang.interpreter import os_process
+
+with tempfile.TemporaryDirectory() as folder:
+    os.chdir(folder)
+    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+    signals = {signal.SIGXFSZ}
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (8, 8))
+    for blocked in (False, True):
+        if blocked:
+            signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+            signal.raise_signal(signal.SIGXFSZ)
+        handles = bytearray(b"????????") + (16).to_bytes(8, "little")
+        words = b'sh\0-c\0printf x >> attempts; printf abcdefghi >&2; exec sleep 30\0'
+        assert os_process.run(words, handles) == os_process.FAILED
+        assert handles[:8] == b"????????"
+        assert signal.getsignal(signal.SIGXFSZ) == signal.SIG_DFL
+        assert (signal.SIGXFSZ in signal.pthread_sigmask(signal.SIG_BLOCK, set())) == blocked
+        assert (signal.SIGXFSZ in signal.sigpending()) == blocked
+        assert os.stat("attempts").st_size == 1
+        os.unlink("attempts")
+        try:
+            os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        else:
+            raise AssertionError("child not reaped")
+"""], cwd=ROOT, check=True, timeout=10)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
     def test_limit_caps_both_files_and_discards_excess_without_blocking(self):
         child = b"""import os, threading
 def flood(fd):
