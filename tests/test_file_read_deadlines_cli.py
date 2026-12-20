@@ -124,7 +124,7 @@ class FileReadDeadlineTests(unittest.TestCase):
             original = FIXTURE.with_name('task-file-deadline-group.crk').read_text()
             pair = original.replace('let third = try spawn tasks, read(mut right, mut c)', '')
             frozen = pair.replace('time.monotonic(host), time.from_seconds(60)', 'time.test_clock(), time.from_nanos(1)')
-            def check(text, expected, *extra):
+            def check(text, expected, *extra, count=3, ordinary=False):
                 source.write_text(text)
                 built = self.build(source, out, FLAG, '--parallel-file-reads', '--threads', '2',
                                    '--native-artifact', 'exe', '--build-facts', *extra)
@@ -132,6 +132,11 @@ class FileReadDeadlineTests(unittest.TestCase):
                 facts = json.loads((out / 'build.json').read_text())
                 self.assertTrue(facts['file_read_deadlines'])
                 self.assertTrue(facts['file_read_deadline_groups'])
+                reads = facts['guarded_deadline_reads']
+                expected_tasks = ['first', 'second', 'third'][:count]
+                self.assertEqual([read['task'] for read in reads], expected_tasks)
+                self.assertTrue(all(read['conditional']['deadline'] for read in reads))
+                self.assertEqual('guarded_file_reads' in facts, ordinary)
                 self.assertIn('-DUNI_THREADS=2', facts['compile'])
                 run = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
                 self.assertEqual(run.returncode, 0, run.stderr)
@@ -150,11 +155,11 @@ class FileReadDeadlineTests(unittest.TestCase):
         time.cancel_after(last, time.monotonic(host), time.from_seconds(60))
         let z = try spawn last, read(mut right, mut c)
     }""")
-            check(mixed, '97 120 49\n98 121 50\n')
+            check(mixed, '97 120 49\n98 121 50\n', ordinary=True)
             facts = json.loads((out / 'build.json').read_text())
             self.assertEqual(len(facts['guarded_file_reads']), 2)
-            check(frozen, '97 120 0\n98 121 49\n')
-            check(frozen.replace('from_nanos(1)', 'from_nanos(0)'), 'Error.DeadlineExceeded\n0 0 0\n97 120 49\n')
+            check(frozen, '97 120 0\n98 121 49\n', count=2)
+            check(frozen.replace('from_nanos(1)', 'from_nanos(0)'), 'Error.DeadlineExceeded\n0 0 0\n97 120 49\n', count=2)
             # An empty FIFO rules out worker dispatch. The first wait uses up
             # the entire group's budget. A fresh budget would consume x or 1.
             (root / 'left').unlink()

@@ -6,22 +6,26 @@ from crank_lang.semantics.task_file_candidates import (
 )
 
 
-def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False):
+def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadline_group=None):
     """One entry per spawn, in source order: with the tasks it runs beside, or the reason that the caller runs it."""
     found = []
     for name in sorted(ir.task_functions):
         body = ir.functions[name].children
-        companions = _file_companions(body, ir) if experimental_file_pairs or explain_file_pairs else None
+        companions = _file_companions(body, ir, deadline_group) if experimental_file_pairs or explain_file_pairs else None
         _block(body, name, found, ir, companions, explain_file_pairs)
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
 
 
-def _file_companions(body, ir):
+def _file_companions(body, ir, deadline_group):
     companions = {}
-    for _, *reads in native_file_read_groups(body, ir).values():
+    for group in native_file_read_groups(body, ir, deadline_group=deadline_group).values():
+        # The optional native deadline query returns the same spawns with
+        # a clock and error mapping. Ordinary read groups are bare tuples.
+        deadline = not isinstance(group, tuple)
+        reads = (group.group if deadline else group)[1:]
         # Handles are scoped, so different groups may reuse the same names.
         for read in reads:
-            companions[read.attrs["binding"]] = [peer for peer in reads if peer is not read]
+            companions[read.attrs["binding"]] = (deadline, [peer for peer in reads if peer is not read])
     return companions
 
 
@@ -41,7 +45,7 @@ def _block(body, function, found, ir, companions, explain_file_pairs):
             reads = _file_read(node.children[0], ir)
             if reads is not None: entry["file_read"] = reads
             if companions and node.attrs.get("binding") in companions:
-                peers = companions[node.attrs["binding"]]
+                deadline, peers = companions[node.attrs["binding"]]
                 if len(peers) == 1:
                     candidate = {"kind": "guarded_file_read_pair", "companion": peers[0].value,
                                  "companion_line": peers[0].token.line}
@@ -54,6 +58,9 @@ def _block(body, function, found, ir, companions, explain_file_pairs):
                     "--parallel-file-reads, hosted Linux or macOS with at least two threads, "
                     f"enabled executor, no memory limit, read rights on {handles} handles, "
                     "distinct regular held files verified by device and inode, available worker")
+                if deadline:
+                    candidate["deadline"] = True
+                    candidate["condition"] += ", --file-read-deadlines and no observed expiry before dispatch"
                 entry["conditional"] = candidate
                 if explain_file_pairs:
                     entry["conditional"]["fallback"] = "caller in spawn order"

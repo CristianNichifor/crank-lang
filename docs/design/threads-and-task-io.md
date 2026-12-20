@@ -530,6 +530,9 @@ distinct regular files may run together when access times can be reordered.
 Ordinary guarded groups and single-read deadlines still work in the same build.
 Build facts record `file_read_deadline_groups` for the combined flags.
 The per-spawn `guarded_file_reads` list covers ordinary groups only.
+The separate `guarded_deadline_reads` list identifies eligible deadline
+spawns and their peers. Each list appears only when nonempty. Neither
+list establishes that a worker ran.
 
 The caller captures every spawn gate before any group read. A gate that
 has expired skips the call. A live gate still checks file rights. If the

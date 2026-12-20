@@ -4658,7 +4658,12 @@ def _guarded_file_read_facts(emitter, facts):
     # Pruning unused runtime features may remove functions from the emitted IR.
     ir = emitter.ir
     emitted = replace(ir, task_functions=ir.task_functions & ir.functions.keys())
-    entries = [entry for entry in report(emitted, experimental_file_pairs=True) if "conditional" in entry]
+    query = None
+    if emitter.file_read_deadlines:
+        from crank_lang.backends.c.task_file_single import deadline_group
+        query = deadline_group
+    tasks = report(emitted, experimental_file_pairs=True, deadline_group=query)
+    entries = [entry for entry in tasks if "conditional" in entry]
     if emitter.task_file_cancel_experiment and not emitter.file_read_deadlines:
         for entry in entries:
             entry["conditional"]["condition"] += ", no observed cancellation or expired deadline"
@@ -4676,7 +4681,10 @@ def _with_build_facts(emitter, output, artifacts, sources):
             facts["file_read_deadline_groups"] = True
     if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
         reads = _guarded_file_read_facts(emitter, facts)
-        if reads: facts = {**facts, "guarded_file_reads": reads}
+        deadlines = [entry for entry in reads if entry["conditional"].get("deadline")]
+        ordinary = [entry for entry in reads if not entry["conditional"].get("deadline")]
+        if deadlines: facts = {**facts, "guarded_deadline_reads": deadlines}
+        if ordinary: facts = {**facts, "guarded_file_reads": ordinary}
     from crank_lang.backends.c.build_facts import input_digests, wasm_only_facts, write_build_facts
     if facts is None: facts = wasm_only_facts(wasm)
     elif wasm is not None: facts = {**facts, "wasm": wasm}
