@@ -603,13 +603,25 @@ def foreign_object_inputs(paths):
     not object members.
     """
     import platform
-    import stat
     import sys
     machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
                 "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
     if paths and (not sys.platform.startswith("linux") or platform.machine() not in machines):
         raise ValueError("Foreign objects require a supported Linux native ELF target")
-    expected = machines.get(platform.machine())
+    return _object_inputs(paths, machines.get(platform.machine()), _validate_native_elf)
+
+
+def _macho_object_inputs(paths, arch):
+    """Experimental Darwin client path. Do not select by host until native parity is verified."""
+    from crank_lang.backends.c.macho_objects import validate
+    cpus = {"x86_64": (0x01000007, 3), "arm64": (0x0100000c, 0)}
+    if arch not in cpus:
+        raise ValueError(f"Unsupported Mach-O target: {arch}")
+    return _object_inputs(paths, cpus[arch], validate)
+
+
+def _object_inputs(paths, expected, validate):
+    import stat
     inputs = []
     for value in paths:
         invocation = Path(value).absolute()
@@ -618,9 +630,9 @@ def foreign_object_inputs(paths):
             raise ValueError(f"Foreign input must be a regular .o or .a file: {invocation}")
         data = resolved.read_bytes()
         if invocation.suffix == ".o":
-            _validate_native_elf(data, expected, invocation)
+            validate(data, expected, invocation)
         else:
-            _validate_native_archive(data, expected, invocation)
+            _validate_native_archive(data, expected, invocation, validate)
         inputs.append({"path": str(invocation), "resolved_path": str(resolved),
                        "sha256": sha256(data).hexdigest()})
     return inputs
@@ -754,7 +766,7 @@ def _gnu_long_name(table, starts, offset, invocation):
         raise ValueError(f"Invalid GNU archive member name encoding: {invocation}") from error
 
 
-def _validate_native_archive(data, expected, invocation):
+def _validate_native_archive(data, expected, invocation, validate):
     """Validate GNU/BSD archive framing and every nonmetadata object member."""
     if data.startswith(_THIN_AR_MAGIC):
         raise ValueError(f"Thin archives are unsupported: {invocation}")
@@ -805,16 +817,16 @@ def _validate_native_archive(data, expected, invocation):
             if name in _AR_SYMBOL_TABLES:
                 pass
             else:
-                _validate_native_elf(data[object_start:payload_end], expected, invocation)
+                validate(data[object_start:payload_end], expected, invocation)
                 objects += 1
         elif raw_name.startswith("/") and raw_name[1:].isdigit():
             _gnu_long_name(string_table, string_starts, int(raw_name[1:]), invocation)
-            _validate_native_elf(payload, expected, invocation)
+            validate(payload, expected, invocation)
             objects += 1
         elif raw_name.startswith("/"):
             raise ValueError(f"Unsupported archive metadata/member name {raw_name!r}: {invocation}")
         elif name not in _AR_SYMBOL_TABLES:
-            _validate_native_elf(payload, expected, invocation)
+            validate(payload, expected, invocation)
             objects += 1
         offset = payload_end + (member_size & 1)
         if offset > len(data) or (member_size & 1 and data[payload_end:offset] not in (b"\n", b"\x00")):

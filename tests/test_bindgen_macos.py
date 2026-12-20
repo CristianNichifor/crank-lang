@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c import native_build
 from crank_lang.backends.c.backend import CBackend, module_header
 from crank_lang.frontend.c_interop import foreign_header_probe, foreign_prototype
 from crank_lang.frontend.modules import compile_path
@@ -138,11 +139,27 @@ int apply(const struct item *saved, struct item it, enum sequence n, action call
 }
 int main(void) { return run_client() == 42 ? 0 : 1; }
 ''')
-        subprocess.run([*driver, '-std=c11', '-O2', 'module.c', 'api.c', '-o', 'client'],
-                       cwd=self.folder, check=True, timeout=120)
-        header = (self.folder / 'client').read_bytes()[:8]
-        self.assertEqual(header[:4], b'\xcf\xfa\xed\xfe')
-        self.assertEqual(int.from_bytes(header[4:], 'little'), 0x0100000c if arch == 'arm64' else 0x01000007)
+
+        def run(*args):
+            subprocess.run(args, cwd=self.folder, check=True, timeout=120)
+
+        run(*driver, '-std=c11', '-O2', '-c', 'api.c', '-o', 'api.o')
+        ar = ['zig', 'ar'] if driver[0] == 'zig' else ['ar']
+        archive = self.folder / (arch + '.a')
+        run(*ar, 'rcs', archive, 'api.o')
+        for library in (self.folder / 'api.o', archive):
+            with self.subTest(library=library.name), tempfile.TemporaryDirectory() as staging:
+                inputs = native_build._macho_object_inputs([library], arch)
+                staged = native_build.stage_foreign_objects(inputs, staging)
+                run(*driver, '-std=c11', '-O2', 'module.c', *staged, '-o', 'client')
+                native_build.verify_foreign_inputs(inputs)
+                header = (self.folder / 'client').read_bytes()[:16]
+                self.assertEqual(header[:4], b'\xcf\xfa\xed\xfe')
+                self.assertEqual(int.from_bytes(header[4:8], 'little'),
+                                 0x0100000c if arch == 'arm64' else 0x01000007)
+                self.assertEqual(int.from_bytes(header[12:], 'little'), 2)  # MH_EXECUTE
+                if sys.platform == 'darwin' and arch == platform.machine():
+                    subprocess.run([self.folder / 'client'], check=True, timeout=10)
 
     @unittest.skipUnless(shutil.which('zig'), 'needs Zig for the Darwin headers and linker')
     def test_cross_link_generated_client(self):
@@ -156,4 +173,3 @@ int main(void) { return run_client() == 42 ? 0 : 1; }
         arch = platform.machine()
         self.assertIn(arch, ARCHES)
         self.link_client(arch, ['clang', '--target=' + arch + '-apple-macosx11.0'])
-        subprocess.run([self.folder / 'client'], check=True, timeout=10)
