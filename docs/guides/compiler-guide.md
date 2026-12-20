@@ -136,6 +136,14 @@ hints and formatting. Names resolve through
 the checker (an index sink records what each name was bound to), and
 positions use UTF-16 columns unless the client offers UTF-32.
 
+An edit to an imported module refreshes diagnostics in its open importers,
+including those that import it indirectly. Open buffers take precedence over
+disk contents until closed. For edits outside the editor, configure the client
+to send `workspace/didChangeWatchedFiles` for `*.crk`, `crank.toml` and
+`crank.lock`. Creating or deleting a source file can change module resolution,
+so those notifications and project configuration changes recheck all open
+entries.
+
 `test --backend all` executes embedded tests through the interpreter, native
 library, and Wasm module. `verify` checks output agreement in debug and optimized
 builds, expected compile-time rejections, runtime traps, and address/undefined-
