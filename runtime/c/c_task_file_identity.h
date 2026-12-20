@@ -51,7 +51,7 @@ static inline int uni_task_files_independent(int left, int right) {
 }
 #endif
 
-/* Only a compiler-validated pair of read calls may use this seam. Their
+/* Only a compiler-validated pair of file calls may use this seam. Their
    frames are live and their simple arguments have been captured; the caller
    keeps both loans until the group returns. A failed guard selects the
    existing source-order caller path, even if a pool is already running. A

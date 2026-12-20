@@ -6,12 +6,19 @@ from crank_lang.semantics.task_file_candidates import (
 )
 
 
-def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadline_group=None):
+def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadline_group=None, write_groups=False):
     """One entry per spawn, in source order: with the tasks it runs beside, or the reason that the caller runs it."""
     found = []
     for name in sorted(ir.task_functions):
         body = ir.functions[name].children
-        companions = _file_companions(body, ir, deadline_group) if experimental_file_pairs or explain_file_pairs else None
+        companions = {}
+        if explain_file_pairs or (experimental_file_pairs and not write_groups):
+            companions = _file_companions(body, ir, deadline_group)
+        if explain_file_pairs or write_groups:
+            from crank_lang.semantics.task_file_writes import native_file_write_groups
+            for group in native_file_write_groups(body, ir).values():
+                for write in group[1:]:
+                    companions[write.attrs["binding"]] = ("write", False, [peer for peer in group[1:] if peer is not write])
         _block(body, name, found, ir, companions, explain_file_pairs)
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
 
@@ -25,7 +32,7 @@ def _file_companions(body, ir, deadline_group):
         reads = (group.group if deadline else group)[1:]
         # Handles are scoped, so different groups may reuse the same names.
         for read in reads:
-            companions[read.attrs["binding"]] = (deadline, [peer for peer in reads if peer is not read])
+            companions[read.attrs["binding"]] = ("read", deadline, [peer for peer in reads if peer is not read])
     return companions
 
 
@@ -45,19 +52,21 @@ def _block(body, function, found, ir, companions, explain_file_pairs):
             reads = _file_read(node.children[0], ir)
             if reads is not None: entry["file_read"] = reads
             if companions and node.attrs.get("binding") in companions:
-                deadline, peers = companions[node.attrs["binding"]]
+                action, deadline, peers = companions[node.attrs["binding"]]
                 if len(peers) == 1:
-                    candidate = {"kind": "guarded_file_read_pair", "companion": peers[0].value,
+                    candidate = {"kind": f"guarded_file_{action}_pair", "companion": peers[0].value,
                                  "companion_line": peers[0].token.line}
                     handles = "both"
                 else:
-                    candidate = {"kind": "guarded_file_read_group",
+                    candidate = {"kind": f"guarded_file_{action}_group",
                                  "companions": [{"task": peer.value, "line": peer.token.line} for peer in peers]}
                     handles = "all"
                 candidate["condition"] = (
-                    "--parallel-file-reads, hosted Linux or macOS with at least two threads, "
-                    f"enabled executor, no memory limit, read rights on {handles} handles, "
+                    f"--parallel-file-{action}s, hosted Linux or macOS with at least two threads, "
+                    f"enabled executor, no memory limit, {action} rights on {handles} handles, "
                     "distinct regular held files verified by device and inode, available worker")
+                if action == "write":
+                    candidate["condition"] += ", exclusive files, independent storage budgets, unobservable inter-file order"
                 if deadline:
                     candidate["deadline"] = True
                     candidate["condition"] += ", --file-read-deadlines and no observed expiry before dispatch"

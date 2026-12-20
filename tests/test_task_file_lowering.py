@@ -312,11 +312,11 @@ class TaskFileLoweringTests(unittest.TestCase):
         facts = {'compile': ['clang', '-DUNI_THREADS=2']}
         for target in ('x86_64-pc-linux-gnu', 'arm64-apple-darwin25.0.0'):
             with self.subTest(target=target):
-                entries = backend._guarded_file_read_facts(emitter, dict(facts, target=target))
+                entries = backend._guarded_file_facts(emitter, dict(facts, target=target))
                 self.assertEqual(len(entries), 4)
         for target in ('', 'wasm32-unknown-wasi', 'x86_64-pc-windows-msvc', 'aarch64-unknown-freebsd'):
             with self.subTest(target=target):
-                self.assertEqual(backend._guarded_file_read_facts(emitter, dict(facts, target=target)), [])
+                self.assertEqual(backend._guarded_file_facts(emitter, dict(facts, target=target)), [])
 
     def test_build_facts_follow_selected_variant_in_reused_directory(self):
         ordinary = report(checked(BRANCH_FIXTURE))

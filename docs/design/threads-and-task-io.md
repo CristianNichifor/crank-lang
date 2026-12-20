@@ -281,7 +281,7 @@ phase C library breadth.
 ### 3.2 Two ways to wait (proposal)
 
 **Blocking host calls on pool threads (first).** The proposed first experiment is restricted
-to independent regular-file reads, described below. Keep writes on the caller and
+to independent regular-file reads, described below. By default keep writes on the caller and
 complete them before evaluating a later spawn argument or running an inline task
 that could observe them. The [file ordering fixture](../../tests/fixtures/task-file-order.crk)
 covers independent writes, appends through hard links and a size query in a spawn
@@ -291,6 +291,37 @@ A pool thread can block in the host call while the other threads keep running.
 Concurrency-design P11 still applies: a blocked worker occupies one of the bounded
 pool's threads until it returns. This experiment addresses reading a handful of files
 and leaves suspension for large numbers of network connections.
+
+#### Guarded writes
+
+The [write fixture](../../tests/fixtures/task-file-write-group.crk) appends
+to three files. To opt in on hosted Linux or macOS, use
+
+```sh
+./crank build tests/fixtures/task-file-write-group.crk --target native --threads 2 --parallel-file-writes --build-facts -o outputs/append
+```
+
+This flag is a promise about every qualifying group in the program.
+Use exclusive, stable ordinary files. Reserve sufficient space, quota
+and independent failure budgets. Do not rely on the order of filesystem
+timestamps or external observations between the writes. A successful
+identity check alone cannot establish these conditions. Leave the flag
+off for shared budgets, special files, ordered output or externally
+visible intermediate states.
+
+The compiler selects a whole top-level parallel `join_all` scope only
+when every argument is a simple mutable file binding or literal bytes.
+This excludes computed arguments, observations between spawns, mixed
+reads and writes, explicit joins, deadlines and cancellation. The
+caller owns every frame and keeps all loans until completion. The
+runtime checks all write rights before inspecting held descriptors.
+Hard links, pipes and failed identity queries keep the entire group on
+the caller. If no worker can start, execution also stays on the caller.
+Each call keeps its normal partial-write and error behavior. The caller
+joins in source order after all writes complete, even on failure. No
+write is retried as a whole, rolled back or made durable by this option.
+The [execution tests](../../tests/test_task_file_writes.py) exercise
+actual overlap, late fallback, partial failure and descriptor cleanup.
 
 #### T3a. Guarded read pairs
 
@@ -628,7 +659,7 @@ sequential result of the same fixture.
 | T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
 | T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
 | T3a | Opt-in guarded groups of two to eight independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata |
-| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | broader file effects and parallel writes require a separate ordering, failure and cancellation decision before implementation; corresponding four-backend fixtures and TSan clean |
+| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | literal write groups have an [opt-in contract](#guarded-writes). Broader file effects still need ordering, failure and cancellation decisions; corresponding four-backend fixtures and TSan clean |
 | T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |
 | W2 | Browser host: entry in a worker, cross-origin isolation documented in HOST-ABI.md | the JavaScript glue test runs a threaded fixture in a headless browser, or is listed as not covered with the reason |

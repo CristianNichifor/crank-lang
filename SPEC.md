@@ -4189,6 +4189,24 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
+- With `crank build --target native --threads N --parallel-file-writes`,
+  hosted Linux and macOS builds may run two to eight independent literal
+  writes together. Use this option only with exclusive, stable ordinary
+  files, independent storage and failure budgets, and no observation of
+  inter-file order, including timestamps. In particular a shared quota
+  or low disk space can make the order of writes observable. The option
+  grants no rights. It requires N of at least two and excludes memory
+  limits, C-only emission and the two read scheduling options.
+  The build requires at least one complete function-level `join_all`
+  scope with `task.parallel(host)`, adjacent direct spawns of bundled
+  `fs.write` on distinct mutable file bindings and string literals,
+  then implicit joins in spawn order. Every other scope retains its
+  ordinary scheduling. A missing write right or failure to prove the
+  held files regular and distinct by device and inode keeps the entire
+  group on the caller in spawn order. All writes finish before the
+  first error propagates in spawn order. Failed writes can leave a
+  prefix on disk. No call is replayed. A blocking call can hold up the
+  group indefinitely. See [guarded writes](docs/design/threads-and-task-io.md#guarded-writes).
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.

@@ -116,6 +116,18 @@ read with complex arguments may have this explanation even when it lacks
 `file_read`. Unknown calls and writes receive neither field. These
 optional fields leave the version 3 scheduling fields unchanged.
 
+### File write groups
+
+For an eligible top-level `join_all` group of two to eight literal
+`fs.write` calls, `conditional.kind` is `guarded_file_write_pair` or
+`guarded_file_write_group`. The companion fields have the same shape as
+for reads. Default scheduling remains on the caller. A
+`--parallel-file-writes` build records the selected sites in
+`build.json` under `guarded_file_writes` when build facts are enabled.
+The report and build facts cannot check storage budgets or observe
+dispatch. Read the [caller obligations](../design/threads-and-task-io.md#guarded-writes)
+before enabling this option.
+
 ## Command
 
 Run `python crank effects FILE` to print a deterministic JSON report with

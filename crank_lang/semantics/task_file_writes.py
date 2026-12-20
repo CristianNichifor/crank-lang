@@ -1,11 +1,10 @@
-"""Private hosted write experiment. Never selected by a build or runner flag.
+"""Complete, top-level fs.write groups for the guarded native build option.
 
 The host must grant exclusive access to ordinary, stable files, with no
 external observers or competing users of a shared storage quota. In particular
 device/inode identity alone cannot guarantee independent failure on ENOSPC.
 Only complete join_all groups without cancellation or deadlines qualify.
 """
-from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.frontend import Ty, core_module_path
 from crank_lang.frontend.traits import source_name
 from crank_lang.semantics.task_file_candidates import (
@@ -75,14 +74,5 @@ def write_group(scope, ir):
     return group
 
 
-class WriteProbe(CBackend):
-    """No emitted-body cache, nested scopes, cancellation, read or mixed groups."""
-    task_file_right = 2
-
-    def __init__(self, ir):
-        super().__init__(ir)
-        self.task_file_pair_experiment = True
-        self.task_file_cancel_experiment = False
-
-    def task_file_groups(self, fn):
-        return {id(scope): group for scope in fn.children if (group := write_group(scope, self.ir))}
+def native_file_write_groups(body, ir):
+    return {id(scope): group for scope in body if (group := write_group(scope, ir))}
