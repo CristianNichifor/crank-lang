@@ -1863,4 +1863,5 @@ def _write_build_facts(output, checker, artifacts, roots, options, *, borrowed_d
     from crank_lang.backends.c.build_facts import source_inputs, wasm_only_facts, write_build_facts
     facts = wasm_only_facts({"backend": "direct", "stack_size": STACK_TOP, **options})
     inputs = source_inputs(getattr(checker, "source_inputs", None) or {}, *roots)
-    return write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=borrowed_dispatch)
+    return write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=borrowed_dispatch,
+                             lock_sha256=getattr(checker, "lock_sha256", None))

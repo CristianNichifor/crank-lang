@@ -91,10 +91,10 @@ class RecipeTests(Workspace):
 
 
 class EmitCTests(Workspace):
-    def test_emit_c_writes_four_files_without_a_c_compiler(self):
+    def test_release_emits_c_and_build_facts_without_a_c_compiler(self):
         self.write(section('The library')[0])
         self.shell(f'PATH="{self.path}:/nowhere"; crank build checksum.crk --emit c --release -o out')
-        self.assertEqual(sorted(path.name for path in (self.root / 'out').iterdir()), ['module.c', 'module.d', 'module.h', 'module.hpp'])
+        self.assertEqual(sorted(path.name for path in (self.root / 'out').iterdir()), ['build.json', 'module.c', 'module.d', 'module.h', 'module.hpp'])
         self.assertNotIn(str(self.root), (self.root / 'out/module.c').read_text())
 
     def test_the_dependency_file_survives_odd_names_and_names_the_config(self):

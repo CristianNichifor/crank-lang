@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.backends.c.backend import build
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
@@ -31,6 +32,82 @@ class PortableCommandTests(unittest.TestCase):
         self.assertEqual(portable_command(command, Path("/out")),
                          ["clang", "-O2", "-fuse-ld=ld.lld", "-Wl,--thinlto-cache-dir=.native-cache/thinlto",
                           ".native-cache/a.o", "-o", "program"])
+
+
+class BuildIdentityTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+
+    def test_compiler_digest_tracks_edits_in_a_history_free_checkout(self):
+        from crank_lang.backends.c import build_facts
+        digests = []
+        for name in ("first", "a longer path"):
+            folder = self.root / name
+            (folder / "crank_lang").mkdir(parents=True)
+            (folder / "crank").write_bytes(b"launcher")
+            (folder / "crank.py").write_bytes(b"cli")
+            source = folder / "crank_lang" / "unit.py"
+            with patch.object(build_facts, "_COMPILER_ROOT", folder):
+                source.write_bytes(b"a")
+                before = build_facts.compiler_sha256()
+                source.write_bytes(b"b")
+                after = build_facts.compiler_sha256()
+                self.assertNotEqual(before, after)
+                source.rename(source.with_name("another.py"))
+                self.assertNotEqual(after, build_facts.compiler_sha256())
+                digests.append((before, after))
+        self.assertEqual(*digests)
+
+    def test_facts_follow_the_checked_lock_snapshot_even_after_an_edit(self):
+        from crank_lang.frontend import lockfile
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
+        self.addCleanup(lockfile.set_unlocked, lockfile.unlocked())
+        (self.root / "shared").mkdir()
+        (self.root / "shared/part.crk").write_text(FILES["part.crk"])
+        (self.root / "crank.toml").write_text('[collections]\nshared = "shared"\n')
+        entry = self.root / "main.crk"
+        entry.write_text('import "shared:part"\nfn main() -> i32 { return part.twice(3) }\n')
+        self.assertEqual(lockfile.lock_command(self.root, out=lambda line: None), 0)
+        lock = self.root / "crank.lock"
+        original = digest_file(lock)
+        for unlocked in (False, True):
+            lockfile.set_unlocked(unlocked)
+            _, checker, diagnostics, _ = compile_path(entry)
+            self.assertEqual(diagnostics, [])
+            lock.write_bytes(b"invalid lock")
+            lockfile.set_unlocked(not unlocked)
+            for backend, options in ((build_direct, {}), (build, {"target": "native", "emit": "c"})):
+                output = self.root / "out"
+                backend(checker, output, build_facts=True, **options)
+                facts = json.loads((output / BUILD_FACTS).read_text())
+                self.assertEqual(facts["locked"], not unlocked)
+                self.assertEqual(facts["lock_sha256"], None if unlocked else original)
+                self.assertRegex(facts["compiler_sha256"], r"^[0-9a-f]{64}$")
+                self.assertNotIn(str(self.root), json.dumps(facts))
+
+    def test_emit_c_omits_make_paths_and_removes_stale_facts(self):
+        receipts = []
+        for folder in (self.root / "a", self.root / "a longer folder"):
+            folder.mkdir()
+            entry = folder / "main.crk"
+            entry.write_text('export extern "C" fn four() -> i32 { return 4 }\n')
+            _, checker, diagnostics, _ = compile_path(entry)
+            self.assertEqual(diagnostics, [])
+            output = folder / "out"
+            artifacts, _ = build(checker, output, target="native", emit="c", optimize=True)
+            self.assertIn(output / BUILD_FACTS, artifacts)
+            receipts.append((output / BUILD_FACTS).read_bytes())
+            facts = json.loads(receipts[-1])
+            self.assertEqual(facts["emit"], "c")
+            self.assertNotIn("clang", facts)
+            self.assertFalse(facts["locked"])
+            self.assertEqual(facts["outputs"], {name: digest_file(output / name)
+                                                for name in ("module.c", "module.h", "module.hpp")})
+            build(checker, output, target="native", emit="c")
+            self.assertFalse((output / BUILD_FACTS).exists())
+        self.assertEqual(*receipts)
 
 
 @unittest.skipUnless(shutil.which("clang"), "Clang required")
@@ -100,6 +177,21 @@ class BuildFactsTests(unittest.TestCase):
         artifacts, _ = build_direct(checker, output)
         self.assertNotIn(output / BUILD_FACTS, artifacts)
         self.assertFalse((output / BUILD_FACTS).exists())  # a stale record of another build is gone
+
+    def test_freestanding_receipt_matches_verified_object_and_command(self):
+        library = {"main.crk": 'export extern "C" fn four(n: i32) -> i32 { return n + n + n + n }\n'}
+        options = {"native_artifact": None, "profile": "freestanding"}
+        output, facts = self.build("a", library, **options)
+        second, _ = self.build("a longer folder", library, **options)
+        self.assertEqual((output / BUILD_FACTS).read_bytes(), (second / BUILD_FACTS).read_bytes())
+        self.assertEqual(facts["profile"], "freestanding")
+        self.assertEqual(facts["native_artifact"], "object")
+        self.assertIn("clang version", facts["clang"]["version"])
+        evidence = json.loads((output / "module.freestanding.json").read_text())
+        self.assertEqual(facts["compile"], evidence["command"])
+        self.assertEqual(facts["outputs"]["module.o"], digest_file(output / "module.o"))
+        self.assertEqual(facts["outputs"]["module.freestanding.json"], digest_file(output / "module.freestanding.json"))
+        self.assertNotIn("link", facts)
 
     def test_a_static_library_writes_the_same_bytes_in_two_folders(self):
         library = {"main.crk": 'export extern "C" fn four(n: i32) -> i32 { return n + n + n + n }\n'}

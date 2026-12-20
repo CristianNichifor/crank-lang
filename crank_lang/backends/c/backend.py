@@ -322,6 +322,7 @@ class CBackend(NativeBoundsFacts):
         # private session factory that still owns its freshly verified IR.
         self._function_emission_reuse = _function_emission_reuse
         self.ir = ir
+        self.lock_sha256 = getattr(ir, "lock_sha256", None)
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
         self.native_providers = getattr(self.ir, "native_providers", {})
         self.provider_enabled = uses_native_providers(self.ir)
@@ -4488,7 +4489,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                            ("module.c", source), ("module.d", dependencies)):
             (output / name).write_text(text)
             artifacts.append(output / name)
-        return artifacts, manifest
+        if build_facts:
+            from crank_lang.backends.c.build_facts import host_triple
+            emitter.build_facts = {"host": host_triple(), "target": "native", "emit": emit,
+                                   "profile": profile, "optimize": bool(optimize), "trap_reports": bool(trap_reports)}
+        return with_build_facts(artifacts), manifest
     if profile == "freestanding" and target == "native":
         artifacts = build_freestanding_native(emitter, source, manifest, compiler, output, optimize, no_trap=no_trap)
         if emitter.c_exports:
@@ -4496,7 +4501,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             (output / "module.hpp").write_text(cxx_module_header(emitter))
             (output / "module_ctypes.py").write_text(python_module(emitter))
             artifacts += [output / "module.h", output / "module.hpp", output / "module_ctypes.py"]
-        return artifacts, manifest
+        if build_facts:
+            from crank_lang.backends.c.build_facts import host_triple
+            from crank_lang.backends.c.native_build import tool_identity
+            tool = tool_identity(compiler)
+            emitter.build_facts = {"host": host_triple(), "target": tool["target"], "native_artifact": "object",
+                                   "clang": {"version": tool["version"], "target": tool["target"]},
+                                   "profile": profile, "optimize": bool(optimize), "no_trap": bool(no_trap),
+                                   "compile": emitter.freestanding_command}
+        return with_build_facts(artifacts), manifest
     if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
         staging_parent = output.parent
         while not staging_parent.is_dir():
@@ -4596,7 +4609,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
     runtime = Path(__file__).resolve().parents[3] / "runtime/c"
     inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
     selection = getattr(emitter, "borrowed_dispatch", None)
-    return [*artifacts, write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=selection)]
+    return [*artifacts, write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=selection,
+                                          lock_sha256=emitter.lock_sha256)]
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
