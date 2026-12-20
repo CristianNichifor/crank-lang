@@ -133,6 +133,37 @@ class SharedListenerTests(unittest.TestCase):
                 out, err = child.communicate(timeout=20)
                 self.assertEqual((child.returncode, out, err), (0, b'', b''))
 
+    def test_second_accept_timeout_closes_each_copy_and_restores_mode(self):
+        for mode in ('blocking', 'nonblocking'):
+            with self.subTest(mode=mode), clients(2) as (server, peers):
+                server.setblocking(mode == 'blocking')
+                peers[0].connect(server.getsockname())
+                args = Mock(peer=endpoint(peers[0]), next_peer=[endpoint(peers[1])],
+                            shared_socket=mode, accept_local=endpoint(server), timeout=0.1,
+                            peer_workers=None, parallel_peers=False)
+                shared = server.dup()
+                copies = []
+                duplicate = socket.socket.dup
+
+                def record(sock):
+                    self.assertIs(sock, shared)
+                    copies.append(duplicate(sock))
+                    return copies[-1]
+
+                with patch.object(run, 'shared_socket', return_value=shared) as handoff, \
+                        patch.object(socket.socket, 'dup', record), \
+                        patch.object(run, 'run_session', return_value=0) as guest:
+                    with self.assertRaises(TimeoutError):
+                        run.serve_peers(args, None, run.threaded_relay)
+                handoff.assert_called_once()
+                guest.assert_called_once()
+                self.assertEqual(len(copies), 2)
+                for sock in [shared, *copies]:
+                    self.assertEqual(sock.fileno(), -1)
+                    self.assertEqual(sock.getblocking(), mode == 'blocking')
+                peers[1].connect(server.getsockname())
+                self.assert_pending(server, peers[1])
+
     def test_validate_entire_list_before_handoff(self):
         with clients(2) as (server, peers):
             args = Mock(peer=endpoint(peers[0]), next_peer=list(map(endpoint, peers)),
