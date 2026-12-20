@@ -48,8 +48,8 @@ change. The Python compiler remains authoritative.
 | [#256](https://github.com/CristianNichifor/crank-lang/pull/256) (`a25ef89f`) | Shared trait parameters, structured tasks, guarded native file reads, integer and floating-point SIMD, WASI stream filters and a TCP host for standard streams |
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
 | [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
-| [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · draft in CI | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
-| Follow-up · selected local tests only | Direct Wasm workers, derived ordering for generic records, per-test time limits for compiled backends and repeat builds with artifact checks |
+| [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · merged as `af514bef` | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
+| Nightly follow-up · local checks | Trait bounds on records and enums, field-derived hashing, flat record arguments in borrowed methods, grouped read deadlines, block channels, Direct Wasm workers and artifact reuse |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
 for backend coverage, opt-in features and remaining limits.
@@ -58,9 +58,11 @@ for backend coverage, opt-in features and remaining limits.
 
 | Goal | Start here | Boundary |
 | --- | --- | --- |
-| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | Fixed capacity, one sender and one receiver. Operations can return `Full` or `Empty` immediately. |
+| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
 | Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. Writes stay sequential. |
-| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | `--file-read-deadlines` applies to eligible single reads on hosted Linux or macOS. It cannot interrupt an in-flight syscall. |
+| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or add it to the parallel options above for a checked group. A syscall can outlast the deadline. |
+| Compare and hash records | [Generic bounds](docs/reference/generic-data-contract.md) · [Derived hashing](docs/reference/derived-hash.md) | Field-derived ordering and hashing require equality and matching field implementations. |
+| Validate UTF-8 across chunks | [Streaming validator](docs/reference/utf8.md#validate-a-stream-and-count-scalar-values) · [Count example](examples/utf8-count.crk) | A split sequence can continue in the next chunk. Finish the stream to detect incomplete input. |
 | Work with C | [Imports, headers and callbacks](docs/reference/c-interop.md) · [Calling Crank](docs/guides/calling-crank.md) | Foreign code is trusted. Pointer operations and C calls require lexical `unsafe`. |
 | Build a kernel | [Freestanding profiles](docs/reference/freestanding.md) | Native relocatable objects or host-independent Wasm, subject to the profile checks. |
 | Control allocation | [Arenas](docs/reference/arenas.md) · [Native providers](docs/reference/native-provider-runtime.md) | The allocator is explicit. Each owner must fit within its storage lifetime. |
@@ -103,7 +105,9 @@ and a single-winner claim. The JSON result should show `"result":0` and
 ```
 
 For a streaming byte transform, [`crank run-wasi-filter`](docs/guides/wasi-held-streams.md)
-builds and runs a WASI 0.2 filter with explicit stdin and stdout grants.
+builds and runs a WASI 0.2 filter. Grant stdin and stdout explicitly or use
+`--preopen-files IN_DIR INPUT OUT_DIR OUTPUT` with trusted directories,
+a regular input file and a new output name. The transform receives only bytes.
 Both Wasm backends support this command with the optional Wasmtime Python bindings.
 
 Bound live heap bytes on any backend with `--memory-limit`; an allocation past
@@ -121,7 +125,9 @@ For TCP programs, use [`./crank-stream`](tools/connected_stream/README.md)
 on POSIX or `python crank-stream` on Windows. The host can connect once to
 an explicitly granted numeric endpoint or use a connection or listener
 passed by POSIX descriptor or Windows socket sharing. Crank programs
-read and write through `core:io` on all four backends. Run
+read and write through `core:io` on all four backends. On POSIX, the host
+can use an inherited listener and [ordered peer grants](tools/connected_stream/README.md#accept-in-order-on-posix)
+to serve up to eight connections, each in a fresh guest. Run
 `./crank-stream --help` for options.
 
 For a separate application stream on the interpreter or hosted native
