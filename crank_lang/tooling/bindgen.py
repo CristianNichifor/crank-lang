@@ -390,7 +390,12 @@ def constants(header, pattern, clang, flags, taken):
 def shown(path, base):
     # Relative to the folder of the generated file, so the comment is the same on every machine
     # and --check finds the header from wherever it runs.
-    return os.path.relpath(Path(path).resolve(), Path(base).resolve())
+    path, base = Path(path).resolve(), Path(base).resolve()
+    try:
+        return os.path.relpath(path, base)
+    except ValueError:
+        # Windows cannot express a path relative to another drive.
+        return str(path)
 
 
 def included(header, clang, flags):
