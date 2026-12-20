@@ -57,6 +57,15 @@ static inline int uni_task_file_limit(const struct timespec **deadline, struct t
 }
 
 #if UNI_TASK_FILE_PAIR_ENABLED
+/* The public flag supplies only a scope deadline. The caller restores
+   its previous control after all results are published, before any join
+   propagates an error. A frozen test clock uses the ordinary read path. */
+static inline uni_task_file_control *uni_task_file_group_enter(uni_task_file_control *control, uni_u8 clock) {
+    uni_task_file_control *previous = uni_task_file_requested;
+    uni_task_file_requested = clock == 1 ? control : NULL;
+    return previous;
+}
+
 /* Check between descriptor queries and before dispatch. Latch the first
    observed stop for all slots, even if a wake follows an expired deadline. */
 static inline int uni_task_file_guard_stopped(void) {
@@ -72,7 +81,7 @@ static inline int uni_task_file_guard_stopped(void) {
 }
 
 static inline uni_u8 uni_task_file_prepare(uni_task_file_slot **slots, unsigned count, uni_u8 executor,
-                                           uni_u8 clock, uni_i64 limit) {
+                                           uni_u8 clock, uni_i64 limit, uni_u8 scope_only) {
     uni_task_file_control *control = uni_task_file_requested;
     if (!control) return executor;
     if (count > UNI_TASK_FILE_LIMIT) uni_trap();
@@ -81,7 +90,10 @@ static inline uni_u8 uni_task_file_prepare(uni_task_file_slot **slots, unsigned 
     control->group_deadline = clock == 1 ? limit : 0;
     for (unsigned i = 0; i < UNI_TASK_FILE_LIMIT; ++i) control->results[i] = INT_MIN;
     for (unsigned i = 0; i < count; ++i) *slots[i] = (uni_task_file_slot){control, i, control->group_deadline};
-    control->stopped = !control->wake || control->wake->descriptor < 0 ? UNI_CANCEL_READ_FAILED : 0;
+    /* Public groups borrow only the Crank deadline. Private host groups
+       still require their own valid wake, even with a scope deadline. */
+    control->stopped = !scope_only && (!control->wake || control->wake->descriptor < 0)
+        ? UNI_CANCEL_READ_FAILED : 0;
     return uni_task_file_guard_stopped() ? 0 : executor;
 }
 #endif

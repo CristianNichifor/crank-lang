@@ -52,7 +52,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               write_profile_evidence)
 
 # Internal test switches. Public read scheduling is selected per build
-# through parallel_file_threads and never installs a cancellation adapter.
+# through parallel_file_threads. Only file_read_deadlines installs the public deadline adapter.
 TASK_FILE_PAIR_EXPERIMENT = False
 TASK_FILE_CANCEL_EXPERIMENT = False
 
@@ -3237,9 +3237,9 @@ class CBackend(NativeBoundsFacts):
         if file_executor is None:
             executor = self.env[n.attrs["task_parallel"]]
             self.line(f"if (!{executor}) uni_task_run_{key}(&{frame}.task);")
-        # No private host control means the ordinary call at this spawn,
+        # In the private experiment, no host control means a call at this spawn,
         # before the next deadline refresh. Never replay it at the wait.
-        if deadline:
+        if deadline and not self.file_read_deadlines:
             self.line(f"if (!uni_task_file_requested) {local} = {call(values)};")
         self.line("#else")
         self.line(f"{local} = {call(values)};")
@@ -3274,7 +3274,14 @@ class CBackend(NativeBoundsFacts):
         """Finish all reads and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         count = len(frames)
-        if deadline:
+        if deadline and self.file_read_deadlines:
+            # Lend a fresh caller-owned control through the synchronous group wait.
+            # A frozen test clock needs no host checks and retains ordinary reads.
+            control, previous = self.fresh("read_group"), self.fresh("previous_group")
+            self.line(f"uni_task_file_control {control} = {{0}};")
+            self.line(f"uni_task_file_control *{previous} = "
+                      f"uni_task_file_group_enter(&{control}, {self.env[deadline.clock]});")
+        elif deadline:
             self.line("if (uni_task_file_requested) {")
             self.indent += 1
         # The generated deadline gate prepends its captured expiry flag.
@@ -3291,7 +3298,9 @@ class CBackend(NativeBoundsFacts):
                 clock, limit = self.env[deadline.clock], self.env[deadline.limit]
                 live = " && ".join(f"!{frame}.a0" for frame, _, _ in frames)
                 executor = f"({live} && {executor})"
-            executor = f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, {clock}, {limit})"
+            scope_only = int(deadline is not None and self.file_read_deadlines)
+            executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
+                        f"{clock}, {limit}, {scope_only})")
         if count == 2:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
@@ -3305,7 +3314,9 @@ class CBackend(NativeBoundsFacts):
             if deadline:
                 cancelled, expired = deadline.tags[i]
                 self.line(f"{local}.failed = uni_task_file_outcome({frame}.slot, {local}.failed, {cancelled}u, {expired}u);")
-        if deadline:
+        if deadline and self.file_read_deadlines:
+            self.line(f"uni_task_file_requested = {previous};")
+        elif deadline:
             self.indent -= 1
             self.line("}")
         self.line("#endif")
@@ -4006,7 +4017,12 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_group\(", body) for body in bodies)
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
-        if self.file_read_deadlines:
+        if self.file_read_deadlines and self.task_file_pair_experiment:
+            if not any(re.search(r"(?m)^[ \t]*uni_task_file_control \*\w+ = uni_task_file_group_enter\(", body)
+                       for body in bodies):
+                raise ValueError("--file-read-deadlines with --parallel-file-reads requires a time.cancel_after "
+                                 "parallel group of 2 to 8 implicitly joined tasks forwarding fs.read")
+        if self.file_read_deadlines and not self.task_file_pair_experiment:
             if not any(re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_deadline_enter\(", body)
                        for body in bodies):
                 raise ValueError("--file-read-deadlines requires a time.cancel_after scope with one implicitly joined "
@@ -4292,8 +4308,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if file_read_deadlines:
         if target != "native" or emit is not None or profile != "hosted":
             raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
-        if parallel_file_threads is not None or experimental_file_threads is not None:
-            raise ValueError("--file-read-deadlines cannot be combined with parallel file reads")
+        if experimental_file_threads is not None:
+            raise ValueError("--file-read-deadlines cannot be combined with experimental_file_threads")
         if memory_limit is not None:
             raise ValueError("--file-read-deadlines cannot be combined with --memory-limit")
     if parallel_file_threads is not None:
@@ -4459,13 +4475,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.file_read_deadlines = True
         emitter.task_file_cancel_experiment = True
         emitter.task_file_pair_experiment = False
-    elif parallel_file_threads is not None:
+    if parallel_file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
         if sys.platform not in ("linux", "darwin"):
             raise ValueError("--parallel-file-reads requires Linux or macOS")
         emitter.file_threads = parallel_file_threads
         emitter.task_file_pair_experiment = True
-        emitter.task_file_cancel_experiment = False
+        emitter.task_file_cancel_experiment = file_read_deadlines
     elif experimental_file_threads is not None:
         emitter.file_threads = experimental_file_threads
         minimum = 1 if TASK_FILE_CANCEL_EXPERIMENT else 2
@@ -4636,7 +4652,7 @@ def _guarded_file_read_facts(emitter, facts):
     ir = emitter.ir
     emitted = replace(ir, task_functions=ir.task_functions & ir.functions.keys())
     entries = [entry for entry in report(emitted, experimental_file_pairs=True) if "conditional" in entry]
-    if emitter.task_file_cancel_experiment:
+    if emitter.task_file_cancel_experiment and not emitter.file_read_deadlines:
         for entry in entries:
             entry["conditional"]["condition"] += ", no observed cancellation or expired deadline"
     return entries
@@ -4649,6 +4665,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
     if facts is None and wasm is None: return artifacts
     if facts is not None and getattr(emitter, "file_read_deadlines", False):
         facts = {**facts, "file_read_deadlines": True}
+        if emitter.task_file_pair_experiment:
+            facts["file_read_deadline_groups"] = True
     if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
         reads = _guarded_file_read_facts(emitter, facts)
         if reads: facts = {**facts, "guarded_file_reads": reads}

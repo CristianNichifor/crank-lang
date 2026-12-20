@@ -545,7 +545,7 @@ def run_command(folders):
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
                    help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
     s.add_argument("--file-read-deadlines", action="store_true",
-                   help="Apply time.cancel_after to an exclusive single-task read on hosted native Linux or macOS. Requires exclusive FIFO read access")
+                   help="Apply time.cancel_after to one read or, with --parallel-file-reads, a group of 2 to 8 on hosted native Linux or macOS. Requires exclusive FIFO read access")
     s.add_argument("--parallel-file-reads", action="store_true",
                    help="Allow groups of 2 to 8 independent regular-file reads on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",

@@ -89,3 +89,80 @@ class FileReadDeadlineTests(unittest.TestCase):
                         self.assertEqual(run.stdout, expired + ('Error.DeadlineExceeded\n65\n' if flags else '66\n'))
                     finally:
                         os.close(writer)
+
+    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    def test_group_requires_explicit_options_and_permissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, out = root / 'main.crk', root / 'out'
+            original = FIXTURE.with_name('task-file-deadline-group.crk').read_text()
+            flags = [FLAG, '--parallel-file-reads', '--threads', '2']
+            for text, options, message in (
+                    (original, [FLAG], FLAG + ' requires'),
+                    (original, flags[:-1] + ['1'], '--parallel-file-reads requires'),
+                    (original.replace('let second', 'print(1) let second'), flags, FLAG + ' with'),
+                    (original.replace('task.Policy.join_all', 'task.Policy.fail_fast'), flags, FLAG + ' with')):
+                source.write_text(text)
+                run = self.build(source, out, *options)
+                self.assertIn(message, run.stderr)
+                self.assertFalse(out.exists())
+            source.write_text(original)
+            for denied in ('clock', 'threads', 'files', 'anywhere'):
+                allowed = [x for x in ('clock', 'threads', 'files', 'anywhere', 'output') if x != denied]
+                (root / 'crank.toml').write_text(f'[permissions]\nproject = {json.dumps(allowed)}\n')
+                run = self.build(source, out, *flags)
+                self.assertIn(f'error[E410]: project uses {denied}', run.stderr)
+                self.assertFalse(out.exists())
+
+    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    def test_group_expiry_fallback_and_cursor_progress(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source, out = root / 'main.crk', root / 'out'
+            for name, data in [('left', b'ab'), ('middle', b'xy'), ('right', b'12')]:
+                (root / name).write_bytes(data)
+            original = FIXTURE.with_name('task-file-deadline-group.crk').read_text()
+            pair = original.replace('let third = try spawn tasks, read(mut right, mut c)', '')
+            frozen = pair.replace('time.monotonic(host), time.from_seconds(60)', 'time.test_clock(), time.from_nanos(1)')
+            def check(text, expected, *extra):
+                source.write_text(text)
+                built = self.build(source, out, FLAG, '--parallel-file-reads', '--threads', '2',
+                                   '--native-artifact', 'exe', '--build-facts', *extra)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                facts = json.loads((out / 'build.json').read_text())
+                self.assertTrue(facts['file_read_deadlines'])
+                self.assertTrue(facts['file_read_deadline_groups'])
+                self.assertIn('-DUNI_THREADS=2', facts['compile'])
+                run = subprocess.run([out / 'program'], cwd=root, text=True, capture_output=True, timeout=5)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stdout, expected)
+
+            check(original, '97 120 49\n98 121 50\n')
+            # Immediately reuse the same files in an ordinary guarded pair
+            # and one deadline read. Neither inherits a completed group.
+            mixed = original.replace("""    try fs.read(mut left, mut a)
+    try fs.read(mut middle, mut b)
+    try fs.read(mut right, mut c)""", """    try task_scope more = task.scope(task.parallel(host), task.Policy.join_all) {
+        let x = try spawn more, fs.read(mut left, mut a)
+        let y = try spawn more, fs.read(mut middle, mut b)
+    }
+    try task_scope last = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(last, time.monotonic(host), time.from_seconds(60))
+        let z = try spawn last, read(mut right, mut c)
+    }""")
+            check(mixed, '97 120 49\n98 121 50\n')
+            facts = json.loads((out / 'build.json').read_text())
+            self.assertEqual(len(facts['guarded_file_reads']), 2)
+            check(frozen, '97 120 0\n98 121 49\n')
+            check(frozen.replace('from_nanos(1)', 'from_nanos(0)'), 'Error.DeadlineExceeded\n0 0 0\n97 120 49\n')
+            # An empty FIFO rules out worker dispatch. The first wait uses up
+            # the entire group's budget. A fresh budget would consume x or 1.
+            (root / 'left').unlink()
+            os.mkfifo(root / 'left')
+            writer = os.open(root / 'left', os.O_RDWR | os.O_NONBLOCK)
+            try:
+                fifo = original.replace('time.from_seconds(60)', 'time.from_millis(100)')
+                fifo = fifo.replace('    try fs.read(mut left, mut a)', '')
+                check(fifo, 'Error.DeadlineExceeded\n0 0 0\n0 120 49\n', '--release', '--native-lto', 'none')
+            finally:
+                os.close(writer)

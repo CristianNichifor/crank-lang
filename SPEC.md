@@ -4089,7 +4089,9 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `--memory-limit` and `--emit c`. It grants no permissions. The entire
   `join_all` scope must use `task.parallel(host)` and consist of two to eight
   adjacent direct spawns of bundled `fs.read` or `fs.read_at` followed by
-  implicit joins. The compiler must prove independent loans and safe capture
+  implicit joins. Adding `--file-read-deadlines` admits a second form
+  described under [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
+  The compiler must prove independent loans and safe capture
   for every spawn. Each held file must be readable, regular and distinct
   from every other file by device and inode. Refusal before dispatch keeps
   the whole group on the caller in spawn order. All reads finish before
@@ -4317,8 +4319,22 @@ descends from the `Host` token like `stdio`.
   reading propagates `task.Error.DeadlineExceeded` at the join and leaves
   the destination untouched. The flag cannot interrupt a syscall already
   in progress or bound an open. Other reads keep their usual behavior.
-  The build requires an eligible scope and rejects combinations with
-  `--parallel-file-reads`, `--memory-limit` or `--emit c`.
+  The build requires an eligible scope and rejects `--memory-limit` or
+  `--emit c`.
+- Combining `--file-read-deadlines` with `--parallel-file-reads --threads N`
+  requires at least one eligible deadline group. Such a group uses
+  `task.parallel(host)`, `join_all`, one `time.cancel_after` and two to eight
+  implicitly joined spawns of the forwarding form above. Each forwarding
+  function returns an error union including both `task.Error` and `fs.Error`.
+  The usual independent loan, stability and held-file checks apply. Every
+  spawn captures its expiry gate before dispatch. The reads share one
+  absolute deadline, including on caller fallback for FIFOs or aliases.
+  Expiry observed before or during identity checks stops the group before
+  dispatch. A previously expired gate keeps its deadline error and a read
+  denied by its capability keeps its permission error. After dispatch each
+  read checks independently. Completed bytes and cursor movements survive
+  expiry. Every result is ready before implicit joins in spawn order.
+  Eligible single reads and ordinary guarded groups remain enabled.
   See [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
 - The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
   OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm

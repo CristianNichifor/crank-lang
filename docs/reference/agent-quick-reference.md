@@ -262,7 +262,7 @@ for a fixed shared counter in the compute-only runner.
 
 For file I/O, `--threads` alone keeps reads on the caller. Hosted native
 Linux and macOS builds can request [groups of two to eight reads](../design/threads-and-task-io.md#t3a-guarded-read-pairs)
-or [single-read deadlines](../design/threads-and-task-io.md#file-read-deadlines).
+and [single or grouped read deadlines](../design/threads-and-task-io.md#file-read-deadlines).
 Writes stay sequential. For TCP, [the launcher](../../tools/connected_stream/README.md)
 must grant a connection. The `network` permission by itself cannot supply one.
 On the interpreter and hosted native backends, [`net.take`](net.md) claims a

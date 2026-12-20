@@ -55,9 +55,10 @@ compatibility: an old form is deleted when its replacement lands.
 - **`base:atomic`** (`base/atomic.crk`): `AtomicCell(T)` with load, store, swap,
   compare-exchange and add; natively `__atomic_*` builtins, on Wasm the plain body
   because no Wasm memory is shared.
-- **Missing.** Tasks that do I/O never run on a thread; the number of tasks at a scope is
-  fixed in the source (`spawn` in a loop is E309, parallel-parts B); there is no channel;
-  no Wasm build has a second thread.
+- **Limits.** Only [guarded reads](#t3a-guarded-read-pairs) can dispatch
+  file I/O to workers. The number of tasks at a scope is fixed in the source
+  (`spawn` in a loop is E309). See [channels](../reference/sync.md) and
+  [Wasm workers](../reference/wasm-workers.md) for supported operations.
 
 ### 1.2 Proposed thread model (proposal)
 
@@ -311,7 +312,9 @@ memory limit or C-only emission. Without the option, `--threads` and
 cancellation adapter stays disabled. Use stable files and allow reordered
 access times, as described below.
 
-**Static eligibility.** Require an entire checked `join_all` scope with two
+**Static eligibility.** The rules here apply to the flag alone. For the
+combined flags see [file read deadlines](#file-read-deadlines). Require an
+entire checked `join_all` scope with two
 to eight consecutive direct spawns of the resolved bundled
 `fs.read` or `fs.read_at` declarations, followed by their original implicit joins
 in source order. The executor must be the compiler-recognized explicit parallel
@@ -357,7 +360,7 @@ The transitions below apply to the entire scope unless they name a single task.
 | Refused | If a check fails or no worker can start, the caller executes every call once in spawn order. A statically ineligible scope uses ordinary calls at their spawns. |
 | Queued | The pool lock gives one thread the right to start each task. The caller runs the first task and can take back unstarted tasks. If the queue fills, the caller takes the excess. |
 | Running | The selected thread runs the original bundled function once. It may block in the host call. No read is replayed after it starts. |
-| Cancelled or timed out | Only the private adapter below observes stops during a group. A stopped invocation still finishes its capability check and publishes its own result. |
+| Cancelled or timed out | A [deadline group](#file-read-deadlines) observes expiry during a wait. Only private tests can also signal a wake. Every invocation publishes its own result. |
 | Complete | After a thread finishes writing a result and buffer, it signals completion. The caller waits for every invocation, including after an error. |
 | Joined | The caller performs the original implicit joins in spawn order. The first typed error propagates. No worker can touch these frames or buffers after the wait. Ordinary scope cleanup runs once, including on an error exit. |
 
@@ -366,8 +369,8 @@ pool can run tasks in any order even if the caller eventually takes them all
 back. Fatal traps retain their existing termination semantics. Writes,
 opens, closes, renames and resizes remain on the caller.
 
-**Private cancellation tests.** The public flag does not enable cancellation
-or deadlines. A test host may lend a wake descriptor and an absolute monotonic
+**Private cancellation tests.** The parallel read flag alone leaves
+ordinary deadline behavior unchanged. A test host may lend a wake descriptor and an absolute monotonic
 deadline until the group returns. Before dispatch, a stop observed before,
 between or after identity queries is latched for the whole group. If both are
 observed at one check, cancellation wins over timeout. A later wake cannot
@@ -377,7 +380,7 @@ deadline. Bytes read and cursor progress survive a racing wake. A denied
 capability keeps its normal error. The adapter records a stopped read's
 specific outcome in its private slot and the bundled call returns
 `fs.Error.ReadFailed`. This adapter does not change public
-[single-read deadlines](#file-read-deadlines).
+[read deadlines](#file-read-deadlines).
 
 The opt-in assumes that the contents, sizes and read-relevant metadata of all
 underlying files remain stable for the group, including against modifications by
@@ -507,8 +510,34 @@ and one spawn, with simple mutable names for both arguments. An explicit
 `task.parallel(host)` executor also works, but this read stays on the caller.
 The option adds no permissions or workers. A sequential scope needs no
 thread grant. The build rejects programs with no eligible scope and rejects
-`--parallel-file-reads`, `--memory-limit` and `--emit c` in combination with
-this option. Build facts record `file_read_deadlines` when enabled.
+`--memory-limit` and `--emit c`. Build facts record `file_read_deadlines`
+when enabled.
+
+For [several reads sharing a deadline](../../tests/fixtures/task-file-deadline-group.crk),
+enable both options together. Build from the repository root with
+
+```sh
+./crank build tests/fixtures/task-file-deadline-group.crk --target native --threads 2 --parallel-file-reads --file-read-deadlines --build-facts -o outputs/deadline-group
+```
+
+This combination requires at least one eligible deadline group. In a
+`task.parallel(host)` scope with `join_all`, set one deadline and spawn
+two to eight tasks forwarding `fs.read` as above. Use simple names, disjoint
+loans and implicit joins. The [placement and held-file checks](#t3a-guarded-read-pairs)
+apply. A FIFO or duplicate identity keeps the whole group on the caller in
+source order. Exclude competing FIFO readers even on fallback. Stable,
+distinct regular files may run together when access times can be reordered.
+Ordinary guarded groups and single-read deadlines still work in the same build.
+Build facts record `file_read_deadline_groups` for the combined flags.
+The per-spawn `guarded_file_reads` list covers ordinary groups only.
+
+The caller captures every spawn gate before any group read. A gate that
+has expired skips the call. A live gate still checks file rights. If the
+deadline expires during the identity checks, no worker starts for this
+group. Each admitted read uses the original absolute deadline, including on
+caller fallback. After dispatch, one read may finish while another expires.
+Bytes read and cursor positions survive. The caller collects all results
+before propagating the first error in spawn order. No read is replayed.
 
 The deadline limits the wait for input after open. Each check uses the
 original deadline. No wake descriptor is opened. A test clock never advances

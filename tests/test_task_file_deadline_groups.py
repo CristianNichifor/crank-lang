@@ -1,4 +1,4 @@
-"""Private deadline-bearing read groups, with deterministic host and scope stops."""
+"""Deadline-bearing read groups, with deterministic host and scope stops."""
 from pathlib import Path
 import subprocess
 import sys
@@ -103,7 +103,8 @@ CLOCK = r'''
 #include <assert.h>
 static char mode;
 static unsigned scope_calls, queries, ordinary;
-static int seconds=10, completed, visits[3], descriptors[3];
+static _Atomic int seconds=10;
+static int completed, visits[3], descriptors[3];
 static void scope_now(struct timespec *ts) {
     if (mode=='g' && ++scope_calls>=3) seconds=70;
     *ts=(struct timespec){seconds,0};
@@ -135,6 +136,8 @@ AFTER = r'''
         else seconds=70;
         __atomic_store_n(&completed,1,__ATOMIC_RELEASE);
     }
+'''
+PRIVATE_WAKE = r'''
     /* A later wake cannot replace a timeout latched by the caller. */
     if ((mode=='f' || mode=='l') && !slot.index)
         assert(!uni_cancel_read_signal(slot.control->wake));
@@ -182,8 +185,7 @@ class DeadlineGroupExecutionTests(unittest.TestCase):
                         *target.link_options(), *target.math_library()], check=True, timeout=60)
         return binary
 
-    def test_stops_before_dispatch_and_after_progress(self):
-        source = generate(checked(FIXTURE))
+    def instrument(self, source, after):
         for marker, replacement in (
                 ('static inline uni_i64 uni_monotonic_ns(void) {\n    struct timespec ts;',
                  CLOCK + 'static inline uni_i64 uni_monotonic_ns(void) {\n    struct timespec ts;'),
@@ -194,10 +196,50 @@ class DeadlineGroupExecutionTests(unittest.TestCase):
                 ('static inline int uni_task_files_distinct(', LOOKUP + 'static inline int uni_task_files_distinct('),
                 ('fstat(files[i],&info)', 'lookup(files[i],&info)'),
                 ('int count = slot.control->stopped', BEFORE + 'int count = slot.control->stopped'),
-                ('slot.control->results[slot.index] = count;', AFTER + 'slot.control->results[slot.index] = count;'),
+                ('slot.control->results[slot.index] = count;', after + 'slot.control->results[slot.index] = count;'),
                 ('int main(void)', 'int original(void)')):
             self.assertEqual(source.count(marker), 1, marker)
             source = source.replace(marker, replacement)
+        return source
+
+    def test_public_group_lifetime_and_dispatch(self):
+        emitter = backend.CBackend(checked(FIXTURE))
+        emitter.task_file_pair_experiment = emitter.task_file_cancel_experiment = emitter.file_read_deadlines = True
+        source = self.instrument(emitter.generate()[0], AFTER)
+        host = r"""
+int main(int argc, char **argv) {
+    assert(argc==2);
+    mode=argv[1][0];
+    int status=uni_run();
+    assert(!uni_task_file_requested && !uni_task_file_active.control);
+    assert(uni_pool.started==(mode=='a' || mode=='p'));
+    assert(queries==(uni_pool.started || mode=='l' ? 3 : mode=='f' ? 1 : 0));
+    assert(ordinary==3);
+    for (unsigned i=0; i<3; ++i) {
+        assert(descriptors[i]>2 && fcntl(descriptors[i],F_GETFD)==-1 && errno==EBADF);
+        assert(visits[i]==(mode!='g'));
+    }
+    return status;
+}
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            binary = self.compile_c(folder, source + host)
+            for name, data in [('left', b'ab'), ('middle', b'xy'), ('right', b'12')]:
+                (folder / name).write_bytes(data)
+            for mode in 'agflp':
+                with self.subTest(mode=mode):
+                    run = subprocess.run([binary, mode], cwd=folder, capture_output=True, timeout=10)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    if mode == 'a':
+                        expected = b'97 120 49\n98 121 50\n'
+                    else:
+                        progress = b'0 120 0\n97 121 49\n' if mode == 'p' else b'0 0 0\n97 120 49\n'
+                        expected = b'Error.DeadlineExceeded\n' + progress
+                    self.assertEqual(run.stdout, expected)
+
+    def test_stops_before_dispatch_and_after_progress(self):
+        source = self.instrument(generate(checked(FIXTURE)), AFTER + PRIVATE_WAKE)
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             binary = self.compile_c(folder, source + HOST)
