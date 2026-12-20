@@ -97,15 +97,17 @@ fn drain(handle: i32, into: mut ByteBuilder, limit: usize) -> Error!bool {
     mut remaining = limit
     mut chunk = [4096]u8 { repeat 0 }
     while true {
-        let count = host_process_read(handle, mut chunk)
+        mut size = chunk.len
+        if remaining < size { size = remaining + 1 }
+        let count = host_process_read(handle, mut chunk[0..size])
         if count < 0 { fail Error.Failed }
         if count == 0 { return false }
-        let size = count as usize
-        if size > remaining {
+        let received = count as usize
+        if received > remaining {
             if remaining > 0 { try byte_builder.append_slice(mut into, chunk[0..remaining]) }
             return true
         }
-        try byte_builder.append_slice(mut into, chunk[0..size])
-        remaining -= size
+        try byte_builder.append_slice(mut into, chunk[0..received])
+        remaining -= received
     }
 }

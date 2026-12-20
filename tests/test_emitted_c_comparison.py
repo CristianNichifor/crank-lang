@@ -239,7 +239,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                              ['emitted-c', 'fresh-stable', 'fresh-stable',
                               'emitted-c', 'emitted-c', 'fresh-stable'])
             self.assertTrue(all(config['fingerprint_ir'] is False for _, config in measured))
-            markdown = (Path(temp) / 'emitted-c-report.md').read_text()
+            markdown = (Path(temp) / 'emitted-c-report.md').read_text(encoding='utf-8')
             self.assertIn('| emitted-c | 102 [101–103] |', markdown)
             self.assertIn('| fresh-stable | 202 [201–203] |', markdown)
             substituted = copy.deepcopy(report['verification'])
@@ -283,7 +283,7 @@ class EmittedCComparisonTests(unittest.TestCase):
             self.assertIn('emitted_bundle_sha256', report['verification']['workloads']['medium']['samples'][0])
             self.assertFalse((Path(temp) / 'emitted-c-verification.json').exists())
             self.assertTrue((Path(temp) / 'emitted-c-artifact-verification.json').exists())
-            markdown = (Path(temp) / 'emitted-c-artifact-report.md').read_text()
+            markdown = (Path(temp) / 'emitted-c-artifact-report.md').read_text(encoding='utf-8')
             self.assertIn('CEmissionSession.emit()', markdown)
             self.assertIn('makes no IR fingerprint claim', markdown)
             self.assertIn('One exploratory paired round only', markdown)
@@ -341,7 +341,7 @@ class EmittedCComparisonTests(unittest.TestCase):
                 for label, config in calls:
                     self.assertEqual(config['workload'], {
                         'name': profile, 'requested_lines': lines, 'modules': modules})
-                    self.assertEqual(config['work_dir'], str(Path(temp) / profile / 'work'))
+                    self.assertEqual(config['work_dir'], str(Path(temp).resolve() / profile / 'work'))
                 reused_preflight = report['verification']
 
         with tempfile.TemporaryDirectory() as temp:

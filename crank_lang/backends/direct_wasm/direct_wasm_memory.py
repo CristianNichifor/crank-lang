@@ -8,8 +8,9 @@ pointer. Export wrappers in direct_wasm reset it after traps. Internal calls nev
 reset it. Host I/O can run with active guest frames. The supplied host adapter
 guards against synchronous reentry into the same instance.
 """
-from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages
+from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS, error_messages, is_id
 from crank_lang.frontend.error_handlers import failure_code
+from crank_lang.frontend.range_loops import continues_loop
 from crank_lang.semantics.liveness import expression_children
 from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, minimum_view_length, array_index_proven, exact_step,
@@ -135,8 +136,12 @@ def tag_is(records, ty, tag):
     niche = niche_tag(records[ty.name])
     if not niche:
         return load(Ty("u32")) + const(tag, "i32") + OP["i32.eq"]
+    return load(Ty("u32")) + niche_variant_test(tag, niche)
+
+
+def niche_variant_test(tag, niche):
     # SPEC "Niche enum layout": the all-ones id word is the empty variant.
-    return load(Ty("u32")) + const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
+    return const(-1, "i32") + OP["i32.ne" if tag == niche else "i32.eq"]
 
 
 def enum_payload(layout, tag):
@@ -394,6 +399,9 @@ class MemoryEmitter(FunctionEmitter):
         # (array, index, k) binding triples whose element address is held in a
         # local: the index is proven in range and unwritten since.
         self.element_addresses = {}
+        # A propagated slab push can leave both its immutable Id and its
+        # element address in locals. Key by binding, never by source spelling.
+        self.pushed_ids, self.slab_addresses = {}, {}
         # Immutable usize lets bound to `x & K`: binding -> K (see masked_limit).
         self.masked_bindings = {}
         loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
@@ -434,7 +442,11 @@ class MemoryEmitter(FunctionEmitter):
                 cache = self.local(ty)
                 self.env[p.value] = cache
                 self.param_caches[cache] = (i, ty)
-                self.setup += local_get(i) + self.backend.load(ty) + local_set(cache)
+                read = self.backend.load(ty)
+                self.setup += local_get(i) + read + local_set(cache)
+                if self.backend.dwarf_slots is not None:
+                    from crank_lang.backends.direct_wasm.wasm_dwarf import CachedScalar
+                    self.backend.dwarf_slots[id(p)] = CachedScalar(ty.name, cache, read, local_get(cache) + store(ty))
             elif p.attrs.get("readonly") or (p.attrs["mutable"] and ty.name != "slice"):
                 self.env[p.value] = local_get(i)
             elif self.can_promote(p, ty):
@@ -986,6 +998,12 @@ class MemoryEmitter(FunctionEmitter):
         size = align(max(self.frame_size, 1), ALIGNMENT) + self.frame_alignment - ALIGNMENT
         if size >= 1 << 32:
             self.backend.fail(self.fn, "aligned function frame exceeds wasm32 address space")
+        if self.backend.worker_stacks is not None:
+            if self.frame_alignment > ALIGNMENT:
+                self.backend.fail(self.fn, "over-aligned worker frame")
+            # The normal epilogue restores the same instance-local pointer.
+            frame = self.frame if self.frame_used else None
+            return self.backend.worker_stacks.enter(size, self.saved_sp, frame=frame) + self.setup + body
         prologue = global_get(self.backend.stack_global) + local_tee(self.saved_sp)
         # Release reports R011 too, but names no source (SPEC.md, "Trap reports").
         overflow = self.backend.trap(self.fn if self.backend.trap_reports else None, "R011", "Stack overflow")
@@ -1327,10 +1345,18 @@ class MemoryEmitter(FunctionEmitter):
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
             if n.attrs.get("proof") == "slab-brand":
+                # A slab never reallocates. Clearing, moving or replacing it
+                # invalidates all its Ids (SPEC "Proven check elision"), so a
+                # branded use can reuse the push address even across calls.
+                id_cast = index.kind == "cast" and index.attrs.get("id_index")
+                if id_cast and source.kind == "name" and index.children[0].kind == "name":
+                    key = (source.attrs.get("binding"), index.children[0].attrs.get("binding"))
+                    if key in self.slab_addresses:
+                        return local_get(self.slab_addresses[key])
                 # The brand proof gives id < len (SPEC "Proven check elision").
                 data = local_get(fields[0]) if fields is not None else self.data(self.base_place(source), source_type)
                 stride = self.layout(source_type.elem).size
-                if not (index.kind == "cast" and index.attrs.get("id_index")):
+                if not id_cast:
                     return data + indexed_offset(self.index_value(index), stride) + OP["i32.add"]
                 # An id is one u32 word: widening it to usize only to wrap it again is the identity.
                 scale = const(stride, "i32") + OP["i32.mul"] if stride != 1 else b""
@@ -2024,8 +2050,18 @@ class MemoryEmitter(FunctionEmitter):
         if k in {"enum_is", "enum_take"}:
             source = n.children[0]
             source_type = source.attrs["resolved"]
+            tag = n.attrs["tag"]
+            if source.kind == "name" and type(tag) is int:
+                word = self.name_storage(source.value)
+                if isinstance(word, int):
+                    niche = niche_tag(self.backend.ir.records[source_type.name])
+                    test = local_get(word) + niche_variant_test(tag, niche)
+                    if k == "enum_is":
+                        return test
+                    check = b"" if self.tag_known(n) else trap_if(test + OP["i32.eqz"], self.payload_trap(n))
+                    return check + local_get(word)
             code, base = self.capture(self.base_place(source), source_type)
-            if type(n.attrs["tag"]) is str:
+            if type(tag) is str:
                 if k == "enum_is":
                     return code + local_get(base) + load(Ty("i32"), self.layout(source_type).offset("failed")) + const(0, "i32") + OP["i32.ne"]
                 payload = add_offset(local_get(base), enum_payload(self.layout(source_type), n.attrs["tag"]))
@@ -2230,6 +2266,8 @@ class MemoryEmitter(FunctionEmitter):
         if value is None:
             part, slot = self.capture(self.element(buffer, buffer_ty, length), Ty("u32"))
             code += part
+            if error_code is not None and destination.kind == "name" and id(n) in self.pushed_ids:
+                self.slab_addresses[destination.attrs["binding"], self.pushed_ids[id(n)]] = slot
             for local, offset, target in captured:
                 code += self.write(add_offset(local_get(slot), offset), local_get(local), target)
         else:
@@ -3150,7 +3188,18 @@ class MemoryEmitter(FunctionEmitter):
                 code, pointer = self.capture(self.place(n.children[0]), Ty("u32"))
                 self.env[n.value] = local_get(pointer)
                 return code
+            if n.attrs.get("match_scrutinee") and niche_tag(self.backend.ir.records.get(ty.name)) and not self.owns(ty):
+                # A by-value niche match only tests this word or extracts its
+                # id. Capture it once before any arm runs. Borrowed matches
+                # keep their address so an arm can borrow the original field.
+                value = (self.niche_word(source) if self.niche_literal(source, ty)
+                         else self.base_place(source) + load(Ty("u32")))
+                code, word = self.capture(value, Ty("u32"))
+                self.env[n.value] = word
+                return code
             if self.can_promote(n, ty):
+                if is_id(ty) and not n.attrs.get("mutable") and source.kind == "prefix" and source.value == "try":
+                    self.pushed_ids[id(source.children[0])] = n.attrs["binding"]
                 return super().statement(n)
             if self.element_alias(n, ty):
                 # The element cannot change while the binding is in scope, so
@@ -3302,19 +3351,38 @@ class MemoryEmitter(FunctionEmitter):
             source_code = self.expr(source) if ty.name == "slice" else self.place(source) if in_place else self.expr(source)
             code, base = self.reuse(source_code, ty)
             part, length = self.capture(self.length(local_get(base), ty), Ty("usize")); code += part
+            index = self.local(Ty("usize"))
+            code += const(0, "i64") + local_set(index)
+            code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
+            code += local_get(index) + local_get(length) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
+            address = self.element(local_get(base), ty, local_get(index))
+            step = local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index) + OP["br"] + uleb(0)
         else:
-            code, length = b"", fields[1]
-        index = self.local(Ty("usize"))
-        code += const(0, "i64") + local_set(index)
-        # Continue targets a block around the body, then executes the increment.
-        code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-        self.labels.extend([("break", n.attrs.get("label")), None])
-        code += local_get(index) + local_get(length) + OP["i64.ge_u"] + OP["br_if"] + uleb(1)
-        code += OP["block"] + BLOCK_VOID
-        self.labels.append(("continue", n.attrs.get("label")))
+            # A cached slice has fixed data and length. Even empty records
+            # and zero-length arrays have positive physical size. At round i
+            # the cursor is data + i * stride. The entire slice fits in wasm32
+            # memory, but the one-past address may be 2**32. Keep it and the
+            # cursor in i64 and narrow only for an actual element access.
+            data, length = fields
+            stride = self.layout(ty.elem).size
+            cursor, end = self.local(Ty("usize")), self.local(Ty("usize"))
+            code = OP["block"] + BLOCK_VOID + local_get(length) + OP["i64.eqz"] + OP["br_if"] + uleb(0)
+            code += local_get(data) + OP["i64.extend_i32_u"] + local_tee(cursor) + local_get(length)
+            if stride != 1:
+                code += const(stride, "i64") + OP["i64.mul"]
+            code += OP["i64.add"] + local_set(end) + OP["loop"] + BLOCK_VOID
+            address = local_get(cursor) + OP["i32.wrap_i64"]
+            step = (local_get(cursor) + const(stride, "i64") + OP["i64.add"] + local_tee(cursor)
+                    + local_get(end) + OP["i64.ne"] + OP["br_if"] + uleb(0))
+
+        label = n.attrs.get("label")
+        self.labels.extend([("break", label), None])
+        # Only a continue needs a target before the step.
+        latched = continues_loop(n.attrs["body"], label)
+        if latched:
+            code += OP["block"] + BLOCK_VOID
+            self.labels.append(("continue", label))
         previous = self.env.copy()
-        address = (self.element(local_get(base), ty, local_get(index)) if fields is None
-                   else self.cached_element(fields, ty, local_get(index)))
         if by_address:
             part, pointer = self.capture(address, Ty("u32")); code += part
             self.env[n.value] = local_get(pointer)
@@ -3328,34 +3396,46 @@ class MemoryEmitter(FunctionEmitter):
             self.env[n.value] = slot
         code += self.block(n.attrs["body"])
         self.env = previous
-        self.labels.pop()
-        code += OP["end"] + local_get(index) + const(1, "i64") + OP["i64.add"] + local_set(index)
-        code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+        if latched:
+            self.labels.pop()
+            code += OP["end"]
         self.labels.pop(); self.labels.pop()
-        return code
+        return code + step + OP["end"] + OP["end"]
 
 
 def bytes_equality_code():
-    """Body of DirectWasmBackend.bytes_equality: params p (0), q (1), n (2)."""
-    p, q, n = local_get(0), local_get(1), local_get(2)
-    def advance(width):
-        return (p + const(width, "i32") + OP["i32.add"] + local_set(0)
-                + q + const(width, "i32") + OP["i32.add"] + local_set(1)
-                + n + const(width, "i64") + OP["i64.sub"] + local_set(2))
-    def differ(op, ne):
-        return (p + memory_op(op) + q + memory_op(op) + OP[ne]
-                + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"])
-    code = OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    code += n + const(8, "i64") + OP["i64.lt_u"] + OP["br_if"] + uleb(1)
-    code += differ("i64.load", "i64.ne") + advance(8) + OP["br"] + uleb(0)
-    code += OP["end"] + OP["end"]
-    code += n + const(4, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
-    code += differ("i32.load", "i32.ne") + advance(4) + OP["end"]
+    """Compare n bytes at p and q, with scratch local 3 for the tail offset."""
+    p, q, n, tail = (local_get(i) for i in range(4))
+
+    def compare(load_op, cmp_op, offset=b""):
+        return p + offset + memory_op(load_op) + q + offset + memory_op(load_op) + OP[cmp_op]
+
+    def differ(load_op, ne):
+        return (compare(load_op, ne) + OP["if"] + BLOCK_VOID
+                + const(0, "i32") + OP["return"] + OP["end"])
+
+    def last(width, load_op, eq):
+        # Compare the word ending at the slice end, even when it overlaps a
+        # word already compared. The first and last words cover a short tail.
+        offset = n + const(width, "i64") + OP["i64.sub"] + OP["i32.wrap_i64"] + local_set(3)
+        return offset + compare(load_op, eq, tail + OP["i32.add"]) + OP["return"]
+
+    code = n + const(8, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
     code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
-    code += n + OP["i64.eqz"] + OP["br_if"] + uleb(1)
-    code += differ("i32.load8_u", "i32.ne") + advance(1) + OP["br"] + uleb(0)
-    code += OP["end"] + OP["end"]
-    return code + const(1, "i32")
+    code += n + const(8, "i64") + OP["i64.le_u"] + OP["br_if"] + uleb(1)
+    code += differ("i64.load", "i64.ne")
+    code += (p + const(8, "i32") + OP["i32.add"] + local_set(0)
+             + q + const(8, "i32") + OP["i32.add"] + local_set(1)
+             + n + const(8, "i64") + OP["i64.sub"] + local_set(2))
+    code += OP["br"] + uleb(0) + OP["end"] + OP["end"]
+    # At least eight bytes were present on entry. If n < 8 now, the last
+    # word starts before the current cursor and still lies in the slice.
+    code += last(8, "i64.load", "i64.eq") + OP["end"]
+    for width, load_op in ((4, "i32.load"), (2, "i32.load16_u")):
+        code += n + const(width, "i64") + OP["i64.ge_u"] + OP["if"] + BLOCK_VOID
+        code += differ(load_op, "i32.ne") + last(width, load_op, "i32.eq") + OP["end"]
+    code += n + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(1, "i32") + OP["return"] + OP["end"]
+    return code + compare("i32.load8_u", "i32.eq")
 
 
 def equality_helper(backend, left, right, node):

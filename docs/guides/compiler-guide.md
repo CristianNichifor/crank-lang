@@ -121,6 +121,10 @@ The text report prints the reduced program. JSON includes it as
 The original divergence still exits with status 1.
 Seeds that agree require no extra builds.
 
+To compare your own program's stdin across backends, use `crank fuzz --replay`.
+See [application input replay](fuzz-inputs.md) for running a mutation campaign
+and reproducing a saved finding.
+
 `fmt` rewrites files in the one canonical layout and `fmt --check` only
 reports files that differ (exit 1); see [docs/guides/formatter.md](formatter.md).
 

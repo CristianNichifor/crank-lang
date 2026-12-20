@@ -39,7 +39,10 @@ test "one function, two receivers" {
 determines which record reaches the same function body. A view can be
 forwarded to another parameter of the same type. The receiver must be a
 named plain record. Bind other argument expressions first so each sibling
-of a `dyn(...)` argument is a literal or name.
+of a shared `dyn(...)` argument is a literal or name. A callback literal
+for a `ref fn` parameter may use `copy` and `ref` captures. The same rules
+apply when forwarding the callback through another function. An exclusive
+view permits only scalar arguments beside it.
 
 Use an immutable local with an explicit `ref dyn` type to reuse a shared
 view. Initialize it directly from the named record. The record stays
@@ -113,23 +116,25 @@ fn update(target: mut dyn Update, delta: i32) -> i32 {
     return Update.get(target)
 }
 
-fn forward(target: mut dyn Update) -> i32 {
-    return update(mut target, 4)
+fn forward(target: mut dyn Update, count: i32) -> i32 {
+    return update(mut target, count * 2)
 }
 
 test "mutation reaches the original record" {
     mut x = Count { value: 3 }
-    let result = forward(dyn(Update, mut x))
+    let result = forward(dyn(Update, mut x), 3 - 1)
     assert_equal(result, 7)
     assert_equal(x.value, 7)
 }
 ```
 
 The [two-receiver example](../../tests/pass/dyn-mutable.crk) also calls
-a shared method inherited from a parent trait. Bind complex arguments
-before calling through a mutable view. Other arguments must be scalar
-names or literals passed by value. Finish any outstanding loan of the
-record before creating an exclusive view.
+a shared method inherited from a parent trait. When creating, forwarding
+or calling through an exclusive view, pass other arguments by value.
+Scalar names and literals can be combined with unary negation and the
+arithmetic operators `+`, `-`, `*`, `/` and `%`. Bind calls and field reads
+before the loan starts. Even in arithmetic, reading through a live alias
+of the borrowed record is an error.
 
 ## Selecting ordinary trait calls at build time
 

@@ -65,7 +65,8 @@ def lower_matches(ir, checker=None):
                 value = node.children[0]; ty = value.attrs["resolved"]
                 borrowed = node.attrs.get("borrowed", False)
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
-                binding = Node("bind",node.token,name,[value],{"resolved":ty,"type":ty,"mutable":False})
+                binding = Node("bind",node.token,name,[value],
+                               {"resolved":ty,"type":ty,"mutable":False,"match_scrutinee":True})
                 if borrowed: binding.attrs["borrow_alias"] = True
                 else:
                     # Payloads no arm binds end with the scrutinee; ownership refuses one that must be consumed.

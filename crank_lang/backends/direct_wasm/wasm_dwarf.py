@@ -8,7 +8,7 @@ from bisect import bisect_left, bisect_right
 from collections import namedtuple
 import struct
 
-from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, sleb, uleb
+from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_set, local_tee, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
     BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, RETURN,
     Unsupported, decode_structure,
@@ -66,7 +66,33 @@ def _source_type(ty, carrier):
         return ty.encode(), source[1], source[2]
 
 
+BorrowedScalar = namedtuple('BorrowedScalar', 'name')
+BorrowedRecord = namedtuple('BorrowedRecord', 'name size members')
+CachedScalar = namedtuple('CachedScalar', 'name slot read flush')
 FrameSlot = namedtuple('FrameSlot', 'base stack offset initializers boundary', defaults=(None,))
+
+
+def _borrowed_record(backend, ty):
+    """Describe only complete flat records with known scalar member types."""
+    record = backend.ir.records.get(ty.name)
+    if (not record or record.kind != 'type' or not record.children
+            or ty.name.startswith('@') or record.attrs.get('variant_record')):
+        return None
+    # Some nominal tokens share an integer carrier but carry a size tag.
+    types = [field.attrs['type'] for field in record.children]
+    if any(t.name not in _SOURCE_TYPES or t.size is not None for t in types):
+        return None
+    layout = backend.layouts.layout(ty, 'wasm32')
+    if layout.kind != 'struct' or len(layout.fields) != len(types):
+        return None
+    members = []
+    for field, member, stored in zip(record.children, types, layout.fields):
+        _, encoding, size = _SOURCE_TYPES[member.name]
+        if (stored.name != 'f_' + field.value or stored.layout.kind != 'scalar'
+                or stored.layout.size != size):
+            return None
+        members.append((field.value.encode(), (member.name.encode(), encoding, size), stored.offset))
+    return BorrowedRecord(ty.name.encode(), layout.size, tuple(members))
 
 
 def source_bindings(backend):
@@ -75,10 +101,25 @@ def source_bindings(backend):
     for name in backend.functions:
         fn = backend.ir.functions[name]
         found = _scope_bindings(fn.children, backend.dwarf_slots, backend.memory)
-        # A borrowed scalar parameter is an address even when both the
-        # address and the source value would use an i32 carrier.
-        parameters = {p.value.encode(): p.attrs['type'].name for p in fn.attrs['params']
-                      if not p.attrs['mutable'] and not p.attrs.get('readonly') and p.value != '_'}
+        parameters = {}
+        for p in fn.attrs['params']:
+            if p.value == '_':
+                continue
+            ty = p.attrs['type'].name
+            if p.attrs.get('readonly') or p.attrs['mutable']:
+                if not backend.memory:
+                    continue
+                if ty in _SOURCE_TYPES:
+                    ty = backend.dwarf_slots.get(id(p), BorrowedScalar(ty))
+                elif p.attrs['mutable']:
+                    continue
+                else:
+                    # MemoryEmitter reads a shared record directly at the
+                    # incoming address. No local copy or cache can diverge.
+                    ty = _borrowed_record(backend, p.attrs['type'])
+                    if ty is None:
+                        continue
+            parameters[p.value.encode()] = ty
         if found or parameters:
             bindings[name.encode()] = found, parameters
     return bindings
@@ -216,11 +257,14 @@ class _FrameTrace:
         return result
 
 
-def _slots(body, arity, names, wasm_locals, bindings):
+def _slots(body, params, names, wasm_locals, bindings, parameters=None):
     # Direct Wasm names source parameters using their actual ABI indices.
     # Hidden result and "using" slots can leave gaps. A named non-parameter
     # local has no lexical scope information, so leave it out.
+    arity = len(params)
     slots = {i: name for i, name in names.items() if i < arity and name}
+    parameters = parameters or {}
+    parameter_types = {i: parameters.get(name) for i, name in slots.items()}
     machine = {}
     if not slots and not wasm_locals and not bindings:
         return {}, machine, {}
@@ -231,6 +275,12 @@ def _slots(body, arity, names, wasm_locals, bindings):
         total += reader.leb()
         bounds.append(total)
         types.append(reader.byte())
+    caches, ready, escapes = {}, {}, {}
+    for i, ty in parameter_types.items():
+        if isinstance(ty, CachedScalar) and params[i] == 0x7f and arity <= ty.slot < total:
+            source = _source_type(ty.name, types[bisect_right(bounds, ty.slot)])
+            if source:
+                caches[i] = ty, source, (ty.read + local_set(ty.slot), ty.read + local_tee(ty.slot))
     # A branch can only jump backwards to an enclosing loop. A write in
     # such a loop can be observed on the next iteration even before that
     # write's PC. Stop at the outermost enclosing loop in that case.
@@ -268,15 +318,30 @@ def _slots(body, arity, names, wasm_locals, bindings):
                     index_reads.setdefault((loop, index), pc)
                 elif opcode == BR_IF and index == 1:
                     loop_entries.setdefault(loop, pc + len(raw))
+            if opcode in (LOCAL_SET, LOCAL_TEE) and index in slots:
+                limit = next((start for op, start in blocks if op == LOOP), pc)
+                limits[index] = min(limits.get(index, limit), limit)
+            elif opcode == LOCAL_GET and index in caches:
+                ty, _, initializers = caches[index]
+                after = pc + len(raw)
+                # The setup load must dominate every visible point. An address
+                # use other than a scalar load or cache flush may lend storage
+                # to a callee, so end the cache location before that use.
+                if body[after:after + len(ty.read)] == ty.read:
+                    if not blocks:
+                        for setup in initializers:
+                            if body[after:after + len(setup)] == setup:
+                                ready.setdefault(index, after + len(setup))
+                                break
+                elif body[after:after + len(ty.flush)] != ty.flush:
+                    limit = next((start for op, start in blocks if op == LOOP), pc)
+                    escapes[index] = min(escapes.get(index, limit), limit)
             if opcode in (BLOCK, IF, LOOP):
                 blocks.append((opcode, pc))
             elif opcode in (ELSE, END) and blocks:
                 scope_ends[blocks.pop()] = pc
                 if opcode == ELSE:
                     blocks.append((ELSE, pc))
-            elif opcode in (LOCAL_SET, LOCAL_TEE) and index in slots:
-                limit = next((start for op, start in blocks if op == LOOP), pc)
-                limits[index] = min(limits.get(index, limit), limit)
             pc += len(raw)
     except Unsupported:
         return {}, {}, {}
@@ -306,8 +371,17 @@ def _slots(body, arity, names, wasm_locals, bindings):
         if low < high and source_type:
             variables[index] = (name, source_type, (low, high))
     # Relative to the body start. None denotes a whole-body location.
-    return {i: (name, (reader.pos, limits[i]) if i in limits else None)
-            for i, name in slots.items() if limits.get(i, pc) > reader.pos}, machine, variables
+    locations = {}
+    for i, name in slots.items():
+        high = limits.get(i, pc)
+        cache_end = min(high, escapes.get(i, high))
+        if i in ready and ready[i] < cache_end:
+            ty, source, _ = caches[i]
+            locations[i] = name, (ready[i], cache_end), source, _local_value(ty.slot)
+        elif high > reader.pos:
+            span = (reader.pos, high) if i in limits else None
+            locations[i] = _parameter(i, name, span, parameter_types[i], params[i])
+    return locations, machine, variables
 
 
 def _sections(binary):
@@ -438,6 +512,22 @@ def _local_value(index):
     return b'\xed\x00' + uleb(index) + b'\x9f'
 
 
+def _memory_location(index, offset):
+    # DW_OP_WASM_location followed by DW_OP_plus_uconst.
+    return b'\xed\x00' + uleb(index) + b'\x23' + uleb(offset)
+
+
+def _parameter(index, label, span, ty, carrier):
+    if isinstance(ty, BorrowedRecord) and carrier == 0x7f:
+        return label, span, ty, _memory_location(index, 0)
+    if isinstance(ty, BorrowedScalar) and carrier == 0x7f:
+        # The local holds a wasm32 address. Leave that address on the
+        # expression stack, without DW_OP_stack_value, as for frame slots.
+        _, encoding, size = _SOURCE_TYPES[ty.name]
+        return label, span, (ty.name.encode(), encoding, size), _memory_location(index, 0)
+    return label, span, _source_type(ty, carrier), _local_value(index)
+
+
 def _scope_boundary(index, span, size):
     # A stack restore can end a location before its lexical block ends.
     if isinstance(index, FrameSlot):
@@ -466,10 +556,15 @@ def _debug_info(subprograms):
         0x02, 0x17,  # DW_AT_location, DW_FORM_sec_offset
         0, 0,
     ])
-    used_types = set()
+    used_types, records = set(), set()
     for name, _, _, slots, machine, variables in subprograms:
         if name:
-            used_types.update(ty for _, _, ty in slots.values() if ty)
+            for _, _, ty, _ in slots.values():
+                if isinstance(ty, BorrowedRecord):
+                    records.add(ty)
+                    used_types.update(member for _, member, _ in ty.members)
+                elif ty:
+                    used_types.add(ty)
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
             used_types.update(ty for _, ty, _ in variables.values())
     if used_types:
@@ -492,6 +587,17 @@ def _debug_info(subprograms):
             0x0b, 0x0b,  # DW_AT_byte_size, DW_FORM_data1
             0, 0,
         ])
+    if records:
+        abbrev += bytes([
+            12, 0x13, 1,  # DW_TAG_structure_type, children
+            0x03, 0x08,  # DW_AT_name, DW_FORM_string
+            0x0b, 0x0f,  # DW_AT_byte_size, DW_FORM_udata
+            0, 0,
+            13, 0x0d, 0,  # DW_TAG_member
+            0x03, 0x08, 0x49, 0x13,  # name and DW_AT_type, DW_FORM_ref4
+            0x38, 0x0f,  # DW_AT_data_member_location, DW_FORM_udata
+            0, 0,
+        ])
     if any(_scope_boundary(slot, span, end - start) < end - start
            for _, start, end, _, _, variables in subprograms for slot, (_, _, span) in variables.items()):
         abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
@@ -506,14 +612,15 @@ def _debug_info(subprograms):
         label, encoding, size = ty
         info += b'\x07' + label + b'\0' + bytes([encoding, size])
 
-    def location_list(start, index, span):
+    for record in sorted(records):
+        references[record] = len(info) + 4
+        info += b'\x0c' + record.name + b'\0' + uleb(record.size)
+        for label, ty, offset in record.members:
+            info += b'\x0d' + label + b'\0' + struct.pack('<I', references[ty]) + uleb(offset)
+        info += b'\0'
+
+    def location_list(start, location, span):
         low, high = span
-        if isinstance(index, FrameSlot):
-            # DW_OP_WASM_location selects the frame pointer. DW_OP_plus_uconst
-            # yields a linear-memory address, so omit DW_OP_stack_value.
-            location = b'\xed\x00' + uleb(index.base) + b'\x23' + uleb(index.offset)
-        else:
-            location = _local_value(index)
         offset = len(locations)
         # DWARF 4 location list offsets are relative to the CU low_pc.
         locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(location)))
@@ -525,16 +632,15 @@ def _debug_info(subprograms):
             continue
         info.append(3 if slots or machine or variables else 2)
         info += name + b'\0' + struct.pack('<II', start, end)
-        for index, (parameter, span, ty) in sorted(slots.items()):
+        for _, (parameter, span, ty, location) in sorted(slots.items()):
             info.append((10 if ty else 4) + (span is not None))
             info += parameter + b'\0'
             if ty:
                 info += struct.pack('<I', references[ty])
             if span is None:
-                location = _local_value(index)
                 info += uleb(len(location)) + location
             else:
-                info += location_list(start, index, span)
+                info += location_list(start, location, span)
         # A branch or loop ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
@@ -556,7 +662,9 @@ def _debug_info(subprograms):
                 open_ends.append(high)
             for index, variable, ty, span in entries:
                 info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
-                info += location_list(start, index, span)
+                location = (_memory_location(index.base, index.offset)
+                            if isinstance(index, FrameSlot) else _local_value(index))
+                info += location_list(start, location, span)
         info += bytes(len(open_ends))
         for index, ty in sorted(machine.items()):
             # Wasm locals are always initialized and retain their index and
@@ -593,12 +701,10 @@ def append_dwarf(binary, bindings, *, wasm_locals=False):
         unit += _program(rows, end)
         name, params, local_names = metadata[index]
         locals_by_slot, parameters = bindings.get(name, ({}, {}))
-        slots, machine, variables = _slots(code.data[start:end], len(params), local_names, wasm_locals,
-                                           locals_by_slot)
         # Match by the emitted name and actual ABI slot, including any
         # hidden result argument. A standalone probe has no source types.
-        slots = {i: (label, span, _source_type(parameters.get(label), params[i]))
-                 for i, (label, span) in slots.items()}
+        slots, machine, variables = _slots(code.data[start:end], params, local_names, wasm_locals,
+                                           locals_by_slot, parameters)
         subprograms.append((name, start, end, slots, machine, variables))
     result = binary + _custom(b'.debug_line', _unit(unit))
     return result + _debug_info(subprograms) if subprograms else result

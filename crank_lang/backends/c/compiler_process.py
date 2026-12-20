@@ -27,14 +27,15 @@ def worker(function):
     return invoke
 
 
-def run(command, *, input=None, stdin=None, capture_output=False, text=None, timeout=None, check=False, cwd=None):
+def run(command, *, input=None, stdin=None, capture_output=False, text=None, timeout=None,
+        check=False, cwd=None, env=None):
     """subprocess.run, except that a timeout or an interrupt ends the children of the command too."""
     generation = _worker_generation.get(_generation)
     if generation is not _generation:
         raise KeyboardInterrupt
     output = PIPE if capture_output else None
     with Popen(command, stdin=stdin if input is None else PIPE, stdout=output, stderr=output, text=text,
-               cwd=cwd, process_group=0) as process:
+               cwd=cwd, env=env, process_group=0) as process:
         try:
             _running.add(process.pid)
             # Popen releases the GIL. If stop_all missed this process group

@@ -9,6 +9,7 @@ from contextlib import redirect_stdout
 import io
 import os
 import json
+import shlex
 from pathlib import Path
 import shutil
 import subprocess
@@ -147,7 +148,7 @@ class InputReductionTests(unittest.TestCase):
             stdout = io.StringIO()
             with patch.object(fuzz.shutil, 'which', return_value='/tool'), redirect_stdout(stdout):
                 code = fuzz.main(['--replay', str(STREAM_PROGRAM), '--input', str(source), '--release',
-                                  '--mutations', '10', '--mutation-seed', '9', '--minimize'])
+                                  '--mutations', '10', '--mutation-seed', '9', '--minimize', '--steps', '345678'])
             self.assertEqual(code, 1)
             report = json.loads(stdout.getvalue())
             self.assertEqual(report['outcome'], 'diverged')
@@ -159,6 +160,14 @@ class InputReductionTests(unittest.TestCase):
             self.assertEqual(run.call_count, 4 + report['reduction_trials'] + 2)
             self.assertTrue(all(call.kwargs['reuse_build'] for call in run.call_args_list[1:]))
             self.assertTrue(all(call.args[2] for call in run.call_args_list))
+            self.assertTrue(all(call.kwargs['steps'] == 345678 for call in run.call_args_list))
+            self.assertEqual(report['steps'], 345678)
+            command = shlex.split(report['replay'])
+            for option, value in [('--input', str(source)), ('--mutations', '10'), ('--mutation-seed', '9'),
+                                  ('--steps', '345678')]:
+                self.assertEqual(command[command.index(option) + 1], value)
+            self.assertIn('--release', command)
+            self.assertIn('--minimize', command)
 
     def test_rejects_status_change_even_with_matching_groups(self):
         initial = self.results(b'\x80')
@@ -223,7 +232,7 @@ class SavedCaseTests(unittest.TestCase):
                         for name in ('interpreter', 'native', 'clang-wasm', 'direct-wasm')}
         self.results['native']['output'] = b'other'
         # The recorded path is metadata. Only --replay selects executable code.
-        self.report = fuzz.replay_report(self.case.parent / 'absent.crk', True, self.data, self.results)
+        self.report = fuzz.replay_report(self.case.parent / 'absent.crk', True, self.data, self.results, steps=321000)
         self.case.write_text(json.dumps(self.report))
 
     def test_exact_reproduction_uses_explicit_program_and_saved_mode(self):
@@ -237,7 +246,17 @@ class SavedCaseTests(unittest.TestCase):
         self.assertTrue(entry['reproduced'])
         self.assertEqual(entry['program'], str(STREAM_PROGRAM))
         self.assertEqual(run.call_args.args[2:], (True, self.data))
+        self.assertEqual(run.call_args.kwargs['steps'], 321000)
+        self.assertIn('--steps 321000', entry['replay'])
         run.assert_called_once()
+
+    def test_legacy_report_restores_default_budget(self):
+        del self.report['steps']
+        self.case.write_text(json.dumps(self.report))
+        with patch.object(fuzz, 'execute_checked', return_value=self.results) as run:
+            entry = fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case)
+        self.assertEqual(entry['steps'], 200_000)
+        self.assertEqual(run.call_args.kwargs['steps'], 200_000)
 
     def test_same_groups_with_different_output_are_not_an_exact_match(self):
         changed = {**self.results, 'native': {'status': 'exit:0', 'output': b'different'}}
@@ -260,7 +279,7 @@ class SavedCaseTests(unittest.TestCase):
     def test_invalid_reports_fail_before_execution(self):
         changes = [{'release': 'false'}, {'input_base64': '!!'}, {'input_bytes': 0},
                    {'input_base64': base64.b64encode(bytes(65537)).decode(), 'input_bytes': 65537},
-                   {'outcome': 'agreed'}, {'results': {}}, {'groups': []}]
+                   {'outcome': 'agreed'}, {'results': {}}, {'groups': []}, {'steps': True}, {'steps': 0}]
         with patch.object(fuzz, 'execute_checked') as run:
             for index, fields in enumerate(changes):
                 self.case.write_text(json.dumps({**self.report, **fields}))
@@ -277,6 +296,8 @@ class SavedCaseTests(unittest.TestCase):
         with patch.object(fuzz, 'execute_checked') as run:
             with self.assertRaisesRegex(ValueError, 'debug'):
                 fuzz.replay(STREAM_PROGRAM, None, True, case_path=self.case)
+            with self.assertRaisesRegex(ValueError, '--steps conflicts'):
+                fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, steps=320000)
             with self.assertRaisesRegex(ValueError, 'minimized_input_base64'):
                 fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, reduced=True)
             with self.assertRaisesRegex(ValueError, 'mutations'):
@@ -347,14 +368,15 @@ class SeedSetDifferentialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'input.bin'
             path.write_bytes(b'abc')
-            result = subprocess.run([sys.executable, fuzz.__file__, '--replay', STREAM_PROGRAM.resolve(),
-                                     '--input', path, '--mutations', '4', '--mutation-seed', '9'],
+            result = subprocess.run([sys.executable, fuzz.ROOT / 'crank', 'fuzz', '--replay', STREAM_PROGRAM.resolve(),
+                                     '--input', path, '--mutations', '4', '--mutation-seed', '9', '--steps', '300000'],
                                     cwd=temp, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
             report = json.loads(result.stdout)
             self.assertEqual(report['outcome'], 'agreed')
             self.assertEqual(report['agreed'], 5)
             self.assertEqual(report['mutation_seed'], 9)
+            self.assertEqual(report['steps'], 300_000)
             self.assertEqual(list(Path(temp).iterdir()), [path])
 
     def test_replay_binary_input_on_all_four_backends(self):

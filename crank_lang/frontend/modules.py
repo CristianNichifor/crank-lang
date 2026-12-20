@@ -820,9 +820,12 @@ class ModuleLoader:
                 n.attrs["enum"] = qualified(namespace, member, n.token)
                 resolved_symbols.add(n.attrs["enum"])
             for c in n.children: bind_namespace_members(c)
-            for key in ("params", "type_params", "body", "else", "arms"):
-                for c in n.attrs.get(key, []): bind_namespace_members(c)
-            for c in n.attrs.get("fields", {}).values(): bind_namespace_members(c)
+            if n.attrs:
+                for key in ("params", "type_params", "body", "else", "arms"):
+                    for c in n.attrs.get(key, ()): bind_namespace_members(c)
+                fields = n.attrs.get("fields")
+                if fields:
+                    for c in fields.values(): bind_namespace_members(c)
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
                                                          builtin_module_name(path))
         trait_ids = tuple(sorted(trait_scope.values()))
@@ -1006,17 +1009,18 @@ class ModuleLoader:
             if n.kind == "call" and n.children[0].kind == "member" and not (n.children[0].children[0].kind == "name" and (n.children[0].children[0].value in mapping or n.children[0].children[0].value in resolved_symbols)):
                 n.children[0].value=mapping.get(n.children[0].value,n.children[0].value)
             if n.kind == "with": n.value=mapping.get(n.value,n.value)
-            for key in ("type", "resolved", "return", "trait_self", "enum_type", "instance_type", "key_policy_type"):
-                if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
-            for policy_member in ("key_policy_hash", "key_policy_equal"):
-                if policy_member in n.attrs:
-                    policy_name = n.attrs[policy_member]
-                    if "." in policy_name: n.attrs[policy_member] = qualified(*policy_name.split("."), n.token)
-                    elif policy_name in mapping: n.attrs[policy_member] = mapping[policy_name]
-                    else: self.error("E101", f"Unknown policy function {policy_name} in this module", n.token)
-            if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
-                self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
-            if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
+            if n.attrs:
+                for key in ("type", "resolved", "return", "trait_self", "enum_type", "instance_type", "key_policy_type"):
+                    if key in n.attrs: n.attrs[key]=ty(n.attrs[key], n, parameters, strict)
+                for policy_member in ("key_policy_hash", "key_policy_equal"):
+                    if policy_member in n.attrs:
+                        policy_name = n.attrs[policy_member]
+                        if "." in policy_name: n.attrs[policy_member] = qualified(*policy_name.split("."), n.token)
+                        elif policy_name in mapping: n.attrs[policy_member] = mapping[policy_name]
+                        else: self.error("E101", f"Unknown policy function {policy_name} in this module", n.token)
+                if n.attrs.get("using") and not entry and n.attrs["using"] not in mapping and n.attrs["using"] != "IO":
+                    self.error("E102", f"Unknown context {n.attrs['using']} in this module", n.token)
+                if n.attrs.get("using"): n.attrs["using"]=mapping.get(n.attrs["using"],n.attrs["using"])
             if (certifying and certify_call is not None
                     and n.kind == "call" and certify_call(n)):
                 has_calls = True
@@ -1029,9 +1033,12 @@ class ModuleLoader:
                     certifying = False
                 callee = n.children[0] if n.kind == "call" else None
                 for c in n.children: rewrite(c, parameters, strict, _callee=c is callee)
-            for key in ("params", "type_params", "body", "else", "arms"):
-                for c in n.attrs.get(key,[]): rewrite(c, parameters, strict)
-            for c in n.attrs.get("fields",{}).values(): rewrite(c, parameters, strict)
+            if n.attrs:
+                for key in ("params", "type_params", "body", "else", "arms"):
+                    for c in n.attrs.get(key, ()): rewrite(c, parameters, strict)
+                fields = n.attrs.get("fields")
+                if fields:
+                    for c in fields.values(): rewrite(c, parameters, strict)
         # Imported constants become typed literals under the same scoping as
         # module-local ones: a local binding of the same name hides them.
         if constant_imports:
@@ -1043,20 +1050,23 @@ class ModuleLoader:
         # shadow a module declaration/import; this keeps resolution unambiguous.
         for n in program.children:
             def verify_local(node):
-                if node.kind in {"bind","param","for"} and node.value in mapping:
-                    self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
-                if node.kind in {"bind","param","for"} and node.value in namespaces and not (task_enum and node.value == "task"):
-                    spelled = namespaces[node.value][0]
-                    self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token,
-                               f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
-                if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
-                    for binding in node.attrs["pattern"].values():
-                        if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
-                if node.kind == "arm" and node.attrs["payload_name"] in mapping:
-                    self.error("E205", "Pattern binding shadows a module symbol",node.token)
+                if node.kind in {"bind", "param", "for"}:
+                    if node.value in mapping:
+                        self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
+                    if node.value in namespaces and not (task_enum and node.value == "task"):
+                        spelled = namespaces[node.value][0]
+                        self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token,
+                                   f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
+                if node.attrs:
+                    if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
+                        for binding in node.attrs["pattern"].values():
+                            if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
+                    if node.kind == "arm" and node.attrs["payload_name"] in mapping:
+                        self.error("E205", "Pattern binding shadows a module symbol",node.token)
                 for c in node.children: verify_local(c)
-                for key in ("params","body","else","arms"):
-                    for c in node.attrs.get(key,[]): verify_local(c)
+                if node.attrs:
+                    for key in ("params", "body", "else", "arms"):
+                        for c in node.attrs.get(key, ()): verify_local(c)
             if n.kind in {"fn","test"}: verify_local(n)
             for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
             if namespaces: bind_namespace_members(n)

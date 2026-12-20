@@ -12,7 +12,9 @@ import unittest
 
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
-from crank_lang.backends.direct_wasm.wasm_dwarf import FrameSlot, _slots, append_dwarf
+from crank_lang.backends.direct_wasm.wasm_dwarf import (
+    BorrowedRecord, BorrowedScalar, CachedScalar, FrameSlot, _slots, append_dwarf,
+)
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
 from tools.profiling.wasm_instruction_profile import Reader, sections
@@ -70,6 +72,26 @@ export extern "C" fn doubled(x: i64) -> i64 {
 """
 
 
+RECORD = """type Reading {
+    active: bool,
+    align(256) value: i32,
+    delta: i16,
+    bias: i32,
+}
+
+fn adjust(reading: ref Reading) -> Reading {
+    mut n = reading.value
+    while n < 0 { n = reading.bias }
+    return Reading { active: reading.active, value: n, delta: reading.delta, bias: reading.bias }
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    let source = Reading { active: true, value: x, delta: -2, bias: 9 }
+    return adjust(ref source).value
+}
+"""
+
+
 class DirectWasmDwarfTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -122,12 +144,13 @@ class DirectWasmDwarfTests(unittest.TestCase):
     def test_compiler_dwarf_matches_probe_and_tracks_rebuilds(self):
         source = self.root / 'main.crk'
         output = self.root / 'out'
-        for fixture in (SOURCE, MEMORY, MUTABLE):
+        for fixture in (SOURCE, MEMORY, MUTABLE, RECORD):
             source.write_text(fixture)
             options = dict(trap_reports=True, line_table=True, build_facts=True)
             build(checked(source), output, **options)
             plain = self.original.read_bytes()
             expected = append_debug_line(plain, source=source)
+            self.assertTrue(expected.startswith(plain))
             for enabled in (True, False):
                 with self.subTest(fixture=fixture[:25], enabled=enabled):
                     build(checked(source), output, dwarf=enabled, **options)
@@ -202,7 +225,7 @@ class DirectWasmDwarfTests(unittest.TestCase):
         self.assertNotIn(b'f32', info)
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
-    def test_llvm_reads_scalar_parameter_types_but_not_indirect_values(self):
+    def test_llvm_reads_scalar_parameter_types_and_shared_borrows(self):
         source = self.root / 'main.crk'
         source.write_text("""fn read(borrowed: ref i32) -> i32 {
     mut n = borrowed
@@ -225,7 +248,222 @@ export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
                 params[re.search(r'DW_AT_name\s+\("([^"]+)"\)', entry)[1]] = entry
         for name, ty in [('signed', 'i32'), ('unsigned', 'u32'), ('real', 'f64')]:
             self.assertRegex(params[name], rf'DW_AT_type\s+\(0x[0-9a-f]+ "{ty}"\)')
-        self.assertNotIn('DW_AT_type', params['borrowed'])
+        self.assertRegex(params['borrowed'], r'DW_AT_type\s+\(0x[0-9a-f]+ "i32"\)')
+        self.assertIn('DW_OP_plus_uconst 0x0', params['borrowed'])
+        self.assertNotIn('DW_OP_stack_value', params['borrowed'])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_shared_parameter_from_callers_memory(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn read(borrowed: ref i32) -> i32 {
+    mut n = borrowed
+    while n < 0 { n = 0 }
+    return n
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    return read(ref x)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        function, = [f for f in info.split('DW_TAG_subprogram') if '"borrowed"' in f]
+        parameter = function.split('DW_TAG_formal_parameter')[1].split('DW_TAG_')[0]
+        self.assertNotIn('DW_OP_stack_value', parameter)
+        match = re.search(r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_plus_uconst (0x[0-9a-f]+)', parameter)
+        slot, offset = (int(value, 16) for value in match.groups())
+        low, high = [int(re.search(rf'DW_AT_{attr}_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+                     for attr in ('low', 'high')]
+        pc = int(re.search(r'\[(0x[0-9a-f]+),', function.split('DW_TAG_variable')[1])[1], 16)
+        # Skip the structural block and loop to break at the guard.
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[pc:pc + 4], bytes.fromhex('02 40 03 40'))
+        pc += 4
+        self.assertTrue(low <= pc < high)
+        results, stops, visible = self.debugger_values({'borrowed': (low, high, slot)}, [pc], [37, -5],
+                                                       {'borrowed': offset})
+        self.assertEqual(results, [37, 0])
+        self.assertEqual(stops, [pc, pc, pc])
+        # n changes to zero on the second iteration. The borrow still reads -5.
+        self.assertEqual(visible, [{'borrowed': 37}, {'borrowed': -5}, {'borrowed': -5}])
+
+    def test_record_parameter_needs_wasm32_address_and_stops_before_outer_loop(self):
+        record = BorrowedRecord(b'Flat', 4, ((b'value', (b'i32', 5, 4), 0),))
+        # One nop before the outer loop, then a write in the inner loop.
+        body = bytes.fromhex('00 01 03 40 03 40 41 00 21 00 0b 0b 0b')
+        params = _slots(body, b'\x7f\x7e', {0: b'a', 1: b'b'}, False, {}, {b'a': record, b'b': record})[0]
+        self.assertEqual(params[0], (b'a', (1, 2), record, b'\xed\x00\x00\x23\x00'))
+        self.assertEqual(params[1], (b'b', None, None, b'\xed\x00\x01\x9f'))
+
+    def test_unsupported_record_parameters_keep_raw_slots(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Flat { value: i32 }
+type Nested { value: i32, item: Flat }
+
+fn read(removed: ref Flat) -> i32 { return removed.value }
+
+fn inspect(nested: ref Nested, mutable: mut Flat, copied: Flat) -> i32 {
+    while mutable.value < 0 { mutable.value = nested.value }
+    return read(ref copied)
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    let a = Nested { value: 1, item: Flat { value: 2 } }
+    mut b = Flat { value: x }
+    return inspect(ref a, mut b, a.item)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = sections(self.original.read_bytes())[-1][1]
+        for name in (b'nested', b'mutable', b'copied'):
+            self.assertIn(b'\x04' + name + b'\0', info)
+        # read was inlined, so its shared record has no surviving slot.
+        self.assertNotIn(b'removed\0', info)
+        self.assertNotIn(b'Flat\0', info)
+        self.assertNotIn(b'Nested\0', info)
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_shared_record_members_after_hidden_result_slot(self):
+        source = self.root / 'main.crk'
+        source.write_text(RECORD)
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        record, = info.split('DW_TAG_structure_type')[1:]
+        header, *members = record.split('DW_TAG_subprogram')[0].split('DW_TAG_member')
+        self.assertIn('"Reading"', header)
+        self.assertRegex(header, r'DW_AT_byte_size\s+\(512\)')
+        offsets, types = {}, {}
+        for member in members:
+            name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', member)[1]
+            types[name] = re.search(r'DW_AT_type\s+\(0x[0-9a-f]+ "([^"]+)"\)', member)[1]
+            offsets[name] = int(re.search(r'DW_AT_data_member_location\s+\((\d+)\)', member)[1])
+        self.assertEqual(types, {'active': 'bool', 'value': 'i32', 'delta': 'i16', 'bias': 'i32'})
+        self.assertEqual(offsets, {'active': 0, 'value': 256, 'delta': 260, 'bias': 264})
+
+        function, = [f for f in info.split('DW_TAG_subprogram') if '"adjust"' in f]
+        parameter = function.split('DW_TAG_formal_parameter')[1].split('DW_TAG_')[0]
+        self.assertIn('"reading"', parameter)
+        self.assertRegex(parameter, r'DW_AT_type\s+\(0x[0-9a-f]+ "Reading"\)')
+        self.assertNotIn('DW_OP_stack_value', parameter)
+        match = re.search(r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_plus_uconst (0x[0-9a-f]+)', parameter)
+        slot, offset = (int(value, 16) for value in match.groups())
+        self.assertEqual((slot, offset), (1, 0))
+        low, high = [int(re.search(rf'DW_AT_{attr}_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+                     for attr in ('low', 'high')]
+        pc = int(re.search(r'\[(0x[0-9a-f]+),', function.split('DW_TAG_variable')[1])[1], 16)
+        # Break at the loop guard. The local changes on a backedge, but
+        # reading.value still holds the original negative input.
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual(code[pc:pc + 4], bytes.fromhex('02 40 03 40'))
+        pc += 4
+        locations = {name: (low, high, slot) for name in offsets}
+        getters = {'bool': 'getUint8', 'i32': 'getInt32', 'i16': 'getInt16'}
+        results, stops, visible = self.debugger_values(locations, [pc], [37, -5], offsets,
+                                                       {name: getters[ty] for name, ty in types.items()})
+        self.assertEqual(results, [37, 9])
+        self.assertEqual(stops, [pc] * 3)
+        self.assertEqual(visible, [{'active': 1, 'value': x, 'delta': -2, 'bias': 9} for x in (37, -5, -5)])
+
+    def test_shared_parameter_requires_wasm32_address_and_ends_on_overwrite(self):
+        module = Module()
+        fn = module.declare_function(('i32', 'i64'), None)
+        module.define_function(fn, (), bytes.fromhex('41 00 21 00'), [(0, 'main.crk', 2)])
+        module.set_debug_data({fn: 'entry'}, {fn: {0: 'wide', 1: 'bad'}})
+        bindings = {b'entry': ({}, {b'wide': BorrowedScalar('u64'), b'bad': BorrowedScalar('u64')})}
+        dwarf = sections(append_dwarf(module.encode(), bindings))
+        info = dwarf[-1][1]
+        self.assertIn(b'\x0bwide\0', info)
+        self.assertIn(b'\x07u64\0\x07\x08', info)
+        self.assertIn(b'\x04bad\0', info)
+        self.assertEqual(dwarf[-2][1], b'\x0a.debug_loc' + struct.pack('<IIH', 1, 3, 5)
+                         + bytes.fromhex('ed 00 00 23 00') + bytes(8))
+
+    def test_cached_parameter_range_requires_setup_and_excludes_loops_that_lend(self):
+        read = bytes.fromhex('28 02 00')
+        flush = bytes.fromhex('20 01 36 02 00')
+        parameters = {b'count': CachedScalar('i32', 1, read, flush)}
+        locals_ = bytes.fromhex('01 01 7f')
+        setup = b'\x20\x00' + read + b'\x21\x01'
+        # The flush after this write consumes the pointer without lending it.
+        update = bytes.fromhex('41 01 21 01 20 00') + flush
+        loop = bytes.fromhex('03 40 20 00 10 00 0b')
+        code = locals_ + setup + update
+
+        def parameter(body):
+            return _slots(body + b'\x0b', b'\x7f', {0: b'count'}, False, {}, parameters)[0][0]
+
+        typed = b'count', (len(locals_ + setup), len(code)), (b'i32', 0x05, 4), b'\xed\x00\x01\x9f'
+        self.assertEqual(parameter(code + loop), typed)
+        self.assertEqual(parameter(code + b'\x01'), (typed[0], (typed[1][0], len(code) + 2), typed[2], typed[3]))
+        # A load in a branch cannot supply the initial value on both paths.
+        conditional = locals_ + b'\x41\x00\x04\x40' + setup + b'\x0b' + update
+        self.assertEqual(parameter(conditional), (b'count', None, None, b'\xed\x00\x00\x9f'))
+        overwritten = locals_ + b'\x01\x41\x00\x21\x00' + setup + update
+        self.assertEqual(parameter(overwritten), (b'count', (3, 6), None, b'\xed\x00\x00\x9f'))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_cached_and_memory_backed_mutable_parameters(self):
+        source = self.root / 'main.crk'
+        source.write_text("""import "base:ptr"
+
+fn advance(cached: mut i32, direct: mut i32) -> i32 {
+    while cached < 3 {
+        cached += 1
+        unsafe {
+            let at = ptr.of_mut(mut direct)
+            ptr.write(at, ptr.read(at) + 2)
+        }
+    }
+    return cached + direct
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut n = x
+    mut base: i32 = 10
+    return advance(mut n, mut base)
+}
+""")
+        options = dict(trap_reports=True, line_table=True)
+        checker = checked(source)
+        build(checker, self.root / 'out', **options)
+        plain = self.original.read_bytes()
+        build(checker, self.root / 'out', dwarf=True, **options)
+        dwarf = self.original.read_bytes()
+        self.assertTrue(dwarf.startswith(plain))
+        self.assertEqual(dwarf, append_debug_line(plain, source=source))
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        advance, = [f for f in info.split('DW_TAG_subprogram') if '"advance"' in f]
+        cached, direct = advance.split('DW_TAG_formal_parameter')[1:]
+        for name, parameter in [('cached', cached), ('direct', direct)]:
+            self.assertIn(f'"{name}"', parameter)
+            self.assertRegex(parameter, r'DW_AT_type\s+\(0x[0-9a-f]+ "i32"\)')
+        cached_loc = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): '
+                               r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_stack_value', cached)
+        start, end, cache = (int(value, 16) for value in cached_loc.groups())
+        memory_loc = re.search(r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_plus_uconst (0x[0-9a-f]+)', direct)
+        pointer, offset = (int(value, 16) for value in memory_loc.groups())
+        self.assertNotIn('DW_OP_stack_value', direct)
+        # Immediately after setup, skip the structural block and loop to
+        # place a breakpoint at the guard on every iteration.
+        code = dict(sections(dwarf))[10]
+        self.assertEqual(code[start:start + 4], bytes.fromhex('02 40 03 40'))
+        pc = start + 4
+        low, high = [int(re.search(rf'DW_AT_{attr}_pc\s+\((0x[0-9a-f]+)\)', advance)[1], 16)
+                     for attr in ('low', 'high')]
+        self.assertEqual(end, high)
+        results, stops, visible = self.debugger_values({'cached': (start, end, cache),
+                                                       'direct': (low, high, pointer)},
+                                                      [pc], [1, 4], {'direct': offset})
+        self.assertEqual(results, [17, 14])
+        self.assertEqual(stops, [pc] * 4)
+        self.assertEqual(visible, [{'cached': 1, 'direct': 10}, {'cached': 2, 'direct': 12},
+                                   {'cached': 3, 'direct': 14}, {'cached': 4, 'direct': 10}])
 
     def test_only_unchanged_named_parameter_slots_have_whole_body_locations(self):
         module = Module()
@@ -320,7 +558,7 @@ export extern "C" fn pick(signed: i32, unsigned: u32, real: f64) -> i32 {
         # Slot 0 has one initializer, plus one store per source assignment.
         def variables(code, ty='i32', writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', ty, [()] * writes, False)})[2]
+            return _slots(body, (), {}, False, {0: (b'value', ty, [()] * writes, False)})[2]
 
         write = '41 07 21 00'
         self.assertEqual(variables(write), {0: (b'value', (b'i32', 5, 4), (7, 8))})
@@ -364,7 +602,7 @@ export extern "C" fn branch(x: u64) -> u64 {
     def test_assignment_paths_must_match_and_stay_inside_the_declaration(self):
         def variables(code, paths):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'i32', paths, False)})[2]
+            return _slots(body, (), {}, False, {0: (b'value', 'i32', paths, False)})[2]
 
         write = '41 07 21 00'
         first = '41 01 04 40 ' + write + ' 0b'
@@ -392,7 +630,7 @@ export extern "C" fn branch(x: u64) -> u64 {
                 frame_offsets[name] = int(offset[1], 16)
         return locations
 
-    def debugger_values(self, locations, pcs, inputs, frame_offsets=None):
+    def debugger_values(self, locations, pcs, inputs, frame_offsets=None, getters=None):
         script = """
 import {Session} from 'node:inspector';
 import {readFileSync} from 'node:fs';
@@ -413,14 +651,17 @@ session.on('Debugger.scriptParsed', ({params: script}) => {
 });
 session.on('Debugger.paused', ({params: {callFrames: [frame]}}) => {
     const {objectId} = frame.scopeChain.find(s => s.type === 'local').object;
-    const functionDeclaration = 'function(){ return Object.values(this).map(local => local.value); }';
+    // Inspector returns locals as JSON. Preserve i64 locals losslessly.
+    const functionDeclaration = `function () {
+        return Object.values(this).map(({value}) => typeof value === 'bigint' ? String(value) : value);
+    }`;
     session.post('Runtime.callFunctionOn', {objectId, functionDeclaration, returnByValue: true},
                  (_, {result}) => {
                      const pc = frame.location.columnNumber - base;
                      const vars = {};
-                     for (const [name, [lo, hi, slot, offset]] of Object.entries(addresses)) {
+                     for (const [name, [lo, hi, slot, offset, getter]] of Object.entries(addresses)) {
                          if (lo <= pc && pc < hi)
-                             vars[name] = new DataView(memory.buffer).getInt32(result.value[slot] + offset, true);
+                             vars[name] = new DataView(memory.buffer)[getter](result.value[slot] + offset, true);
                      }
                      snapshots.push([pc, result.value, vars]);
                  });
@@ -430,7 +671,8 @@ const {score, memory} = new WebAssembly.Instance(new WebAssembly.Module(readFile
 console.log(JSON.stringify([JSON.parse(inputs).map(x => score(x)), snapshots]));
 session.disconnect();
 """
-        addresses = {name: (*locations[name], offset) for name, offset in (frame_offsets or {}).items()}
+        addresses = {name: (*locations[name], offset, (getters or {}).get(name, 'getInt32'))
+                     for name, offset in (frame_offsets or {}).items()}
         result = subprocess.run(['node', '--input-type=module', '-e', script, self.original,
                                  json.dumps(pcs), json.dumps(inputs), json.dumps(addresses)],
                                 capture_output=True, text=True, check=True, timeout=20)
@@ -443,7 +685,7 @@ session.disconnect();
         def indices(guard, extra=''):
             body = bytes.fromhex('01 01 7f 41 00 21 00 02 40 03 40 ' + guard
                                  + ' 20 00 41 01 6a 21 00 ' + extra + ' 0c 00 0b 0b 0b')
-            return _slots(body, 0, {}, False, {0: (b'i', 'i32', [(), (2, 3)], True)})[2]
+            return _slots(body, (), {}, False, {0: (b'i', 'i32', [(), (2, 3)], True)})[2]
 
         guard = '20 00 41 03 4e 0d 01'  # i >= 3, br_if 1
         self.assertEqual(indices(guard), {0: (b'i', (b'i32', 5, 4), (18, 23))})
@@ -584,7 +826,7 @@ export extern "C" fn score(x: i32) -> i32 {
     def test_loop_local_requires_dedicated_slot_and_same_loop(self):
         def variables(code, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'u8', [(2, 3)] * writes, False)})[2]
+            return _slots(body, (), {}, False, {0: (b'value', 'u8', [(2, 3)] * writes, False)})[2]
 
         init = '41 07 21 00'
         loop = '02 40 03 40 ' + init + ' 0c 00 0b 0b'
@@ -648,7 +890,7 @@ export extern "C" fn score(x: i32) -> i32 {
     def test_branch_location_requires_all_writes_in_the_same_arm(self):
         def variables(code, arm=4, writes=1):
             body = bytes.fromhex('01 01 7f ' + code + ' 0b')
-            return _slots(body, 0, {}, False, {0: (b'value', 'i32', [(arm,)] * writes, False)})[2]
+            return _slots(body, (), {}, False, {0: (b'value', 'i32', [(arm,)] * writes, False)})[2]
 
         init = '41 07 21 00 01'
         then = '41 01 04 40 ' + init
@@ -712,7 +954,7 @@ export extern "C" fn score(x: i32) -> i32 {
         arm = bytes.fromhex('41 01 04 40') + init + bytes.fromhex('01 0b')
 
         def variables(code):
-            return _slots(setup + code + restore, 0, {}, False, bindings)[2]
+            return _slots(setup + code + restore, (), {}, False, bindings)[2]
 
         self.assertEqual(variables(arm), {slot._replace(boundary=21): (b'value', (b'i32', 5, 4), (20, 21))})
         self.assertFalse(variables(init))
@@ -781,7 +1023,7 @@ export extern "C" fn score(x: i32) -> i32 {
         restore = bytes.fromhex('41 20 24 01 0b')
 
         def variables(code, tail=restore):
-            return _slots(setup + code + tail, 0, {}, False, bindings)[2]
+            return _slots(setup + code + tail, (), {}, False, bindings)[2]
 
         self.assertEqual(variables(init), {slot: (b'value', (b'i32', 5, 4), (16, 18))})
         self.assertFalse(variables(init + init))

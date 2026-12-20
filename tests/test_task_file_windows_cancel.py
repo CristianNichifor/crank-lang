@@ -42,8 +42,9 @@ int main(int argc, char **argv) {
         assert(thread);
     }
     if (mode == 'r') assert(SetEvent(wake));
+    stop_in_lookup = mode == 'm';
     if (mode == 's') assert(_write(ends[1], "A", 1) == 1);
-    if (mode == 'n' || mode == 'a' || mode == 'r') assert(_write(ends[1], "AB", 2) == 2);
+    if (mode == 'n' || mode == 'a' || mode == 'r' || mode == 'm') assert(_write(ends[1], "AB", 2) == 2);
     if (mode == 'e') assert(_close(ends[1]) == 0);
     int status = uni_run();
     assert(!uni_task_file_active.control && control.deadline == &deadline);
@@ -51,7 +52,9 @@ int main(int argc, char **argv) {
         assert(thread && WaitForSingleObject(thread, 1000) == WAIT_OBJECT_0);
         assert(CloseHandle(thread));
     }
-    if (mode == 'c' || mode == 'r') assert(control.results[0] == UNI_WIN_PIPE_CANCELLED);
+    if (mode == 'c' || mode == 'r' || mode == 'm') assert(control.results[0] == UNI_WIN_PIPE_CANCELLED);
+    if (mode == 'm') assert(lookups == 1 && !peeks);
+    if (mode == 'a') assert(peeks == 2);
     if (mode == 's' || mode == 'h') assert(control.results[0] == UNI_WIN_PIPE_DEADLINE);
     if (mode == 'a') assert(control.results[0] == 1);
     if (mode == 'e') assert(control.results[0] == 0);
@@ -76,7 +79,12 @@ def program():
                             '\n    if (!wcscmp(name, L"held")) return held;')
     # The signal thread must see an actual empty-pipe wait first.
     source = source.replace('static inline int uni_win_pipe_read_until(',
-                            'static HANDLE waiting;\nstatic inline int uni_win_pipe_read_until(')
+                            'static HANDLE waiting;\nstatic int stop_in_lookup, lookups, peeks;\n'
+                            'static inline int uni_win_pipe_read_until(')
+    # Signal immediately after a real metadata query, before probing ready data.
+    marker = 'if (GetFileType(file) != FILE_TYPE_PIPE) return UNI_WIN_PIPE_FAILED;'
+    source = source.replace(marker, marker + '\n    ++lookups; if (stop_in_lookup) SetEvent(wake);')
+    source = source.replace('BOOL ok = PeekNamedPipe(', '++peeks; BOOL ok = PeekNamedPipe(')
     source = source.replace('DWORD ready = WaitForSingleObject(wake, delay);',
                             'SetEvent(waiting);\n        DWORD ready = WaitForSingleObject(wake, delay);')
     return source.replace('int main(void)', 'int original(void)') + HOST
@@ -85,8 +93,8 @@ def program():
 def check_modes(test, command):
     expired = 'Error.DeadlineExceeded\n33\n'
     cancelled = 'Error.Cancelled\n33\n'
-    for mode, rest in [('c', cancelled * 2), ('r', cancelled * 2), ('h', expired * 2),
-                       ('s', '65\nError.DeadlineExceeded\n65\n'), ('e', '33\n33\n'),
+    for mode, rest in [('c', cancelled * 2), ('r', cancelled * 2), ('m', cancelled * 2),
+                       ('h', expired * 2), ('s', '65\nError.DeadlineExceeded\n65\n'), ('e', '33\n33\n'),
                        ('a', '65\n66\n'), ('n', '65\n66\n')]:
         with test.subTest(mode=mode):
             run = subprocess.run([*command, mode], text=True, capture_output=True, timeout=15)

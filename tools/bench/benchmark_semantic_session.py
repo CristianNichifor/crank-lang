@@ -50,16 +50,55 @@ EMITTED_C_ARTIFACT_RSS_SCOPE = (
     'compile and C emission; timed workers exclude canonical IR and emitted-bundle hashing.')
 
 
+def _windows_peak_working_set():
+    """Return the current process's peak resident working set in bytes."""
+    import ctypes
+
+    # PROCESS_MEMORY_COUNTERS uses Windows DWORD and pointer-sized SIZE_T.
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ('cb', ctypes.c_uint32),
+            ('page_fault_count', ctypes.c_uint32),
+            ('peak_working_set_size', ctypes.c_size_t),
+            ('working_set_size', ctypes.c_size_t),
+            ('quota_peak_paged_pool_usage', ctypes.c_size_t),
+            ('quota_paged_pool_usage', ctypes.c_size_t),
+            ('quota_peak_nonpaged_pool_usage', ctypes.c_size_t),
+            ('quota_nonpaged_pool_usage', ctypes.c_size_t),
+            ('pagefile_usage', ctypes.c_size_t),
+            ('peak_pagefile_usage', ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    current_process = kernel32.GetCurrentProcess
+    current_process.argtypes = []
+    current_process.restype = ctypes.c_void_p
+    get_memory_info = kernel32.K32GetProcessMemoryInfo
+    get_memory_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessMemoryCounters), ctypes.c_uint32]
+    get_memory_info.restype = ctypes.c_int32
+
+    counters = ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(counters)
+    # GetCurrentProcess returns a pseudohandle that requires no cleanup.
+    if not get_memory_info(current_process(), ctypes.byref(counters), counters.cb):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return counters.peak_working_set_size
+
+
 def _worker_peak_rss(scope):
     """Report one high-water mark in KiB, rounding partial KiB up."""
-    import resource
-    value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    platform = sys.platform
+    if platform == 'win32':
+        value = _windows_peak_working_set()
+    elif platform == 'darwin' or platform.startswith('linux'):
+        import resource
+        value = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    else:
+        raise ValueError(f'Unknown peak RSS unit on {platform}')
     if type(value) is not int or value < 0:
         raise ValueError('Invalid worker peak RSS')
-    if sys.platform == 'darwin':
+    if not platform.startswith('linux'):
         value = (value + 1023) // 1024
-    elif not sys.platform.startswith('linux'):
-        raise ValueError(f'Unknown peak RSS unit on {sys.platform}')
     return {'value': value, 'unit': 'KiB', 'scope': scope}
 
 
@@ -858,7 +897,7 @@ def measure(dest, rounds=3):
         raise
     finally:
         scaling.write_json(raw_path, result)
-    (dest / 'report.md').write_text(render(result))
+    (dest / 'report.md').write_text(render(result), encoding='utf-8')
     return result
 
 
@@ -960,7 +999,7 @@ def quick(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock=time.monotonic
         raw['phase'] = 'quick'
         raw['summaries'] = summarize(raw)
         scaling.write_json(raw_path, raw)
-        (dest / 'report.md').write_text(render(raw))
+        (dest / 'report.md').write_text(render(raw), encoding='utf-8')
         return raw
     except BaseException as error:
         raw['phase'] = 'incomplete'
@@ -1148,7 +1187,7 @@ def quick_function_reuse(dest, *, deadline_seconds=QUICK_DEADLINE_SECONDS, clock
         raw['phase'] = 'quick-function-reuse'
         raw['summaries'] = _function_reuse_summary(raw)
         scaling.write_json(raw_path, raw)
-        report_path.write_text(_render_function_reuse(raw))
+        report_path.write_text(_render_function_reuse(raw), encoding='utf-8')
         return raw
     except BaseException as error:
         raw['phase'] = 'incomplete'
@@ -1591,7 +1630,7 @@ def _quick_emitted_c(dest, *, workload_profile, scenario, deadline_seconds, cloc
         if clock() >= deadline:
             raise QuickDeadlineExceeded('Shared quick deadline expired while checking final emitted-C evidence')
         scaling.write_json(raw_path, raw)
-        report_path.write_text(markdown)
+        report_path.write_text(markdown, encoding='utf-8')
         return raw
     except BaseException as error:
         raw['phase'] = 'incomplete'

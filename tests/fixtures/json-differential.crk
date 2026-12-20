@@ -84,7 +84,8 @@ fn report(data: []u8, output: ref host.Stream) -> io.Error!void {
     let value = json.parse(data) catch |why| {
         reject_array(data)
         assert_equal(live_allocations(), before)
-        print("invalid")
+        if why == json.Error.InvalidUtf8 { print(error_name(why)) }
+        else { print("invalid") }
         return
     }
     assert_equal(live_allocations(), before)

@@ -230,6 +230,12 @@ def _check_in_template(checker, template, n):
     """A call inside a template body: only checked, since the template itself
     is never emitted; its specialisations are checked again with real targets."""
     mapping = _type_arguments(checker, template, n.children[1:])
+    if template.attrs.get("dyn_params"):
+        # This path returns before the ordinary call checker can recognize
+        # a forwarded view or a constructor. Concrete copies check again
+        # with the actual callback captures in place of each ref fn.
+        from crank_lang.frontend.dyn_views import arguments
+        arguments(checker, template, n.children[1:])
     for p, arg in zip(template.attrs["params"], n.children[1:]):
         if p.attrs["comptime"]:
             continue

@@ -150,6 +150,14 @@ def open_name(folder, name, flags, mode=0o666):
         return LINK if error.errno != errno.EEXIST and has_type(name, folder, stat.S_IFLNK) else status(error)
 
 
+def _close_walk_directory(folder):
+    # Keep the operation's result. The descriptor may already be released.
+    try:
+        os.close(folder)
+    except OSError:
+        pass
+
+
 def beneath(root, path, act):
     """Open each directory on the way, then act(folder, name) on the last name in the
     open folder that holds it. Root -1 is the working directory."""
@@ -166,14 +174,14 @@ def beneath(root, path, act):
             if following < 0:
                 return following
             if current != start:
-                os.close(current)
+                _close_walk_directory(current)
             current = following
         return act(current, last)
     except OSError as error:
         return status(error)
     finally:
         if current != start:
-            os.close(current)
+            _close_walk_directory(current)
 
 
 EMPTY, ONLY_NEW, APPEND = range(3)

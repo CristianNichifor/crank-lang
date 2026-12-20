@@ -38,6 +38,38 @@ for (const [name, status] of [['missing', -4], ['../file', -10], ['link/file', -
   assert.deepEqual(openLockedAppend(dir, 3, Buffer.from(name), lock), {status});
 }
 assert.equal(fs.existsSync('missing'), false);
+
+fs.mkdirSync('sub/deep');
+fs.linkSync(path, 'sub/deep/file');
+const deepFile = Buffer.from('sub/deep/file');
+const realClose = fs.closeSync;
+const directoryCloses = [];
+let held;
+try {
+  fs.closeSync = fd => {
+    const directory = fs.fstatSync(fd).isDirectory();
+    realClose(fd);
+    if (directory) {
+      directoryCloses.push(fd);
+      throw Object.assign(new Error(), {code: 'EINTR'});
+    }
+  };
+  syncBuiltinESMExports();
+  held = openLockedUpdate(dir, 3, deepFile, lock);
+  assert.equal(held.status, 0);
+  assert.deepEqual(openLockedEmpty(dir, 3, deepFile, lock), {status: 1});
+  assert.deepEqual(openLockedUpdate(dir, 3, Buffer.from('sub/deep/missing'), lock), {status: -4});
+  assert.equal(directoryCloses.length, 6);
+  assert.ok(!directoryCloses.includes(dir));
+  assert.equal(bytes(path), 'abc');
+} finally {
+  fs.closeSync = realClose;
+  syncBuiltinESMExports();
+  if (held?.handle !== undefined) realClose(held.handle);
+}
+const afterClose = openLockedUpdate(dir, 3, deepFile, lock);
+assert.equal(afterClose.status, 0);
+fs.closeSync(afterClose.handle);
 let attempted = false;
 assert.deepEqual(openLockedEmpty(dir, 3, Buffer.from('fifo'), () => {
   attempted = true;

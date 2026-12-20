@@ -8,8 +8,8 @@ The implementation history up to 2026-12-10 is in
 ## Where the language stands
 
 The [backend and feature matrix](docs/status/production-readiness.md) compares
-the merged baseline at [#256](https://github.com/CristianNichifor/crank-lang/pull/256)
-with the integration work in [#257](https://github.com/CristianNichifor/crank-lang/pull/257).
+the features available at [#256](https://github.com/CristianNichifor/crank-lang/pull/256)
+with the additions merged in [#257](https://github.com/CristianNichifor/crank-lang/pull/257) and subsequent nightly work.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -65,7 +65,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.
 
-## Status through #256 (2026-12-19)
+## Status through #257 (2026-12-19)
 
 The latest merged changes on `dev` include the following.
 
@@ -124,6 +124,10 @@ The latest merged changes on `dev` include the following.
   call-scoped shared trait views with multiple methods, guarded native
   file reads, two Clang Wasm compute workers, Windows process capture and
   TCP handoff, bounded WASI filters and opt-in native floating-point SIMD.
+- [#257](https://github.com/CristianNichifor/crank-lang/pull/257) added
+  exclusive trait parameters, scoped shared views, bounded typed channels,
+  up to eight Clang Wasm workers, single-read deadlines and guest access
+  to a preconnected stream on native and the interpreter.
 
 ## Earlier milestones through #214 (2026-12-17)
 

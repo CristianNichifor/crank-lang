@@ -568,14 +568,21 @@ def run_command(folders):
     s.add_argument("--parallel", action="store_true",
                    help="Run every units and corpus shard concurrently and validate their union")
     s.add_argument("--jobs", type=int, help="Concurrent shard processes for --parallel (default: all)")
-    s = sub.add_parser("fuzz", help="Compare all four backends on seeded generated programs", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("--seed", type=int, default=0, help="First seed (unsigned 64-bit, default: 0)")
-    s.add_argument("--count", type=int, default=1, help="Consecutive seeds to run (1–100, default: 1)")
-    s.add_argument("--profile", choices=["mixed", "elision", "simd"], default="mixed",
-                   help="Mixed programs, check-elision boundaries, or integer SIMD operations")
-    s.add_argument("--release", action="store_true", help="Use optimized Clang builds")
-    s.add_argument("--minimize", action="store_true", help="Reduce one divergent seed with up to 32 deletion trials")
-    s.add_argument("--json", action="store_true", help="Emit a machine-readable report and replay commands")
+    fuzz_parser = sub.add_parser("fuzz", help="Compare all four backends on generated programs or application inputs",
+                                 formatter_class=DeferredColorHelpFormatter)
+    fuzz_mode = fuzz_parser.add_mutually_exclusive_group()
+    fuzz_mode.add_argument("--seed", type=int, help="First seed (unsigned 64-bit, default: 0)")
+    # Keep the fuzzer dependencies out of other commands' startup.
+    if sys.argv[1:2] == ["fuzz"]:
+        from tools.checks.fuzz_differential import add_replay_options
+        add_replay_options(fuzz_parser, fuzz_mode)
+    fuzz_parser.add_argument("--count", type=int, help="Consecutive seeds to run (1–100, default: 1)")
+    fuzz_parser.add_argument("--profile", choices=["mixed", "elision", "simd"],
+                             help="Mixed programs (default), check-elision boundaries, or integer SIMD operations")
+    fuzz_parser.add_argument("--release", action="store_true", help="Use optimized Clang builds")
+    fuzz_parser.add_argument("--minimize", action="store_true",
+                             help="Reduce a divergent program or stdin with up to 32 deletion trials")
+    fuzz_parser.add_argument("--json", action="store_true", help="Emit a machine-readable report and replay commands")
     s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--alloc", action="store_true", help="Allocations per call site and domain")
@@ -675,8 +682,14 @@ def run_command(folders):
             from tools.checks.conformance import verify
             return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
         if args.command == "fuzz":
-            from tools.checks.fuzz_differential import run_cli
-            return run_cli(args.seed, args.count, args.profile, args.release, args.json, args.minimize)
+            from tools.checks.fuzz_differential import run_cli, validate_replay_options, run_replay_cli
+            validate_replay_options(fuzz_parser, args)
+            if args.replay is not None:
+                if args.count is not None or args.profile is not None:
+                    fuzz_parser.error("--replay cannot use --count or --profile")
+                return run_replay_cli(fuzz_parser, args)
+            count = 1 if args.count is None else args.count
+            return run_cli(args.seed or 0, count, args.profile or "mixed", args.release, args.json, args.minimize)
         if args.command == "profile": return profile(args)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules

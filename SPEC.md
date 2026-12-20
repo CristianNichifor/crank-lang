@@ -1724,6 +1724,14 @@ calls are unavailable under the freestanding profile (**P001**).
   the host channel. It gives no guarantee of delivery to the peer. The
   caller advances by the returned count. Errors are `ReadFailed` and
   `WriteFailed`, respectively.
+- [Exact transfers](docs/reference/net.md) repeat short operations until
+  the slice is complete or an error occurs. Both helpers return
+  `net.Error!void` and reset a mutable `usize` counter to zero on entry.
+  `net.read_exact(mut conn, mut into, mut received)` reports the number of
+  bytes read, including on `UnexpectedEof` or `ReadFailed`.
+  `net.write_all(mut conn, data, mut sent)` reports bytes accepted by the
+  host channel, including on `WriteFailed`. An empty slice succeeds
+  without performing I/O.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
@@ -3882,7 +3890,9 @@ The experimental [Wasm worker command](docs/reference/wasm-workers.md)
 runs eligible compute-only groups on Clang Wasm with the caller and one to
 eight Node workers. It uses shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
-It rejects allocation, nested groups and host I/O. It grants no parallel
+Workers can receive and return plain, non-affine records whose fields
+are integers or booleans. The command rejects allocation, nested groups
+and host I/O. It grants no parallel
 execution to ordinary Wasm builds.
 
 ```
@@ -4293,11 +4303,15 @@ declaring trait, including inherited methods. Write `Shape.area(s)` for a
 receiver. Only a mutable view permits the latter (E228). A shared view
 requires that all methods, including inherited ones, use `ref Self`.
 
-Other arguments in a call creating a loan must be names or literals. When
-creating or forwarding an exclusive view, pass only by-value scalar names
-or literals alongside it (E171). Also bind complex arguments before calling
-a method through an exclusive view. These restrictions prevent a second
-argument from holding another loan or accessing the view during the call.
+Other arguments in a call creating a shared view must be names or literals.
+For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
+A mutable capture is rejected (E171). These restrictions apply in either
+argument order, before implicit conversions and constant folding.
+When creating or forwarding an exclusive view or calling a method through
+one, other arguments must be by-value scalars. They may use names, literals,
+unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
+Ordinary typing and loan rules still apply. In particular a scalar name
+cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
 `mut Self` and any additional arguments are by-value integers, floats or
@@ -4310,6 +4324,9 @@ An immutable local may borrow a named record in a non-generic function
 with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
 constructor are required. The shared loan prevents writes and exclusive
 borrows of `c` through the last use of `s`, including deferred uses (E172).
+For each exit, deferred uses count in the order the deferred statements
+run. A deferred write can follow the final deferred read if no other live
+loan prevents the write. A returned reference remains live during cleanup.
 An exclusive view lasts only for the synchronous call. Neither kind of view
 can be copied into another binding, stored in a container, returned,
 captured or sent to a task (E171).

@@ -1,12 +1,15 @@
 """Small evidence-contract tests for persistent compile comparisons."""
 import copy
+import ctypes
 from contextlib import redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.bench import benchmark_semantic_session as bench
 
@@ -87,8 +90,9 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
             self.assertEqual(output.getvalue(), trace)
 
     def test_worker_peak_rss_normalizes_known_platform_units(self):
-        import resource
-        with patch.object(resource, 'getrusage') as getrusage:
+        getrusage = Mock()
+        resource = SimpleNamespace(RUSAGE_SELF=0, getrusage=getrusage)
+        with patch.dict(sys.modules, {'resource': resource}):
             for platform, raw, expected in [('linux', 4096, 4096), ('darwin', 4096, 4),
                                             ('darwin', 4097, 5), ('darwin', 0, 0)]:
                 with self.subTest(platform=platform, raw=raw), patch.object(bench.sys, 'platform', platform):
@@ -101,6 +105,47 @@ class SemanticSessionBenchmarkTests(unittest.TestCase):
             getrusage.return_value.ru_maxrss = -1
             with patch.object(bench.sys, 'platform', 'darwin'), self.assertRaisesRegex(ValueError, 'Invalid'):
                 bench._worker_peak_rss(bench.RSS_SCOPE)
+
+    def test_windows_worker_reads_peak_working_set_without_resource(self):
+        kernel32 = Mock()
+        process = ctypes.c_void_p(-1).value
+        kernel32.GetCurrentProcess.return_value = process
+        size_t = ctypes.sizeof(ctypes.c_size_t)
+        peak_bytes = ((1 << 32) if size_t == 8 else 4096) + 1
+
+        def get_memory_info(handle, counters_pointer, size):
+            counters_type = kernel32.K32GetProcessMemoryInfo.argtypes[1]._type_
+            self.assertEqual(handle, process)
+            self.assertEqual(size, 8 + 8 * size_t)
+            counters = ctypes.cast(counters_pointer, ctypes.POINTER(counters_type)).contents
+            self.assertEqual(counters.cb, size)
+            self.assertEqual(counters_type.peak_working_set_size.offset, 8)
+            counters.working_set_size = 4096
+            counters.peak_working_set_size = peak_bytes
+            return 1
+
+        kernel32.K32GetProcessMemoryInfo.side_effect = get_memory_info
+        with (patch.dict(sys.modules, {'resource': None}),
+              patch.object(bench.sys, 'platform', 'win32'),
+              patch.object(ctypes, 'WinDLL', return_value=kernel32, create=True) as load):
+            result = bench._worker_peak_rss(bench.RSS_SCOPE)
+        load.assert_called_once_with('kernel32', use_last_error=True)
+        kernel32.GetCurrentProcess.assert_called_once_with()
+        kernel32.K32GetProcessMemoryInfo.assert_called_once()
+        self.assertIs(kernel32.GetCurrentProcess.restype, ctypes.c_void_p)
+        self.assertEqual(result, {'value': (peak_bytes + 1023) // 1024, 'unit': 'KiB', 'scope': bench.RSS_SCOPE})
+
+    def test_windows_worker_surfaces_memory_counter_failure(self):
+        kernel32 = Mock()
+        kernel32.K32GetProcessMemoryInfo.return_value = 0
+        with (patch.dict(sys.modules, {'resource': None}),
+              patch.object(bench.sys, 'platform', 'win32'),
+              patch.object(ctypes, 'WinDLL', return_value=kernel32, create=True),
+              patch.object(ctypes, 'get_last_error', return_value=5, create=True),
+              patch.object(ctypes, 'WinError', return_value=OSError('counter unavailable'), create=True) as error):
+            with self.assertRaisesRegex(OSError, 'counter unavailable'):
+                bench._worker_peak_rss(bench.RSS_SCOPE)
+        error.assert_called_once_with(5)
 
     def test_statistics_refuse_empty_evidence(self):
         self.assertEqual(bench.stats([4, 1, 3, 2]), {'median': 2.5, 'min': 1, 'max': 4})

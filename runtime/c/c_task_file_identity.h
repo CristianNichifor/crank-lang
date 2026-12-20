@@ -11,6 +11,10 @@ static inline int uni_task_files_independent(int left, int right) {
     int saved=errno;
     struct stat a, b;
     int independent=!fstat(left,&a) && S_ISREG(a.st_mode) && a.st_ino
+#ifdef UNI_TASK_FILE_CANCEL_ENABLED
+        /* A stop during the first lookup rules out another host call. */
+        && !uni_task_file_guard_stopped()
+#endif
         && !fstat(right,&b) && S_ISREG(b.st_mode) && b.st_ino
         && (a.st_dev!=b.st_dev || a.st_ino!=b.st_ino);
     errno=saved;
@@ -41,7 +45,7 @@ static inline void uni_task_file_pair(uni_task *first, int left, uni_task *secon
 #endif
     if (executor && !uni_task_files_independent(left,right)) executor=0;
 #ifdef UNI_TASK_FILE_CANCEL_ENABLED
-    if (checked_identity && uni_task_file_stop_after_guard()) executor=0;
+    if (checked_identity && uni_task_file_guard_stopped()) executor=0;
 #endif
 #else
     (void)left; (void)right;

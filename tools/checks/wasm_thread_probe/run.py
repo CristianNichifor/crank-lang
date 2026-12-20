@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and exercise an isolated Clang Wasm/Node worker handshake offline."""
+"""Build and exercise isolated Clang and Direct Wasm/Node worker handshakes offline."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -33,6 +33,18 @@ def emit_job(name):
     return str(path)
 
 
+def check_instructions(path, threaded, *, extra=()):
+    disassembly = run('llvm-objdump', '-d', str(path))
+    path.with_suffix('.disassembly.txt').write_text(disassembly)
+    if threaded:
+        for opcode in ('i32.atomic.rmw.add', 'i32.atomic.load', 'i32.atomic.store',
+                       'i32.atomic.rmw.cmpxchg', 'memory.atomic.wait32', 'memory.atomic.notify', *extra):
+            if opcode not in disassembly:
+                raise ValueError(f'Missing {opcode} in {path}')
+    elif 'atomic.' in disassembly:
+        raise ValueError(f'Unexpected atomic instructions in {path}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wasmtime', help='also run the legacy WASI threads guest with this CLI')
@@ -47,7 +59,12 @@ def main():
               '-Wl,-z,stack-size=16384', '-Wl,--export=__stack_pointer']
     atomics = ['-matomics', '-mbulk-memory']
     shared = [*atomics, '-Wl,--shared-memory', '-Wl,--import-memory']
+    from tools.checks.wasm_thread_probe.direct import build as build_direct
     from tools.checks.wasm_thread_probe.program import build
+    build_direct(OUTPUT)
+    framed = OUTPUT / 'framed'
+    framed.mkdir(exist_ok=True)
+    build_direct(framed, HERE / 'framed.crk', framed=True)
     build(HERE / 'spawn_pair.crk', OUTPUT)
     triple = OUTPUT / 'triple'
     triple.mkdir(exist_ok=True)
@@ -91,15 +108,10 @@ def main():
         path = OUTPUT / f'{name}.wasm'
         maximum = 393216 if name == 'growable' else 262144
         run('clang', *common, f'-Wl,--max-memory={maximum}', *flags, str(HERE / 'probe.c'), '-o', str(path))
-        disassembly = run('llvm-objdump', '-d', str(path))
-        path.with_suffix('.disassembly.txt').write_text(disassembly)
-        if '-DTHREADED' in flags:
-            for opcode in ('i32.atomic.rmw.add', 'i32.atomic.load', 'i32.atomic.store',
-                           'i32.atomic.rmw.cmpxchg', 'memory.atomic.wait32', 'memory.atomic.notify'):
-                if opcode not in disassembly:
-                    raise ValueError(f'Missing {opcode} in {path}')
-        elif 'atomic.' in disassembly:
-            raise ValueError(f'Unexpected atomic instructions in {path}')
+        check_instructions(path, '-DTHREADED' in flags)
+    for directory in (OUTPUT, framed):
+        check_instructions(directory / 'direct-scalar.wasm', False)
+        check_instructions(directory / 'direct-threaded.wasm', True, extra=('memory.init',))
     if args.wasmtime:
         path = OUTPUT / 'wasi.wasm'
         run('clang', *common, '-Wl,--max-memory=262144', *shared, str(HERE / 'wasi.c'), '-o', str(path))
@@ -108,6 +120,8 @@ def main():
         print(f'WASI thread-spawn passed with {version}')
     receipt = run('node', str(HERE / 'host.test.mjs'))
     receipt += run('node', str(HERE / 'browser.test.mjs'))
+    receipt += run('node', str(HERE / 'direct.test.mjs'), str(OUTPUT))
+    receipt += run('node', str(HERE / 'direct.test.mjs'), str(framed), 'framed')
     (OUTPUT / 'tests.log').write_text(receipt)
     print(receipt, end='')
 

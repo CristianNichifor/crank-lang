@@ -5,6 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -598,6 +599,28 @@ class InProcessTests(unittest.TestCase):
             reply = server.completion({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 4}})
             self.assertNotIn("take", {item["label"] for item in (reply or {"items": []})["items"]})
 
+
+    def test_references_reuse_line_index_until_the_document_changes(self):
+        source = ("fn helper(x: i32) -> i32 { return x }\n"
+                  "fn first() -> i32 { return helper(1) }\n"
+                  "fn second() -> i32 { return helper(2) }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            document = {"uri": uri}
+            use = {"textDocument": document, "position": {"line": 0, "character": 4}}
+
+            with patch("crank_lang.tooling.lsp_server.LineIndex", wraps=LineIndex) as line_index:
+                before = server.references(use)
+                self.assertEqual([item["range"]["start"]["line"] for item in before], [0, 1, 2])
+                self.assertEqual(server.references(use), before)
+                self.assertEqual(line_index.call_count, 1)
+
+                server.handle({"method": "textDocument/didChange", "params": {
+                    "textDocument": document, "contentChanges": [{"text": "\n" + source}]}})
+                use["position"]["line"] = 1
+                after = server.references(use)
+                self.assertEqual([item["range"]["start"]["line"] for item in after], [1, 2, 3])
+                self.assertEqual(line_index.call_count, 2)
 
     def test_references_scan_unopened_project_files(self):
         import io

@@ -23,7 +23,7 @@ export extern "C" fn keep(data: []u8) -> i64 {
 '''
 
 NODE = '''import {readFile} from 'node:fs/promises';
-import {instantiate} from '%(root)s/runtime/js/wasm-runtime.mjs';
+import {instantiate} from '%(runtime)s';
 const {exports: e} = await instantiate(await readFile(process.argv[2]));
 const bytes = new TextEncoder().encode('Wikipedia');
 const at = e.crank_alloc(64);
@@ -51,7 +51,8 @@ class WasmExportTests(CExportTestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'needs node')
     def test_node(self):
-        host = self.source(NODE % {'root': ROOT}, 'host.mjs')
+        runtime = (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri()
+        host = self.source(NODE % {'runtime': runtime}, 'host.mjs')
         for backend in BACKENDS:
             for release in (False, True):
                 with self.subTest(backend=backend, release=release):

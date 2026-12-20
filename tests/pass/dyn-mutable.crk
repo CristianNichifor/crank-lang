@@ -37,3 +37,38 @@ fn main() { print(run()) }
 test "mutable dispatch writes through the original receiver" {
     assert_equal(run(), 42)
 }
+
+fn adjust(delta: i32, target: mut dyn Update) {
+    Update.add(mut target, -delta + 7)
+}
+
+fn scaled(target: mut dyn Update, delta: i32) {
+    adjust(delta % 4 + 3, mut target)
+}
+
+test "scalar arithmetic during exclusive construction, forwarding and dispatch" {
+    mut counter = Single { value: 10 }
+    let seed: i32 = 6
+    scaled(dyn(Update, mut counter), (seed * 2 - 2) / 2)
+    assert_equal(counter.value, 13)
+}
+
+fn relay(delta: i32, target: mut dyn Update) {
+    let n = ref delta
+    adjust(n + 1, mut target)
+}
+
+fn check_label(label: []u8, expected: i32, target: ref dyn Read) {
+    assert_equal(label.len, 3)
+    assert_equal(Read.get(target), expected)
+}
+
+test "names and literals before a dynamic receiver keep their source form" {
+    let seed = Single { value: 2 }
+    let n = ref seed.value
+    mut counter = Single { value: 10 }
+    relay(n + 1, dyn(Update, mut counter))
+    assert_equal(counter.value, 13)
+    let total = ref counter.value
+    check_label("sum", total, dyn(Read, ref counter))
+}

@@ -47,12 +47,13 @@ static inline uni_u8 uni_task_file_prepare(uni_task_file_slot *left, uni_task_fi
     return control->stopped ? 0 : executor;
 }
 
-/* The descriptor queries can outlive a deadline or race a wake. Latch an
-   observed stop for both slots before either task becomes visible. */
-static inline int uni_task_file_stop_after_guard(void) {
+/* Check between descriptor queries and before dispatch. Latch the first
+   observed stop for both slots, even if a wake follows an expired deadline. */
+static inline int uni_task_file_guard_stopped(void) {
     uni_task_file_control *control = uni_task_file_requested;
     if (!control) return 0;
-    control->stopped = uni_cancel_read_check(control->wake, control->deadline);
+    if (!control->stopped)
+        control->stopped = uni_cancel_read_check(control->wake, control->deadline);
     return control->stopped;
 }
 

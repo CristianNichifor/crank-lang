@@ -99,6 +99,34 @@ class CollectionImportTests(unittest.TestCase):
             self.assertEqual((run.returncode, run.stdout.splitlines()[:7]),
                              (0, ['1', '3', '2', '2', '1', '7', '7']), (backend, run.stderr))
 
+    def test_nested_namespace_lookup_preserves_shadow_diagnostic_order(self):
+        self.write('helper.crk', 'pub fn leaf() -> i32 { return 1 }\n')
+        source = textwrap.dedent('''\
+            import helper.{leaf}
+            import "base:mem"
+            type Report { failure: mem.Error }
+            fn main() {
+                if true {
+                    let reply = Report { failure: mem.Missing }
+                } else {
+                    let leaf = 1
+                }
+            }
+        ''')
+        unshadowed = source.replace('let leaf =', 'let value =')
+        for program, code, message, token, line in (
+                (source, 'E205', 'Local name leaf shadows a module symbol', 'leaf', 8),
+                (unshadowed, 'E204', 'Missing is not exported by base:mem', 'Missing', 6)):
+            with self.subTest(code=code):
+                path = self.write('main.crk', program)
+                with self.assertRaises(Fault) as caught:
+                    modules.ModuleLoader().discover(path)
+                diagnostic = caught.exception.diagnostic
+                self.assertEqual((diagnostic.code, diagnostic.message), (code, message))
+                self.assertEqual((diagnostic.token.file, diagnostic.token.text, diagnostic.token.line),
+                                 (str(path.resolve()), token, line))
+        checked(self.write('main.crk', unshadowed.replace('mem.Missing', 'mem.Error.OutOfMemory')))
+
     def test_a_text_imports_only_bundled_modules(self):
         body = 'fn main() -> mem.Error!void { fail mem.Error.OutOfMemory }'
         self.assertEqual(compile_source('import "base:mem"\n' + body)[3], [])

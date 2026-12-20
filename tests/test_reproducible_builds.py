@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import CBackend, _macho_staged_objects, _shared_link_options, build
+from crank_lang.backends.c.backend import CBackend, _link_reusing, _macho_staged_objects, _shared_link_options, build
 from crank_lang.backends.c.native_build import MACHO
 from crank_lang.frontend.modules import compile_path
 from tests.test_stable_c_names import PROGRAM, write
@@ -92,6 +92,35 @@ class ReproducibleBuilds(unittest.TestCase):
         fresh.replace(final)
         shutil.rmtree(staging)
         self.assertEqual(link([cached, final]), first)
+
+    def test_macho_link_ignores_object_modification_times(self):
+        driver = self.macho_driver()
+        published = self.root / "published, library"
+        staging = self.root / "temporary, build"
+        fresh = staging / ".native-cache" / "main.o"
+        final = published / ".native-cache" / fresh.name
+        fresh.parent.mkdir(parents=True)
+        final.parent.mkdir(parents=True)
+        subprocess.run([*driver, "-g", "-c", "-x", "c", "-", "-o", fresh],
+                       input="int main(void) { return 7; }", text=True, check=True, timeout=30)
+
+        with patch.dict(os.environ, {"ZERO_AR_DATE": "0"}), \
+                patch("crank_lang.backends.c.native_build.host_target", return_value=MACHO):
+            os.utime(fresh, (1_500_000_000, 1_500_000_000))
+            inputs, options = _macho_staged_objects([fresh], staging, published)
+            command = [*driver, "-fuse-ld=lld", "-nostdlib"]
+            staged = staging / "program"
+            _link_reusing([*command, *options, *map(str, inputs), "-o", str(staged)], staging, reusable=False)
+            first = staged.read_bytes()
+            self.assertIn(os.fsencode(final) + b"\0", first)
+
+            fresh.replace(final)
+            shutil.rmtree(staging)
+            os.utime(final, (1_600_000_000, 1_600_000_000))
+            program = published / "program"
+            _link_reusing([*command, str(final), "-o", str(program)], published, reusable=True)
+            self.assertEqual(program.read_bytes(), first, "link depends on the object's modification time")
+            self.assertEqual(os.environ["ZERO_AR_DATE"], "0")
 
     @unittest.skipUnless(shutil.which("llvm-objdump"), "LLVM objdump required")
     def test_macho_install_name_survives_staging(self):

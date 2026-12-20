@@ -160,17 +160,40 @@ class LockFileTests(LockCase):
         self.assertEqual(self.lock.read_bytes(), first)
 
     def test_lock_records_digest_and_tree(self):
-        self.run_lock()
-        roots = lockfile.read_lock(self.lock)
-        self.assertEqual(roots["shared"]["files"], {"text/wrap.crk": lockfile.bytes_digest((WRAP).encode())})
-        self.assertEqual(roots["shared"]["tree"], lockfile.tree_digest(roots["shared"]["files"]))
-        self.assertNotIn("project", roots)
+        wrap = self.top / "shared/text/wrap.crk"
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                contents = WRAP.replace("\n", newline).encode()
+                wrap.write_bytes(contents)
+                self.assertEqual(self.run_lock()[0], 0)
+                roots = lockfile.read_lock(self.lock)
+                expected = {"text/wrap.crk": lockfile.bytes_digest(contents)}
+                self.assertEqual(roots["shared"]["files"], expected)
+                self.assertEqual(roots["shared"]["tree"], lockfile.tree_digest(expected))
+                self.assertNotIn("project", roots)
 
     def test_hidden_folders_and_other_files_are_not_pinned(self):
         self.write("shared/.git/x.crk", "x")
         self.write("shared/notes.txt", "x")
         self.run_lock()
         self.assertEqual(list(lockfile.read_lock(self.lock)["shared"]["files"]), ["text/wrap.crk"])
+
+    def test_lock_pins_mixed_case_source_suffixes_with_their_exact_paths(self):
+        path = self.write("shared/text/Notes.CrK", WRAP)
+        self.assertEqual(self.run_lock()[0], 0)
+        original_lock = self.lock.read_bytes()
+        old_digest = lockfile.bytes_digest(path.read_bytes())
+        shared = lockfile.read_lock(self.lock)["shared"]
+        self.assertEqual(shared["files"]["text/Notes.CrK"], old_digest)
+        self.assertEqual(shared["tree"], lockfile.tree_digest(shared["files"]))
+        self.assertEqual(self.run_lock(check=True)[0], 0)
+
+        path.write_bytes(path.read_bytes() + b"// changed\n")
+        new_digest = lockfile.bytes_digest(path.read_bytes())
+        status, message = self.run_lock(check=True)
+        self.assertEqual(status, 1)
+        self.assertIn(f"shared:text/Notes.CrK: lock has {old_digest}, disk has {new_digest}", message)
+        self.assertEqual(self.lock.read_bytes(), original_lock)
 
     def test_check_passes_after_lock_and_writes_nothing(self):
         self.assertEqual(self.run_lock(check=True)[0], 1)
@@ -303,6 +326,30 @@ class VerifyOnReadTests(LockCase):
     def test_locked_program_compiles(self):
         self.run_lock()
         compile_path(self.app / "main.crk")
+
+    def test_relocated_checkout_keeps_the_lock_and_verifies_imports(self):
+        from shutil import copytree
+
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        moved = self.top / "moved"
+        for folder in ("app", "other", "shared"):
+            copytree(self.top / folder, moved / folder)
+        app = moved / "app"
+        entry = app / "main.crk"
+        lock = app / "crank.lock"
+        self.assertEqual(lockfile.lock_command(app, check=True, out=lambda line: None), 0)
+        _, _, diagnostics, _ = compile_path(entry)
+        self.assertEqual(diagnostics, [])
+
+        wrap = moved / "shared/text/wrap.crk"
+        wrap.write_bytes(wrap.read_bytes() + b"// changed\n")
+        with self.assertRaises(Fault) as caught:
+            compile_path(entry)
+        diagnostic = caught.exception.diagnostic
+        self.assertEqual(diagnostic.code, "E802")
+        self.assertIn(str(wrap), diagnostic.message)
+        self.assertEqual(lock.read_bytes(), original)
 
     def test_missing_lock_is_e802(self):
         found = self.fault()

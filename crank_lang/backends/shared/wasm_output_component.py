@@ -147,8 +147,9 @@ def _guest(cancel, borrowed, resume_flush):
         # and flush was issued. Poll for credit without writing or flushing.
         b'' if resume_flush else local_get(2) + OP['i32.eqz'] + OP['br_if'] + b'\0',
         _i32(8) + local_get(3) + store if cancel else b'',
-        _i32(0) + acquire + local_tee(stream) + subscribe + store,
+        # Charge stream acquisition and subscription to the same deadline.
         _i32(4) + local_get(0) + timer + store,
+        _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(20) + local_get(stream) + local_get(1) + local_get(2) + call(transfer) + store,
         _i32(4) + load + drop,
         _i32(0) + load + drop,

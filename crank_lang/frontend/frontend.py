@@ -205,16 +205,33 @@ class Node:
     def __deepcopy__(self, memo):
         return _copy_ast_record(self, memo)
     def dump(self):
-        def clean(v):
-            if isinstance(v, Node): return v.dump()
-            if isinstance(v, (list, tuple)): return [clean(x) for x in v]
-            if isinstance(v, Token): return {"line": v.line, "column": v.col, "file": v.file}
-            if isinstance(v, dict): return {k: clean(x) for k, x in v.items()}
-            if isinstance(v, (Ty, affine.Affine)): return str(v)
-            if isinstance(v, StaticTable): return v.symbol
-            return v
-        return {"kind": self.kind, "line": self.token.line, "column": self.token.col, "file": self.token.file, "start": self.token.start, "end": self.token.end, "value": clean(self.value),
-                "children": clean(self.children), **clean(self.attrs)}
+        token = self.token
+        record = {"kind": self.kind, "line": token.line, "column": token.col, "file": token.file,
+                  "start": token.start, "end": token.end, "value": _dump_ast_value(self.value),
+                  "children": _dump_ast_value(self.children)}
+        for name, value in self.attrs.items():
+            record[name] = _dump_ast_value(value)
+        return record
+
+
+def _dump_ast_value(value):
+    kind = type(value)
+    if kind is str or kind is int or kind is bool or kind is float or kind is _NONE_TYPE:
+        return value
+    if isinstance(value, Node):
+        return value.dump()
+    if isinstance(value, (list, tuple)):
+        return [_dump_ast_value(item) for item in value]
+    if isinstance(value, Token):
+        return {"line": value.line, "column": value.col, "file": value.file}
+    if isinstance(value, dict):
+        return {key: _dump_ast_value(item) for key, item in value.items()}
+    if isinstance(value, (Ty, affine.Affine)):
+        return str(value)
+    if isinstance(value, StaticTable):
+        return value.symbol
+    return value
+
 
 @dataclass(frozen=True)
 class Ty:
@@ -5085,6 +5102,12 @@ class Checker(ViewTypes):
         if (callee.kind == "name" and callee.value in getattr(self, "closure_templates", ())
                 and not any(callee.value in scope for scope in self.scopes)):
             from crank_lang.frontend import closures
+            template = self.closure_templates[callee.value]
+            # A ref fn is never a scalar, even if specialization removes it.
+            # Shared constructors check the literal's captures after specialization.
+            if template.attrs.get("dyn_params") and any(p.attrs.get("dyn_mut") for p in template.attrs["params"]):
+                from crank_lang.frontend.dyn_views import arguments
+                arguments(self, template, n.children[1:])
             checked = closures.specialise_call(self, n)
             if checked is not None: return checked
             callee = n.children[0]
@@ -5553,11 +5576,11 @@ class Checker(ViewTypes):
         if fn.attrs.get("base_atomic") and not self.same_module(fn):
             if unbound is None: self.check_atomic_orders(fn, params, args)
             else: self.check_atomic_orders(fn, [p for p, _ in pairs], [a for _, a in pairs])
+        if self.dyn_views and fn.attrs.get("dyn_params"):
+            from crank_lang.frontend.dyn_views import arguments
+            arguments(self, fn, args)
         mapping, accesses = {}, []
         for p, arg in pairs:
-            if self.dyn_views and "dyn_trait" in p.attrs:
-                from crank_lang.frontend.dyn_views import argument
-                argument(self, p, arg, args, params)
             if p.attrs["comptime"]:
                 if p.attrs["type"] == _USIZE:
                     value = affine.expression(arg,self.integer_params)

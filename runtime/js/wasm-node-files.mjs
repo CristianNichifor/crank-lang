@@ -38,9 +38,16 @@ function beneath(handle, path, act) {
   for (let start = 0; ;) {
     const slash = bytes.indexOf(47, start), last = slash < 0;
     const name = bytes.subarray(start, last ? bytes.length : slash), text = name.toString('latin1');
-    const next = text === '' || text === '.' || text === '..' || name.includes(0) ? INVALID_PATH
-      : last ? act(current, name) : openName(current, name, O_RDONLY | O_DIRECTORY);
-    if (current !== handle) closeSync(current);
+    let next;
+    try {
+      next = text === '' || text === '.' || text === '..' || name.includes(0) ? INVALID_PATH
+        : last ? act(current, name) : openName(current, name, O_RDONLY | O_DIRECTORY);
+    } finally {
+      if (current !== handle) {
+        // Keep the operation's result. The descriptor may already be released.
+        try { closeSync(current); } catch { /* one attempt only */ }
+      }
+    }
     if (last || next < 0) return next;
     current = next; start = slash + 1;
   }

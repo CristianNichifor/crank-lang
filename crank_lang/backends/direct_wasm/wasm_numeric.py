@@ -16,7 +16,7 @@ from functools import lru_cache
 
 from crank_lang.backends.shared.backend_ops import CheckKind as C, numeric_type, plan_arithmetic, plan_cast
 from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get, local_set, local_tee, uleb
-from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, decode
+from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, LOCAL_SET, LOCAL_TEE, UNREACHABLE, _signed_leb, decode
 
 
 @dataclass(frozen=True)
@@ -183,6 +183,32 @@ def literal_shift(op, type_name, count, new_local):
         return _checked_left_shift(ty, immediate, None, result)
     lhs = new_local()
     return local_tee(lhs) + _checked_left_shift(ty, immediate, lhs, result)
+
+
+def literal_product(type_name, constant, operand):
+    """Checked 64-bit product with a known factor and one captured operand.
+
+    Compute the interval of inputs that fit at compile time. This replaces
+    the general overflow check's division with one unsigned comparison.
+    """
+    ty = numeric_type(type_name)
+    factor = _signed_leb(constant)
+    if not ty.signed:
+        factor %= 1 << 64
+    read = operand if isinstance(operand, bytes) else local_get(operand)
+    product = read + constant + _op("i64.mul")
+    if factor in (0, 1):
+        return product
+
+    lower, upper = ty.bounds.lower, ty.bounds.upper - 1
+    # Divide the endpoints in order of increasing input, rounding inward.
+    # For -1, MIN / -1 exceeds MAX, so clamp the upper endpoint.
+    first, last = (lower, upper) if factor > 0 else (upper, lower)
+    low = -(-first // factor)
+    high = min(upper, last // factor)
+    # Subtraction modulo 2**64 maps [low, high] to [0, high - low].
+    offset = read if low == 0 else read + _c(low, "i64") + _op("i64.sub")
+    return _trap(offset + _c(high - low, "i64") + _op("i64.gt_u")) + product
 
 
 def _wide_arithmetic(op, ty):

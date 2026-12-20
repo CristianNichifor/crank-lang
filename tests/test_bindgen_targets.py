@@ -6,6 +6,9 @@ import unittest
 
 from crank_lang.tooling.bindgen import Unmapped, generate
 
+LAYOUT = Path(__file__).resolve().parent / 'fixtures/bindgen/layout.h'
+PROMOTION = LAYOUT.with_name('promotion.h')
+
 
 @unittest.skipUnless(shutil.which('clang'), 'needs clang')
 class BindgenTargetTest(unittest.TestCase):
@@ -41,13 +44,74 @@ enum sequence next_value(enum sequence current);
                 self.assertIn('const Following: u64 = 4294967296', text)
                 self.assertIn('extern "C" fn next_value(current: u64) -> u64;', text)
 
+    def test_numeric_field_alignment_and_layout_refusals(self):
+        self.header = LAYOUT
+        for target in ('x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'):
+            with self.subTest(target=target):
+                text, skipped = self.generate(target)
+                self.assertIn('''extern "C" type aligned_payload {
+    marker: u8,
+    align(32) count: u64,
+    align(16) tail: u32,
+    end: u8,
+}
+type AlignedPayload = aligned_payload
+''', text)
+                for record, function, reason in (
+                    ('Packed', 'rejected', 'struct Packed uses packed layout'),
+                    ('PragmaPacked', 'rejected_pragma', '#pragma pack'),
+                    ('FieldPacked', 'rejected_field', 'field FieldPacked.count uses packed layout'),
+                    ('RecordAligned', 'rejected_record', 'alignment attribute outside a field'),
+                    ('TypeAligned', 'rejected_type', "no numeric alignment in Clang's tree"),
+                    ('Overaligned', 'rejected_overaligned', 'unsupported alignment 8192'),
+                    ('TypedefField', 'rejected_typedef', 'typedef AlignedCount has an alignment attribute'),
+                    ('AlignedAlias', 'rejected_alias', 'typedef AlignedAlias has an alignment attribute'),
+                ):
+                    self.assertNotIn(f'extern "C" type {record} ', text)
+                    self.assertNotIn(f'extern "C" fn {function}(', text)
+                    self.assertTrue(any(line.startswith(f'{record}:') and reason in line for line in skipped), skipped)
+                    self.assertTrue(any(line.startswith(f'{function}:') and reason in line for line in skipped), skipped)
+
+    def test_filtered_layouts_survive_a_skipped_dependent_function(self):
+        self.header = LAYOUT
+        text, skipped = self.generate('aarch64-unknown-linux-gnu', pattern='^(rejected|read_aligned)$')
+        self.assertEqual(skipped, ['rejected: struct Packed uses packed layout'])
+        self.assertEqual(text.count('extern "C" type aligned_payload {'), 1)
+        self.assertIn('type AlignedPayload = aligned_payload', text)
+        self.assertIn('extern "C" fn read_aligned(payload: aligned_payload) -> u64;', text)
+
+    def test_included_records_complete_only_for_successful_by_value_uses(self):
+        self.header = PROMOTION
+        for target in ('x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu'):
+            with self.subTest(target=target):
+                text, skipped = self.generate(target, pattern='^packet_(read|take)$')
+                self.assertEqual(skipped, [])
+                self.assertNotIn('extern "C" type packet;', text)
+                self.assertEqual(text.count('extern "C" type packet {'), 1)
+                self.assertIn('type Packet = packet', text)
+                self.assertIn('fn packet_read(p: NullablePtr(Packet)) -> u64;', text)
+                self.assertIn('fn packet_take(p: Packet) -> u64;', text)
+
+                text, skipped = self.generate(target, pattern='^packet_compare$')
+                self.assertEqual(skipped, [])
+                self.assertNotIn('extern "C" type packet;', text)
+                self.assertEqual(text.count('extern "C" type packet {'), 1)
+                self.assertIn('fn packet_compare(left: NullablePtr(packet), right: packet) -> u64;', text)
+
+                text, skipped = self.generate(target, pattern='^(packet_read|envelope_take)$')
+                self.assertEqual(skipped, ["envelope_take: struct envelope has the bit field 'flag'"])
+                self.assertEqual(text.count('extern "C" type packet;'), 1)
+                self.assertNotIn('extern "C" type packet {', text)
+                self.assertNotIn('fn envelope_take(', text)
+                self.assertIn('fn packet_read(p: NullablePtr(Packet)) -> u64;', text)
+
     def test_flags_cannot_silently_change_the_data_model(self):
         for target in ('x86_64-pc-windows-msvc', 'i386-unknown-linux-gnu', 'arm64-apple-macosx14.0'):
             with self.subTest(target=target), self.assertRaisesRegex(Unmapped, '64-bit Linux'):
                 self.generate(target)
         with self.assertRaisesRegex(Unmapped, 'cannot verify the LP64 ABI'):
             self.generate('x86_64-unknown-linux-gnux32')
-        for flag in ('-fpack-struct=1', '-fshort-enums'):
+        for flag in ('-fpack-struct=1', '-fpack-struct=8', '-fpack-struct=16', '-fshort-enums'):
             with self.subTest(flag=flag), self.assertRaisesRegex(Unmapped, 'cannot verify the LP64 ABI'):
                 self.generate('x86_64-unknown-linux-gnu', flag)
 

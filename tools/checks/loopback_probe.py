@@ -92,6 +92,11 @@ class _Connection:
         with self._exclusive():
             self._open().close()
 
+    @property
+    def local(self):
+        with self._exclusive():
+            return _wire(self._open().getsockname())
+
     def _read_socket(self, buffer):
         # A zero result means peer EOF, so never issue a zero-length read.
         stream = self._open()
@@ -177,8 +182,8 @@ class _CancellableTransfer:
                     except BlockingIOError:
                         # Readiness can go stale. Keep both absolute time limits.
                         continue
-                    # A completed transfer wins a racing cancellation. An exact
-                    # read returns None between fragments, keeping both budgets.
+                    # Completion wins a racing cancellation. An exact transfer
+                    # returns None between fragments, keeping both budgets.
                     if result is not None:
                         return result
             finally:
@@ -224,6 +229,28 @@ class _CancellableWriter(_CancellableTransfer):
         with self._owner._exclusive():
             stream = self._owner._write_socket(data)
             return self._transfer(stream, selectors.EVENT_WRITE, stream.send, data)
+
+    def write_all(self, data):
+        """Send a bounded buffer. Transfer errors carry bytes_written."""
+        with self._owner._exclusive():
+            stream = self._owner._write_socket(data)
+            written = 0
+
+            def fragment():
+                nonlocal written
+                count = stream.send(data[written:])
+                if count == 0:
+                    raise ConnectionError("no progress writing to peer")
+                written += count
+                if written == len(data):
+                    return written
+                return None
+
+            try:
+                return self._transfer(stream, selectors.EVENT_WRITE, fragment)
+            except (CancelledError, OSError) as error:
+                error.bytes_written = written
+                raise
 
 
 @contextmanager
@@ -272,7 +299,7 @@ class _TcpListener:
         return _CancellableAccept(self, deadline_ns)
 
     @contextmanager
-    def _accept(self, waiter=None):
+    def _accept(self, waiter=None, *, expected=None):
         with ExitStack() as resources:
             def take_peer():
                 # Own the new descriptor even if restoring listener mode fails.
@@ -294,7 +321,12 @@ class _TcpListener:
             finally:
                 self._busy.release()
             # A completed accept wins a racing cancel, subject to the peer grant.
-            self._policy.accept(_wire(peer))
+            reported = self._policy.accept(_wire(peer))
+            if expected is not None:
+                if reported != expected or _wire(stream.getpeername()) != expected:
+                    raise PermissionError("accepted peer differs")
+                if _wire(stream.getsockname()) != self.local:
+                    raise PermissionError("accepted local endpoint differs")
             stream.settimeout(_TIMEOUT)
             with _Connection(stream) as connection:
                 yield connection
@@ -309,6 +341,77 @@ def _accept(server, listener):
     if not isinstance(listener, _TcpListener) or server is not listener._server:
         raise PermissionError("listener socket differs")
     return listener._accept()
+
+
+class _SingleUse:
+    """Entering an attempt spends the grant, including on failure."""
+
+    def __init__(self):
+        # A permanent claim shared even by shallow copies of the grant.
+        self._claimed = Lock()
+
+    def _claim(self):
+        if not self._claimed.acquire(blocking=False):
+            raise PermissionError("TCP grant already consumed")
+
+
+class _DialGrant(_SingleUse):
+    """The host chooses one checked destination. The holder cannot redirect it."""
+
+    def __init__(self, policy: _NetworkPolicy, remote):
+        super().__init__()
+        self._remote = policy.connect(remote)
+        _family(self._remote)
+        self._policy = _NetworkPolicy(outbound=[self._remote])
+
+    @contextmanager
+    def dial(self):
+        self._claim()
+        with _connect(self._policy, self._remote) as connection:
+            yield connection
+
+
+class _ListenGrant(_SingleUse):
+    """One ephemeral TCP bind, with the host's assignment and peer restrictions."""
+
+    def __init__(self, policy: _NetworkPolicy, requested):
+        super().__init__()
+        self._requested = policy.bind(requested)
+        _family(self._requested)
+        if self._requested[-2:] != bytes(2):
+            raise PermissionError("expected an ephemeral bind")
+        # Keep the assignment set and peer restrictions, never outbound rights.
+        self._policy = _NetworkPolicy(local=policy.local, peers=policy.peers)
+
+    @contextmanager
+    def listen(self):
+        self._claim()
+        with _bound(self._policy, self._requested, socket.SOCK_STREAM) as (_, listener):
+            yield _AcceptGrant(listener)
+
+
+class _AcceptGrant(_SingleUse):
+    """Narrow the host's peer set to one exact client for one accept attempt."""
+
+    def __init__(self, listener):
+        super().__init__()
+        self._listener = listener
+
+    @property
+    def local(self):
+        return self._listener.local
+
+    @contextmanager
+    def accept(self, expected):
+        self._claim()
+        with ExitStack() as resources:
+            # Drop the listening socket before handing off even a valid stream.
+            with self._listener:
+                peer = self._listener._policy.accept(expected)
+                if _family(peer) != _family(self.local):
+                    raise PermissionError("peer address family differs")
+                stream = resources.enter_context(self._listener._accept(expected=peer))
+            yield stream
 
 
 def _require_datagram(sock):

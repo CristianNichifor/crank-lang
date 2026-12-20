@@ -37,7 +37,7 @@ def check_exports(path, operation):
             raise RuntimeError(f"Missing {opcode} in {name} ({path})")
 
 
-def execute(qemu, obj, driver, flags=()):
+def execute(qemu, obj, driver, flags=(), *, other_objects=()):
     # A missing assertion or an emulator that exits without running the
     # guest must never be reported as a successful oracle comparison.
     wrapper = obj.with_suffix(".driver.c")
@@ -57,7 +57,7 @@ int main(void) {{
     exe = obj.with_suffix(".elf")
     run("zig", "cc", "-target", TARGET, "-static", "-O2", "-UNDEBUG",
         "-fno-vectorize", "-fno-slp-vectorize", *flags, "-I", driver.parent,
-        wrapper, obj, "-o", exe)
+        wrapper, obj, *other_objects, "-o", exe)
     guest = run(qemu, exe, stdout=subprocess.PIPE)
     if not guest.stdout.endswith("guest checks passed\n"):
         raise RuntimeError(f"No guest completion for {exe}")
@@ -88,6 +88,43 @@ def corners(qemu, enabled):
     execute(qemu, obj, driver)
 
 
+def check_float_ops(asm, vector):
+    """Match packed instructions inside each unoptimized Crank specialization."""
+    operations = {"add": "fadd", "sub": "fsub", "mul": "fmul", "div": "fdiv",
+                  "square_root": "fsqrt", "abs": "and|fabs",
+                  "select_less": "fcmgt", "min": "fcmgt", "max": "fcmgt"}
+    if not vector and re.search(r"\bf(?:add|sub|mul|div|sqrt)\s+v[0-9]+\.(4s|2d),", asm):
+        raise RuntimeError("Unexpected packed arithmetic in scalar build")
+    # A packed compare elsewhere in the program cannot prove that a
+    # particular select or extremum used a packed implementation.
+    bodies = re.findall(r"(?m)^[0-9a-f]+ <u_function_core_simd_float_(\w+)_[0-9a-f]+>:\n"
+                        r"((?:[ \t]*[0-9a-f]+:.*\n)+)", asm)
+    for name, opcode in operations.items():
+        functions = [body for operation, body in bodies if operation == name]
+        if len(functions) != 2:
+            raise RuntimeError(f"Expected two specializations for {name}, found {len(functions)}")
+        found = []
+        for body in functions:
+            shapes = re.findall(rf"\b(?:{opcode})\s+v[0-9]+\.(4s|2d|16b),", body)
+            blends = re.findall(r"\b(?:bsl|bit|bif)\s+v[0-9]+\.16b,", body)
+            if not vector:
+                if shapes or blends:
+                    raise RuntimeError(f"Unexpected packed {name} in scalar build")
+                continue
+            if len(shapes) != 1:
+                raise RuntimeError(f"Expected one packed {name} per specialization, got {shapes}")
+            # AArch64 bitwise AND clears sign bits as a byte vector.
+            if name == "abs":
+                continue
+            found.extend(shapes)
+            if name in ("select_less", "min", "max"):
+                # The second blend replaces unordered extrema with NaNs.
+                if len(blends) != (1 if name == "select_less" else 2):
+                    raise RuntimeError(f"Wrong blend count for {name} {shapes[0]}")
+        if vector and name != "abs" and sorted(found) != ["2d", "4s"]:
+            raise RuntimeError(f"Missing packed lane width for {name}, found {found}")
+
+
 def floating_point(qemu):
     """Run IEEE corner cases from public scalar and vector builds."""
     fixture = ROOT / "tests/pass/simd-float.crk"
@@ -109,11 +146,7 @@ def floating_point(qemu):
             if level == "-O0":
                 asm = run("llvm-objdump", "-d", obj, stdout=subprocess.PIPE).stdout
                 obj.with_suffix(".asm").write_text(asm)
-                for shape in ("4s", "2d"):
-                    for op in ("fadd", "fsub", "fmul", "fdiv"):
-                        packed = re.search(rf"\b{op}\s+v[0-9]+\.{shape},", asm)
-                        if bool(packed) != (mode == "vector"):
-                            raise RuntimeError(f"Unexpected {op} {shape} selection in {obj}")
+                check_float_ops(asm, mode == "vector")
             execute(qemu, obj, driver, ["-fsanitize=undefined"])
             passed.append(f"{mode}{level}")
     return passed
@@ -133,21 +166,32 @@ def main():
     corners(args.qemu, True)
     floats = floating_point(args.qemu)
     passed = []
-    for script, operations in (("run", ("add",)), ("arithmetic", ("sub", "mul")), ("compare", ("compare",))):
+    for script, operations, harness in (
+            ("run", ("add",), "harness.c"),
+            ("arithmetic", ("sub", "mul"), "harness.c"),
+            ("compare", ("compare",), "compare.c"),
+            ("masks", ("masks",), "masks.c")):
         folder = OUTPUT / script
         with (OUTPUT / f"{script}.log").open("w") as log:
             run(sys.executable, HERE / f"{script}.py", "--target", TARGET, "--output", folder, stdout=log)
         for op in operations:
             arithmetic = op in ("sub", "mul")
             flags = ["-DPROBE_WRAPPING_" + op.upper()] if arithmetic else []
-            driver = HERE / ("compare.c" if op == "compare" else "harness.c")
+            driver = HERE / harness
             for mode in ("scalar", "vector"):
                 stem = f"{op}-{mode}" if arithmetic else mode
-                if mode == "vector":
+                if mode == "vector" and op != "masks":
                     check_exports(folder / f"{stem}.asm", op)
                 execute(args.qemu, folder / f"{stem}.o", driver, flags)
                 passed.append(f"{op}-{mode}")
                 print(f"{op} {mode} passed")
+            if arithmetic:
+                scalar = folder / f"{op}-scalar-specializations.o"
+                vector = folder / f"{op}-vector-specializations.o"
+                execute(args.qemu, scalar, driver, [*flags, "-DPROBE_DIFFERENTIAL"],
+                        other_objects=[vector])
+                passed.append(f"{op}-differential")
+                print(f"{op} differential passed")
     report.write_text(json.dumps({"target": TARGET, "versions": versions, "executed": passed, "float": floats,
                                   "corners": ["four backends", "scalar", "vector"]}, indent=2) + "\n")
 

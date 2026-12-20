@@ -2,13 +2,15 @@
 import ctypes
 import os
 from pathlib import Path
-import resource
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+
+if os.name == 'posix':
+    import resource
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
@@ -129,7 +131,7 @@ class CExportTestCase(unittest.TestCase):
 
     def run_tool(self, *command, **options):
         return subprocess.run([str(part) for part in command], capture_output=True, text=True, timeout=300, cwd=self.root,
-                              preexec_fn=no_core, **options)
+                              preexec_fn=no_core if os.name == 'posix' else None, **options)
 
     def crank(self, *arguments, status=0):
         done = self.run_tool(sys.executable, ROOT / 'crank', *arguments)

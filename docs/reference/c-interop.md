@@ -230,7 +230,10 @@ extern "C" fn strlen(text: Ptr(c.Char)) -> usize;                    // string.h
 
 Functions of libc need `--link-library c`, so that no import goes unannounced.
 `module.native.json` lists each library under `link_libraries` with its path and
-SHA-256. The library is not copied: the program loads the system's own file.
+SHA-256. On macOS, `--link-library c` links the active SDK's
+`usr/lib/libSystem.tbd` and records the digest of that stub. Set `SDKROOT`
+to an absolute SDK path or let Crank query `xcrun`. At runtime the program
+loads the system library.
 Worked examples, with `qsort`: `tests/test_c_types.py`.
 
 ## Native objects and build evidence
@@ -291,7 +294,8 @@ changes.
 | --- | --- |
 | function | `extern "C" fn name(...) -> R;` |
 | `struct` with fields | `extern "C" type Name { field: T, ... }` |
-| `struct` with no definition, or one from an included header behind a pointer | `extern "C" type Name;` (opaque handle) |
+| field with explicit numeric `_Alignas(N)` or `__attribute__((aligned(N)))` | `align(N) field: T` for folded alignments up to 4096 bytes |
+| `struct` with no definition, or one from an included header used only behind pointers | `extern "C" type Name;` (opaque handle) |
 | `typedef` of a number, pointer or function pointer | `type name = T` |
 | `enum` constant | `const NAME: u32 = value` (`i32` when a value is negative). Wider Linux enums use `u64` or `i64` when Clang confirms the corresponding `unsigned long` or `long` representation. |
 | `#define NAME` of the header itself that is one integer | `const NAME: i32 = value` (`u32`, `i64` or `u64` by value and suffix); a floating-point one is skipped, since a constant is never a float (E705) |
@@ -310,8 +314,12 @@ refused. What has no Crank form is left out, with a `// skipped NAME: reason`
 line in the output and the same on stderr: unions, bit fields, variable
 arguments, `static` or `inline` functions, `long double`, plain `char` by
 value, arrays with no length, and every function that needs one of these.
-`--match` takes a regular expression on the name; a type that a matched
-function needs comes along. The output starts with the header's path and SHA-256,
+Bindgen also skips packed layouts, record or typedef alignment attributes,
+and field alignments it cannot read as a supported number from Clang's tree.
+`--match` takes a regular expression on the name. A type that a matched
+function needs comes along. A generated declaration that passes an included
+struct by value brings in its full definition. Pointer uses share that definition.
+The output starts with the header's path and SHA-256,
 the same for each project header it includes, the Clang version, the target,
 the flags and the pattern. `./crank bindgen --check FILE.crk` regenerates from
 what `FILE.crk` records and exits 1 with **E324** when the text differs. The

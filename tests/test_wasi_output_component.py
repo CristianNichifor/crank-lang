@@ -4,7 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from crank_lang.backends.shared.wasm_output_component import encode_cancellable_writer, encode_writer
+from crank_lang.backends.shared.wasm_output_component import (
+    encode_borrowed_writer, encode_cancellable_writer, encode_writer,
+)
 
 
 @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
@@ -90,21 +92,35 @@ class WasiOutputTests(unittest.TestCase):
         self.events = []
         self.error_type = error
         self.pollable_type = pollable
+        self.stream_type = stream
+        self.open_delay = self.subscribe_delay = 0
+        now = deadline = 0
 
         def drop(store, rep):
             self.events.append(('drop', rep))
 
+        def open_output(store):
+            nonlocal now
+            now += self.open_delay
+            return component.ResourceHost.own(1, stream)
+
         def subscribe(store, resource):
+            nonlocal now
             self.assertEqual(resource.to_host(store).rep, 1)
+            now += self.subscribe_delay
             return component.ResourceHost.own(2, pollable)
 
         def timer(store, delay):
+            nonlocal deadline
+            deadline = now + delay
             self.events.append(('timer', delay))
             return component.ResourceHost.own(3, pollable)
 
         def poll(store, items):
             self.assertEqual([x.to_host(store).rep for x in items], [2, 3, 5] if cancel else [2, 3])
             self.events.append('poll')
+            if now >= deadline:
+                return [0, 1]
             return next(self.ready)
 
         def check(store, resource):
@@ -135,11 +151,40 @@ class WasiOutputTests(unittest.TestCase):
                 interface.add_func('[method]output-stream.write', write)
                 interface.add_func('[method]output-stream.flush', flush)
             with root.add_instance('wasi:cli/stdout@0.2.3') as interface:
-                interface.add_func('get-stdout', lambda store: component.ResourceHost.own(1, stream))
+                interface.add_func('get-stdout', open_output)
             with root.add_instance('wasi:clocks/monotonic-clock@0.2.3') as interface:
                 interface.add_func('subscribe-duration', timer)
         writer = component.Component(self.engine, encode_cancellable_writer()) if cancel else self.loaded
         self.run_guest = self.linker.instantiate(self.store, writer).get_func(self.store, 'run')
+
+    def test_deadline_covers_output_setup(self):
+        from wasmtime import component
+
+        self.controlled_host()
+        borrowed = component.Component(self.engine, encode_borrowed_writer())
+        borrow_run = self.linker.instantiate(self.store, borrowed).get_func(self.store, 'run')
+        delay = 5_000_000_000
+        for setup, use_borrow in [('open', False), ('subscribe', False), ('subscribe', True)]:
+            with self.subTest(setup=setup, borrowed=use_borrow):
+                self.open_delay = delay if setup == 'open' else 0
+                self.subscribe_delay = delay if setup == 'subscribe' else 0
+                self.events.clear()
+                self.ready = iter([[0], [0]])
+                self.credits = iter([1, 1])
+                self.writes = iter([component.Variant('ok')])
+                self.flush_result = component.Variant('ok')
+                expected = [('timer', delay), 'poll', ('drop', 3), ('drop', 2)]
+                if use_borrow:
+                    self.run_guest = borrow_run
+                    owner = component.ResourceHost.own(1, self.stream_type).to_any(self.store)
+                    try:
+                        self.assertEqual(self.invoke(b'a', owner), (0, 'deadline'))
+                        self.assertEqual(self.events, expected)
+                    finally:
+                        owner.drop(self.store)
+                else:
+                    self.assertEqual(self.invoke(b'a'), (0, 'deadline'))
+                    self.assertEqual(self.events, expected + [('drop', 1)])
 
     def test_cancel_during_output(self):
         from wasmtime.component import ResourceHost, Variant

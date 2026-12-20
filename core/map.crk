@@ -17,8 +17,9 @@ pub error Error {
 // Correctness never depends on it.
 
 // The key is keys[start..start + len]. tag is the low half of its hash, so
-// neither growth nor removal reads key bytes to find a slot.
-type Entry(comptime V: Type) { private start: u32, private len: u32, private tag: u32, value: V }
+// neither growth nor removal reads key bytes to find a slot. Keeping the value
+// first lets a lookup lend it directly at the entry address.
+type Entry(comptime V: Type) { value: V, private start: u32, private len: u32, private tag: u32 }
 
 pub type Map(comptime V: Type) {
     private entries: Buffer(Entry(V)),

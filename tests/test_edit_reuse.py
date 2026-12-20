@@ -1,10 +1,11 @@
 """The frozen edit-reuse workload and its measurement script."""
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -20,6 +21,15 @@ def uni(*arguments, timeout=300):
 
 
 class EditReuseWorkloadTests(unittest.TestCase):
+    def test_windows_relative_paths_preserve_workload_pin(self):
+        relative_to = Path.relative_to
+
+        def windows_relative_to(path, root):
+            return PureWindowsPath(relative_to(path, root))
+
+        with patch.object(Path, "relative_to", windows_relative_to):
+            self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
+
     def test_workload_is_pinned_and_every_scripted_edit_applies(self):
         self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
         self.assertEqual(set(harness.EDITS), set(harness.SCENARIOS)

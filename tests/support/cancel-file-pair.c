@@ -253,6 +253,16 @@ int main(void) {
         assert(a[0]=='a' && b[0]==44 && lseek(alias,0,SEEK_CUR)==1 && lseek(right,0,SEEK_CUR)==0);
         close(alias);
     }
+    /* The shared cursor has one byte left. Signal between the short read
+       and its return. Keep that byte and never retry or touch the alias. */
+    reset(right);
+    int alias=dup(left);
+    assert(alias>=0 && lseek(alias,2,SEEK_SET)==2);
+    mode=BETWEEN;
+    r=probe_pair(&wake,NULL,(probe_read){left,a,2,0,0},(probe_read){alias,b,2,0,0},1);
+    assert(queries==2*GUARD && reads==1 && r.first==1 && r.second==UNI_CANCEL_READ_CANCELLED);
+    assert(a[0]=='c' && a[1]==43 && b[0]==44 && b[1]==45);
+    assert(lseek(alias,0,SEEK_CUR)==3 && close(alias)==0);
 #if UNI_THREADS
     assert(!uni_pool.started);
 #endif

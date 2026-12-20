@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.backends.c.native_build import macos_sdk
 from crank_lang.frontend.c_interop import C_SCALAR_TYPES
 from crank_lang.integer_types import INTEGER_TYPES
 
@@ -198,7 +199,7 @@ class CTypesTests(unittest.TestCase):
         (self.root / 'text.c').write_text('#include "text.h"\n' + TEXT_C)
         subprocess.run([CLANG, '-fPIC', '-c', self.root / 'text.c', '-o', self.root / 'text.o'], check=True)
         outputs = self.run_both(TEXT, '--foreign-object', self.root / 'text.o', *(option for header in (
-            self.root / 'text.h', '/usr/include/string.h', '/usr/include/stdlib.h') for option in ('--foreign-header', header)),
+            self.root / 'text.h', self.libc_header('string.h'), self.libc_header('stdlib.h')) for option in ('--foreign-header', header)),
             link=[self.root / 'text.o'])
         self.assertEqual(set(outputs), {'3 99\n'})
 
@@ -213,10 +214,20 @@ class CTypesTests(unittest.TestCase):
                 self.assertRegex(built.stderr, r'error\[E\d+\]: ')
                 self.assertNotIn('@c.', built.stderr)
 
+    @staticmethod
+    def libc_header(name):
+        prefix = macos_sdk() if sys.platform == 'darwin' else Path('/')
+        return prefix / 'usr/include' / name
+
     def test_libc_functions_match_their_headers(self):
-        outputs = self.run_both(LIBRARIES, '--link-library', 'c', '--foreign-header', '/usr/include/string.h',
-                                '--foreign-header', '/usr/include/stdlib.h')
+        outputs = self.run_both(LIBRARIES, '--link-library', 'c', '--foreign-header', self.libc_header('string.h'),
+                                '--foreign-header', self.libc_header('stdlib.h'))
         self.assertEqual(set(outputs), {'5\n-32768 -2 3 4 32767\n'})
+        if sys.platform == 'darwin':
+            report = json.loads((self.root / 'out/module.native.json').read_text())
+            stub = macos_sdk() / 'usr/lib/libSystem.tbd'
+            self.assertEqual(report['link_libraries'][0]['path'], str(stub))
+            self.assertTrue(all(str(stub) in command for command in report['commands']))
 
     @unittest.skipUnless(ZLIB.is_file(), 'zlib.h required')
     def test_zlib_matches_its_header_and_is_in_the_report(self):
@@ -229,7 +240,7 @@ class CTypesTests(unittest.TestCase):
 
     def test_a_byte_pointer_is_not_a_char_pointer(self):
         source = LIBRARIES.replace('Ptr(c.Char)', 'Ptr(u8)').replace('c.cast(c.pointer_of(text), c.Char)', 'c.pointer_of(text)')
-        built = self.build(source, '--link-library', 'c', '--foreign-header', '/usr/include/string.h')
+        built = self.build(source, '--link-library', 'c', '--foreign-header', self.libc_header('string.h'))
         self.assertIn('E213', built.stderr)
         self.assertIn('strlen is declared with a different signature in the header', built.stderr)
 

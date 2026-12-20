@@ -15,6 +15,7 @@ from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.interpreter.runtime import Cell, Interpreter
 import test_direct_wasm as scalar
+from crank_lang.backends.direct_wasm.wasm_binary import OP, const, local_get
 from crank_lang.backends.direct_wasm.wasm_code import decode, LOCAL_SET, LOCAL_TEE
 
 PRELUDE = '''
@@ -216,6 +217,48 @@ class StackOperandTests(unittest.TestCase):
         }
         ''', [('propagate', []), ('complete', []), ('result_before_cleanup', [])], [1970, 1827152, 2403])
 
+    def test_slice_cursor_visits_every_empty_record_and_zero_length_array(self):
+        self.agree('''
+        type Empty {}
+        fn count(records: []Empty, arrays: [][0]Empty) -> i32 {
+            mut visits = 0
+            for record in records { visits += 1 }
+            for array in arrays { visits += 10 }
+            return visits
+        }
+        export extern "C" fn probe() -> i32 {
+            let records = [3]Empty {repeat Empty {}}
+            let arrays = [2][0]Empty {repeat [0]Empty {}}
+            return count(records, arrays)
+        }
+        ''', [('probe', [])], [23])
+
+    def test_slice_cursor_steps_after_cleanup_and_labelled_continue(self):
+        self.agree('''
+        type Entry { tag: u8, value: i32 }
+        fn walk_entries(rows: []Entry, skip: []u8) -> i32 {
+            mut log = 0
+            outer: for row in rows {
+                defer mark(mut log, row.value + 4)
+                for byte in skip {
+                    if byte == row.tag { continue outer }
+                    if row.tag == 4 { break outer }
+                }
+                mark(mut log, row.value)
+            }
+            return log
+        }
+        export extern "C" fn probe(n: usize) -> i32 {
+            let rows = [6]Entry {
+                Entry {tag: 0, value: 9}, Entry {tag: 1, value: 1},
+                Entry {tag: 2, value: 2}, Entry {tag: 3, value: 3},
+                Entry {tag: 4, value: 4}, Entry {tag: 5, value: 5}
+            }
+            let skip = [2]u8 {8, 2}
+            return walk_entries(rows[1..n], skip)
+        }
+        ''', [('probe', [str(n)]) for n in (1, 2, 4, 6, 7)], [0, 15, 15637, 156378, None])
+
     def test_owners_passed_through_stacked_operands(self):
         self.agree('''
         fn sum(bytes: []u8) -> i32 {
@@ -261,6 +304,37 @@ class StackOperandShapeTests(unittest.TestCase):
     def writes(self, instructions):
         return [immediate for op, immediate, _ in instructions if op in (LOCAL_SET, LOCAL_TEE)]
 
+    def test_slice_stride_is_scaled_once_before_the_loop(self):
+        _, instructions = self.bodies('''
+        export extern "C" fn fold(data: []u32) -> u32 {
+            mut bits: u32 = 0
+            for value in data { bits = bits | value }
+            return bits
+        }
+        ''')['fold']
+        ops = [raw[:1] for _, _, raw in instructions]
+        loop = ops.index(OP["loop"])
+        self.assertIn(OP["i64.mul"], ops[:loop])
+        self.assertIn(OP["br_if"], ops[:loop])  # empty slice
+        self.assertNotIn(OP["i32.mul"], ops[loop:])
+        self.assertNotIn(OP["i64.mul"], ops[loop:])
+        self.assertNotIn(OP["block"], ops[loop:])  # no continue target
+        self.assertIn(OP["i64.ne"], ops[loop:])
+
+    def test_literal_overflow_checks_need_no_division(self):
+        bodies = self.bodies('''
+        export extern "C" fn right(x: u64) -> u64 { return x * 10 }
+        export extern "C" fn left(x: i64) -> i64 { return -3 * x }
+        export extern "C" fn update(x: usize) -> usize { mut y = x y *= 31 return y }
+        ''')
+        for name in ("left", "right", "update"):
+            locals_, instructions = bodies[name]
+            ops = [raw for _, _, raw in instructions]
+            self.assertEqual(locals_, ("i64",) if name == "update" else ())
+            self.assertNotIn(OP["i64.div_u"], ops)
+            self.assertEqual(ops.count(OP["i64.mul"]), 1)
+            self.assertEqual(ops.count(OP["i64.gt_u"]), 1)
+
     def test_scalar_expressions_use_no_temporaries(self):
         source = '''
         fn fold(digest: u64, value: u64) -> u64 { return (digest * 131 + value) % 2147483647 }
@@ -281,7 +355,11 @@ class StackOperandShapeTests(unittest.TestCase):
             self.assertEqual(self.writes(instructions), [], name)
         locals_, instructions = bodies['step']
         self.assertEqual(locals_, ('i32',))
-        self.assertEqual(self.writes(instructions), [2, 2, 2])
+        # The first update reads a directly and places fold's arguments on
+        # the stack. The only writes are the two updates of x.
+        prefix = b''.join(raw for _, _, raw in instructions[:3])
+        self.assertEqual(prefix, local_get(0) + const(1, 'i64') + const(2, 'i64'))
+        self.assertEqual(self.writes(instructions), [2, 2])
 
     def test_aggregate_calls_and_fields_use_no_temporaries(self):
         bodies = self.bodies(PRELUDE + '''

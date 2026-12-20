@@ -33,7 +33,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
 from crank_lang.backends.direct_wasm import wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 from crank_lang.backends.direct_wasm.wasm_code import (drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
-                       reuse_checked_byte_loads, tee_pairs, thread_width_chains)
+                       remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
 from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
                                                        no_trap_wasm_evidence, proven_no_trap_operator, proven_operator)
@@ -150,6 +150,10 @@ class DirectWasmBackend:
     dwarf_slots = None
     # A hosted release module with a stack: trap_report tells an exhausted stack and nothing else.
     stack_report = False
+    # Only the private W3 probe installs a shared memory and its stack
+    # globals during validation. Its ticketed entry replaces C wrappers,
+    # whose fixed stack reset would put every instance on page zero.
+    worker_stacks = None
     def __init__(self, checker, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
                  inline_numeric=True, elide_frames=True, inline_calls=True, _owned_lowering=False,
                  borrowed_dispatch=None, wasi=False, whole=False, experimental_v128=False, experimental_float_v128=False):
@@ -624,7 +628,8 @@ class DirectWasmBackend:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
         # WASI preview 1 hosts read and write through the exported "memory".
-        if self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports:
+        if self.worker_stacks is None and (
+                self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports):
             pages = max(MEMORY_PAGES, (self.pool_end + WASM_PAGE_BYTES - 1) // WASM_PAGE_BYTES)
             maximum = None if self.needs_allocator and not self.region_only else pages
             if self.ir.exports and not self.region_only:
@@ -640,7 +645,8 @@ class DirectWasmBackend:
         if self.trap_reports or self.stack_report:
             self.declare_trap_report()
         if self.memory:
-            self.stack_global = self.module.declare_global("i32", STACK_TOP)
+            self.stack_global = (self.module.declare_global("i32", STACK_TOP) if self.worker_stacks is None
+                                 else self.worker_stacks.pointer)
             from crank_lang.backends.direct_wasm.wasm_abi import internal_result
             reserved = set(self.ir.exports.values()) | {fn.value for fn in self.ir.tests} | {"main"}
             # Table targets retain the ordinary caller-provided result address.
@@ -716,13 +722,17 @@ class DirectWasmBackend:
         for index, function in emitted.items():
             code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
                                      self.module.function_arity)
+            # Debuggers can read source locals even when guest code never does.
+            # Keep line-table builds compatible with the standalone DWARF probe.
+            if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
+                code = remove_local_copies(code)
             locals_ = tuple(function.locals) + cells
             if self.line_ids:
                 code, lines = self.source_lines(code)
                 self.module.define_function(index, locals_, code, lines=lines)
             else:
                 self.module.define_function(index, locals_, code)
-        if self.ir.exports:
+        if self.ir.exports and self.worker_stacks is None:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
         for i, fn in enumerate(self.ir.tests):
@@ -879,14 +889,14 @@ class DirectWasmBackend:
     def bytes_equality(self):
         """(i32 p, i32 q, i64 n) -> i32: whether n bytes at p and q are equal.
 
-        Eight bytes compare as one i64 load pair, then four as one i32 pair,
-        then single bytes. Loads are byte-aligned, which Wasm permits."""
+        Compare eight bytes per iteration and use overlapping loads for the
+        final bytes. Loads are byte-aligned, which Wasm permits."""
         key = ("bytes_equal",)
         if key not in self.helpers:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import bytes_equality_code
             index = self.module.declare_function(("i32", "i32", "i64"), "i32")
             self.helpers[key] = index
-            self.module.define_function(index, (), bytes_equality_code())
+            self.module.define_function(index, ("i32",), bytes_equality_code())
         return self.helpers[key]
 
     def accumulator_operations(self):
@@ -1011,7 +1021,11 @@ class FunctionEmitter:
             sets.append(slot)
             operands.append(slot)
         code += b"".join(local_set(slot) for slot in reversed(sets))
-        body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
+        if category == "arithmetic" and args[0] == "*" and form.result == "i64" and "const" in kinds:
+            i = kinds.index("const")
+            body = wasm_numeric.literal_product(args[1], operands[i], operands[1 - i])
+        else:
+            body = wasm_numeric.inline(form, operands, lambda i, ty: self.numeric_local("scratch", i, ty))
         return code + self.reported(body, wasm_numeric.failures(category, *args), node)
 
     EXACT_OPS = {"+": "add", "-": "sub", "*": "mul"}
