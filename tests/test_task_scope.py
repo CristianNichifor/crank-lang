@@ -380,15 +380,6 @@ fn main(host: Host) {
     def test_the_executor_decides_who_runs_the_tasks(self):
         self.assertEqual(self.batches(EXECUTOR), [1, 1, 2, 2, 4])
 
-    def test_runtime_sequential_executor_finishes_each_task_at_spawn(self):
-        source = ROOT / "tests" / "fixtures" / "task-runtime-sequential.crk"
-        with tempfile.TemporaryDirectory() as folder:
-            for threads in ("1", "2"):
-                with self.subTest(threads=threads):
-                    native = build(source, Path(folder) / threads, "--target", "native", "--threads", threads)
-                    result = run(native / "program", check=False)
-                    self.assertEqual(result.returncode, 6, result.stderr)
-
     def test_lent_places_change_on_the_pool(self):
         self.assertEqual(self.batches(LENT), [4, 9])
 

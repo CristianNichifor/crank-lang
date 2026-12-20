@@ -1,0 +1,42 @@
+"""Run real native task pools on each host, including Win32 without POSIX tooling."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.c.native_build import host_target
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class NativeTaskExecution(unittest.TestCase):
+    def execute(self, fixture, threads, *flags):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "native build"
+            built = subprocess.run([sys.executable, ROOT / "crank", "build", ROOT / "tests" / fixture,
+                                    "--target", "native", "--threads", str(threads), "-o", output, *flags],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            code = "".join(p.read_text(encoding="utf-8") for p in (output / ".native-cache").glob("*.c"))
+            groups = re.findall(r"uni_task_group\(u_task_group_\d+, (\d+),", code)
+            result = subprocess.run([output / host_target().program_name], capture_output=True,
+                                    text=True, timeout=120)
+            return result, groups
+
+    def test_runtime_sequential_executor_finishes_each_task_at_spawn(self):
+        for threads in (1, 2):
+            with self.subTest(threads=threads):
+                result, groups = self.execute("fixtures/task-runtime-sequential.crk", threads)
+                self.assertEqual(result.returncode, 6, result.stderr)
+                self.assertEqual(groups, ["2"])
+
+    def test_release_channel_ends_share_one_pool_batch(self):
+        for kind, expected in (("tasks", "2016"), ("typed", "-128"), ("blocks", "18336")):
+            with self.subTest(kind=kind):
+                result, groups = self.execute(f"pass/sync-channel-{kind}.crk", 4, "--release")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected + "\n")
+                self.assertEqual(groups, ["2"])
