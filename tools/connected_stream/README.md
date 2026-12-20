@@ -19,19 +19,23 @@ Choose one mode and replace the example source with your Crank entry file.
 
 | Mode | Required options |
 | --- | --- |
-| [Ordered guest batch (POSIX)](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
+| [Request one connection](guest-endpoints.md) | `--network --guest-dial --peer PEER` or `--network --guest-listen LOCAL --peer PEER` |
+| [Ordered guest batch](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
 | Connect once | `--connect DESTINATION --peer GRANT` |
 | [Connect by pinned name](names.md) | `--connect-name NAME:PORT --name-record NAME=ENDPOINT --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
-| [Accept in order (POSIX)](#accept-in-order-on-posix) | `--fd FD --accept-local LOCAL --peer FIRST --next-peer SECOND` |
+| [Accept in order (POSIX)](#accept-in-order) | `--fd FD --accept-local LOCAL --peer FIRST --next-peer SECOND` |
 | Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
 | Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
+| [Accept in order (Windows)](#accept-in-order) | `--shared-socket MODE --accept-local LOCAL --peer FIRST --next-peer SECOND` |
 
 ## Grant a typed connection
 
-Add `--network` to any mode for an interpreter or native program using
-[`core:net`](../../core/net.crk). For example, with a service listening
+Add `--network` to any mode for a program using
+[`core:net`](../../docs/reference/net.md). Choose `--backend interpreter`,
+`native`, `wasm` or `direct-wasm`. The two Wasm backends use Node and
+[hosted `env` imports](../../HOST-ABI.md#network-channel). For example, with a service listening
 on the granted loopback endpoint, run the [echo guest](../../tests/fixtures/stream-net.crk).
 
 ```sh
@@ -44,24 +48,26 @@ after peer EOF and closes the connection. For a self-contained loopback
 run, use the Python example below with `tests/fixtures/stream-net.crk` as
 the source and `--network` appended to the launch arguments.
 
-The launcher supplies two dedicated byte pipes for one connection.
+The launcher supplies two dedicated byte pipes for a preconnected stream.
 `net.take(move system)` claims them once. Use `net.read` and `net.write`
 with a mutable connection and loop on short transfers. A successful
 write counts bytes accepted by the relay pipe. It does not confirm
 delivery to the peer. `net.close` and `net.discard` consume the connection
 and close the guest pipe ends. The launcher drains queued output and
 releases its TCP socket on session exit. The guest's standard input is
-empty and stdout and stderr stay local.
+empty and ordinary output stays local. On Windows with either Wasm backend,
+Node reserves its child-process stdin and stdout pipes for the network
+channel. Guest writes to standard output, including `print`, go to local
+stderr. On POSIX those writes go to local stdout.
 
 A project must allow the `network` effect. Permission alone supplies no
 connection. Ordinary execution without a grant returns `NotGranted` from
-`net.take`. The launcher rejects network programs without `--network`,
-rejects `--network` for programs without a network effect and rejects
-typed connections on the two Wasm backends.
+`net.take`. The launcher rejects network programs without `--network`
+and rejects `--network` for programs without a network effect.
 
 ## Several connections in one guest
 
-On POSIX, the interpreter and native backends can keep one program running
+On POSIX and Windows, all four backends can keep one program running
 across two to eight explicitly authorized connections. For example, an
 aggregator can keep a running total while it reads one response from each
 service. Give each service a separate slot, in order, even when two slots
@@ -239,11 +245,16 @@ host restores the original mode on success, refusal or timeout and closes
 its inherited copy before launching the guest. The caller retains its
 own listener.
 
-## Accept in order on POSIX
+## Accept in order
 
 For a known sequence of clients, add one `--next-peer` per additional
-source address and port. The supervisor must provide an inherited listener
-and reserve each client's exact source port. This example serves two
+source address and port. The supervisor supplies a listening socket and
+reserves each client's exact source port. Use `--fd FD` on POSIX or
+[`--shared-socket MODE` on Windows](#share-a-connection-or-listener-on-windows).
+Each grant starts a fresh guest. Use [`--also-peer`](#several-connections-in-one-guest)
+instead to retain state in one guest.
+
+This POSIX example serves two
 clients using the [four-byte echo program](../../tests/fixtures/stream-net-exact.crk).
 The supervisor passes its listening socket as descriptor 3.
 
@@ -263,8 +274,8 @@ use of the listener until it exits.
 
 Each peer gets fresh pipes, a fresh build directory and one new guest
 process. Keep the source and build inputs stable throughout the batch.
-With `--network`, each guest uses `net.take` once. Standard stream guests
-also work on both Wasm backends. Setup, session, idle and request byte
+With `--network`, each guest uses `net.take` once. Both standard streams
+and typed connections work on all four backends. Setup, session, idle and request byte
 limits apply separately to each peer. No guest gets the listener.
 
 By default the host finishes and reaps each guest before attempting another accept.
@@ -276,13 +287,13 @@ Any queued connections remain with the supervisor.
 
 ### Parallel peer sessions
 
-Add `--parallel-peers` to an inherited listener with two to eight explicitly
+Add `--parallel-peers` to an inherited or shared listener with two to eight explicitly
 listed peers. The launcher prepares one isolated guest per grant, then
 accepts the entire list in order. **All clients must connect before any
 guest starts.** An admission failure closes already accepted sockets and
 starts no guest. The listener remains with the supervisor.
 
-After admission, the host runs one relay thread and one guest process per
+After admission, the host runs a separate relay and guest process per
 peer. Each session closes its own socket on completion, even if a sibling
 has yet to receive input. The host waits for all sessions and reports the
 first failure in grant order. A guest failure leaves siblings running under
@@ -299,16 +310,16 @@ client can stage the first record while the other waits for further bytes.
   --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
 ```
 
-All four backends support the standard stream protocol. The interpreter and
-native backend also support `--network`. Local diagnostics from simultaneous
+All four backends support both the standard stream protocol and
+`--network`. Local diagnostics from simultaneous
 guests can interleave. Budget memory, disk and descriptors per guest.
 The flag changes scheduling across connections only. Within a guest, task
 execution follows its usual backend rules.
 
 ### Start guests as peers arrive
 
-Use `--peer-workers N` with an inherited POSIX listener and 2–32 exact
-grants. Set N from 1 to 8. This mode is mutually exclusive with
+Use `--peer-workers N` with an inherited POSIX listener or a Windows
+shared listener and 2–32 exact grants. Set N from 1 to 8. This mode is mutually exclusive with
 `--parallel-peers`. Clients connect in grant order. Each admitted guest
 can start before the next peer arrives.
 
@@ -339,8 +350,16 @@ any unaccepted connections.
 Run the following launcher with CPython on Windows from the checkout root.
 It starts `python crank-stream`, uses the new process ID to share the
 socket and writes the binary sharing record to a private stdin pipe. The
-host expects one record of at most 4096 bytes followed by EOF. The handoff
-and any accept share the setup timeout. Guest stdin is a separate pipe.
+host expects one record of at most 4096 bytes followed by EOF. For a
+single connection the handoff and any accept share the setup timeout.
+Guest stdin is a separate pipe.
+
+For [ordered admission](#accept-in-order), add `--next-peer` for each
+additional client. Share the listener once. The handoff gets one
+`--timeout` budget and each accept gets a fresh budget. Guest compilation
+and waits for a worker slot are outside the accept budget. Both
+`--parallel-peers` and `--peer-workers N` work with a shared listener.
+Choose only one of these flags or omit both for sequential sessions.
 
 ```python
 import socket
@@ -500,7 +519,7 @@ A completed run returns the guest exit status. Usage errors return 2.
 A refused grant, compilation failure, socket error or timeout returns 1.
 Host diagnostics go to stderr. Guest programs may also return 1 or 2.
 
-Windows uses two threads for byte transfer because Winsock cannot poll
+The Windows stream relay uses two threads for byte transfer because Winsock cannot poll
 anonymous pipes. On timeout the host kills the guest to unblock pipe I/O
 and joins both threads before closing the socket. The TCP waits in those
 threads last at most 200 ms each. Windows rejects `--fd`. POSIX rejects

@@ -80,8 +80,8 @@ an option that depends on its runtime.
   structured tasks on all four engines. An atomic cursor hands each chunk
   to one worker. Cancellation closes admission, and joining waits for
   previously claimed work.
-- [Scoped worker teams](../../tools/checks/native_team/README.md) let a POSIX C11
-  host submit bounded batches to a pure Crank export. Cancellation stops new
+- [Scoped worker teams](../../tools/checks/native_team/README.md) let C11 hosts on
+  Windows and POSIX submit bounded batches to a pure Crank export. Cancellation stops new
   claims. Jobs already running finish before the team releases their storage.
 - [Parallel file I/O](../design/threads-and-task-io.md#parallel-file-io)
   supports groups of 2 to 32 direct reads, positioned reads, writes and
@@ -105,12 +105,17 @@ an option that depends on its runtime.
   combine `--parallel-file-reads --threads 2 --file-read-deadlines` on
   hosted Linux and macOS native builds. An alias or FIFO keeps the whole
   group on the caller. A blocking system call can outlast the deadline.
-- [Ordered TCP batches](../reference/net.md#ordered-batches) allow an
-  interpreter or hosted native guest on POSIX to keep application state
-  across two to eight granted connections. One socket is active at a time.
-- The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
+- [Typed TCP connections](../reference/net.md) use `--network` on all
+  four backends. Hosted Clang and Direct Wasm use the [`env` network
+  channel](../../HOST-ABI.md#network-channel) with Node. WASI Preview 1,
+  freestanding Wasm and component builds reject `core:net`.
+- On POSIX and Windows guests can request a single dial or accept.
+  [Ordered TCP batches](../reference/net.md#ordered-batches) keep
+  application state across two to eight explicitly granted connections.
+  One socket is active at a time.
+- The [launcher](../../tools/connected_stream/README.md#accept-in-order)
   can accept up to eight explicitly granted peers in order on an inherited
-  listener. Each client gets a fresh guest. With `--parallel-peers`, all
+  POSIX listener or a Windows shared listener. Each client gets a fresh guest. With `--parallel-peers`, all
   sessions start after the entire grant list has been admitted. With
   [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
   the launcher admits up to 32 exact grants as slots become available.
@@ -254,11 +259,16 @@ endpoint grants and clean up idle connections on Windows and POSIX.
 Inherited connections and listeners use POSIX descriptors or Windows
 socket sharing. Both paths must restore the original blocking mode.
 Frame forwarding must agree across all four backends on short chunks,
-missing rights and partial frames. For POSIX guest requests, verify that
-a grant mismatch prevents socket creation and that a wrong first client
-ends the attempt.
+missing rights and partial frames. Verify that a grant mismatch prevents
+socket creation and a wrong first client ends the attempt. Exercise
+guest-request batches and shared listeners separately. On Windows check
+that ordinary Wasm output stays on local stderr during a typed session.
+Check `--peer-workers` with more grants than slots and `--parallel-peers`
+with a denied final peer. Run the Windows cases on Windows before
+claiming host parity.
 
 ```sh
+python3 -m pytest -rs tests/test_net_batch.py tests/test_wasm_network_adapter.py
 python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py tests/test_stream_peers.py tests/test_stream_names.py
 ```
 

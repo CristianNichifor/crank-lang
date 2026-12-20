@@ -1755,20 +1755,26 @@ waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
 
-`core:net` supports explicitly granted connections on hosted native builds
-and the interpreter. Reachable operations require the `network` permission
-when a permissions table is present. Neither that permission, standard
-streams nor numeric addresses supply the grant. Importing `core:net` on
-Wasm is **E209**, including WASI. Reachable network calls under the
-freestanding profile are **P001**.
+`core:net` supports explicitly granted connections on the interpreter,
+hosted native builds and both hosted Wasm backends with the
+[`env` network imports](HOST-ABI.md#network-channel). Reachable operations
+require the `network` permission when a permissions table is present.
+Neither that permission, standard streams nor numeric addresses supply
+a grant. Importing `core:net` in a WASI Preview 1, freestanding Wasm or
+component build is **E209**. Reachable network calls in freestanding
+native builds are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the
-  [launcher](tools/connected_stream/README.md). On POSIX a launcher with an
-  inherited listener can serve up to eight distinct numeric peers in a
-  specified order. Each accepted source address and port must match the next
-  grant. Each connection gets a fresh guest. A setup, relay or guest failure
-  ends the sequence. No guest receives the listener.
-- On POSIX, the launcher can authorize one [guest endpoint request](tools/connected_stream/guest-endpoints.md).
+  [launcher](tools/connected_stream/README.md). A POSIX inherited listener
+  or Windows shared listener can serve an ordered list of grants. Every
+  accepted source address and port must match the next grant. Each
+  connection gets a fresh guest. No guest receives the listener.
+  By default the launcher serves up to eight peers sequentially, stopping
+  on failure. `--parallel-peers` admits all two to eight peers before
+  starting guests. `--peer-workers N` admits up to 32 peers in order and
+  runs at most N guests at a time, with N from one to eight.
+- On POSIX and Windows the launcher can authorize one
+  [guest endpoint request](tools/connected_stream/guest-endpoints.md).
   `net.dial(move system, peer)` requests a connection to the exact numeric
   peer granted by `--network --guest-dial --peer PEER`.
   `net.accept_once(move system, local, peer)` requests a single bind, listen
@@ -1804,7 +1810,7 @@ freestanding profile are **P001**.
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
 
-On POSIX, [ordered batches](docs/reference/net.md#ordered-batches) allow
+On POSIX and Windows, [ordered batches](docs/reference/net.md#ordered-batches) allow
 two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
 `MustConsume` token requires a distinct launch grant. Single-connection

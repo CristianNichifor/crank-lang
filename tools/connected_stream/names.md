@@ -23,7 +23,7 @@ Each `--name-record` pins one numeric endpoint for this launch only.
 Use it only with `--connect-name`. The usual [outbound checks](README.md#connect-once)
 apply, including the actual connected peer check. By default the guest
 receives standard streams on any of the four backends. Add `--network`
-for an interpreter or native guest using `net.take`. The guest receives
+for a guest using `net.take` on any backend. The guest receives
 neither the table nor a DNS capability. This mode does not change
 `net.dial` or `net.accept_once`.
 
