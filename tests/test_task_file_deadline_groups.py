@@ -189,7 +189,7 @@ class DeadlineGroupExecutionTests(unittest.TestCase):
         for marker, replacement in (
                 ('static inline uni_i64 uni_monotonic_ns(void) {\n    struct timespec ts;',
                  CLOCK + 'static inline uni_i64 uni_monotonic_ns(void) {\n    struct timespec ts;'),
-                ('clock_gettime(CLOCK_MONOTONIC, &ts);', 'scope_now(&ts);'),
+                ('if (clock_gettime(CLOCK_MONOTONIC, &ts)) uni_trap();', 'scope_now(&ts);'),
                 ('if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return -1;', 'now=(struct timespec){seconds,0};'),
                 ('if (!slot.control) {', 'if (!slot.control) { descriptors[ordinary++%3]=file;'
                  " if (mode=='x') seconds=70;"),

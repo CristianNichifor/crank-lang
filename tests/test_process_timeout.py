@@ -178,6 +178,47 @@ sys.exit(37)
                     else:
                         self.assertFalse((folder / "groups").exists())
 
+    @unittest.skipUnless(sys.platform == "linux", "isolated process groups on Linux")
+    def test_interrupted_wait_reaps_before_propagating_keyboard_interrupt(self):
+        # Isolate the signal from the test runner. For bounded capture the
+        # child closes both pipes so we interrupt wait(), not the drain.
+        subprocess.run([sys.executable, "-c", r"""
+import os, signal, subprocess
+from crank_lang.interpreter import os_process
+
+signal.signal(signal.SIGALRM, signal.default_int_handler)
+class Interrupted(subprocess.Popen):
+    def wait(self, timeout=None):
+        if timeout is None:
+            return super().wait()
+        children.append(self)
+        signal.setitimer(signal.ITIMER_REAL, 0.05)
+        try:
+            return super().wait(timeout)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+subprocess.Popen = Interrupted
+for limit in (3, (1 << 64) - 1):
+    children = []
+    handles = bytearray(b"????????" + (5000).to_bytes(4, "little") + b"\x01\0\0\0" +
+                        limit.to_bytes(8, "little"))
+    try:
+        os_process.run(b"sh\0-c\0exec sleep 10 >&- 2>&-\0", handles)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("interrupt did not propagate")
+    child, = children
+    assert handles[:8] == b"????????"
+    try:
+        os.waitpid(child.pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    else:
+        raise AssertionError("child not reaped")
+"""], cwd=ROOT, timeout=15, check=True)
+
     def test_group_request_refuses_auto_reap_and_malformed_mode_before_launch(self):
         import signal
         handles = bytearray(b"????????" + bytes(16))
@@ -202,6 +243,18 @@ sys.exit(37)
         with patch.object(os_process, "_bounded", fail_after_reap), patch.object(os, "killpg") as kill:
             handles = request(1, 1500)
             self.assertEqual(os_process.run(b"true\0", handles), os_process.FAILED)
+            kill.assert_not_called()
+            self.assertEqual(handles[:8], b"????????")
+
+        def interrupt_after_waitpid(child, *args):
+            # Interrupt poll after the kernel reaps but before Popen records the status.
+            os.waitpid(child.pid, 0)
+            raise KeyboardInterrupt
+
+        with patch.object(os_process, "_bounded", interrupt_after_waitpid), patch.object(os, "killpg") as kill:
+            handles = request(1, 1500)
+            with self.assertRaises(KeyboardInterrupt):
+                os_process.run(b"true\0", handles)
             kill.assert_not_called()
             self.assertEqual(handles[:8], b"????????")
 

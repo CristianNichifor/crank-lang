@@ -346,6 +346,11 @@ static pid_t check_wait(pid_t child, int *status, int flags) {
     return waitpid(child, status, flags);
 }
 #ifdef __linux__
+static int request_kill(pid_t child, int sig) {
+    if (wait_fault == 3) { errno = EPERM; return -1; }
+    return kill(child, sig);
+}
+#define kill request_kill
 static int fail_capture;
 static ssize_t store(int fd, const void *data, size_t size) {
     if (fail_capture) { errno = ENOSPC; return -1; }
@@ -392,6 +397,16 @@ int main(void) {
     }
 
 #ifdef __linux__
+    /* If termination is refused, release the pipe readers before the
+       blocking wait. This finite writer cannot finish on a full pipe. */
+    count = 0;
+    wait_fault = 3;
+    uni_u8 refused[20] = "????????";
+    const uni_u8 writer[] = "head\0-c\0" "4194304\0/dev/zero";
+    assert(uni_process_run(writer, sizeof writer, refused, sizeof refused) == -1);
+    assert(!memcmp(refused, "????????", 8));
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+
     wait_fault = count = 0;
     uni_u8 bounded[16] = "????????";
     bounded[8] = 3;
@@ -401,6 +416,15 @@ int main(void) {
         assert(lseek(files[i], 0, SEEK_END) == 4);
         assert(close(files[i]) == 0);
     }
+
+    /* After exit only the truncation byte is needed from this snapshot. */
+    uni_process_stream final[2] = {{-1, -1, STDOUT_FILENO, 1}, {-1, -1, -1, 0}};
+    assert(uni_process_pipe(final) == 0);
+    assert(write(final[0].writer, "abcd", 4) == 4);
+    assert(uni_process_finish(final) == 0);
+    char rest[4];
+    assert(read(final[0].reader, rest, sizeof rest) == 3 && !memcmp(rest, "bcd", 3));
+    assert(close(final[0].reader) == 0 && close(final[0].writer) == 0);
 
     /* The backing file belongs to this process. Exceeding its file limit
        must fail the capture without signalling the host or losing the child. */

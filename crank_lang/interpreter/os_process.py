@@ -198,7 +198,6 @@ def run(words, handles):
                         else:
                             done.wait(timeout=timeout)
                     except BaseException as error:
-                        # Popen.__exit__ waits for the child even if kill fails.
                         try:
                             # The leader pins this ID only until poll/wait reaps it.
                             if group and done.returncode is None and done.pid > 1:
@@ -206,10 +205,12 @@ def run(words, handles):
                                 # setting returncode. Confirm ownership without reaping.
                                 os.waitid(os.P_PID, done.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
                                 os.killpg(done.pid, signal.SIGKILL)
-                        except ProcessLookupError:
+                        except (ChildProcessError, ProcessLookupError):
                             pass
                         finally:
                             done.kill()
+                            # Popen.__exit__ can skip reaping after an interrupted wait.
+                            done.wait()
                         if isinstance(error, subprocess.TimeoutExpired):
                             return TIMED_OUT
                         raise

@@ -142,6 +142,30 @@ class HostSleep(unittest.TestCase):
                                     ROOT / 'runtime/js/wasm-runtime.mjs', 'wasi' if wasi else 'env'],
                                    timeout=15, check=True)
 
+    @unittest.skipUnless(shutil.which('node'), 'requires Node')
+    def test_rejected_clock_promises_do_not_escape_the_host(self):
+        self.source.write_text("""fn main(host: Host) {
+    let clock = time.monotonic(host)
+    let now = time.now(clock)
+    let wall = time.since_epoch(clock)
+}
+""")
+        out = self.build('wasm', '--wasm-backend', 'direct')
+        subprocess.run(['node', '--unhandled-rejections=strict', '--input-type=module', '-e', """
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const { instantiate } = await import(pathToFileURL(process.argv[2]));
+const bytes = readFileSync(process.argv[1]);
+for (const name of ['monotonic_ns', 'wall_ns']) {
+  const guest = await instantiate(bytes, undefined, {
+    [name]: () => Promise.reject(Error('refused')),
+  });
+  assert.throws(() => guest.exports.uni_run(), /synchronous/);
+}
+await new Promise(resolve => setImmediate(resolve));
+""", out / 'module.wasm', ROOT / 'runtime/js/wasm-runtime.mjs'], timeout=15, check=True)
+
     @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('clang'), 'Linux Clang provider probe')
     def test_native(self):
         import os

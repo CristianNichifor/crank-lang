@@ -440,12 +440,12 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     number(value, precision) { synchronous(write(formatFloat(value, precision))); },
     integer(value, unsigned) { synchronous(write(String(unsigned ? BigInt.asUintN(64, value) : value))); },
     monotonic_ns() {
-      return io.monotonic_ns ? BigInt.asIntN(64, BigInt(io.monotonic_ns()))
+      return io.monotonic_ns ? BigInt.asIntN(64, BigInt(synchronous(io.monotonic_ns())))
         : typeof process !== 'undefined' ? BigInt.asIntN(64, process.hrtime.bigint())
         : BigInt(Math.floor(performance.now() * 1e6));
     },
     wall_ns() {
-      return io.wall_ns ? BigInt.asIntN(64, BigInt(io.wall_ns())) : BigInt(Date.now()) * 1000000n;
+      return io.wall_ns ? BigInt.asIntN(64, BigInt(synchronous(io.wall_ns()))) : BigInt(Date.now()) * 1000000n;
     },
     sleep_ns(nanos) {
       if (io.sleep_ns) return synchronous(io.sleep_ns(nanos));

@@ -40,6 +40,15 @@ typedef struct {
     uni_u64 remaining;
 } uni_process_stream;
 
+static int uni_process_close_readers(uni_process_stream streams[2]) {
+    int result=0;
+    for (int i=0; i<2; ++i) {
+        if (streams[i].reader>=0 && close(streams[i].reader)<0) result=-1;
+        streams[i].reader=-1;
+    }
+    return result;
+}
+
 #ifdef __linux__
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -109,9 +118,10 @@ static int uni_process_finish(uni_process_stream streams[2]) {
     for (int i=0; i<2; ++i) {
         int fd=streams[i].reader;
         if (fd>=0 && ioctl(fd,FIONREAD,&pending[i])<0) return -1;
+        if ((uni_u64)pending[i]>streams[i].remaining) pending[i]=(int)streams[i].remaining;
     }
     for (int i=0; i<2; ++i) {
-        while (pending[i]>0 && streams[i].remaining) {
+        while (pending[i]>0) {
             int n=uni_process_chunk(&streams[i],pending[i]);
             if (n<=0) return -1;
             pending[i]-=n;
@@ -171,6 +181,9 @@ static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_proces
            signal a group after waitpid has collected the leader. */
         if (group && child>1 && kill(-child,SIGKILL)<0 && errno!=ESRCH) result=-1;
         if (kill(child,SIGKILL)<0 && errno!=ESRCH) result=-1;
+        /* If termination was refused, a full pipe must not keep the child
+           blocked forever while we wait for it without draining. */
+        if (streams && uni_process_close_readers(streams)<0) result=-1;
     }
     while (waitpid(child,status,0)<0) if (errno!=EINTR) return -1;
     return result;
@@ -243,8 +256,7 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     for (int i=0; i<2; ++i)
         if (pair[i].writer>=0 && close(pair[i].writer)<0) failed=-1;
     if (!cause) cause=uni_process_wait(child,&status,timeout_ms,streams,failed,group);
-    for (int i=0; i<2; ++i)
-        if (pair[i].reader>=0 && close(pair[i].reader)<0) cause=-1;
+    if (uni_process_close_readers(pair)<0) cause=-1;
     if (cause || lseek(out,0,SEEK_SET)<0 || lseek(err,0,SEEK_SET)<0) {
         int out_failed=out>=0 && close(out)<0;
         int err_failed=err>=0 && close(err)<0;
