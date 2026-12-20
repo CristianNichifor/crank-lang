@@ -2697,6 +2697,17 @@ An operator at column C has `and@C right` (the right operand was evaluated) and
 have `try@C error` (the error left the function, or the fallback or handler ran) and
 `try@C value`, and likewise `catch@C`.
 
+With `--backend native`, `--native-coverage` counts user lines at entry to
+emitted statement sites. Each line counts once across the selected tests,
+including hits before a trap. The total includes emitted statements in
+unselected tests. Bundled modules do not count. The native report omits
+separate match-arm and defer sites and branch outcomes. Lowering may change
+which lines appear. Under `--json`, `native_coverage` lists covered and total
+lines and each file's missed lines. This mode requires one instrumented C
+unit, an isolated process per test and a host bitmap outside the guest
+memory limit (one byte per instrumented line, at least one byte). It cannot
+be combined with `--docs`.
+
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
 runs each in a forked process, and Wasm gives each a fresh instance.
@@ -3900,6 +3911,16 @@ space fails with `NoRoom` and leaves the entire output unchanged. Replacement
 uses fixed working storage and takes at most two cursor passes plus time
 linear in the bytes written.
 
+The bounded form
+`regex.replace_limit(ref pattern, input, replacement, mut scratch, mut out) -> regex.Error!usize`
+replaces at most `scratch.len` matches, counting empty matches. It stores
+offsets in the caller's mutable slice of `regex.Match` during one cursor
+pass, then copies the remaining suffix unchanged after the substitutions.
+Zero slots copy the input without searching. The byte rules and output
+guarantees of `replace_all` apply, including no output writes on `NoRoom`.
+Scratch contents are unspecified on success or error. The operation
+allocates nothing. A single search can examine the full remaining input.
+
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
@@ -3965,6 +3986,15 @@ the outer error union. Results retain no borrow of the input. The [format and
 report protocol](docs/reports/config-format.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
 
+`core:config_detail` offers the same parser with a caller-owned location.
+Its `parse(allocator: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(config.Entry)`
+returns owned entries. Success and `OutOfMemory` leave `place` unchanged.
+`Syntax`, `InvalidEscape` and `DuplicateKey` set it to the diagnostic start.
+`InvalidUtf8` sets it to the first byte of the first invalid or incomplete
+sequence. The copied fields are zero-based `offset: usize` and one-based
+`line: u64` and `column: u64`. Each LF begins a line and columns count
+bytes. `location()` returns all zeroes. See
+[error context](docs/reference/error-context.md).
 
 ## Allocation domains
 
@@ -4523,6 +4553,15 @@ A function bounded by `where T: Iterable` may name the trait's associated types 
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 
+A named non-generic record or enum can also name an associated type as
+`Source.Item` in annotations and explicit type arguments of generic
+functions. Exactly one trait in scope must fix this name for `Source`
+through a written impl method without method-level compile-time parameters.
+Both declarations can be selected imports. Missing or ambiguous bindings
+are E392 even if two traits give the same type. A binding that requires
+another unresolved projection is also E392. Storage and ownership checks
+apply to the resolved type.
+
 One equality: `a == b` on a record or enum calls its `Equal` impl and `a != b`
 is the negation; a type without one is E223 (`impl Equal for T from fields`
 fixes it). A derived impl compiles to the built-in structural comparison, so
@@ -4550,7 +4589,7 @@ which `less` succeeds in either direction decides the order. Ties advance
 to the next field. An empty record or a complete tie returns false.
 Enums compare variants in declaration order and then the active payload,
 comparing named fields as for records. E226 and E227 apply. Only `Equal`,
-`Hash` and `Ordered` support `from fields` (E220 for another trait).
+`Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait).
 
 A generic record declared in this module can also derive `Ordered`, as in
 `impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields`.
@@ -4578,8 +4617,19 @@ variant index, followed by the active positional payload hash or one hash
 per named payload field in declaration order. This mix is unkeyed. Authors
 of custom implementations must ensure that equal values have equal hashes.
 
-Trait parameters, associated types of a concrete type and field derivation
-for `Describe` remain open.
+After importing `core:format`, `impl format.Describe for T from fields`
+generates `describe(self: ref Self, out: mut format.Writer) -> format.Error!void`
+for a local record or non-generic enum. A generic record may use a bounded
+generic impl. Each field or positional payload must implement
+`format.Describe` (E223). No `Equal` impl is required. The method borrows
+each field in declaration order, including private fields, or only the
+active enum payload. It writes the type name and labeled fields or the
+qualified variant, propagating each error immediately. Earlier writes remain
+in the caller's scratch. See [derived descriptions](docs/reference/derived-describe.md)
+for the forms and string escapes.
+
+Trait parameters and projections from generic applications, primitive types
+and module-qualified owners remain open.
 
 ## Borrowed trait parameters
 
