@@ -71,7 +71,7 @@ class SemanticSessionTests(unittest.TestCase):
         compiler = self.root / 'compiler'
         shutil.copytree(ROOT / 'crank_lang', compiler / 'crank_lang', ignore=shutil.ignore_patterns('__pycache__'))
         for folder in ('base', 'core', 'runtime'):
-            (compiler / folder).symlink_to(ROOT / folder)
+            shutil.copytree(ROOT / folder, compiler / folder)
         return compiler
 
     def test_hit_skips_all_semantic_passes_and_preserves_owned_graph(self):

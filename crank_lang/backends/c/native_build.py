@@ -99,6 +99,11 @@ class NativeTarget:
         # PDB path stops existing when the image and symbols are published.
         return ["-fuse-ld=lld", "-Wl,/timestamp:0", "-Wl,/pdbaltpath:%_PDB%"] if self.format == "coff" else []
 
+    def library_options(self, libraries):
+        """Pass the recorded SDK stub directly, preserving input order and repeats."""
+        return [item["path"] if self.format == "macho" and item["path"].endswith(".tbd")
+                else f"-l{item['name']}" for item in libraries]
+
     def math_library(self):
         return [] if self.format == "coff" else ["-lm"]
 
@@ -625,8 +630,11 @@ def macos_sdk():
     """Find the active macOS SDK, respecting an explicit Clang sysroot."""
     root = os.environ.get("SDKROOT")
     if not root or root == "/":
-        query = run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True,
-                    text=True, timeout=60)
+        try:
+            query = run(["xcrun", "--sdk", "macosx", "--show-sdk-path"], capture_output=True,
+                        text=True, timeout=60)
+        except (OSError, TimeoutExpired) as exc:
+            raise ValueError(f"cannot locate macOS SDK using xcrun: {exc}") from exc
         if query.returncode:
             raise ValueError(f"cannot locate macOS SDK: {query.stderr.strip()}")
         root = query.stdout.strip()
@@ -643,16 +651,22 @@ def link_library_inputs(names, compiler):
     """
     import re
     inputs = []
+    sdk_lib = None
     for name in names:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_+.-]*", name):
             raise ValueError(f"--link-library takes a name such as z, as in -lz: {name!r}")
-        if host_target() == MACHO and name == "c":
-            # libc is part of libSystem. Record the SDK link stub and give
-            # that exact path to Clang rather than searching for a libc.so.
-            found = macos_sdk() / "usr/lib/libSystem.tbd"
-            if not found.is_file():
-                raise ValueError(f"--link-library c: missing macOS SDK stub {found}")
-        else:
+        found = None
+        if host_target() == MACHO:
+            # Resolve one SDK per link. Its text stubs describe the system
+            # dylibs, including libc (part of libSystem).
+            if sdk_lib is None:
+                sdk_lib = macos_sdk() / "usr/lib"
+            stub = sdk_lib / ("libSystem.tbd" if name == "c" else f"lib{name}.tbd")
+            if stub.is_file():
+                found = stub
+            elif name == "c":
+                raise ValueError(f"--link-library c: missing macOS SDK stub {stub}")
+        if found is None:
             for file in (f"lib{name}.so", f"lib{name}.a"):
                 found = Path(run([compiler, f"-print-file-name={file}"], check=True, capture_output=True,
                                  text=True, timeout=60).stdout.strip())

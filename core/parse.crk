@@ -116,6 +116,62 @@ fn unsigned(text: []u8, limit: u64) -> Error!u64 {
     return total
 }
 
+/// The zero-based byte offset in the supplied field. At the end of the field
+/// there is no offending byte and found is zero. A NUL byte has at_end false.
+pub type DecimalDetail { offset: usize, found: u8, at_end: bool }
+
+/// Parse a decimal integer from zero through limit with the sign rules of value(u64, text).
+/// Only failure writes detail. A bad character takes precedence over overflow.
+///
+/// ```crk test
+/// import "core:parse"
+///
+/// test "the digit that crosses the limit" {
+///     mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: false }
+///     assert_equal(parse.unsigned_decimal("2560", 255, mut detail) catch 0, 0)
+///     assert_equal(detail.offset, 2)
+///     assert_equal(detail.found, '6')
+/// }
+/// ```
+export fn unsigned_decimal(text: []u8, limit: u64, detail: mut DecimalDetail) -> Error!u64 {
+    return unsigned(text, limit) catch |why| {
+        let offset = decimal_offset(text, limit, why)
+        detail.offset = offset
+        detail.at_end = offset == text.len
+        detail.found = 0
+        if offset < text.len { detail.found = text[offset] }
+        fail why
+    }
+}
+
+// Revisit only rejected input. In particular, do not track overflow positions
+// while scanning a valid number. An OutOfRange field is already well formed.
+fn decimal_offset(text: []u8, limit: u64, why: Error) -> usize {
+    if text.len == 0 { return 0 }
+    mut index: usize = 0
+    if text[0] == '+' or text[0] == '-' { index = 1 }
+    match why {
+        Error.Empty { return 0 }
+        Error.BadCharacter {
+            while index < text.len {
+                if text[index] < '0' or text[index] > '9' { return index }
+                index += 1
+            }
+        }
+        Error.OutOfRange {
+            if text[0] == '-' { return 0 }
+            mut prefix: u64 = 0
+            while index < text.len {
+                let digit = (text[index] - '0') as u64
+                if prefix > limit / 10 or (prefix == limit / 10 and digit > limit % 10) { return index }
+                prefix = prefix * 10 + digit
+                index += 1
+            }
+        }
+    }
+    return index
+}
+
 // limit is the largest value; the smallest is one further from zero.
 fn signed(text: []u8, limit: u64) -> Error!i64 {
     let start = try after_sign(text)

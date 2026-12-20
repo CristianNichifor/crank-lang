@@ -17,7 +17,7 @@ class ResolverFreshnessTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.builtin = self.root / 'compiler'
         self.builtin.mkdir()
         self.patch = patch.object(modules, '__file__', str(self.builtin / 'crank_lang/frontend/modules.py'))
@@ -146,6 +146,7 @@ class ResolverFreshnessTests(unittest.TestCase):
             return result
         with patch.object(freshness, '_read_source', side_effect=mutate):
             with self.assertRaises(freshness.ResolutionChanged): freshness.capture_resolution(entry)
+        self.assertTrue(fired)
 
     def test_each_source_is_read_once_per_fresh_discovery(self):
         entry, _ = self.simple()

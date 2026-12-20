@@ -1,54 +1,42 @@
 # Production readiness checks
 
-## Feature coverage on 2026-12-19
+## Feature coverage on 2026-12-20
 
-The table compares [#256](https://github.com/CristianNichifor/crank-lang/commit/a25ef89f)
-with [#257](https://github.com/CristianNichifor/crank-lang/pull/257), merged as
-`362892d2`. Run the checks below on nightly. See the
-[roadmap](../../ROADMAP.md#phases-ahead) for the remaining work and the
-[checklist](completeness.md) for promotion criteria.
+[#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
+`038f953a`. The nightly changes below are pending integration and target
+validation. All four [self-hosting prerequisites](completeness.md) F22–F25
+remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
-| Capability | Merged through #256 | Added in #257 | Limit |
+| Capability | Merged through #258 | Nightly | Limit |
 | --- | --- | --- | --- |
-| Borrowed trait dispatch | Shared parameters with inherited methods | Shared locals checked through last use and exclusive parameters on all four backends | Exclusive views last one call. Views cannot escape. |
-| Task file reads | Opt-in pairs of stable regular files on hosted Linux and macOS | Opt-in deadlines for eligible single native task reads on those hosts | Opening a file and system calls already in progress can outlast the deadline. Writes stay sequential. |
-| Wasm threads | Up to two Node workers for Clang Wasm | Up to eight workers plus the caller, with shared atomic cells | Compute only. Direct Wasm has no public worker executor. |
-| Channels | No bounded channel API | One sender and one receiver with caller-provided storage on all four backends | Integer and boolean payloads only. Full and empty operations return checked errors. |
-| TCP | Host launcher supplies granted streams as standard I/O | Interpreter and native guests can claim one preconnected stream through `core:net` | Requires an explicit `--network` grant. No guest dial, listen or DNS. |
-| SIMD | Opt-in packed arithmetic and comparisons | Native floating-point selection, extrema, absolute value and square root | Scalar defaults remain. Wasm opcode prices need review. |
-| Direct Wasm debugging | Nested lexical scopes | Range variables, match payloads and nested frame-backed scalars | Aggregate and alias coverage remains incomplete. |
+| [File tasks](../reference/function-effects.md) | Guarded pairs and separate single-read deadlines | Groups of two to eight independent reads | Opt-in on hosted Linux and macOS native builds. Writes stay sequential. |
+| [Channels](../reference/sync.md) | Integer and boolean messages | Four-field `sync.Record` messages | One sender and one receiver. Each field must be an integer or boolean. |
+| [TCP](../reference/net.md) | A preconnected stream and exact transfers with progress counters | POSIX guest requests for one dial or accept | Exact launcher grants on the interpreter and native only. No DNS or reusable listener. |
+| [Process capture](../reference/process.md) | Per-stream retention limits | Direct-child wait budget with `run_timeout` | Descendants may survive. Temporary disk space, setup and cleanup remain unbounded. |
+| [Traits](../reference/borrowed-dispatch.md) | Shared and exclusive borrowed dispatch, scalar argument expressions | [Field-derived ordering](../../tests/pass/traits-derived-order.crk) for concrete records and enums | `Ordered` requires `Equal`. Exclusive trait views still last one call. |
+| [Borrowing](../reference/stored-views.md) | Checked disjoint subslices | More disjoint ranges using checked arithmetic on immutable bounds | Every conflicting pair needs a proof. Runtime arithmetic and slice checks remain. |
+| [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Private Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Neither runner schedules I/O. |
+| [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) | Scalar parameters and fields of shared flat records | Nested record layouts, frame records and selected stable aliases | Local views and aliases into resizable buffers can be omitted. |
+| [SIMD](../reference/simd-int.md) | Opt-in native vectors and experimental Wasm lowering | Native arithmetic checks and a [51-opcode price audit](../../tools/profiling/simd_pricing_probe/pricing.md) | Scalar defaults remain. The production profiler still rejects unpriced SIMD. |
 
-## Nightly additions after the #257 snapshot
+## Other nightly changes
 
-- [Exclusive views](../reference/borrowed-dispatch.md) accept scalar arithmetic
-  when creating or forwarding the view and when calling a method.
-- [Clang Wasm workers](../reference/wasm-workers.md#passing-records-between-tasks)
-  accept plain records of integers and booleans as messages and results.
-  Channels still require allocation outside the worker model.
-- [Exact network transfers](../reference/net.md) report partial progress on
-  errors, including EOF before the requested frame is complete.
-- Direct Wasm DWARF describes shared and mutable scalar parameters and
-  fields of shared flat records containing numeric and boolean scalars.
-  Nested records and mutable records still lack typed field locations.
-- A [private Direct Wasm probe](../../tools/checks/wasm_thread_probe/README.md)
-  runs recursive Crank functions on a caller and one worker. It checks
-  stack isolation, typed errors, cancellation and traps without retrying
-  effects. Ordinary Direct Wasm task groups still run sequentially.
-- A [private channel fixture](../../tests/fixtures/sync-channel-records.crk)
-  checks one record layout with no owners or views. Its concurrent stress
-  test runs on native. The public channel API still takes scalar payloads.
-- [WASI held streams](../guides/wasi-held-streams.md) retain partial input
-  across backpressure and release stream borrows before the transform runs.
-  A short frame reaches the transform only at EOF.
-- The [AArch64 probe](../../tools/checks/simd_native_probe/README.md) checks
-  floating-point operations, integer mask selection, subtraction and
-  multiplication for each supported specialization under QEMU.
-  Native hardware measurements remain open.
-- macOS libc imports link through the selected SDK's libSystem stub. Five
-  libc tests and two freestanding ARM64 ordering tests now run in macOS CI.
-  Windows tests now cover native paths, line-ending digests and Wasm
-  exports. Semantic session benchmarks can read peak memory on Windows.
-  Hosted validation of these changes is pending.
+- [JSON Lines](../reference/json-children.md#reading-json-lines-in-bounded-space)
+  uses caller-provided storage for one line. [Decimal parsing](../reference/error-context.md)
+  can report the byte offset of a bad field without changing the error type.
+- The [ownership tests](../../tests/test_owner_transfer_model.py) compare
+  destruction order and allocation failures across backends. The interpreter
+  now orders temporary allocations and cleanup hooks together.
+- An [internal WASI adapter](../../tests/test_wasi_preopen_streams.py) supplies
+  file streams from explicit directory grants to a held filter. The Crank
+  transform receives no filesystem authority.
+- `crank fuzz` accepts per-seed step budgets and bounded reduction attempts.
+  [Build facts](../../tests/test_build_facts.py) identify the compiler sources
+  and the lock bytes consulted during a build.
+- [Filesystem tests](../../tests/test_fs_failures.py) exercise failed opens,
+  interrupted metadata queries and short writes across host adapters.
+- Changes to macOS and Windows test coverage still need runs on those hosts.
+  A Linux run, including cross-compilation, cannot establish platform parity.
 
 ## Running the checks
 
@@ -61,22 +49,37 @@ same revision before promoting a change.
 
 A busy pool must make reclaimed slots available without losing a live task.
 A worker that arrives after its pending ticket timed out must never run it.
-The file-pair tests cover identity, fallback and cancellation in the guarded
-implementation. Reads run on the caller by default. Hosted Linux and macOS
+The file tests cover identity, fallback and the private cancellation adapter.
+Reads run on the caller by default. Hosted Linux and macOS
 builds with `--parallel-file-reads --threads 2 --target native` can schedule
-eligible read pairs. Verify refusal and alias fallback in spawn order. Writes
-stay sequential. For Clang Wasm, check eight workers on groups of nine
-and the single worker used for pairs. For [channels](../reference/sync.md),
+eligible groups. If the first and last reads alias the same file, the entire
+group must run on the caller in spawn order. Check that each read runs
+once. Writes stay sequential. For Clang Wasm, check eight workers on groups
+of nine and the single worker used for pairs. For [channels](../reference/sync.md),
 verify ordered delivery after sender cleanup and checked failures on
 closed, full and empty channels.
 
 ```sh
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
+python3 -m pytest -rs tests/test_direct_wasm_worker_pool.py tests/test_direct_wasm_worker_stack.py
+./crank test tests/pass/sync-channel-records.crk --backend all
 python3 -m unittest discover -s tests -p 'test_task_scope.py' -k private_record_channel
 ./crank test tests/pass/sync-channel.crk --backend all
 ./crank test tests/pass/sync-channel-typed.crk --backend all
 ./crank test tests/pass/sync-channel-tasks.crk --backend all
+```
+
+## Language and library checks
+
+Check overlapping loans and rejected field types alongside successful cases.
+Exercise the JSON reader with a line split across chunks and a final line
+without a newline.
+
+```sh
+python3 -m pytest -rs tests/test_affine_subslices.py tests/test_derived_order.py tests/test_owner_transfer_model.py tests/test_parse.py tests/test_json_differential.py
+./crank test tests/pass/json-lines.crk --backend all
+./crank test tests/pass/parse-detail.crk --backend all
 ```
 
 ## Borrowed dispatch
@@ -108,10 +111,12 @@ endpoint grants and clean up idle connections on Windows and POSIX.
 Inherited connections and listeners use POSIX descriptors or Windows
 socket sharing. Both paths must restore the original blocking mode.
 Frame forwarding must agree across all four backends on short chunks,
-missing rights and partial frames.
+missing rights and partial frames. For POSIX guest requests, verify that
+a grant mismatch prevents socket creation and that a wrong first client
+ends the attempt.
 
 ```sh
-python3 -m pytest -rs tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
+python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
 ```
 
 ## SIMD
@@ -125,6 +130,7 @@ decoder does not authorize instruction weights for the performance gate.
 python3 -m pytest -rs tests/test_simd_*.py
 # On Linux with QEMU, Zig, Clang and LLVM objdump
 python3 tools/checks/simd_native_probe/arm64.py
+python3 tools/profiling/simd_pricing_probe/run.py --include-narrow --require-complete
 ```
 
 ## Platform parity
@@ -135,7 +141,7 @@ during input, output and flush. Test `run-wasi-filter` on both Wasm backends wit
 grants. Track host-specific exclusions in the [CI guide](../guides/ci.md).
 
 ```sh
-python3 -m pytest -rs tests/test_native_lto.py tests/test_process_windows_*.py tests/test_wasi_held_streams.py
+python3 -m pytest -rs tests/test_native_lto.py tests/test_process_windows_*.py tests/test_process_timeout.py tests/test_wasi_held_streams.py tests/test_wasi_preopen_streams.py tests/test_fs_failures.py
 ```
 
 ## Tooling
@@ -145,5 +151,5 @@ mutations of outer locals from inside nested blocks with Node. Check that lock d
 identify stale compiler, root and file digests without rewriting the lock.
 
 ```sh
-python3 -m pytest -rs tests/test_direct_wasm_dwarf.py tests/test_crank_lock.py
+python3 -m pytest -rs tests/test_direct_wasm_dwarf.py tests/test_crank_lock.py tests/test_build_facts.py tests/test_fuzz_cli.py tests/test_fuzz_differential.py
 ```

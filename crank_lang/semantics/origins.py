@@ -719,6 +719,20 @@ class Origins:
                 and (ty.name in {"array", "buffer"} or owns(ty, self.ir.records)
                      or ty.name in self.ir.records and not self.view_value(ty)))
 
+    @staticmethod
+    def track_spans(spans, roots, held, base):
+        """Keep a root's exemption only while every loan uses one named base.
+
+        A different descriptor can reach the same root at another offset.
+        Once a non-span or another base holds it, the whole root stays held.
+        This includes the outer call's loans, which start in held.
+        """
+        for root in roots:
+            if root not in held and base is not None:
+                spans[root] = base
+            elif spans.get(root) != base:
+                spans.pop(root, None)
+
     def call(self, node, borrowed, exclusive):
         name, arguments = self.ir.call_parts(node)
         if name == "native_allocator": return set()
@@ -726,7 +740,7 @@ class Origins:
         held = set(borrowed)
         writes = set(exclusive)
         # Roots held or written only by subslices the checker proved disjoint.
-        span_held, span_writes = set(), set()
+        span_held, span_writes = {}, {}
         # Field paths are tracked only for roots this call's own arguments hold;
         # a nested call sees every outer root as whole.
         outer_partial, outer_held_partial = self.partial, self.held_partial
@@ -742,9 +756,10 @@ class Origins:
                 name in BUFFER_MUTATION_INTRINSICS | BYTE_BUILDER_MUTATION_INTRINSICS | (ARENA_INTRINSICS - {"arena", "arena_from_address"}) | (ALLOCATOR_INTRINSICS - {"system_allocator"}) | {"byte_builder.with_capacity_in", "bytes_move", "store_little_endian"} and index == 0
             )
             actual = argument.children[0] if mutable else argument
-            span = argument.attrs.get("subslice_span")
-            if argument.attrs.get("disjoint_subslice"):
-                seen_held, seen_writes = (held - span_held) | borrowed, (writes - span_writes) | exclusive
+            base = self.place_identity(actual) if argument.attrs.get("subslice_span") else None
+            if base is not None and argument.attrs.get("disjoint_subslice"):
+                seen_held = {root for root in held if span_held.get(root) != base}
+                seen_writes = {root for root in writes if span_writes.get(root) != base}
             else:
                 seen_held, seen_writes = held, writes
             if argument.attrs.get("settled_read"):
@@ -759,7 +774,7 @@ class Origins:
                 outer_calling, self.calling = self.calling, node
                 self.check_write(roots, seen_held, seen_writes, actual)
                 self.calling = outer_calling
-                if span: span_writes.update(roots - writes)
+                if base is not None or span_writes: self.track_spans(span_writes, roots, writes, base)
                 place = self.node_path(actual) if self.field_argument(actual) else None
                 for root in roots:
                     if place is not None and place[1] and root in self.reached_roots(place) and (root not in writes or root in self.partial):
@@ -773,7 +788,7 @@ class Origins:
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
                 inspected = not function and name in {"view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_process_run", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
-                    if span: span_held.update(roots - held)
+                    if base is not None or span_held: self.track_spans(span_held, roots, held, base)
                     place = self.node_path(actual) if self.field_argument(actual) else None
                     for root in roots:
                         if place is not None and place[1] and root in self.reached_roots(place) and (root not in held or root in self.held_partial):

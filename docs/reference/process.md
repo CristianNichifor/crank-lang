@@ -9,6 +9,7 @@ and captures what it writes. The interpreter and hosted native builds support PO
 | `add(mut command, argument) -> Error!void` | Add one argument. An argument with a zero byte fails with `Failed`. A failed addition leaves the previous argument list intact. |
 | `run(host.process, command, mut output, mut errors) -> Error!i32` | Start the program, wait for it to end, append what it wrote to stdout to `output` and what it wrote to stderr to `errors`, and return its exit status. A POSIX program ended by signal `n` gives `128 + n`. |
 | `run_limited(host.process, command, mut output, mut errors, limit) -> Error!Capture` | Run once and append up to `limit` bytes to each builder. The result holds `status: i32`, `stdout_truncated: bool` and `stderr_truncated: bool`. |
+| `run_timeout(host.process, command, mut output, mut errors, limit, timeout_ms) -> WaitError!Capture` | Apply the same per-stream limit as `run_limited` and wait up to `timeout_ms: i32` milliseconds for the direct child. |
 
 `output` and `errors` are `ByteBuilder`s of the caller, so the captured bytes stay in
 the caller's allocator. The child inherits standard input, the environment and the
@@ -17,14 +18,29 @@ that are read back after it ends. Without `TMPDIR`, POSIX uses `/tmp` and the
 Windows interpreter uses Python's temporary directory. Windows native builds
 use the host temporary path from `GetTempPathW`. A child that writes much to both
 never stalls on a full pipe. If the selected directory is unusable or either
-capture cannot be prepared, both operations return `Failed` without starting the child.
+capture cannot be prepared, all three operations return `Failed` without starting the child.
 
 The `usize` limit applies separately to the new bytes from each stream. A
 flag is true only when the child wrote more than the limit on that stream.
 With a zero limit, the flags report which streams were nonempty. The limit
-bounds retained bytes. Both operations wait for the direct child and use
-temporary storage for its full output. Neither imposes a disk quota or a
-time limit. The caller owns the builders and can reuse the command.
+bounds retained bytes. All three operations wait for the direct child and use
+temporary storage for its full output without a disk quota. The caller owns
+the builders and can reuse the command.
+
+## Wait budgets
+
+`run` and `run_limited` wait indefinitely. For `run_timeout`, a negative
+budget fails with `Failed` before launch. Zero launches the child and checks
+for immediate completion. The wait budget starts after launch and excludes
+setup, termination, reaping and reading the captures. The call can therefore
+take longer than the budget.
+
+When the wait expires, the host requests forced termination of the direct
+child, waits for exit and discards both captures. A successful cleanup
+returns `WaitError.TimedOut` with both builders unchanged. A cleanup failure
+returns `Failed`. Descendants can continue running. The command may already
+have had effects, and the host never starts it again automatically. POSIX
+embedders must leave reaping of these children to the runtime.
 
 ## Errors
 
@@ -36,14 +52,16 @@ time limit. The caller owns the builders and can reuse the command.
 | `PermissionDenied` | the host refused to start it, or the token lacks the right |
 | `Failed` | the program could not be started or waited for, a capture read or close failed, or an argument holds a zero byte |
 
-Both operations attempt to close both captures even on error. A read or allocation
+`process.WaitError` includes `process.Error` and adds `TimedOut`.
+
+All three operations attempt to close both captures even on error. A read or allocation
 failure takes precedence over a close error. Bytes already appended stay in
 the builders, and the child may already have run.
 
 ## Authority
 
-Both operations take `ref host.ProcessAccess`, the `process` leaf of the `Host`
-(`host.take_process(move host)` takes it out). A library that reaches either operation needs
+All three operations take `ref host.ProcessAccess`, the `process` leaf of the `Host`
+(`host.take_process(move host)` takes it out). A library that reaches any operation needs
 the permission `process` in `[permissions]` of `crank.toml`; without it the build
 fails with E410 (SPEC.md, "Permissions").
 
@@ -76,7 +94,7 @@ unchanged in this case.
 import "core:byte_builder"
 import "core:process"
 
-error Error { include process.Error }
+error Error { include process.WaitError }
 
 fn main(host: Host) -> Error!void {
     mut heap = system_allocator()
@@ -84,7 +102,7 @@ fn main(host: Host) -> Error!void {
     try process.add(mut command, "status")
     mut output = try byte_builder.new(mut heap)
     mut errors = try byte_builder.new(mut heap)
-    let result = try process.run_limited(host.process, command, mut output, mut errors, 4096)
+    let result = try process.run_timeout(host.process, command, mut output, mut errors, 4096, 5000)
     print(result.status, byte_builder.len(mut output), result.stdout_truncated)
     if result.stderr_truncated { print("stderr exceeded 4096 bytes") }
 }

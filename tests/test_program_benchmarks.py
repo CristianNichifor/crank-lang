@@ -55,6 +55,19 @@ class ProgramBenchmarkTests(unittest.TestCase):
         self.assertTrue(source.is_file())
         self.assertTrue(source.with_name('main.c').is_file())
 
+    def test_queue_and_group_count_cases(self):
+        from tools.bench.bench_changed import PROGRAM_WORKLOADS
+        for name in ('reading-queue', 'task-read-group'):
+            self.assertIn(name, PROGRAM_WORKLOADS)
+            self.assertTrue(benchmark_programs.source_path(name).is_file())
+            self.assertEqual([c.name for c in benchmark_programs.GENERATORS[name]()], list(benchmark_programs.SIZES))
+        queue = benchmark_programs.reading_queue()[0]
+        self.assertEqual(queue.data.splitlines(), [b'42', b'0.5', b'65536', b'42', b'7'] * 4)
+        self.assertEqual(queue.stdout, b'20 42 19 28\n')
+        group = benchmark_programs.task_read_group()[1]
+        self.assertEqual(dict(group.files)['right'], b'BC')
+        self.assertEqual(group.stdout, b'65 67 67 68\n66 66 68 69\n')
+
     def test_standard_oracles_match_published_values(self):
         # Benchmarks Game reference: -0.169075164 and, after 1000 steps, -0.169087605.
         self.assertEqual(nbody_energies(1000), (-169075163, -169087605))

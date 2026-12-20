@@ -257,6 +257,7 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
         "trap_instructions": trap_instructions,
         "reachable_functions": (emitter.reachability or {}).get("reachable_functions"),
     }
+    emitter.freestanding_command = evidence["command"]
     path = output / FREESTANDING_NATIVE_ARTIFACT
     path.write_text(json.dumps(evidence, indent=2) + "\n")
     return [cfile, obj, output / "module.json", path]

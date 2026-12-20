@@ -16,6 +16,20 @@ const CAUSES = {ENOENT: -4, EACCES: -5, EPERM: -5, EROFS: -5, EEXIST: EXISTS, EI
   ENXIO: NOT_REGULAR, ENAMETOOLONG: INVALID_PATH, ELOOP: LINK, ENOTEMPTY: NOT_EMPTY};
 const failure = error => CAUSES[error.code] ?? FAILED;
 
+// Only retry interrupted operations on a held descriptor. Never retry a
+// close, which may have already released the descriptor for reuse.
+function retryInterrupted(operation, ...args) {
+  for (;;) {
+    try { return operation(...args); } catch (error) {
+      if (error?.code !== 'EINTR') throw error;
+    }
+  }
+}
+
+function discard(handle) {
+  try { closeSync(handle); } catch { /* preserve the original status */ }
+}
+
 // The last name of a path in the open folder that holds it.
 const inside = (folder, name) => Buffer.concat([Buffer.from(`/proc/self/fd/${folder}/`), name]);
 
@@ -43,10 +57,7 @@ function beneath(handle, path, act) {
       next = text === '' || text === '.' || text === '..' || name.includes(0) ? INVALID_PATH
         : last ? act(current, name) : openName(current, name, O_RDONLY | O_DIRECTORY);
     } finally {
-      if (current !== handle) {
-        // Keep the operation's result. The descriptor may already be released.
-        try { closeSync(current); } catch { /* one attempt only */ }
-      }
+      if (current !== handle) discard(current);
     }
     if (last || next < 0) return next;
     current = next; start = slash + 1;
@@ -57,8 +68,8 @@ function beneath(handle, path, act) {
 function checked(opened, check) {
   if (opened < 0) return opened;
   let status;
-  try { status = check(fstatSync(opened)); } catch { status = FAILED; }
-  if (status) closeSync(opened);
+  try { status = check(retryInterrupted(fstatSync, opened)); } catch { status = FAILED; }
+  if (status) discard(opened);
   return status || opened;
 }
 const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : NOT_REGULAR;
@@ -68,15 +79,7 @@ const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : 
 export function fileModifiedNs(handle, stat = fstatSync, platform = process.platform) {
   if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
   try {
-    let info;
-    for (;;) {
-      try {
-        info = stat(handle, {bigint: true});
-        break;
-      } catch (error) {
-        if (error?.code !== 'EINTR') throw error;
-      }
-    }
+    const info = retryInterrupted(stat, handle, {bigint: true});
     const nanos = info.mtimeNs;
     if (!info.isFile() || typeof nanos !== 'bigint' || nanos < -(1n << 63n) || nanos >= 1n << 63n)
       return {status: UNAVAILABLE};
@@ -129,17 +132,28 @@ export const nodeFiles = {
     // open(2) takes a directory for reading.
     return checked(opened, found => !directory && found.isDirectory() ? DIRECTORY : 0);
   },
-  read(handle, data) { try { return readSync(handle, data); } catch { return -1; } },
-  readAt(handle, data, at) { try { return readSync(handle, data, 0, data.length, at); } catch { return -1; } },
-  write(handle, data) {
-    try { let n = 0; while (n < data.length) n += writeSync(handle, data, n); return 0; } catch { return -1; }
+  read(handle, data) { try { return retryInterrupted(readSync, handle, data); } catch { return -1; } },
+  readAt(handle, data, at) {
+    if (at < 0n || at >= 1n << 63n) return FAILED;
+    try { return retryInterrupted(readSync, handle, data, 0, data.length, at); } catch { return FAILED; }
   },
-  sync(handle) { try { fsyncSync(handle); return 0; } catch { return -1; } },
-  size(handle) { try { return fstatSync(handle, {bigint: true}).size; } catch { return -1n; } },
+  write(handle, data) {
+    try {
+      for (let offset = 0; offset < data.length;) {
+        const length = Math.min(data.length - offset, 1 << 30);
+        const count = retryInterrupted(writeSync, handle, data, offset, length);
+        if (count <= 0) return FAILED;
+        offset += count;
+      }
+      return 0;
+    } catch { return FAILED; }
+  },
+  sync(handle) { try { retryInterrupted(fsyncSync, handle); return 0; } catch { return -1; } },
+  size(handle) { try { return retryInterrupted(fstatSync, handle, {bigint: true}).size; } catch { return -1n; } },
   kind(handle) {
     if (!Number.isInteger(handle) || handle < 0) return FAILED;
     try {
-      const found = fstatSync(handle);
+      const found = retryInterrupted(fstatSync, handle);
       if (found.isFile()) return 0;
       if (found.isDirectory() || found.isCharacterDevice() || found.isBlockDevice() ||
           found.isFIFO() || found.isSocket() || found.isSymbolicLink()) return 1;
@@ -150,7 +164,11 @@ export const nodeFiles = {
       return FAILED;
     }
   },
-  truncate(handle, size) { try { if (size >= 1n << 63n) return -1; ftruncateSync(handle, Number(size)); return 0; } catch { return -1; } },
+  truncate(handle, size) {
+    // ftruncateSync takes a Number. Never resize to a rounded length.
+    if (size < 0n || size > BigInt(Number.MAX_SAFE_INTEGER)) return FAILED;
+    try { retryInterrupted(ftruncateSync, handle, Number(size)); return 0; } catch { return FAILED; }
+  },
   close(handle) { try { closeSync(handle); return 0; } catch { return -1; } },
   // An empty path opens the directory itself, afresh.
   openBeneath(handle, path, directory) {
@@ -167,14 +185,15 @@ export const nodeFiles = {
     return beneath(handle, path, (folder, name) => {
       const opened = openName(folder, name, O_WRONLY | O_CREAT | (how === 2 ? O_NONBLOCK | O_APPEND : how ? O_EXCL : O_NONBLOCK), how < 512 ? 0o666 : 0o600);
       if (opened >= 0 && how >= 512) {
-        try { fchmodSync(opened, how - 512); } catch (error) {
-          unlinkSync(inside(folder, name)); closeSync(opened);
+        try { retryInterrupted(fchmodSync, opened, how - 512); } catch (error) {
+          try { unlinkSync(inside(folder, name)); } catch { /* preserve the chmod error */ }
+          discard(opened);
           return failure(error);
         }
       }
       return how && how !== 2 ? opened : checked(opened, found => {
         const refused = regular(found);
-        if (!refused && how === 0 && found.size) ftruncateSync(opened, 0);
+        if (!refused && how === 0 && found.size) retryInterrupted(ftruncateSync, opened, 0);
         return refused;
       });
     });

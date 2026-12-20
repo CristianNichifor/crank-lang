@@ -1,0 +1,9 @@
+// expect: E713
+import "core:json_lines"
+
+fn escape() -> json_lines.Reader {
+    mut scratch = [4]u8 { repeat 0 }
+    return json_lines.new(mut scratch)
+}
+
+fn main() { let reader = escape() }

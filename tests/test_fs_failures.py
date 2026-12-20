@@ -1,0 +1,94 @@
+"""Failures between open and transfer, and writes that stop making progress."""
+import errno
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.interpreter import os_dirs
+
+ROOT = Path(__file__).resolve().parents[1]
+SUPPORT = ROOT / 'tests/support'
+
+
+class FileFailureTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.path = self.root / 'held'
+        self.path.write_bytes(b'abc')
+        (self.root / 'sub').mkdir()
+        (self.root / 'sub/nested').touch()
+
+    def test_interpreter_releases_failed_open_once(self):
+        close = os.close
+
+        def late_close(fd):
+            close(fd)
+            raise InterruptedError()
+
+        with (patch('os.fstat', side_effect=[InterruptedError(), OSError(errno.EIO, 'metadata')]) as query,
+              patch('os.close', side_effect=late_close) as release):
+            self.assertEqual(os_dirs.open_path(os.fsencode(self.path), False), os_dirs.FAILED)
+        self.assertEqual(query.call_count, 2)
+        candidate = query.call_args.args[0]
+        release.assert_called_once_with(candidate)
+        with self.assertRaises(OSError):
+            os.fstat(candidate)
+
+    @unittest.skipUnless(os_dirs.SUPPORTED, 'requires descriptor-relative opens')
+    def test_interpreter_keeps_directory_after_discarding_candidate(self):
+        directory = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, directory)
+        stat = os.fstat
+        for operation, name, expected in [('fstat', b'held', -1), ('ftruncate', b'held', -1),
+                                          ('fchmod', b'fresh', -5)]:
+            how = os_dirs.MODE + 0o600 if operation == 'fchmod' else os_dirs.EMPTY
+            with (self.subTest(operation=operation),
+                  patch('os.' + operation, side_effect=PermissionError(errno.EACCES, 'denied')) as attempt,
+                  patch('os.unlink', side_effect=OSError(errno.EIO, 'unlink'))):
+                self.assertEqual(os_dirs.create(directory, name, how), expected)
+                with self.assertRaises(OSError) as closed:
+                    stat(attempt.call_args.args[0])
+                self.assertEqual(closed.exception.errno, errno.EBADF)
+        os.fstat(directory)
+        self.assertEqual(self.path.read_bytes(), b'abc')
+
+    @unittest.skipUnless(os_dirs.SUPPORTED, 'requires descriptor-relative opens')
+    def test_interpreter_exhaustion_releases_intermediate_directory(self):
+        directory = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, directory)
+        open_file = os.open
+
+        def limited(name, *args, **kwargs):
+            if name == b'nested':
+                raise OSError(errno.EMFILE, 'no descriptors left')
+            return open_file(name, *args, **kwargs)
+
+        with patch('os.open', limited), patch('os.close', wraps=os.close) as release:
+            self.assertEqual(os_dirs.open_beneath(directory, b'sub/nested', False), os_dirs.FAILED)
+        self.assertEqual(release.call_count, 1)
+        os.fstat(directory)
+        with self.assertRaises(OSError):
+            os.fstat(release.call_args.args[0])
+
+    def test_interpreter_write_progress(self):
+        for result, expected in [(0, -1), (OSError(errno.EIO, 'write'), -1), (2, 0)]:
+            with self.subTest(result=result), patch('os.write', side_effect=[1, InterruptedError(), result]) as write:
+                self.assertEqual(os_dirs.write(12, b''), 0)
+                self.assertEqual(os_dirs.write(12, b'abc'), expected)
+                self.assertEqual([bytes(c.args[1]) for c in write.call_args_list], [b'abc', b'bc', b'bc'])
+
+    @unittest.skipUnless(os.name == 'posix', 'native openat requires POSIX')
+    def test_native_interrupted_and_failed_open_checks(self):
+        probe = self.root / 'probe'
+        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                        '-I', ROOT / 'runtime/c', SUPPORT / 'fs-failures-probe.c', '-o', probe],
+                       check=True, timeout=30)
+        subprocess.run([probe], cwd=self.root, check=True, timeout=30)
+
+    def test_node_descriptor_cleanup_and_write_progress(self):
+        subprocess.run(['node', SUPPORT / 'fs-failures-node.mjs'], cwd=self.root, check=True, timeout=30)

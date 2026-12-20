@@ -763,12 +763,27 @@ def borrowed_type(ty):
         ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "ref"))
 
 
+@dataclass(frozen=True)
+class SliceBound:
+    form: affine.Affine
+    ranges: dict[str, tuple[int, int]]
+
+
 def bound_at_most(low, high):
-    """low <= high for stable subslice bounds: literals compare, equal names or lengths match."""
-    if low.kind == "literal" and high.kind == "literal": return low.value <= high.value
-    if low.kind == "name" and high.kind == "name": return low.value == high.value
-    if low.kind == "member" and high.kind == "member": return low.children[0].value == high.children[0].value
-    return False
+    """Minimize high - low over each stable integer's full runtime range.
+
+    Compute with exact integers. The original operations and bounds checks
+    still run in source order, so only nontrapping evaluations need to agree.
+    The compile-time solver's 31-bit unsigned domain does not apply here.
+    """
+    coefficients = dict(high.form.terms)
+    for name, coefficient in low.form.terms:
+        coefficients[name] = coefficients.get(name, 0) - coefficient
+    minimum = high.form.constant - low.form.constant
+    for name, coefficient in coefficients.items():
+        first, last = low.ranges.get(name) or high.ranges[name]
+        minimum += coefficient * (first if coefficient > 0 else last)
+    return minimum >= 0
 
 
 def disjoint_spans(a, b):
@@ -5898,20 +5913,39 @@ class Checker(ViewTypes):
         return usize if readonly else Ty("buffer", Ty("u8"))
 
     def subslice_bounds(self, n):
-        """(root, start, end) of name[a..b] whose bounds cannot change while the call's
-        arguments are evaluated: integer literals, immutable names, and the base length.
-        Slicing traps unless start <= end <= len, so equal or ordered bounds prove disjointness."""
+        """Checked affine bounds over immutable integers and this base's length."""
         if n.kind != "slice" or n.children[0].kind != "name": return None
         base = n.children[0].value
+
         def stable(e):
-            if e.kind == "literal": return type(e.value) is int
-            if e.kind == "member": return e.value == "len" and e.children[0].kind == "name" and e.children[0].value == base
-            if e.kind == "name":
-                binding = next((s[e.value] for s in reversed(self.scopes) if e.value in s), None)
-                return binding is not None and not binding.mutable
-            return False
-        start, end = n.children[1], n.children[2]
-        return (base, start, end) if stable(start) and stable(end) else None
+            if e.kind == "literal" and type(e.value) is int:
+                return SliceBound(affine.Affine(e.value), {})  # also full-width u64 literals
+            try:
+                form = affine.expression(e)
+            except Fault as error:
+                # A non-affine bound or a proof over budget is still a valid
+                # slice by itself. Require the ordinary whole-root loan.
+                if error.diagnostic.code != "E180": raise
+                return None
+            # Inspect the original leaves too. A mutable read is not stable
+            # even if it cancels or is multiplied by zero during normalization.
+            ranges, pending = {}, [e]
+            while pending:
+                term = pending.pop()
+                if term.kind == "member":
+                    if term.value != "len" or term.children[0].value != base: return None
+                    ranges[base + ".len"] = INTEGER_RANGES["usize"]
+                elif term.kind == "name":
+                    binding = next((scope[term.value] for scope in reversed(self.scopes) if term.value in scope), None)
+                    if binding is None or binding.mutable or binding.ty.name not in LANGUAGE_INTEGERS:
+                        return None
+                    ranges[term.value] = INTEGER_RANGES[binding.ty.name]
+                else:
+                    pending.extend(term.children)
+            return SliceBound(form, ranges)
+
+        start, end = stable(n.children[1]), stable(n.children[2])
+        return (base, start, end) if start and end else None
     def shared_roots(self, n):
         """read_roots, and for a view-carrying record the roots it borrows from."""
         roots = self.read_roots(n)

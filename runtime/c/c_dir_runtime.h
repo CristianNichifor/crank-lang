@@ -73,7 +73,7 @@ static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int di
     int handle=uni_dir_at(folder,name,O_RDONLY|O_NOFOLLOW|(directory ? O_DIRECTORY : O_NONBLOCK));
     if (handle<0) status=uni_dir_failure(folder,name,errno);
     else if (!directory) {
-        status=fstat(handle,&info) ? UNI_FILE_FAILED : S_ISREG(info.st_mode) ? 0 : S_ISDIR(info.st_mode) ? UNI_FILE_DIRECTORY : UNI_FILE_NOT_REGULAR;
+        status=uni_file_stat(handle,&info) ? UNI_FILE_FAILED : S_ISREG(info.st_mode) ? 0 : S_ISDIR(info.st_mode) ? UNI_FILE_DIRECTORY : UNI_FILE_NOT_REGULAR;
         if (status) close(handle);
     }
     uni_dir_leave(dir,folder);
@@ -89,8 +89,8 @@ static int uni_host_dir_create(int dir, const uni_u8 *path, uni_u32 length, int 
     int handle=uni_dir_made(folder,name,O_WRONLY|O_CREAT|O_NOFOLLOW|(how==2 ? O_NONBLOCK|O_APPEND : how ? O_EXCL : O_NONBLOCK),how>=UNI_DIR_MODE ? 0600 : 0666);
     if (handle<0) status=uni_dir_failure(folder,name,errno);
     else if (!how || how==2) {
-        status=fstat(handle,&info) ? UNI_FILE_FAILED : !S_ISREG(info.st_mode) ? UNI_FILE_NOT_REGULAR
-            : !how && info.st_size && ftruncate(handle,0) ? UNI_FILE_FAILED : 0;
+        status=uni_file_stat(handle,&info) ? UNI_FILE_FAILED : !S_ISREG(info.st_mode) ? UNI_FILE_NOT_REGULAR
+            : !how && info.st_size && uni_file_truncate(handle,0) ? UNI_FILE_FAILED : 0;
         if (status) close(handle);
     } else if (how>=UNI_DIR_MODE && fchmod(handle,(mode_t)(how-UNI_DIR_MODE))) {
         status=uni_file_failure(errno);

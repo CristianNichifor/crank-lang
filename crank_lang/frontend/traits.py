@@ -211,7 +211,7 @@ def _marker(impl, head):
     return m
 
 
-DERIVABLE = {"Equal"}
+DERIVABLE = {"Equal", "Ordered"}
 
 
 def _lacks_equal(ty, decls, equal_types):
@@ -267,6 +267,58 @@ def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
     return f"match self {{ {' '.join(arms)} }}"
 
 
+def _ordered_body(decl, trait, decls, sites):
+    """Emit one line per comparison so dispatch errors can point back to the field."""
+    # E207 reserves mN__ names. A leading zero keeps locals distinct from
+    # actual module symbols and avoids capturing namespaces like "left".
+    lines = []
+
+    def compare(parts):
+        # Ties are defined by the ordering, including when a written less()
+        # ignores part of a field. Do not substitute structural equality.
+        for i, (left, right, label, token) in enumerate(parts):
+            sites[len(lines) + 2] = (label, token)  # signature occupies line 1
+            if i == len(parts) - 1:
+                lines.append(f"return {trait}.less({left}, {right})")
+            else:
+                lines.append(f"if {trait}.less({left}, {right}) {{ return true }} "
+                             f"if {trait}.less({right}, {left}) {{ return false }}")
+        if not parts: lines.append("return false")
+
+    def fields(record, owner, left, right):
+        compare([(f"{left}.{f.value}", f"{right}.{f.value}", f"Field {f.value} of {owner}", f.token)
+                 for f in record.children])
+
+    if decl.kind == "type":
+        fields(decl, decl.value, "m00__self", "m00__other")
+        return "\n".join(lines)
+
+    # Compute the right-hand ordinal once. A cross-product of nested matches
+    # would generate quadratic code for enums with many variants.
+    lines.append("mut m00__ordinal: u32 = 0 match borrow m00__other {")
+    for index, variant in enumerate(decl.children):
+        ignore = "" if variant.attrs["type"] == VOID else "(_)"
+        lines.append(f"{decl.value}.{variant.value}{ignore} {{ m00__ordinal = {index} }}")
+    lines.append("} match borrow m00__self {")
+    for index, variant in enumerate(decl.children):
+        tag = f"{decl.value}.{variant.value}"
+        payload = variant.attrs["type"]
+        if payload == VOID:
+            lines.append(f"{tag} {{ return m00__ordinal > {index} }}")
+            continue
+        lines.append(f"{tag}(m00__left) {{ if m00__ordinal != {index} {{ return m00__ordinal > {index} }} "
+                     f"match borrow m00__other {{ {tag}(m00__right) {{")
+        if "named_fields" in variant.attrs:
+            fields(decls[payload.name], tag, "m00__left", "m00__right")
+        else:
+            compare([("m00__left", "m00__right", f"Variant {tag}", variant.token)])
+        lines.append("}")
+        if len(decl.children) > 1: lines.append("_ { return false }")
+        lines.append("} }")
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def _from_fields(n, decls, equal_types, report, written=frozenset()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
@@ -277,23 +329,33 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     if n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
-    body = _equal_body(decl, head, decls, equal_types, report, written)
-    if body is None: return False
-    text = f"fn equal(self: ref {head}, other: ref {head}) -> bool {{ {body} }}"
+    sites = {}
+    if trait == "Ordered":
+        name, prefix = "less", "m00__"
+        body = _ordered_body(decl, n.value, decls, sites)
+    else:
+        name, prefix = "equal", ""
+        body = _equal_body(decl, head, decls, equal_types, report, written)
+        if body is None: return False
+    text = f"fn {name}({prefix}self: ref {head}, {prefix}other: ref {head}) -> bool {{\n{body} }}"
     method = Parser(text, internal=True).program().children[0]
-    _retarget(method, n.token)
-    method.attrs["from_fields"] = True
+    _retarget(method, n.token, sites)
+    # Only generated equality gets structural comparison privileges.
+    method.attrs["from_fields" if trait == "Equal" else "derived_order"] = True
     n.children = [method]
     return True
 
 
-def _retarget(root, token):
-    """Point every generated node at the impl line: offsets into the generated text mean nothing here."""
+def _retarget(root, token, sites=None):
+    """Point generated nodes at the impl, except comparisons mapped to a field or variant."""
     stack = [root]
     while stack:
         v = stack.pop()
         if isinstance(v, Node):
-            v.token = token
+            if sites and v.kind == "call" and v.token.line in sites:
+                v.attrs["ordered_field"], v.token = sites[v.token.line]
+            else:
+                v.token = token
             stack.extend(v.children); stack.extend(v.attrs.values())
         elif isinstance(v, (list, tuple)): stack.extend(v)
         elif isinstance(v, dict): stack.extend(v.values())
@@ -461,6 +523,8 @@ def index(checker):
     for trait in supers:
         if trait in implied(checker, supers[trait]):
             checker.diagnostics.append(Diagnostic("E230", f"Trait {source_name(trait)} is its own supertrait", dispatch[trait, ""].token, ""))
+    equal_types = {impl_self_type(fn) for fn in methods.get("equal", ())
+                   if source_name(fn.attrs["trait_impl"][0]) == "Equal"}
     checked = set()
     for fn in heads.values():
         trait, ty = fn.attrs["trait_impl"][0], impl_self_type(fn)
@@ -483,6 +547,10 @@ def index(checker):
                 diagnostic = error.diagnostic
                 checker.diagnostics.append(Diagnostic(diagnostic.code, source_name(diagnostic.message), fn.token, ""))
                 continue
+        if (fn.attrs.get("derived_order") and ty not in equal_types
+                and not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
+            checker.diagnostics.append(Diagnostic(
+                "E229", f"Deriving Ordered for {show(checker, ty)} requires an impl of Equal", fn.token, ""))
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.
@@ -858,6 +926,11 @@ def resolve_call(checker, n):
         n.children = [Node("name", callee.token, dispatch[found[0]].value),
                       Node("name", callee.token, actual.name), *operands]
         return
+    # Resolve bounds as well as heads here so a missing impl on a generic
+    # field argument is reported on the field, before specializing less().
+    if "ordered_field" in n.attrs and not implements(checker, owner.value, actual):
+        checker.fail("E223", f"{n.attrs['ordered_field']} has type {show(checker, actual)}, "
+                     f"which does not implement {source_name(owner.value)}", n)
     matches = [(fn, found) for fn in checker.trait_methods.get(method, []) if fn.attrs["trait_impl"][0] in dispatch
                for found in [match_impl(checker, fn, actual)] if found is not None]
     if not matches:

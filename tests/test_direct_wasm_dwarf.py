@@ -13,7 +13,7 @@ import unittest
 from crank_lang.backends.direct_wasm.direct_wasm import build
 from crank_lang.backends.direct_wasm.wasm_binary import Module
 from crank_lang.backends.direct_wasm.wasm_dwarf import (
-    BorrowedRecord, BorrowedScalar, CachedScalar, FrameSlot, _slots, append_dwarf,
+    AliasSlot, AliasType, BorrowedRecord, BorrowedScalar, CachedScalar, FrameSlot, _slots, append_dwarf,
 )
 from tools.checks.conformance import checked
 from tools.checks.direct_wasm_dwarf import append_debug_line
@@ -92,6 +92,52 @@ export extern "C" fn score(x: i32) -> i32 {
 """
 
 
+NESTED = """type Reading { tag: i32, value: i32 }
+type Envelope { id: i32, align(16) item: Reading }
+
+fn adjust(target: mut Envelope, shared: ref Envelope) -> i32 {
+    while target.id < 0 { target.id = 1 }
+    if target.id > 0 {
+        let alias = mut target.item
+        alias.value = int.wrapping_add(alias.value, shared.item.value)
+        if alias.value > 0 {
+            let cell = mut alias.value
+            cell = int.wrapping_add(cell, 1)
+        }
+        alias.tag = 9
+    }
+    return target.item.value
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut owner = Envelope { id: 1, item: Reading { tag: 2, value: x } }
+    let base = Envelope { id: 3, item: Reading { tag: 4, value: 7 } }
+    let updated = adjust(mut owner, ref base)
+    return int.wrapping_add(updated, owner.item.value)
+}
+"""
+
+
+VIEW = """type Row { value: i32 }
+
+fn sum(items: []Row) -> i32 {
+    mut i: usize = 0
+    mut total: i32 = 0
+    while i < items.len {
+        let entry = items[i]
+        total = int.wrapping_add(total, entry.value)
+        i += 1
+    }
+    return total
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    let rows = [2]Row { Row { value: x }, Row { value: 5 } }
+    return sum(view(rows))
+}
+"""
+
+
 class DirectWasmDwarfTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -144,7 +190,7 @@ class DirectWasmDwarfTests(unittest.TestCase):
     def test_compiler_dwarf_matches_probe_and_tracks_rebuilds(self):
         source = self.root / 'main.crk'
         output = self.root / 'out'
-        for fixture in (SOURCE, MEMORY, MUTABLE, RECORD):
+        for fixture in (SOURCE, MEMORY, MUTABLE, RECORD, NESTED, VIEW):
             source.write_text(fixture)
             options = dict(trap_reports=True, line_table=True, build_facts=True)
             build(checked(source), output, **options)
@@ -297,7 +343,193 @@ export extern "C" fn score(x: i32) -> i32 {
         self.assertEqual(params[0], (b'a', (1, 2), record, b'\xed\x00\x00\x23\x00'))
         self.assertEqual(params[1], (b'b', None, None, b'\xed\x00\x01\x9f'))
 
-    def test_unsupported_record_parameters_keep_raw_slots(self):
+    def test_alias_requires_one_in_scope_pointer_write_and_stops_before_stack_change(self):
+        bindings = {0: (b'cell', AliasType((b'i32', 5, 4), 1), [()], False)}
+        init = bytes.fromhex('41 10 21 00')
+        tail = bytes.fromhex('41 20 24 01 0b')
+
+        def variables(code, carrier=0x7f):
+            return _slots(bytes([1, 1, carrier]) + code + tail, (), {}, False, bindings)[2]
+
+        self.assertEqual(variables(init), {AliasSlot(0, 1, 12): (b'cell', (b'i32', 5, 4), (7, 9))})
+        self.assertFalse(variables(init + init))
+        self.assertFalse(variables(b''))
+        self.assertFalse(variables(bytes.fromhex('41 01 04 40') + init + bytes.fromhex('0b')))
+        self.assertFalse(variables(bytes.fromhex('42 10 21 00'), 0x7e))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_fixed_array_field_preserves_record_stride_and_element_alias(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Row { value: i32, enabled: bool }
+type Batch { id: i32, rows: [2]Row }
+
+fn adjust(batch: mut Batch) -> i32 {
+    while batch.id < 0 { batch.id = 1 }
+    let tail = mut batch.rows[1]
+    tail.value = int.wrapping_add(tail.value, 1)
+    let changed = tail.value
+    return changed
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut source = Batch {
+        id: 5,
+        rows: [2]Row { Row { value: 7, enabled: true }, Row { value: x, enabled: false } },
+    }
+    return adjust(mut source)
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 0, offsets)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        array, = info.split('DW_TAG_array_type')[1:]
+        header, subrange = array.split('DW_TAG_subrange_type')
+        self.assertRegex(header, r'DW_AT_type\s+\(0x[0-9a-f]+ "Row"\)')
+        self.assertRegex(header, r'DW_AT_byte_size\s+\(16\)')
+        self.assertRegex(subrange, r'DW_AT_lower_bound\s+\(0\)')
+        self.assertRegex(subrange, r'DW_AT_count\s+\(2\)')
+        field = subrange.split('DW_TAG_member')[-1].split('DW_TAG_subprogram')[0]
+        self.assertIn('"rows"', field)
+        self.assertRegex(field, r'DW_AT_data_member_location\s+\(4\)')
+        adjust, = [f for f in info.split('DW_TAG_subprogram') if '"adjust"' in f]
+        self.assertIn('DW_OP_WASM_location 0x0 0x0, DW_OP_plus_uconst 0x0', adjust)
+        locations['second'] = locations['tail'][:2] + (0,)
+        offsets['second'] = 4 + 8
+        pcs = [locations['tail'][0], locations['changed'][0]]
+        results, stops, visible = self.debugger_values(locations, pcs, [31], offsets)
+        self.assertEqual(results, [32])
+        self.assertEqual(stops, pcs)
+        self.assertEqual(visible, [{'tail': 31, 'second': 31}, {'tail': 32, 'second': 32, 'changed': 32}])
+
+    def test_mutable_slice_copy_and_indirect_element_alias_keep_no_typed_location(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Row { value: i32 }
+
+fn adjust(items: mut []Row) -> i32 {
+    let element = mut items[0]
+    while element.value < 0 { element.value = 3 }
+    return element.value
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut rows = [1]Row { Row { value: x } }
+    return adjust(mut rows)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = sections(self.original.read_bytes())[-1][1]
+        self.assertIn(b'\x04items\0', info)
+        self.assertNotIn(b'\x08element\0', info)
+        self.assertNotIn(b'[]Row\0', info)
+
+    def test_incomplete_nested_layout_falls_back_to_raw_parameter(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Partial { data: str }
+type Unsupported { value: i32, nested: Partial }
+
+fn adjust(target: mut Unsupported) -> i32 {
+    while target.value < 0 { target.value = target.nested.data.len as i32 }
+    return target.value
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut local = Unsupported { value: x, nested: Partial { data: "hello" } }
+    return adjust(mut local)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = sections(self.original.read_bytes())[-1][1]
+        self.assertIn(b'\x04target\0', info)
+        self.assertNotIn(b'Partial\0', info)
+        self.assertNotIn(b'Unsupported\0', info)
+        self.assertNotIn(b'\x08local\0', info)
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_nested_record_mutations_through_scoped_aliases(self):
+        source = self.root / 'main.crk'
+        source.write_text(NESTED)
+        offsets = {}
+        locations = self.debugger_locations(source, 2, offsets)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        records = info.split('DW_TAG_subprogram')[0].split('DW_TAG_structure_type')[1:]
+        self.assertEqual(len(records), 2)
+        inner, outer = records
+        self.assertIn('"Reading"', inner)
+        self.assertIn('"Envelope"', outer)
+        field = outer.split('DW_TAG_member')[-1]
+        self.assertIn('"item"', field)
+        self.assertRegex(field, r'DW_AT_type\s+\(0x[0-9a-f]+ "Reading"\)')
+        item = int(re.search(r'DW_AT_data_member_location\s+\((\d+)\)', field)[1])
+        value = int(re.search(r'DW_AT_data_member_location\s+\((\d+)\)', inner.split('DW_TAG_member')[-1])[1])
+        self.assertEqual((item, value), (16, 4))
+        function, = [f for f in info.split('DW_TAG_subprogram') if '"adjust"' in f]
+        low, high = [int(re.search(rf'DW_AT_{attr}_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
+                     for attr in ('low', 'high')]
+        for arg, name in zip(function.split('DW_TAG_formal_parameter')[1:], ('target', 'shared')):
+            self.assertIn(f'"{name}"', arg)
+            self.assertRegex(arg, r'DW_AT_type\s+\(0x[0-9a-f]+ "Envelope"\)')
+            match = re.search(r'DW_OP_WASM_location 0x0 (0x[0-9a-f]+), DW_OP_plus_uconst (0x[0-9a-f]+)', arg)
+            locations[name] = (low, high, int(match[1], 16))
+            offsets[name] = int(match[2], 16) + item + value
+
+        self.assertEqual((offsets['alias'], offsets['cell']), (0, 0))
+        offsets['alias'] += value
+        offsets['owner'] += item + value
+        start, end, _ = locations['alias']
+        cell, cell_end, _ = locations['cell']
+        self.assertTrue(start < cell < cell_end < end)
+        code = dict(sections(self.original.read_bytes()))[10]
+        self.assertEqual([code[pc] for pc in (cell_end, end)], [0x0b, 0x0b])
+        # Break after each pointer capture and after the nested writes.
+        pcs = [locations['owner'][0], start, cell, cell_end + 1, end + 1, locations['updated'][0]]
+        results, stops, visible = self.debugger_values(locations, pcs, [4], offsets)
+        self.assertEqual(results, [24])
+        self.assertEqual(stops, pcs)
+        self.assertEqual(visible[0]['owner'], 4)
+        self.assertEqual(visible[1:5], [
+            {'target': 4, 'shared': 7, 'alias': 4},
+            {'target': 11, 'shared': 7, 'alias': 11, 'cell': 11},
+            {'target': 12, 'shared': 7, 'alias': 12},
+            {'target': 12, 'shared': 7},
+        ])
+        self.assertEqual(visible[-1]['owner'], 12)
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_view_and_immutable_element_alias_follow_each_iteration(self):
+        source = self.root / 'main.crk'
+        source.write_text(VIEW)
+        offsets = {}
+        locations = self.debugger_locations(source, 1, offsets)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        pointer, = info.split('DW_TAG_pointer_type')[1:]
+        self.assertRegex(pointer.split('DW_TAG_structure_type')[0], r'DW_AT_type\s+\(0x[0-9a-f]+ "Row"\)')
+        view = pointer.split('DW_TAG_subprogram')[0]
+        self.assertIn('"[]Row"', view)
+        self.assertRegex(view, r'DW_AT_byte_size\s+\(16\)')
+        data, length = view.split('DW_TAG_member')[1:]
+        self.assertIn('"data"', data)
+        self.assertIn('"len"', length)
+        self.assertRegex(data, r'DW_AT_data_member_location\s+\(0\)')
+        self.assertRegex(length, r'DW_AT_data_member_location\s+\(8\)')
+        self.assertRegex(length, r'DW_AT_type\s+\(0x[0-9a-f]+ "usize"\)')
+        function, = [f for f in info.split('DW_TAG_subprogram') if '"sum"' in f]
+        param = function.split('DW_TAG_formal_parameter')[1].split('DW_TAG_')[0]
+        self.assertIn('"items"', param)
+        self.assertRegex(param, r'DW_AT_type\s+\(0x[0-9a-f]+ "\[\]Row"\)')
+        self.assertIn('DW_OP_WASM_location 0x0 0x0, DW_OP_plus_uconst 0x0', param)
+        self.assertIn('"entry"', function)
+        self.assertEqual(offsets['entry'], 0)
+        start, end, _ = locations['entry']
+        self.assertEqual(dict(sections(self.original.read_bytes()))[10][end], 0x0b)
+        results, stops, visible = self.debugger_values(locations, [start], [37], offsets)
+        self.assertEqual(results, [42])
+        self.assertEqual(stops, [start, start])
+        self.assertEqual([row['entry'] for row in visible], [37, 5])
+
+    def test_direct_borrows_and_frame_copied_record_parameter(self):
         source = self.root / 'main.crk'
         source.write_text("""type Flat { value: i32 }
 type Nested { value: i32, item: Flat }
@@ -317,12 +549,13 @@ export extern "C" fn score(x: i32) -> i32 {
 """)
         build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
         info = sections(self.original.read_bytes())[-1][1]
-        for name in (b'nested', b'mutable', b'copied'):
-            self.assertIn(b'\x04' + name + b'\0', info)
+        for name in (b'nested', b'mutable'):
+            self.assertIn(b'\x0a' + name + b'\0', info)
+        self.assertIn(b'\x04copied\0', info)
         # read was inlined, so its shared record has no surviving slot.
         self.assertNotIn(b'removed\0', info)
-        self.assertNotIn(b'Flat\0', info)
-        self.assertNotIn(b'Nested\0', info)
+        self.assertEqual(info.count(b'\x0cFlat\0'), 1)
+        self.assertEqual(info.count(b'\x0cNested\0'), 1)
 
     @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
     def test_debugger_reads_shared_record_members_after_hidden_result_slot(self):
@@ -621,6 +854,7 @@ export extern "C" fn branch(x: u64) -> u64 {
         self.assertEqual(info.count('DW_TAG_lexical_block'), block_count)
         locations = {}
         for variable in info.split('DW_TAG_variable')[1:]:
+            variable = variable.split('DW_TAG_')[0]
             name = re.search(r'DW_AT_name\s+\("([^"]+)"\)', variable)[1]
             match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
             locations[name] = tuple(int(v, 16) for v in match.groups())

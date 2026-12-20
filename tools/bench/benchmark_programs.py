@@ -42,10 +42,12 @@ LIBRARY = {'identifier-intern': 'identifier-intern', 'split-once': 'split-once'}
 APPLICATIONS = {'log-summary': 'log_summary', 'config-check': 'config_check', 'kv': 'kv'}
 # Workloads that reject empty stdin live beside their ports, outside the
 # examples corpus, which runs every example without input.
-PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill'}
+PORT_SOURCES = {'nbody', 'binary-trees', 'hash-mix', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed', 'typed-errors', 'random', 'split-once', 'random-fill', 'reading-queue'}
 
 
 def source_path(workload: str) -> Path:
+    if workload == 'task-read-group':
+        return ROOT / 'tests' / 'fixtures' / 'task-file-read-group.crk'
     if workload in APPLICATIONS:
         return ROOT / 'applications' / APPLICATIONS[workload] / 'main.crk'
     if workload in PORT_SOURCES:
@@ -407,6 +409,28 @@ def random_workload():
     cases = [Case(name, f'{n}\n'.encode(), random_output(n))
              for name, n in [*zip(SIZES, (10000, 200000, 2000000)), ('tiny', 3), ('zero', 0)]]
     return cases + count_failures(9, b'100000001')
+
+
+def reading_queue():
+    """JSON decimal readings. The last maximum wins, bad fields add their one-based offset."""
+    cases = []
+    for name, groups in zip(SIZES, (4, 128, 1024)):
+        # Fractions fail at '.', and 65536 overflows on the fifth digit.
+        wire = b'42\n0.5\n65536\n42\n7\n' * groups
+        cases.append(Case(name, wire[:-1], f'{5 * groups} 42 {5 * groups - 1} {7 * groups}\n'.encode()))
+    return cases
+
+
+def task_read_group():
+    """The offset read leaves the second file's cursor at its first byte."""
+    cases = []
+    for name, start in zip(SIZES, (48, 65, 97)):
+        files = tuple((path, bytes(range(start + i, start + i + 2)))
+                      for i, path in enumerate(('left', 'right', 'middle', 'last')))
+        output = ''.join(' '.join(str(data[j if path != 'right' else 1 - j])
+                                  for path, data in files) + '\n' for j in (0, 1))
+        cases.append(Case(name, b'', output.encode(), files=files))
+    return cases
 
 
 def random_fill_workload():
@@ -850,7 +874,8 @@ GENERATORS = {'expressions': expressions, 'packets': packets, 'nbody': nbody,
               'fmt-ints': fmt_ints, 'fmt-mixed': fmt_mixed,
               'log-summary': log_summary, 'config-check': config_check, 'kv': kv,
               'typed-errors': typed_errors, 'random': random_workload, 'split-once': split_once_workload,
-              'random-fill': random_fill_workload}
+              'random-fill': random_fill_workload, 'reading-queue': reading_queue,
+              'task-read-group': task_read_group}
 
 
 # Two Crank frames per JSON level exhaust the tree-walking interpreter's

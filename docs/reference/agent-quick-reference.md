@@ -93,6 +93,12 @@ dispatch is static. `a == b` on a record or enum means `Equal.equal(a, b)` (E223
 every field of a record, or the variant then its payload of an enum (E237 names
 a field whose type has no `Equal`).
 
+With `import "core:sort"`, use `impl sort.Ordered for Point from fields`
+for lexicographic order on a concrete type that also implements `Equal`.
+Each field needs an ordering. Enums compare
+variants in declaration order, then the active payload. See the
+[sorting example](../../tests/pass/traits-derived-order.crk).
+
 ## Parameters: `ref`, `mut`, `move`
 
 The mode is written on the parameter and again at the call site.
@@ -113,6 +119,11 @@ test "modes at the call site" {
 An owner (a `Buffer`, a record that holds one, a token) is moved with
 `move value`; a second use after a move is E160. A function may return a
 borrow of a `ref` parameter, such as `fn payload(e: ref Entry) -> []u8`.
+
+One call or record can borrow disjoint slices of a named base. The checker
+can prove boundaries such as `2 * n` and `n + n` equal for an immutable
+integer `n`. Arithmetic and bounds checks still run in source order.
+See [stored views](stored-views.md).
 
 ## Closures and `ref fn`
 
@@ -243,15 +254,26 @@ test "finish the shared loan before writing" {
 ## Communication and I/O
 
 For messages, [`sync.channel_of`](sync.md) accepts integers and booleans.
+Use [`sync.record_channel`](sync.md#four-field-records) for a `sync.Record`
+with four independently chosen integer or boolean fields.
 A full send or empty receive fails immediately. Either task may run first.
 Use [`base:atomic` with Wasm workers](wasm-workers.md#shared-counters-and-claims)
 for a fixed shared counter in the compute-only runner.
 
 For file I/O, `--threads` alone keeps reads on the caller. Hosted native
-Linux and macOS builds can request [guarded pairs](../design/threads-and-task-io.md#t3a-guarded-read-pairs)
+Linux and macOS builds can request [groups of two to eight reads](../design/threads-and-task-io.md#t3a-guarded-read-pairs)
 or [single-read deadlines](../design/threads-and-task-io.md#file-read-deadlines).
 Writes stay sequential. For TCP, [the launcher](../../tools/connected_stream/README.md)
 must grant a connection. The `network` permission by itself cannot supply one.
+On the interpreter and hosted native backends, [`net.take`](net.md) claims a
+preconnected stream. POSIX launchers also support `net.dial` and
+`net.accept_once` with exact endpoint grants. All three consume the host.
+
+[`process.run_timeout`](process.md) bounds retained bytes per stream and
+the wait for a direct child. Setup and cleanup can exceed the wait budget.
+For chunked input, [`core:json_lines`](json-children.md#reading-json-lines-in-bounded-space)
+borrows caller storage for one line. [`parse.unsigned_decimal`](error-context.md)
+reports a byte offset through a mutable detail record on failure.
 
 ## Tests and traps
 

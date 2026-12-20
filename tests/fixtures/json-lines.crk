@@ -1,0 +1,46 @@
+import "core:bytes"
+import "core:host"
+import "core:io"
+import "core:json_lines"
+
+// Each test frame specifies a maximum line length and a chunk size.
+// Echo each validated spelling as it arrives, including any valid prefix
+// of a rejected stream. Flush a final unterminated line with an empty read.
+fn report(data: []u8, width: usize, limit: usize, output: ref host.Stream) -> json_lines.Error!void {
+    mut scratch = [256]u8 { repeat 255 }
+    mut reader = json_lines.new(mut scratch[0..limit])
+    mut at: usize = 0
+    while true {
+        mut end = at + width
+        if end > data.len { end = data.len }
+        let done = at == data.len
+        let used = try json_lines.feed(mut reader, data[at..end], done, fn [ref output](value) {
+                io.write_stream(output, value.raw) catch |why| { assert(false) }
+                io.write_stream(output, "\n") catch |why| { assert(false) }
+                return true
+        })
+        assert_equal(used, end - at)
+        if done { return }
+        at = end
+    }
+}
+
+fn main(system: host.Host) -> io.Error!void {
+    mut heap = system_allocator()
+    let input = try io.read_stream(system.stdin, mut heap)
+    mut at: usize = 0
+    while at < input.len {
+        let count = bytes.read_le(u16, view(input), at) as usize
+        let width = bytes.read_le(u16, view(input), at + 2) as usize
+        let limit = bytes.read_le(u16, view(input), at + 4) as usize
+        at += 6
+        assert(width > 0 and limit <= 256)
+        let before = live_allocations()
+        report(input[at..at + count], width, limit, system.stdout) catch |why| {
+            print(error_name(why))
+        }
+        assert_equal(live_allocations(), before)
+        print("end")
+        at += count
+    }
+}

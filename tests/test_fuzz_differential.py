@@ -169,6 +169,24 @@ class InputReductionTests(unittest.TestCase):
             self.assertIn('--release', command)
             self.assertIn('--minimize', command)
 
+    def test_cli_stops_after_one_failed_deletion_and_records_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'seed.bin'
+            path.write_bytes(b'abc\x80')
+            stdout = io.StringIO()
+            with patch.object(fuzz.shutil, 'which', return_value='/tool'), redirect_stdout(stdout), \
+                    patch.object(fuzz, 'execute_checked', side_effect=[
+                        self.results(path.read_bytes()), self.results(path.read_bytes()), self.results(b'')
+                    ]) as run:
+                code = fuzz.main(['--replay', str(STREAM_PROGRAM), '--input', str(path),
+                                  '--minimize', '--trials', '1'])
+            self.assertEqual(code, 1)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual((report['trial_limit'], report['reduction_trials']), (1, 1))
+            self.assertEqual(report['minimized_input_base64'], report['input_base64'])
+            self.assertEqual([call.args[3] for call in run.call_args_list], [path.read_bytes()] * 2 + [b''])
+            self.assertIn('--minimize --trials 1', report['replay'])
+
     def test_rejects_status_change_even_with_matching_groups(self):
         initial = self.results(b'\x80')
         trap = self.results(b'', status='trap')

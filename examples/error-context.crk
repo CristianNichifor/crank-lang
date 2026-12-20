@@ -1,0 +1,116 @@
+import "core:format"
+import "core:io"
+import "core:parse"
+
+error PortError { include parse.Error, Reserved = "port zero is reserved" }
+error OutputError { include format.Error, include io.Error }
+
+type Location { line: usize, field: parse.DecimalDetail }
+
+fn location() -> Location {
+    return Location { line: 0, field: parse.DecimalDetail { offset: 0, found: 0, at_end: false } }
+}
+
+// One port per line. A new domain error also needs to supply field detail.
+fn port(text: []u8, field: mut parse.DecimalDetail) -> PortError!u16 {
+    let value = try parse.unsigned_decimal(text, 65535, mut field)
+    if value == 0 {
+        field.offset = 0
+        field.found = text[0]
+        field.at_end = false
+        fail PortError.Reserved
+    }
+    return value as u16
+}
+
+// The parser knows the byte within its field. Only this caller knows the line.
+fn validate(lines: []str, place: mut Location) -> PortError!void {
+    for index in 0..lines.len {
+        port(view(lines[index]), mut place.field) catch |why| {
+            place.line = index + 1
+            fail why
+        }
+    }
+}
+
+fn describe(why: PortError, place: ref Location, out: mut []u8) -> format.Error!usize {
+    mut w = format.Writer { out, used: 0 }
+    try format.decimal_u64(mut w, place.line as u64)
+    try format.text(mut w, ":")
+    try format.decimal_u64(mut w, (place.field.offset + 1) as u64)
+    try format.text(mut w, ": ")
+    try format.text(mut w, error_message(why))
+    if place.field.at_end {
+        try format.text(mut w, " (end of line)")
+    } else {
+        try format.text(mut w, " (byte ")
+        try format.decimal_u64(mut w, place.field.found as u64)
+        try format.text(mut w, ")")
+    }
+    try format.text(mut w, "\n")
+    return w.used
+}
+
+fn main(host: Host) -> OutputError!void {
+    let lines = [3]str { "443", "80x", "22" }
+    mut place = location()
+    validate(view(lines), mut place) catch |why| {
+        mut out = [96]u8 { repeat 0 }
+        let used = try describe(why, ref place, mut out)
+        with IO = stdio(host) {
+            try io.write_all(out[0..used])
+        }
+    }
+}
+
+fn short_report(why: PortError, place: ref Location) -> str {
+    mut out = [3]u8 { repeat 0 }
+    describe(why, ref place, mut out) catch |short| { return error_name(short) }
+    return "unexpected success"
+}
+
+test "typed propagation and bounded reporting" {
+    let lines = [3]str { "443", "80x", "22" }
+    mut place = location()
+    validate(view(lines), mut place) catch |why| {
+        assert_equal(error_name(why), "PortError.BadCharacter")
+        mut out = [96]u8 { repeat 0 }
+        assert_equal(short_report(why, ref place), "Error.NoRoom")
+        let used = try describe(why, ref place, mut out)
+        assert_equal(out[0..used], "2:3: bad character (byte 120)\n")
+        return
+    }
+    assert(false)
+}
+
+test "domain and end of field errors replace prior context" {
+    let lines = [2]str { "0", "+" }
+    mut place = location()
+    validate(view(lines), mut place) catch |why| {
+        assert_equal(error_name(why), "PortError.Reserved")
+    }
+    assert_equal(place.line, 1)
+    assert_equal(place.field.found, '0')
+    validate(view(lines)[1..2], mut place) catch |why| {
+        mut out = [96]u8 { repeat 0 }
+        let used = try describe(why, ref place, mut out)
+        assert_equal(out[0..used], "1:2: bad character (end of line)\n")
+        return
+    }
+    assert(false)
+}
+
+test "valid ports leave caller detail untouched" {
+    let bad = [2]str { "22", "65536" }
+    let good = [3]str { "22", "443", "65535" }
+    mut place = location()
+    validate(view(bad), mut place) catch |why| {
+        assert_equal(error_name(why), "PortError.OutOfRange")
+        assert_equal(error_message(why), "value out of range")
+    }
+    try validate(view(good), mut place)
+    assert_equal(place.line, 2)
+    assert_equal(place.field.offset, 4)
+    assert_equal(place.field.found, '6')
+    assert(!place.field.at_end)
+}

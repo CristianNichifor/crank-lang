@@ -1,0 +1,187 @@
+// expect: 2016
+import "base:mem"
+import "core:sync"
+
+// Sequence, check word, signed reading, valid flag.
+type Reading = sync.Record(u32, u32, i16, bool)
+type Ring = sync.RecordChannel(u32, u32, i16, bool)
+type Writer = sync.RecordSender(u32, u32, i16, bool)
+type Reader = sync.RecordReceiver(u32, u32, i16, bool)
+
+fn reading(index: u32) -> Reading {
+    return sync.Record(u32, u32, i16, bool) {
+        first: index, second: ~index, third: (index as i32 - 32768) as i16, fourth: index % 2 == 1
+    }
+}
+
+fn verify(value: Reading, expected: u32) {
+    assert_equal(value.first, expected)
+    assert_equal(value.second, ~expected)
+    assert_equal(value.third as i32, expected as i32 - 32768)
+    assert_equal(value.fourth, expected % 2 == 1)
+}
+
+fn refused_sender(ch: ref Ring) -> bool {
+    let tx = sync.record_sender(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_record_sender(tx) catch |why| { return false }
+    return false
+}
+
+fn refused_receiver(ch: ref Ring) -> bool {
+    let rx = sync.record_receiver(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_record_receiver(rx) catch |why| { return false }
+    return false
+}
+
+fn refused_send(tx: ref Writer, expected: sync.Error) -> bool {
+    sync.send_record(tx, reading(65535)) catch |why| { return why == expected }
+    return false
+}
+
+fn refused_receive(rx: ref Reader, expected: sync.Error) -> bool {
+    let value = sync.receive_record(rx) catch |why| { return why == expected }
+    return false
+}
+
+error TraceError { include sync.Error, include mem.ArenaError }
+
+// A shifting FIFO models accepted sequence numbers independently of ring
+// indexing. Test both ways to close from every reachable prefix.
+fn trace(capacity: usize, order: u32, drain: bool) -> TraceError!void {
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try sync.record_channel(u32, u32, i16, bool, capacity, mut space)
+    let live = live_allocations()
+    let remaining = arena_remaining(mut space)
+    let tx = try sync.record_sender(ch)
+    let rx = try sync.record_receiver(ch)
+    assert(refused_sender(ch))
+    assert(refused_receiver(ch))
+    mut queue = [3]u32 { repeat 0 }
+    mut count: usize = 0
+    mut bits = order
+    for step in 0..6 {
+        if bits % 2 == 0 {
+            if count == capacity {
+                assert(refused_send(tx, sync.Error.Full))
+            } else {
+                try sync.send_record(tx, reading(step as u32))
+                queue[count] = step as u32
+                count += 1
+            }
+        } else {
+            if count == 0 {
+                assert(refused_receive(rx, sync.Error.Empty))
+            } else {
+                verify(try sync.receive_record(rx), queue[0])
+                count -= 1
+                for i in 0..count { queue[i] = queue[i + 1] }
+            }
+        }
+        bits /= 2
+    }
+    if drain {
+        try sync.close_record_sender(tx)
+        for i in 0..count { verify(try sync.receive_record(rx), queue[i]) }
+    } else {
+        try sync.close_record_receiver(rx)
+    }
+    assert(refused_send(tx, sync.Error.Closed))
+    assert(refused_receive(rx, sync.Error.Closed))
+    assert_equal(live_allocations(), live)
+    assert_equal(arena_remaining(mut space), remaining)
+    assert(refused_sender(ch))
+    assert(refused_receiver(ch))
+}
+
+fn compare(capacity: usize, drain: bool) -> TraceError!void {
+    let live = live_allocations()
+    for order in 0..64 { try trace(capacity, order as u32, drain) }
+    assert_equal(live_allocations(), live)
+}
+
+test "all six operation traces with capacity 1 and sender close" { try compare(1, true) }
+test "all six operation traces with capacity 1 and receiver close" { try compare(1, false) }
+test "all six operation traces with capacity 2 and sender close" { try compare(2, true) }
+test "all six operation traces with capacity 2 and receiver close" { try compare(2, false) }
+test "all six operation traces with capacity 3 and sender close" { try compare(3, true) }
+test "all six operation traces with capacity 3 and receiver close" { try compare(3, false) }
+
+test "mixed width fields preserve signed limits and large unsigned values" {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(i8, usize, u16, i64, 1, mut heap)
+    let tx = try sync.record_sender(ch)
+    let rx = try sync.record_receiver(ch)
+    try sync.send_record(tx, sync.Record(i8, usize, u16, i64) {
+            first: -128, second: 18446744073709551615, third: 65535, fourth: -9223372036854775808
+    })
+    let value = try sync.receive_record(rx)
+    assert_equal(value.first, -128)
+    assert_equal(value.second, 18446744073709551615)
+    assert_equal(value.third, 65535)
+    assert_equal(value.fourth, -9223372036854775808)
+}
+
+error Error { include sync.Error, include task.Error }
+
+fn produce(tx: ref Writer, start: u32, end: u32) -> Error!void {
+    for index in start..end { try sync.send_record(tx, reading(index)) }
+}
+
+fn consume(rx: ref Reader, start: u32, end: u32) -> Error!u32 {
+    mut total: u32 = 0
+    for index in start..end {
+        let value = try sync.receive_record(rx)
+        verify(value, index)
+        total += value.first
+    }
+    return total
+}
+
+fn cancelled_batch(tx: ref Writer) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        task.request_cancel(tasks)
+        let writer = try spawn tasks, produce(tx, 1, 2)
+        try task.join(move writer)
+    }
+}
+
+fn cancelled(tx: ref Writer) -> bool {
+    cancelled_batch(tx) catch |why| { return why == Error.Cancelled }
+    return false
+}
+
+test "cancelling a pending producer preserves committed records and releases the loan" {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(u32, u32, i16, bool, 2, mut heap)
+    let tx = try sync.record_sender(ch)
+    try sync.send_record(tx, reading(0))
+    assert(cancelled(tx))
+    try sync.send_record(tx, reading(2))
+    if true {
+        let rx = try sync.record_receiver(ch)
+        verify(try sync.receive_record(rx), 0)
+        verify(try sync.receive_record(rx), 2)
+    }
+    assert(refused_send(tx, sync.Error.Closed))
+}
+
+// Preload half the ring so either task can finish without waiting.
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(u32, u32, i16, bool, 64, mut heap)
+    let tx = try sync.record_sender(ch)
+    let rx = try sync.record_receiver(ch)
+    try produce(tx, 0, 32)
+    mut total: u32 = 0
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let writer = try spawn tasks, produce(tx, 32, 64)
+        let reader = try spawn tasks, consume(rx, 0, 32)
+        try task.join(move writer)
+        total = try task.join(move reader)
+    }
+    try sync.close_record_sender(tx)
+    total += try consume(rx, 32, 64)
+    assert(refused_receive(rx, sync.Error.Closed))
+    print(total)
+}

@@ -1,0 +1,10 @@
+// expect: E361
+import "core:sync"
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(i8, bool, u16, usize, 1, mut heap)
+    let tx = try sync.record_sender(ch)
+    let wrong = sync.Record(i8, bool, i16, usize) { first: 1, second: false, third: -1, fourth: 4 }
+    try sync.send_record(tx, wrong)
+}

@@ -2,7 +2,7 @@
 
 from crank_lang.frontend.frontend import core_module_path
 from crank_lang.semantics.task_file_candidates import (
-    bundled_read, file_pair_body_exclusion, mut_name_binding, native_file_read_pairs, read_parameters,
+    bundled_read, file_group_body_exclusion, mut_name_binding, native_file_read_groups, read_parameters,
 )
 
 
@@ -18,10 +18,10 @@ def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False):
 
 def _file_companions(body, ir):
     companions = {}
-    for _, first, second in native_file_read_pairs(body, ir).values():
-        # Handles are scoped, so different pairs may reuse the same names.
-        companions[first.attrs["binding"]] = second
-        companions[second.attrs["binding"]] = first
+    for _, *reads in native_file_read_groups(body, ir).values():
+        # Handles are scoped, so different groups may reuse the same names.
+        for read in reads:
+            companions[read.attrs["binding"]] = [peer for peer in reads if peer is not read]
     return companions
 
 
@@ -41,15 +41,20 @@ def _block(body, function, found, ir, companions, explain_file_pairs):
             reads = _file_read(node.children[0], ir)
             if reads is not None: entry["file_read"] = reads
             if companions and node.attrs.get("binding") in companions:
-                peer = companions[node.attrs["binding"]]
-                entry["conditional"] = {
-                    "kind": "guarded_file_read_pair",
-                    "companion": peer.value,
-                    "companion_line": peer.token.line,
-                    "condition": "--parallel-file-reads, hosted Linux or macOS with at least two threads, "
-                                 "enabled executor, no memory limit, read rights on both handles, "
-                                 "distinct regular held files verified by device and inode, available worker",
-                }
+                peers = companions[node.attrs["binding"]]
+                if len(peers) == 1:
+                    candidate = {"kind": "guarded_file_read_pair", "companion": peers[0].value,
+                                 "companion_line": peers[0].token.line}
+                    handles = "both"
+                else:
+                    candidate = {"kind": "guarded_file_read_group",
+                                 "companions": [{"task": peer.value, "line": peer.token.line} for peer in peers]}
+                    handles = "all"
+                candidate["condition"] = (
+                    "--parallel-file-reads, hosted Linux or macOS with at least two threads, "
+                    f"enabled executor, no memory limit, read rights on {handles} handles, "
+                    "distinct regular held files verified by device and inode, available worker")
+                entry["conditional"] = candidate
                 if explain_file_pairs:
                     entry["conditional"]["fallback"] = "caller in spawn order"
             elif explain_file_pairs:
@@ -71,7 +76,7 @@ def _file_exclusion(call, reads, body, ir):
         return "the spawn forwards a read instead of calling the bundled read directly" if reads else None
     if not reads:
         return "the read requires named mutable file and buffer arguments and a literal or named offset"
-    return file_pair_body_exclusion(body, ir) or "the enclosing control flow or file representation is unsupported"
+    return file_group_body_exclusion(body, ir) or "the enclosing control flow or file representation is unsupported"
 
 
 def _file_read(call, ir):

@@ -22,12 +22,21 @@ def status(error):
     return CAUSES.get(error.errno, FAILED)
 
 
+def file_stat(handle):
+    """Retry interrupted queries on the held descriptor alone."""
+    while True:
+        try:
+            return os.fstat(handle)
+        except InterruptedError:
+            continue
+
+
 def kind(handle):
     """Classify the object held by a descriptor. Unknown modes are unavailable."""
     if handle < 0:
         return FAILED
     try:
-        mode = os.fstat(handle).st_mode
+        mode = file_stat(handle).st_mode
     except OSError as error:
         if error.errno in {errno.ENOSYS, getattr(errno, "ENOTSUP", errno.ENOSYS),
                            getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
@@ -47,19 +56,15 @@ def modified_ns(handle):
     """Private timestamp prototype: status and signed Unix nanoseconds."""
     if type(handle) is not int or not 0 <= handle < 1 << 31:
         return FAILED, None
-    while True:
-        try:
-            info = os.fstat(handle)
-            break
-        except InterruptedError:
-            continue
-        except OSError as error:
-            if error.errno in {errno.ENOSYS, errno.EOVERFLOW, getattr(errno, "ENOTSUP", errno.ENOSYS),
-                               getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
-                return UNAVAILABLE, None
-            return (DENIED if status(error) == DENIED else FAILED), None
-        except OverflowError:
-            return FAILED, None
+    try:
+        info = file_stat(handle)
+    except OSError as error:
+        if error.errno in {errno.ENOSYS, errno.EOVERFLOW, getattr(errno, "ENOTSUP", errno.ENOSYS),
+                           getattr(errno, "EOPNOTSUPP", errno.ENOSYS)}:
+            return UNAVAILABLE, None
+        return (DENIED if status(error) == DENIED else FAILED), None
+    except OverflowError:
+        return FAILED, None
     nanos = getattr(info, "st_mtime_ns", None)
     if not stat.S_ISREG(info.st_mode) or type(nanos) is not int or not -(1 << 63) <= nanos < 1 << 63:
         return UNAVAILABLE, None
@@ -135,11 +140,8 @@ def open_path(path, directory):
             if os.path.isfile(os.path.dirname(path)):
                 return NOT_DIRECTORY
         return status(error)
-    # open(2) takes a directory for reading.
-    if not directory and stat.S_ISDIR(os.fstat(handle).st_mode):
-        os.close(handle)
-        return DIRECTORY
-    return handle
+    # open(2) takes a directory for reading. Other kinds are valid here.
+    return handle if directory else checked(handle, regular_only=False)
 
 
 def open_name(folder, name, flags, mode=0o666):
@@ -150,10 +152,10 @@ def open_name(folder, name, flags, mode=0o666):
         return LINK if error.errno != errno.EEXIST and has_type(name, folder, stat.S_IFLNK) else status(error)
 
 
-def _close_walk_directory(folder):
+def _discard(handle):
     # Keep the operation's result. The descriptor may already be released.
     try:
-        os.close(folder)
+        os.close(handle)
     except OSError:
         pass
 
@@ -174,33 +176,34 @@ def beneath(root, path, act):
             if following < 0:
                 return following
             if current != start:
-                _close_walk_directory(current)
+                _discard(current)
             current = following
         return act(current, last)
     except OSError as error:
         return status(error)
     finally:
         if current != start:
-            _close_walk_directory(current)
+            _discard(current)
 
 
-EMPTY, ONLY_NEW, APPEND = range(3)
-
-
-def checked(handle, empty=False):
-    """The handle, or why it is no regular file. O_NONBLOCK kept a FIFO from blocking before this check."""
+def checked(handle, empty=False, *, regular_only=True):
+    """Transfer the opened file only after all descriptor checks succeed."""
     if handle < 0:
         return handle
-    info = os.fstat(handle)
-    refused = 0 if stat.S_ISREG(info.st_mode) else DIRECTORY if stat.S_ISDIR(info.st_mode) else NOT_REGULAR
-    if not refused and empty and info.st_size:
-        try:
-            os.ftruncate(handle, 0)
-        except OSError:
-            refused = FAILED
-    if refused:
-        os.close(handle)
-    return refused or handle
+    try:
+        info = file_stat(handle)
+        if stat.S_ISDIR(info.st_mode):
+            refused = DIRECTORY
+        elif regular_only and not stat.S_ISREG(info.st_mode):
+            refused = NOT_REGULAR
+        else:
+            if empty and info.st_size:
+                os.ftruncate(handle, 0)
+            return handle
+    except (OSError, OverflowError):
+        refused = FAILED
+    _discard(handle)
+    return refused
 
 
 def open_beneath(root, path, directory):
@@ -228,8 +231,11 @@ def create(root, path, how):
             try:
                 os.fchmod(handle, how - MODE)
             except OSError as error:
-                os.unlink(name, dir_fd=folder)
-                os.close(handle)
+                try:
+                    os.unlink(name, dir_fd=folder)
+                except OSError:
+                    pass  # Preserve the chmod error even if cleanup failed.
+                _discard(handle)
                 return status(error)
         return handle
     if how >= MODE:
@@ -274,6 +280,22 @@ def rename(root, old, new):
             return NOT_EMPTY if error.errno == errno.EEXIST else status(error)
         return 0
     return beneath(root, old, lambda source, name: beneath(root, new, lambda *target: act(source, name, *target)))
+
+
+def write(handle, data):
+    """Continue short writes from the first byte still outstanding."""
+    remaining = memoryview(data)
+    while remaining:
+        try:
+            count = os.write(handle, remaining[:1 << 30])
+        except InterruptedError:
+            continue
+        except OSError:
+            return FAILED
+        if count <= 0:
+            return FAILED
+        remaining = remaining[count:]
+    return 0
 
 
 def sync(handle):

@@ -322,6 +322,7 @@ class CBackend(NativeBoundsFacts):
         # private session factory that still owns its freshly verified IR.
         self._function_emission_reuse = _function_emission_reuse
         self.ir = ir
+        self.lock_sha256 = getattr(ir, "lock_sha256", None)
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
         self.native_providers = getattr(self.ir, "native_providers", {})
         self.provider_enabled = uses_native_providers(self.ir)
@@ -3105,7 +3106,7 @@ class CBackend(NativeBoundsFacts):
                     self.env, self.caps, self.proven = old_env, old_caps, old_proven
             else:
                 self.destroy(action.value, action.ty)
-    def block(self, body, initial=None, file_pair=None):
+    def block(self, body, initial=None, file_group=None):
         old_env = self.env
         self.env = dict(old_env)
         if initial: self.env.update(initial)
@@ -3127,9 +3128,9 @@ class CBackend(NativeBoundsFacts):
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous_store = None
-        pair_context = (file_pair, []) if file_pair is not None else None
+        group_context = (file_group, []) if file_group is not None else None
         single = None
-        if self.task_file_cancel_experiment and file_pair is None:
+        if self.task_file_cancel_experiment and file_group is None:
             from crank_lang.backends.c.task_file_single import single_read, emit_single_read
             single = single_read(body, self)
         for i, n in enumerate(body):
@@ -3139,7 +3140,7 @@ class CBackend(NativeBoundsFacts):
             if single and n is single[0]:
                 emit_single_read(self, single)
             else:
-                self.stmt(n, file_pair=pair_context, previous=body[i - 1] if i else None)
+                self.stmt(n, file_group=group_context, previous=body[i - 1] if i else None)
             self.repeated_indexes = frozenset()
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
@@ -3175,12 +3176,12 @@ class CBackend(NativeBoundsFacts):
         counters = ["uni_live_allocations", *(["uni_native_provider_runtime.live_allocations"] if self.provider_enabled else [])]
         return " + ".join(map(self.counter_value, counters))
 
-    def task_spawn(self, n, pair_executor=None):
+    def task_spawn(self, n, file_executor=None):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
         An ordinary pooled callee makes no observable effect (semantics/drop_calls.why_on_caller): it may
         allocate from the system heap and return an owned value, so the result is the same on any thread.
-        A validated experimental file pair instead supplies its executor and waits on the runtime guard. A read-only
+        A validated file read group instead supplies its executor and waits on the runtime guard. A read-only
         or mut parameter, such as a capture of a closure specialisation, travels as a pointer into
         the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
         the task before any statement that can leave it (the task_wait attribute)."""
@@ -3191,18 +3192,18 @@ class CBackend(NativeBoundsFacts):
         params = [p.attrs["type"] for p in fn.attrs["params"]]
         readonly = [bool(p.attrs.get("readonly")) for p in fn.attrs["params"]]
         lent = [p.attrs["mutable"] for p in fn.attrs["params"]]
-        # The experimental file pair can capture a whole fixed array or Buffer
+        # A guarded file read can capture a whole fixed array or Buffer
         # as a slice; the borrowed descriptor points at the original storage.
-        values = [self.borrow(arg.children[0]) if pair_executor is not None and mutable and param.name == "slice"
+        values = [self.borrow(arg.children[0]) if file_executor is not None and mutable and param.name == "slice"
                   else self.lent_address(arg.children[0], param) if mutable else self.readonly_address(arg, param) if by_address
                   else self.adapt(self.expr(arg), self.ty(arg), param)
                   for arg, param, by_address, mutable in zip(args, params, readonly, lent)]
         local = self.fresh(n.value)
         frame = self.fresh("task_frame")
         # Earlier spawns insert their thunks before the function signature.
-        # The experimental frames keep the unmodified signature as their key,
+        # The guarded frames keep the unmodified signature as their key,
         # so equal frame counters in two functions cannot share a thunk name.
-        origin = self.current_signature if pair_executor is not None else self.lines[0].partition(LINE_MARK)[0]
+        origin = self.current_signature if file_executor is not None else self.lines[0].partition(LINE_MARK)[0]
         key = sha256(f"{origin}|{frame}".encode()).hexdigest()[:12]
         symbol = self.function_symbols[name]
         fields = "".join(f" const {self.ctype(param)} *a{i};" if by_address else
@@ -3212,9 +3213,9 @@ class CBackend(NativeBoundsFacts):
             passed = (self.passed_argument(fn, p, argument) for p, argument in zip(fn.attrs["params"], arguments))
             return self.internal_call(name, f"{symbol}({', '.join(passed)})")
         forwarded = call([f"f->a{i}" for i in range(len(params))])
-        condition = "#if UNI_THREADS" if pair_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
+        condition = "#if UNI_THREADS" if file_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
         invoke = f"f->result = {forwarded};"
-        if pair_executor is not None and self.task_file_cancel_experiment:
+        if file_executor is not None and self.task_file_cancel_experiment:
             fields += " uni_task_file_slot slot;"
             invoke = ("uni_task_file_slot previous = uni_task_file_active; uni_task_file_active = f->slot; "
                       + invoke + " uni_task_file_active = previous;")
@@ -3234,8 +3235,8 @@ class CBackend(NativeBoundsFacts):
         for value, param, by_address, mutable in zip(values, params, readonly, lent):
             if not by_address and not mutable: self.clear(value, param)  # the frame or the callee owns a moved argument now
         self.env[n.value] = local
-        if pair_executor is not None:
-            return frame, local, pair_executor
+        if file_executor is not None:
+            return frame, local, file_executor
         self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, self.env[n.attrs["task_parallel"]])
 
     def lent_address(self, node, target):
@@ -3257,22 +3258,30 @@ class CBackend(NativeBoundsFacts):
         self.line("#endif")
 
     def task_file_wait(self, frames):
-        """Both source-order results become available before either implicit join."""
-        (first, left, executor), (second, right, _) = frames
+        """Finish all reads and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
-        left_fd = self.temporary(Ty("i32"), f"{first}.a0->f_handle")
-        right_fd = self.temporary(Ty("i32"), f"{second}.a0->f_handle")
-        # Only readable FileAccess values may trigger the extra identity
-        # lookups. The bundled calls still enforce their own rights in order.
-        executor = f"({executor} && ({first}.a0->f_rights & {second}.a0->f_rights & 1u))"
+        count = len(frames)
+        files = [self.temporary(Ty("i32"), f"{frame}.a0->f_handle") for frame, _, _ in frames]
+        # Check all rights before a single identity query. On refusal each
+        # bundled function still performs its own rights check in spawn order.
+        rights = " & ".join(f"{frame}.a0->f_rights" for frame, _, _ in frames)
+        executor = f"({frames[0][2]} && ({rights} & 1u))"
         if self.task_file_cancel_experiment:
-            executor = f"uni_task_file_prepare(&{first}.slot, &{second}.slot, {executor})"
-        self.line(f"uni_task_file_pair(&{first}.task, {left_fd}, &{second}.task, {right_fd}, {executor});")
-        self.line(f"{left} = {first}.result;")
-        self.line(f"{right} = {second}.result;")
+            slots = ", ".join(f"&{frame}.slot" for frame, _, _ in frames)
+            executor = f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor})"
+        if count == 2:
+            first, second = (frame for frame, _, _ in frames)
+            self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
+        else:
+            group = self.fresh("file_group")
+            tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
+            self.line(f"uni_task *{group}[] = {{{tasks}}};")
+            self.line(f"uni_task_file_group({group}, (int[]){{{', '.join(files)}}}, {count}, {executor});")
+        for frame, local, _ in frames:
+            self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
-    def stmt(self, n, file_pair=None, previous=None):
+    def stmt(self, n, file_group=None, previous=None):
         enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
@@ -3285,7 +3294,7 @@ class CBackend(NativeBoundsFacts):
         scope = self.scopes.current
         start = scope.mark()
         try:
-            self.emit_statement(n, file_pair=file_pair, previous=previous)
+            self.emit_statement(n, file_group=file_group, previous=previous)
             if n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
@@ -3297,15 +3306,14 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "while":
             self.learn_after_loop(n, entry)
 
-    def emit_statement(self, n, file_pair=None, previous=None):
-        if file_pair is not None:
-            (executor, first, second), frames = file_pair
-            if n is first or n is second:
-                frames.append(self.task_spawn(n, pair_executor=self.env[executor.value]))
+    def emit_statement(self, n, file_group=None, previous=None):
+        if file_group is not None:
+            group, frames = file_group
+            if any(n is spawn for spawn in group[1:]):
+                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value]))
+                if n is group[-1]:
+                    self.task_file_wait(frames)
                 return
-            if len(frames) == 2:
-                self.task_file_wait(frames)
-                frames.clear()
         k = n.kind
         if n.attrs.get("task_wait"):
             self.task_wait(n.attrs["task_wait"])
@@ -3398,7 +3406,7 @@ class CBackend(NativeBoundsFacts):
         elif k == "if" and n.attrs.get("match_scope"):
             latched = n.attrs.get("latched")
             if latched: self.loops[-1].latch = (len(self.scopes), self.fresh("loop_latch"))
-            self.block(n.attrs["body"], file_pair=self.file_pairs.get(id(n)) if self.file_pairs else None)
+            self.block(n.attrs["body"], file_group=self.file_groups.get(id(n)) if self.file_groups else None)
             if latched: self.line(f"{self.loops[-1].latch[1]}: ;")
         elif k == "if":
             condition = self.expr(n.children[0]); self.line(f"if ({condition})")
@@ -3799,10 +3807,10 @@ class CBackend(NativeBoundsFacts):
                 self.current_signature = signature
                 header = self.lines[-1]
                 self.joined, self.joined_exit = self.joined_arm(fn.children), None
-                self.file_pairs = None
+                self.file_groups = None
                 if self.task_file_pair_experiment and self.memory_limit is None:
-                    from crank_lang.semantics.task_file_candidates import native_file_read_pairs
-                    self.file_pairs = native_file_read_pairs(fn.children, self.ir)
+                    from crank_lang.semantics.task_file_candidates import native_file_read_groups
+                    self.file_groups = native_file_read_groups(fn.children, self.ir)
                 vector_body = self._native_simd_int and self.native_simd_body(fn)
                 self.block(fn.children)
                 if vector_body:
@@ -3951,6 +3959,8 @@ class CBackend(NativeBoundsFacts):
             if getattr(self, "_network_pipes", None) is not None:
                 source, sink = self._network_pipes
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
+                if self._network_request:
+                    header += "#define UNI_NET_REQUEST 1\n"
             header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
@@ -3960,6 +3970,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + self.runtime_text("c_files_runtime.h")
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
+        has_group = self.task_file_pair_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_file_group\(", body) for body in bodies)
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.file_read_deadlines:
@@ -3969,7 +3981,7 @@ class CBackend(NativeBoundsFacts):
                                  "task forwarding fs.read")
             header += "\n" + self.runtime_text("c_cancel_file_read.h")
             header += "\n" + self.runtime_text("c_task_file_cancel.h")
-        elif has_pair or has_single:
+        elif has_pair or has_group or has_single:
             # Keep source without eligible reads unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
             # A caller-only executor still needs the cancellation slots. The
@@ -3978,6 +3990,9 @@ class CBackend(NativeBoundsFacts):
             header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
                        f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
+            if has_group:
+                from crank_lang.semantics.task_file_candidates import MAX_FILE_READS
+                header += f"#define UNI_TASK_FILE_LIMIT {MAX_FILE_READS}\n"
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
             if has_single:
@@ -3991,8 +4006,11 @@ class CBackend(NativeBoundsFacts):
             if self.task_file_cancel_experiment:
                 header += "\n#if UNI_TASK_FILE_PAIR_ENABLED || defined(UNI_TASK_WIN_PIPE)\n"
                 header += self.runtime_text("c_task_file_cancel.h") + "\n#endif\n"
-            if has_pair:
-                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.runtime_text("c_task_file_identity.h") + "\n#endif\n"
+            if has_pair or has_group:
+                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.runtime_text("c_task_file_identity.h")
+                if has_group:
+                    header += "\n" + self.runtime_text("c_task_file_group.h")
+                header += "\n#endif\n"
         if getattr(self, "uses_dirs", False):
             header += "\n" + self.runtime_text("c_dir_runtime.h")
         # Inspect emitted bodies so cached function emission retains the dependency.
@@ -4226,7 +4244,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          _network_pipes=None,
+          _network_pipes=None, _network_request=False,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4390,6 +4408,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                 or _network_pipes[0] == _network_pipes[1]):
             raise ValueError("network grant requires two distinct private native pipe ends")
         emitter._network_pipes = _network_pipes
+        emitter._network_request = _network_request
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
@@ -4488,7 +4507,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                            ("module.c", source), ("module.d", dependencies)):
             (output / name).write_text(text)
             artifacts.append(output / name)
-        return artifacts, manifest
+        if build_facts:
+            from crank_lang.backends.c.build_facts import host_triple
+            emitter.build_facts = {"host": host_triple(), "target": "native", "emit": emit,
+                                   "profile": profile, "optimize": bool(optimize), "trap_reports": bool(trap_reports)}
+        return with_build_facts(artifacts), manifest
     if profile == "freestanding" and target == "native":
         artifacts = build_freestanding_native(emitter, source, manifest, compiler, output, optimize, no_trap=no_trap)
         if emitter.c_exports:
@@ -4496,7 +4519,15 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             (output / "module.hpp").write_text(cxx_module_header(emitter))
             (output / "module_ctypes.py").write_text(python_module(emitter))
             artifacts += [output / "module.h", output / "module.hpp", output / "module_ctypes.py"]
-        return artifacts, manifest
+        if build_facts:
+            from crank_lang.backends.c.build_facts import host_triple
+            from crank_lang.backends.c.native_build import tool_identity
+            tool = tool_identity(compiler)
+            emitter.build_facts = {"host": host_triple(), "target": tool["target"], "native_artifact": "object",
+                                   "clang": {"version": tool["version"], "target": tool["target"]},
+                                   "profile": profile, "optimize": bool(optimize), "no_trap": bool(no_trap),
+                                   "compile": emitter.freestanding_command}
+        return with_build_facts(artifacts), manifest
     if (foreign and not outside) or foreign_inputs or bitcode_inputs or libraries or foreign_headers:
         staging_parent = output.parent
         while not staging_parent.is_dir():
@@ -4596,7 +4627,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
     runtime = Path(__file__).resolve().parents[3] / "runtime/c"
     inputs.update(("runtime:" + name, digest_file(runtime / name)) for name in getattr(emitter, "runtime_headers", ()))
     selection = getattr(emitter, "borrowed_dispatch", None)
-    return [*artifacts, write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=selection)]
+    return [*artifacts, write_build_facts(output, facts, inputs, artifacts, borrowed_dispatch=selection,
+                                          lock_sha256=emitter.lock_sha256)]
 
 
 def _build_emitted_native(emitter, source, manifest, output, *, native_artifact,
@@ -4828,8 +4860,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
-    library_options = [item["path"] if native == MACHO and item["name"] == "c" else f"-l{item['name']}"
-                       for item in libraries]
+    library_options = native.library_options(libraries)
     if getattr(emitter, "uses_random", False):
         library_options += native.random_library()
     if native_artifact != "exe":

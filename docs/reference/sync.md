@@ -26,9 +26,9 @@ test "last message survives the sender" {
 ## Choosing the message type
 
 Use `sync.channel_of(T, capacity, mut allocator)` for a `sync.TypedChannel(T)`.
-The accepted message types are `bool`, `usize`, and the signed and unsigned
+The accepted scalar message types are `bool`, `usize`, and the signed and unsigned
 8-, 16-, 32- and 64-bit integers. Each message occupies one atomic cell
-of its own width. The constructor rejects floats, records, owners and
+of its own width. This scalar constructor rejects floats, records, owners and
 other unsupported types at compile time. Sending a different type requires
 an explicit conversion.
 
@@ -51,13 +51,56 @@ corresponding `u64` types. All operations infer the message type from the
 channel or endpoint. See the [signed byte task example](../../tests/pass/sync-channel-typed.crk)
 for a producer and consumer using separate endpoints.
 
+## Four-field records
+
+Use `sync.record_channel(A, B, C, D, capacity, mut allocator)` for a
+`sync.RecordChannel(A, B, C, D)`. Each of the four field types independently
+selects one of the scalar types above. A message is a
+`sync.Record(A, B, C, D)` with fields `first`, `second`, `third` and `fourth`,
+in that order. The constructor rejects owners, capabilities, borrowed views,
+floats and nested records at compile time. Convert application records to
+these four fields explicitly.
+
+```crk test
+import "core:sync"
+
+test "last sensor reading survives close" {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(u64, u8, i16, bool, 2, mut heap)
+    let tx = try sync.record_sender(ch)
+    let rx = try sync.record_receiver(ch)
+    let reading = sync.Record(u64, u8, i16, bool) { first: 101, second: 7, third: -32, fourth: true }
+    try sync.send_record(tx, reading)
+    try sync.close_record_sender(tx)
+    let value = try sync.receive_record(rx)
+    assert_equal(value.first, 101)
+    assert_equal(value.second, 7)
+    assert_equal(value.third, -32)
+    assert(value.fourth)
+    try sync.close_record_receiver(rx)
+}
+```
+
+The `sync.RecordSender(A, B, C, D)` and `sync.RecordReceiver(A, B, C, D)`
+endpoints have the same lifetime and checked outcomes as the scalar ends
+below. The sender stores all four fields before publishing the tail.
+The receiver loads all four before advancing the head, so a slot cannot be
+reused midway through a read. Cancellation can prevent a task from starting
+or stop it at a cancellation check. It cannot undo a published message.
+See the [producer and consumer](../../tests/pass/sync-channel-records.crk)
+for a complete example.
+
 ## Capacity and lifetime
 
 The constructor allocates the backing storage.
 Zero capacity and overflow of the slot count fail with `InvalidCapacity`.
 An allocation failure returns `OutOfMemory`. The channel stores four atomic
 `u64` control words inline. Its buffer holds one spare slot and one slot
-per message, each an atomic cell of the selected type.
+per message. A scalar slot is one atomic cell. A record slot holds four
+naturally aligned atomic cells in field order. The slot stride includes all
+padding required by the most aligned cell. The allocator checks the count
+against the allocation limit divided by this stride before multiplying.
+Exceeding the byte limit returns `OutOfMemory`. No padding is transmitted.
 Operations after construction do not grow the buffer or allocate.
 
 Call `sync.sender(ch)` and `sync.receiver(ch)` in either order. The channel

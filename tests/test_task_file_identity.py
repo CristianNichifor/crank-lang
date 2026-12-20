@@ -12,6 +12,7 @@ from tools.checks.conformance import checked
 ROOT = Path(__file__).resolve().parents[1]
 
 POSIX_FIXTURE = r'''
+#define UNI_TASK_FILE_LIMIT 8
 #include "c_task_file_identity.h"
 #include <assert.h>
 #include <fcntl.h>
@@ -52,6 +53,20 @@ int main(void) {
     assert(replacement>=0);
     assert(uni_task_files_independent(a,replacement));
     assert(!uni_task_files_independent(a,hardlink));
+
+    /* Guard every member, even when the first two would pass on their own.
+       Replacing a path leaves its old hard link and duplicate aliased. */
+    int files[4]={a,b,replacement,-1};
+    errno=EDOM;
+    assert(uni_task_files_distinct(files,3));
+    assert(!uni_task_files_distinct(files,4));
+    files[3]=copied;
+    assert(!uni_task_files_distinct(files,4));
+    files[3]=hardlink;
+    assert(!uni_task_files_distinct(files,4));
+    files[3]=ends[0];
+    assert(!uni_task_files_distinct(files,4));
+    assert(errno==EDOM && lseek(copied,0,SEEK_CUR)==1 && lseek(b,0,SEEK_CUR)==2);
 
     assert(close(a)==0 && close(b)==0 && close(reopened)==0 && close(copied)==0);
     assert(close(hardlink)==0 && close(folder)==0 && close(replacement)==0);

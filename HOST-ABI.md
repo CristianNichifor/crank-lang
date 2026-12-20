@@ -338,7 +338,7 @@ the module does, and a host may ignore them.
 For a debugger, build with
 `./crank build main.crk --target wasm --wasm-backend direct --dwarf -o out`.
 This implies `--line-table` and adds DWARF 4 line and function information
-and locations for scalar locals with a verified slot and live range.
+and locations for eligible parameters and locals.
 By-value numeric and boolean parameters carry their Crank types when
 the Wasm slot matches. Narrow integers and booleans retain their source
 byte sizes in an i32 slot. For a numeric or boolean `ref` parameter
@@ -349,12 +349,15 @@ first possible lend of the address. If that lend is inside a loop, the
 location ends before the outermost enclosing loop. A parameter location
 also ends at the first possible overwrite of its ABI slot.
 
-For a shared `ref` to a nonempty, non-generic record of numeric and
-boolean fields, the debugger reads the record at the caller's address
-under the same slot lifetime rule. The record's byte size and each named
-member's type and byte offset follow the wasm32 storage layout, including
-padding from `align(N)`. Nested records, by-value and `mut` record parameters,
-and record locals have no member information.
+For a `ref` or `mut` record parameter the debugger reads the caller's
+storage. A by-value parameter can expose its snapshot when the callee
+reads it directly at the incoming address. Both follow the same ABI slot
+lifetime rule. Nonempty records can nest other records, numeric and boolean
+fields, nonempty fixed arrays and supported view descriptors. The debugger
+uses each field's wasm32 offset and byte size, including padding from `align(N)`. A view
+descriptor exposes a typed wasm32 `data` pointer and a `usize` length
+(`len`). If any field lacks a complete type, the parameter retains its raw
+Wasm location.
 
 A scalar declared inside a nested `if`, `else` or `while` becomes visible
 after initialization and leaves scope at the arm or loop boundary. The
@@ -367,15 +370,24 @@ and before the step writes the next index. A `continue` leaves the body
 before the step. Match arms expose scalar locals and positional payloads
 when the emitted branch bounds their lifetime.
 
-For an address-taken numeric or boolean local, the debugger reads linear
-memory at the Wasm frame pointer plus the slot's byte offset. This includes
-updates through a mutable borrow. The location starts after a unique
-initializer store in the declaring scope and ends at the scope boundary or
-first possible stack restore, whichever comes first. A return in an earlier
-arm can restore the stack without hiding declarations in a later arm.
+For an address-taken numeric or boolean local or an eligible record local,
+the debugger reads linear memory at the Wasm frame pointer plus the slot's
+byte offset. This includes updates through a mutable borrow. The location
+starts after the entire initializer matches uniquely in the declaring scope
+and ends at the scope boundary or first possible stack restore, whichever
+comes first. A return in an earlier arm can restore the stack without
+hiding declarations in a later arm.
 On a loop backedge, the local remains hidden until the next iteration
-initializes it. Ambiguous initializers, aliases and declarations
-without a surviving scope may be omitted.
+initializes it.
+
+A scoped mutable alias of a stable place or an immutable record bound to
+a shared element can expose the captured address after its single verified
+pointer assignment. Writes through the alias update the displayed value.
+The location ends at the enclosing scope boundary or first possible stack
+restore. Local records and aliases containing views, aliases into resizable
+buffers, ambiguous initializers and declarations without a surviving scope
+can be omitted.
+
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.
 The option supports hosted debug core modules, including WASI, and rejects

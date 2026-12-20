@@ -1,24 +1,47 @@
-/* Guard for an opt-in file-read pair. Both descriptors must remain
-   exclusively held until the batch finishes. This tests the opened objects,
-   without reading a path, moving a file position, or taking ownership. The
-   caller still has to prove the task, buffer and ordering rules. */
+/* Check the opened objects without reading a path, moving a file position
+   or taking ownership. The caller holds all loans through the group wait. */
 #if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))
 #define UNI_TASK_FILE_IDENTITY_SUPPORTED 1
-#include <errno.h>
-#include <sys/stat.h>
-static inline int uni_task_files_independent(int left, int right) {
-    if (left<0 || right<0 || left==right) return 0;
-    int saved=errno;
-    struct stat a, b;
-    int independent=!fstat(left,&a) && S_ISREG(a.st_mode) && a.st_ino
-#ifdef UNI_TASK_FILE_CANCEL_ENABLED
-        /* A stop during the first lookup rules out another host call. */
-        && !uni_task_file_guard_stopped()
+#ifndef UNI_TASK_FILE_LIMIT
+#define UNI_TASK_FILE_LIMIT 2
 #endif
-        && !fstat(right,&b) && S_ISREG(b.st_mode) && b.st_ino
-        && (a.st_dev!=b.st_dev || a.st_ino!=b.st_ino);
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+static inline int uni_task_files_distinct(const int *files, unsigned count) {
+    if (count<2 || count>UNI_TASK_FILE_LIMIT) return 0;
+    for (unsigned i=0; i<count; ++i) {
+        if (files[i]<0) return 0;
+        for (unsigned j=0; j<i; ++j)
+            if (files[i]==files[j]) return 0;
+    }
+    int saved=errno;
+    struct { dev_t device; ino_t inode; } identity[UNI_TASK_FILE_LIMIT];
+    int independent=1;
+    for (unsigned i=0; i<count && independent; ++i) {
+#ifdef UNI_TASK_FILE_CANCEL_ENABLED
+        /* A stop during a lookup rules out another host call. */
+        if (i && uni_task_file_guard_stopped()) { independent=0; break; }
+#endif
+        struct stat info;
+        if (fstat(files[i],&info) || !S_ISREG(info.st_mode) || !info.st_ino) {
+            independent=0;
+            break;
+        }
+        identity[i].device=info.st_dev;
+        identity[i].inode=info.st_ino;
+        for (unsigned j=0; j<i; ++j)
+            if (info.st_dev==identity[j].device && info.st_ino==identity[j].inode) {
+                independent=0;
+                break;
+            }
+    }
     errno=saved;
     return independent;
+}
+static inline int uni_task_files_independent(int left, int right) {
+    const int pair[2]={left,right};
+    return uni_task_files_distinct(pair,2);
 }
 #else
 #define UNI_TASK_FILE_IDENTITY_SUPPORTED 0

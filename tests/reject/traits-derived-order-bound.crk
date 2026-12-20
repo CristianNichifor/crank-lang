@@ -1,0 +1,10 @@
+// expect: E223
+import "core:sort"
+type Box(comptime T: Type) { n: T }
+impl(comptime T: Type) sort.Ordered for Box(T) where T: sort.Ordered {
+    fn less(self: ref Self, other: ref Self) -> bool { return sort.Ordered.less(self.n, other.n) }
+}
+enum Item { End, Value(Box(str)) }
+impl Equal for Item from fields
+impl sort.Ordered for Item from fields
+fn main() {}

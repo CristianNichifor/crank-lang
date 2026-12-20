@@ -1,0 +1,77 @@
+// The generated payload bindings must not capture this namespace.
+import "core:sort" as left
+import support.derived_order.{Key, Box}
+
+type Rank { priority: i32, stamp: u32 }
+type Row { rank: Rank, slot: u32 }
+enum Event { Stop, RowData(Row), Point { x: i32, y: i32 }, End }
+enum Single { Data(i32) }
+type Empty {}
+
+impl left.Ordered for Row from fields
+impl left.Ordered for Event from fields
+impl left.Ordered for Single from fields
+impl left.Ordered for Empty from fields
+impl Equal for Rank from fields
+impl Equal for Row from fields
+impl Equal for Event from fields
+impl Equal for Single from fields
+impl Equal for Empty from fields
+
+// Higher priority first. Ties ignore stamp even though Equal compares it.
+impl left.Ordered for Rank {
+    fn less(self: ref Self, other: ref Self) -> bool { return self.priority > other.priority }
+}
+
+fn row(priority: i32, stamp: u32, slot: u32) -> Row {
+    return Row { rank: Rank { priority: priority, stamp: stamp }, slot: slot }
+}
+
+fn before(comptime T: Type, a: ref T, b: ref T) -> bool where T: left.Ordered {
+    return left.Ordered.less(a, b)
+}
+
+fn main() {
+    let a = row(9, 8, 1)
+    let b = row(9, 3, 2)
+    print(before(a, b), before(b, a), before(Event.RowData(b), Event.End))
+}
+
+test "derived records use both directions of the field ordering to detect ties" {
+    let a = row(9, 8, 1)
+    let b = row(9, 3, 2)
+    let c = row(1, 0, 0)
+    assert(before(a, b))
+    assert(before(b, a) == false)
+    assert(before(b, c))
+    assert(before(c, b) == false)
+    assert(before(a, a) == false)
+    assert(before(Empty {}, Empty {}) == false)
+    mut rows = [3]Row { c, b, a }
+    left.unstable(Row, mut rows)
+    assert(rows[0] == a and rows[1] == b and rows[2] == c)
+}
+
+test "variants sort by declaration order then by active payload" {
+    let a = Event.RowData(row(7, 0, 2))
+    let b = Event.RowData(row(1, 0, 1))
+    let c = Event.Point { x: -1, y: 3 }
+    let d = Event.Point { x: -1, y: 5 }
+    let e = Event.Point { x: 0, y: 1 }
+    let events = [7]Event { Event.Stop, a, b, c, d, e, Event.End }
+    for i in 0..events.len {
+        for j in 0..events.len {
+            assert_equal(before(events[i], events[j]), i < j)
+        }
+    }
+    assert(before(Single.Data(1), Single.Data(2)))
+}
+
+test "ordering a generic field uses its imported bounded impl" {
+    let a = Key { first: Box(i32) { n: 1 }, second: 2 }
+    let b = Key { first: Box(i32) { n: 2 }, second: 1 }
+    let c = Key { first: Box(i32) { n: 2 }, second: 3 }
+    assert(before(a, b))
+    assert(before(b, c))
+    assert(before(c, a) == false)
+}

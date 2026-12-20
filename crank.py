@@ -533,7 +533,7 @@ def run_command(folders):
     s.add_argument("--file-read-deadlines", action="store_true",
                    help="Apply time.cancel_after to an exclusive single-task read on hosted native Linux or macOS. Requires exclusive FIFO read access")
     s.add_argument("--parallel-file-reads", action="store_true",
-                   help="Allow independent regular-file read pairs on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
+                   help="Allow groups of 2 to 8 independent regular-file reads on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
                         "(hosted --target native on x86-64 or AArch64)")
@@ -689,7 +689,8 @@ def run_command(folders):
                     fuzz_parser.error("--replay cannot use --count or --profile")
                 return run_replay_cli(fuzz_parser, args)
             count = 1 if args.count is None else args.count
-            return run_cli(args.seed or 0, count, args.profile or "mixed", args.release, args.json, args.minimize)
+            return run_cli(args.seed or 0, count, args.profile or "mixed", args.release, args.json, args.minimize,
+                           steps=args.steps, trials=args.trials)
         if args.command == "profile": return profile(args)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules

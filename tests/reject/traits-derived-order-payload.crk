@@ -1,0 +1,8 @@
+// expect: E223
+import "core:sort"
+type Missing { n: i32 }
+enum Item { End, Value { index: u8, data: Missing } }
+impl Equal for Missing from fields
+impl Equal for Item from fields
+impl sort.Ordered for Item from fields
+fn main() {}

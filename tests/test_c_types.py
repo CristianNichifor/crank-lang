@@ -229,14 +229,22 @@ class CTypesTests(unittest.TestCase):
             self.assertEqual(report['link_libraries'][0]['path'], str(stub))
             self.assertTrue(all(str(stub) in command for command in report['commands']))
 
-    @unittest.skipUnless(ZLIB.is_file(), 'zlib.h required')
+    @unittest.skipUnless(sys.platform == 'darwin' or ZLIB.is_file(), 'zlib.h required')
     def test_zlib_matches_its_header_and_is_in_the_report(self):
-        outputs = self.run_both(CRC, '--link-library', 'z', '--foreign-header', ZLIB, link=['-lz'])
+        source, header, option = CRC, ZLIB, '-lz'
+        if sys.platform == 'darwin':
+            # zlib's uLong matches size_t here. uint64_t is unsigned long long.
+            source = CRC.replace('u64', 'usize')
+            sdk = macos_sdk()
+            header, option = sdk / 'usr/include/zlib.h', str(sdk / 'usr/lib/libz.tbd')
+        outputs = self.run_both(source, '--link-library', 'z', '--foreign-header', header, link=['-lz'])
         self.assertEqual(set(outputs), {f'{0xCBF43926}\n'})
         report = json.loads((self.root / 'out/module.native.json').read_text())
         self.assertEqual([item['name'] for item in report['link_libraries']], ['z'])
         self.assertTrue(Path(report['link_libraries'][0]['resolved_path']).is_file())
-        self.assertTrue(all('-lz' in command for command in report['commands']))
+        if sys.platform == 'darwin':
+            self.assertEqual(report['link_libraries'][0]['path'], option)
+        self.assertTrue(all(option in command for command in report['commands']))
 
     def test_a_byte_pointer_is_not_a_char_pointer(self):
         source = LIBRARIES.replace('Ptr(c.Char)', 'Ptr(u8)').replace('c.cast(c.pointer_of(text), c.Char)', 'c.pointer_of(text)')

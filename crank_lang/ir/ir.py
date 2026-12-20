@@ -173,6 +173,7 @@ class Lowerer:
             self._function_reuse.disabled |= self.ir.source_native_only_token is not None
         if hasattr(checker, "source_inputs"):
             self.ir.source_inputs = dict(checker.source_inputs)
+            self.ir.lock_sha256 = getattr(checker, "lock_sha256", None)
         # The roots that name a source file without its folder (module.ir.json, build.json).
         # Plain strings: the IR holds no Path (canonical IR fingerprints).
         folder = getattr(checker, "source_folder", None)

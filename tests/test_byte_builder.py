@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.shared.backend_cleanup import DestructionPlans, ReleaseBuffer
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from tools.checks.conformance import checked
@@ -82,7 +83,7 @@ class ByteBuilderTests(unittest.TestCase):
         direct = self.directory / 'direct'
         build(ir, clang, optimize=True)
         build_direct(ir, direct)
-        for command in ([sys.executable, ROOT/'crank','run',FIXTURE], [clang/'program']):
+        for command in ([sys.executable, ROOT/'crank','run',FIXTURE], [clang / host_target().program_name]):
             with self.subTest(command=command):
                 run = subprocess.run(command, capture_output=True, timeout=30)
                 self.assertEqual((run.returncode,run.stdout), (0,b'\x00\xff'), run.stderr)

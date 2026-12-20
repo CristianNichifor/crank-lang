@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.tooling.compiler_profile import CompilerProfiler
 from crank_lang.frontend.frontend import compile_source
 
@@ -155,7 +156,7 @@ class CompilerProfileTests(unittest.TestCase):
             self.assertEqual(two["counters"]["native_objects_reused"],one["counters"]["native_objects_compiled"])
             phases = {event["phase"] for event in one["events"]}
             self.assertTrue({"native compilation","link","lower","specialization checking"} <= phases)
-            self.assertEqual(subprocess.check_output([root/"build/program"],text=True),"7\n")
+            self.assertEqual(subprocess.check_output([root / "build" / host_target().program_name],text=True),"7\n")
 
 
 if __name__ == "__main__":
