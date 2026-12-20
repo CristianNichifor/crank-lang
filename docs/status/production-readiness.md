@@ -111,7 +111,10 @@ an option that depends on its runtime.
 - The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
   can accept up to eight explicitly granted peers in order on an inherited
   listener. Each client gets a fresh guest. With `--parallel-peers`, all
-  sessions start after the entire grant list has been admitted. The first
+  sessions start after the entire grant list has been admitted. With
+  [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
+  the launcher admits up to 32 exact grants as slots become available.
+  It runs at most eight guests at once. The first
   failure in grant order determines the result after all sessions finish.
 - On Linux with `/proc/self/fd`, `--scratch-files` gives each guest a fresh
   directory. The [TCP example](../../tools/connected_stream/reverse.crk)

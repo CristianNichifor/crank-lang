@@ -135,7 +135,10 @@ passed by POSIX descriptor or Windows socket sharing. Crank programs
 read and write through `core:io` on all four backends. On POSIX, the host
 can use an inherited listener and [ordered peer grants](tools/connected_stream/README.md#accept-in-order-on-posix)
 to serve up to eight connections, each in a fresh guest. Add `--parallel-peers`
-to admit the full list before running the guests concurrently. The
+to admit the full list before running the guests concurrently. Use
+[`--peer-workers N`](tools/connected_stream/README.md#start-guests-as-peers-arrive)
+to start guests as peers arrive, with up to 32 ordered grants and at most
+eight active guests. The
 [name table](tools/connected_stream/names.md) can select a destination
 from an explicit mapping. Its numeric peer grant is still required. Run
 `./crank-stream --help` for options.
