@@ -64,9 +64,9 @@ class ReproducibleBuilds(unittest.TestCase):
         resolved = shutil.which(linker)
         if not resolved:
             self.skipTest("Mach-O cross-linking requires ld64.lld")
-        # A versioned Clang can find its sibling linker outside PATH. Give
-        # the simulated Darwin host the same tool directory for its LTO check.
-        path = os.pathsep.join((str(Path(resolved).parent), os.environ.get("PATH", "")))
+        # Clang can find its sibling linker outside PATH. Append its directory
+        # for the Darwin LTO check without shadowing the Clang we just queried.
+        path = os.pathsep.join((os.environ["PATH"], str(Path(resolved).parent)))
         self.enterContext(patch.dict(os.environ, PATH=path))
         return driver
 
