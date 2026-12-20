@@ -3273,6 +3273,10 @@ class CBackend(NativeBoundsFacts):
     # The private write probe overrides selection and the required FileAccess
     # right together. Public builds only admit reads.
     task_file_right = 1
+    task_file_target = "!defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
+
+    def task_file_identity(self):
+        return self.runtime_text("c_task_file_identity.h")
 
     def task_file_groups(self, fn):
         from crank_lang.semantics.task_file_candidates import native_file_read_groups
@@ -4042,7 +4046,7 @@ class CBackend(NativeBoundsFacts):
             # A caller-only executor still needs the cancellation slots. The
             # runtime skips the identity guard and pool with fewer than two threads.
             minimum = 1 if self.task_file_cancel_experiment else 2
-            header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
+            header += (f"\n#if {self.task_file_target}"
                        f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if has_group:
@@ -4062,7 +4066,7 @@ class CBackend(NativeBoundsFacts):
                 header += "\n#if UNI_TASK_FILE_PAIR_ENABLED || defined(UNI_TASK_WIN_PIPE)\n"
                 header += self.runtime_text("c_task_file_cancel.h") + "\n#endif\n"
             if has_pair or has_group:
-                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.runtime_text("c_task_file_identity.h")
+                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.task_file_identity()
                 if has_group:
                     header += "\n" + self.runtime_text("c_task_file_group.h")
                 header += "\n#endif\n"
