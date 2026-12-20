@@ -595,7 +595,7 @@ def run_command(folders):
                              help="Mixed programs (default), check-elision boundaries, or integer SIMD operations")
     fuzz_parser.add_argument("--release", action="store_true", help="Use optimized Clang builds")
     fuzz_parser.add_argument("--minimize", action="store_true",
-                             help="Reduce a divergent program or stdin with up to 32 deletion trials")
+                             help="Reduce a divergent program or stdin, including step-limited stdin (up to 32 trials)")
     fuzz_parser.add_argument("--json", action="store_true", help="Emit a machine-readable report and replay commands")
     s = sub.add_parser("profile", help="Measure a program's allocations or the compiler's phases", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
