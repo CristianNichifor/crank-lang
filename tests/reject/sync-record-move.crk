@@ -1,0 +1,13 @@
+// expect: E715
+import "core:sync"
+
+fn release(ch: sync.RecordChannel(i8, bool, u16, usize)) {}
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(i8, bool, u16, usize, 1, mut heap)
+    let rx = try sync.record_receiver(ch)
+    release(move ch)
+    let value = try sync.receive_record(rx)
+    print(value.first)
+}

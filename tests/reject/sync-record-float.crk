@@ -1,0 +1,7 @@
+// expect: E223
+import "core:sync"
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.record_channel(u8, bool, i16, f64, 1, mut heap)
+}
