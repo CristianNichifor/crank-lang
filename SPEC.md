@@ -1731,7 +1731,17 @@ terminates and reaps the direct child and discards both captures.
 reaping may extend past the budget. The host never relaunches automatically.
 The time budget does not bound descendants or temporary storage.
 
-For `process.run_limited` and `process.run_timeout`, `limit` bounds the
+On Linux, `process.run_group_timeout` takes the same arguments and uses the
+same wait budget as `run_timeout`. It starts the child in a new session.
+On expiry or a capture failure while the child is running, the host sends
+`SIGKILL` to the initial process group before reaping the direct child.
+Only the direct child is waited for. Helpers that leave the group or change
+credentials may survive. A normal direct-child exit ends the wait without a
+group signal. Embedders must leave the default `SIGCHLD` disposition in place
+and reserve reaping this child to the runtime. Native execution requires
+`POSIX_SPAWN_SETSID`. Unsupported hosts return `Failed` before launch.
+
+For `process.run_limited` and both timed operations, `limit` bounds the
 bytes appended from each stream separately. On Linux, with a limit below
 the maximum `usize`, the interpreter and hosted native runtime drain both
 streams through nonseekable pipes. Each temporary file holds at most
@@ -1749,7 +1759,11 @@ Wasm is **E209**, including WASI. Reachable network calls under the
 freestanding profile are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the
-  [launcher](tools/connected_stream/README.md).
+  [launcher](tools/connected_stream/README.md). On POSIX a launcher with an
+  inherited listener can serve up to eight distinct numeric peers in a
+  specified order. Each accepted source address and port must match the next
+  grant. Each connection gets a fresh guest. A setup, relay or guest failure
+  ends the sequence. No guest receives the listener.
 - On POSIX, the launcher can authorize one [guest endpoint request](tools/connected_stream/guest-endpoints.md).
   `net.dial(move system, peer)` requests a connection to the exact numeric
   peer granted by `--network --guest-dial --peer PEER`.
@@ -2757,7 +2771,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`, `run_limited` and `run_timeout` start another program of the host (`core:process`) |
+| `process` | `process.run`, `run_limited`, `run_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
@@ -2950,6 +2964,11 @@ compared as a trap outcome, not by runtime-specific diagnostic text. Current exe
 uses Node, with additional host/capability checks through SpiderMonkey when GJS is
 available. The [WASI stream filter](docs/guides/wasi-held-streams.md)
 runs byte transforms under Wasmtime with explicit stream grants.
+With `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT`, the host opens a regular
+input file and creates a new output file exclusively. Each name must be a
+single filename in its granted directory. This mode inherits no standard
+streams. The transform receives bytes only. A failure can leave partial
+output in the new file.
 
 ## Native scalar C imports
 
@@ -3414,6 +3433,16 @@ or `own fn`; other programs are checked once and compile unchanged.
 ## Concrete generic data
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
+
+A generic record or enum may put trait bounds after its parameter list, as in
+`type Key(comptime T: Type) where T: sort.Ordered { value: T }` after
+`import "core:sort"`. Separate parameter bounds with commas and combine
+traits with `+`. Each bound names a declared type parameter and a trait
+visible in the declaring module (E220). Every concrete application must
+satisfy all its bounds (E223), including nested applications and those first
+formed during function specialization. A symbolic use can defer that check
+until specialization. A function's own bounds determine the methods it may
+use on its type parameters.
 
 Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Defaults and integer data parameters are deferred.
 
@@ -4229,6 +4258,22 @@ using the padded slot stride. Zero or slot-count overflow fails with
 `InvalidCapacity`. Byte-limit or allocation failure returns `OutOfMemory`.
 Operations after construction do not allocate.
 
+`sync.block_channel(T, width, capacity, mut allocator)` constructs a
+`sync.BlockChannel(T)` for the same scalar types as `channel_of`. Each
+message occupies `width` consecutive atomic cells. Zero width, zero
+capacity or overflow of `(capacity + 1) * width` fails with
+`InvalidCapacity`. The usual allocation byte limit applies.
+`sync.block_sender` and `sync.block_receiver` grant one `sync.BlockSender(T)`
+and one `sync.BlockReceiver(T)` with the scalar lifetime and closure rules.
+Close explicitly with `sync.close_block_sender` or `sync.close_block_receiver`.
+Both `sync.send_block(tx, input)` and `sync.receive_block(rx, mut output)`
+return `sync.BlockError!void`. `BlockError` includes `sync.Error` and adds
+`WrongWidth` for slices of any length other than `width`, checked before
+endpoint admission. Neither operation allocates or retains a borrow.
+A failed receive leaves the output untouched. The sender publishes one
+complete block at a time. The receiver advances the head only after
+copying the entire block.
+
 ## Cancellation tokens (slice C2)
 
 - `task.Cancel` is a copyable token. `let cancel = task.cancel_token(scope)`
@@ -4384,7 +4429,10 @@ module declares or selects, or one through its module's namespace:
 `where T: parse.Parse`, `impl shapes.Area for Square` (E220 for an unknown
 trait, E204 for one that is not exported). An impl is checked against that
 trait's resolved signature. A method is callable where its trait is in scope:
-declared, imported or named through its namespace by the calling module. Impls themselves are global and are never imported.
+declared, imported or named through its namespace by the calling module.
+For example, `sort.Ordered.less(a, b)` needs only the namespace import and
+an applicable impl. The caller need not also declare an impl or bound on the
+trait. Impls themselves are global and are never imported.
 
 Coherence: a program has at most one impl per `(trait, type)`, both resolved to
 their declarations (E226). Orphan rule: an impl lives in the module that
@@ -4483,15 +4531,15 @@ heads, the ordering bounds must imply the equality bounds (E229). Calls
 specialize the generated method like any other generic impl. Deriving
 `Ordered` for generic enums or `Equal` for generic types remains E220.
 
-Trait parameters, associated types of a concrete type, field derivation
-for `Hash` and `Describe`, and bounds on data declarations remain open.
+Trait parameters, associated types of a concrete type and field derivation
+for `Hash` and `Describe` remain open.
 
 ## Borrowed trait parameters
 
 A non-generic ordinary function may take a shared `ref dyn Shape` or
 exclusive `mut dyn Shape` parameter. Pass `dyn(Shape, ref c)` or
 `dyn(Shape, mut c)` directly at the call site. The name `c` must denote a
-plain record with concrete implementations of all methods (E223 for a
+plain record implementing the trait and its supertraits (E223 for a
 missing implementation). A mutable view needs a writable place (E110) and
 the usual exclusive loan of that place (E172). The view cannot change
 receiver mode.
@@ -4515,10 +4563,14 @@ cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
 `mut Self` and any additional arguments are by-value integers, floats or
-booleans. The result is one of those scalars or `void`. A capability
-requirement, another occurrence of `Self`, an associated type in the
-signature or a compile-time argument rules out the method (E228).
-A concrete override is required for a default method.
+booleans. The result is one of those scalars or `void`, optionally wrapped
+in one or more typed error results. Each layer retains its declared error
+type. A capability requirement, another occurrence of `Self`, an associated
+type in the signature or a compile-time argument rules out the method
+(E228). Each slot selects the same implementation as a direct call on the
+concrete receiver. A matching override takes precedence over a default
+body, including for inherited methods. A generic implementation is
+specialized for the concrete receiver.
 
 An immutable local may borrow a named record in a non-generic function
 with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
