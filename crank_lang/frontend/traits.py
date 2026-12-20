@@ -211,7 +211,7 @@ def _marker(impl, head):
     return m
 
 
-DERIVABLE = {"Equal", "Hash", "Ordered"}
+DERIVABLE = {"Describe", "Equal", "Hash", "Ordered"}
 
 
 def _lacks_equal(ty, decls, equal_types):
@@ -354,6 +354,47 @@ def _hash_body(decl, trait, decls, sites):
     return "\n".join(lines)
 
 
+def _describe_body(decl, trait, decls, sites):
+    """Emit checked writer calls in field order without staging an intermediate string."""
+    lines = []
+    module = trait.rsplit(".", 1)[0]
+
+    def text(value):
+        lines.append(f'try {module}.text(mut m00__out, "{value}")')
+
+    def describe(value, label, token):
+        sites[len(lines) + 2] = (label, token)
+        lines.append(f"try {trait}.describe({value}, mut m00__out)")
+
+    def fields(record, owner, base):
+        text(owner + " {")
+        for index, field in enumerate(record.children):
+            text((", " if index else " ") + field.value + ": ")
+            describe(f"{base}.{field.value}", f"Field {field.value} of {owner}", field.token)
+        text(" }")
+
+    if decl.kind == "type":
+        fields(decl, decl.value, "m00__self")
+    else:
+        lines.append("match borrow m00__self {")
+        for variant in decl.children:
+            tag = f"{decl.value}.{variant.value}"
+            payload = variant.attrs["type"]
+            pattern = tag if payload == VOID else f"{tag}(m00__payload)"
+            lines.append(pattern + " {")
+            if "named_fields" in variant.attrs:
+                fields(decls[payload.name], tag, "m00__payload")
+            elif payload != VOID:
+                text(tag + "(")
+                describe("m00__payload", f"Variant {tag}", variant.token)
+                text(")")
+            else:
+                text(tag)
+            lines.append("}")
+        lines.append("}")
+    return "\n".join(lines)
+
+
 def _from_fields(n, decls, equal_types, report, written=frozenset()):
     """Give an impl written from fields its generated methods; False after a diagnostic."""
     from crank_lang.frontend.frontend import Parser
@@ -361,7 +402,7 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     if trait not in DERIVABLE:
         report("E220", f"Only {', '.join(sorted(DERIVABLE))} can be implemented from fields", n.token); return False
     decl = decls.get(head.name)
-    if trait in {"Hash", "Ordered"} and n.attrs["generics"]:
+    if trait in {"Describe", "Hash", "Ordered"} and n.attrs["generics"]:
         if decl is None or decl.kind != "type" or not decl.attrs.get("type_params"):
             report("E220", f"A generic {trait} impl from fields needs a generic record declared in this module",
                    n.token); return False
@@ -369,7 +410,14 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
     sites = {}
-    if trait == "Hash":
+    if trait == "Describe":
+        if "." not in n.value:
+            report("E220", "Description from fields requires Describe from core:format", n.token)
+            return False
+        module = n.value.rsplit(".", 1)[0]
+        signature = f"describe(m00__self: ref {head}, m00__out: mut {module}.Writer) -> {module}.Error!void"
+        body = _describe_body(decl, n.value, decls, sites)
+    elif trait == "Hash":
         signature = f"hash(m00__self: ref {head}) -> u64"
         body = _hash_body(decl, n.value, decls, sites)
     elif trait == "Ordered":
@@ -603,6 +651,11 @@ def index(checker):
         # Check before specializing, while trait declarations are still present.
         if trait in supers:
             dispatcher = dispatch.get(fn.attrs["trait_impl"])
+            if (fn.attrs.get("derived_trait") == "Describe"
+                    and (not dispatcher or dispatcher.attrs.get("trait_module") != "core.format")):
+                checker.diagnostics.append(Diagnostic(
+                    "E220", "Description from fields requires Describe from core:format", fn.token, ""))
+                continue
             if (fn.attrs.get("derived_trait") == "Ordered" and fn.attrs["trait_generic"]
                     and (not dispatcher or dispatcher.attrs.get("trait_module") != "core.sort")):
                 checker.diagnostics.append(Diagnostic(
@@ -627,7 +680,7 @@ def index(checker):
         # The supertrait check below only proves that a generic constructor
         # has an impl. A derivation must also imply that impl's bounds, even
         # when Hash itself inherits Equal. Avoid a second missing-impl error.
-        if fn.attrs.get("derived_trait") and not fn.attrs.get("specialization_identity"):
+        if fn.attrs.get("derived_trait") in {"Hash", "Ordered"} and not fn.attrs.get("specialization_identity"):
             if (fn.attrs["trait_generic"] and ty.name in equal_impls
                     or not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
                 _check_derived_equal(checker, fn, equal_impls)
