@@ -169,10 +169,13 @@ class TaskScopeTest(unittest.TestCase):
         tasks = 0
         for path in sorted((native / ".native-cache").glob("*.c")):
             text = re.sub(r"\n#line [^\n]*", "", path.read_text())
-            while group := re.search(r"uni_task_group\((u_task_group_\d+), 1, u_\w+\);\n\s*(u_\w+) = (u_task_frame_\d+)\.result;\n\s*#endif", text):
-                read = re.compile(rf"\n[^\n]*\b{group[2]}\b").search(text, group.end())
-                text = (f"{text[:group.start()]}pthread_t beside_{tasks}; pthread_create(&beside_{tasks}, 0, (void *(*)(void *)){group[1]}[0]->run, {group[1]}[0]);"
-                        f"\n#endif{text[group.end():read.start()]}\npthread_join(beside_{tasks}, 0); {group[2]} = {group[3]}.result;{text[read.start():]}")
+            while group := re.search(r"if \((u_\w+)\) uni_task_group\((u_task_group_\d+), 1, \1\);\n\s*(u_\w+) = (u_task_frame_\d+)\.result;\n\s*#endif", text):
+                executor, batch, local, frame = group.groups()
+                read = re.compile(rf"\n[^\n]*\b{local}\b").search(text, group.end())
+                text = (f"{text[:group.start()]}pthread_t beside_{tasks}; "
+                        f"if ({executor}) pthread_create(&beside_{tasks}, 0, (void *(*)(void *)){batch}[0]->run, {batch}[0]);"
+                        f"\n#endif{text[group.end():read.start()]}\nif ({executor}) pthread_join(beside_{tasks}, 0); "
+                        f"{local} = {frame}.result;{text[read.start():]}")
                 tasks += 1
             path.write_text(text)
         done = self.sanitized(native)
@@ -376,6 +379,15 @@ fn main(host: Host) {
 
     def test_the_executor_decides_who_runs_the_tasks(self):
         self.assertEqual(self.batches(EXECUTOR), [1, 1, 2, 2, 4])
+
+    def test_runtime_sequential_executor_finishes_each_task_at_spawn(self):
+        source = ROOT / "tests" / "fixtures" / "task-runtime-sequential.crk"
+        with tempfile.TemporaryDirectory() as folder:
+            for threads in ("1", "2"):
+                with self.subTest(threads=threads):
+                    native = build(source, Path(folder) / threads, "--target", "native", "--threads", threads)
+                    result = run(native / "program", check=False)
+                    self.assertEqual(result.returncode, 6, result.stderr)
 
     def test_lent_places_change_on_the_pool(self):
         self.assertEqual(self.batches(LENT), [4, 9])

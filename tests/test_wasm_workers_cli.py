@@ -125,6 +125,21 @@ fn main(host: Host) -> i32 {
             self.assertNotIn(b'run_peer', module)
 
     @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_runtime_sequential_executor_finishes_each_task_at_spawn(self):
+        source = ROOT / 'tests' / 'fixtures' / 'task-runtime-sequential.crk'
+        with tempfile.TemporaryDirectory() as folder:
+            for backend in ('clang', 'direct'):
+                for workers in (1, 2, 8):
+                    with self.subTest(backend=backend, workers=workers):
+                        result = self.cli(folder, 'run-wasm-workers', source, '--wasm-backend', backend,
+                                          '--workers', str(workers))
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        row = json.loads(result.stdout)
+                        self.assertEqual((row['result'], row['submissions']), (6, 2))
+                        if workers > 1:
+                            self.assertEqual(row['threadIds'], [row['threadId']])
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
     def test_atomic_cells_shared_between_caller_and_three_workers(self):
         with tempfile.TemporaryDirectory() as folder:
             result = self.cli(folder, 'run-wasm-workers', ATOMIC, '--workers', '3')

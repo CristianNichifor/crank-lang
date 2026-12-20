@@ -3232,6 +3232,11 @@ class CBackend(NativeBoundsFacts):
         self.line(condition)
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
+        # A library can receive either executor at runtime. A sequential
+        # spawn must finish before the next spawn evaluates its arguments.
+        if file_executor is None:
+            executor = self.env[n.attrs["task_parallel"]]
+            self.line(f"if (!{executor}) uni_task_run_{key}(&{frame}.task);")
         # No private host control means the ordinary call at this spawn,
         # before the next deadline refresh. Never replay it at the wait.
         if deadline:
@@ -3244,7 +3249,7 @@ class CBackend(NativeBoundsFacts):
         self.env[n.value] = local
         if file_executor is not None:
             return frame, local, file_executor
-        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, self.env[n.attrs["task_parallel"]])
+        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, executor)
 
     def lent_address(self, node, target):
         """What a mut parameter takes: the address of the place, or a descriptor of a slice."""
@@ -3254,12 +3259,13 @@ class CBackend(NativeBoundsFacts):
         return pointer
 
     def task_wait(self, handles):
-        """Runs the consecutive spawns of one batch: a single submission, then their results."""
+        """Submit a parallel group once. Sequential frames already hold their results."""
         frames = [self.task_frames.pop(handle) for handle in handles]
+        executor = frames[0][2]
         group = self.fresh("task_group")
         self.line("#if UNI_THREADS")
         self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _, _ in frames)}}};")
-        self.line(f"uni_task_group({group}, {len(frames)}, {frames[0][2]});")
+        self.line(f"if ({executor}) uni_task_group({group}, {len(frames)}, {executor});")
         for frame, local, _ in frames:
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")

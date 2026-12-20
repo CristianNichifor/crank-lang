@@ -1,0 +1,34 @@
+import "base:atomic"
+
+fn bump(cell: ref atomic.AtomicCell(u32), n: u32) -> u32 {
+    for i in 0..n {
+        let previous = atomic.wrapping_add(cell, 1, atomic.MemoryOrder.relaxed)
+    }
+    return n
+}
+
+fn count(executor: task.Executor, n: u32) -> task.Error!i32 {
+    let cell = atomic.cell(u32, 0)
+    mut total: u32 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let first = try spawn group, bump(cell, n)
+        // A sequential executor finishes first before evaluating this argument.
+        let second = try spawn group, bump(cell, atomic.load(cell, atomic.MemoryOrder.relaxed))
+        total = try task.join(move first) + try task.join(move second)
+    }
+    // Replaying the tasks at the join would increment the cell twice.
+    if atomic.load(cell, atomic.MemoryOrder.relaxed) != total { return -1 }
+    return total as i32
+}
+
+fn main(host: Host) -> i32 {
+    let before = count(task.parallel(host), 3) catch return -2
+    let result = count(task.sequential(), 3) catch return -3
+    let after = count(task.parallel(host), 3) catch return -4
+    if before < 0 or after < 0 { return -5 }
+    return result
+}
+
+test "a sequential task finishes before the next spawn argument" {
+    assert_equal(try count(task.sequential(), 3), 6)
+}
