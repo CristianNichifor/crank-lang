@@ -82,6 +82,34 @@ class DirectReuseTests(unittest.TestCase):
         self.assertFalse((self.out / "module.features.json").exists())
         self.build("--wasi", error="--reuse-direct requires")
 
+    def test_repair_separates_hard_linked_outputs_before_recording_digests(self):
+        expected = self.build()
+        wasm = self.out / "module.wasm"
+        manifest = self.out / "module.json"
+        wasm.unlink()
+        try:
+            wasm.hardlink_to(manifest)
+        except OSError as error:
+            self.skipTest(f"hard links unavailable: {error}")
+        self.assertEqual(expected, self.build())
+        self.assertFalse(wasm.samefile(manifest))
+        self.assertEqual(expected, self.build(hit=True))
+
+    def test_repair_replaces_symlink_without_modifying_its_target(self):
+        expected = self.build()
+        outside = self.root / "other.wasm"
+        wasm = self.out / "module.wasm"
+        wasm.replace(outside)
+        try:
+            wasm.symlink_to(outside)
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        # A link with the expected digest still requires fresh publication.
+        self.assertEqual(expected, self.build())
+        self.assertFalse(wasm.is_symlink())
+        self.assertEqual(expected, self.build(hit=True))
+        self.assertEqual(outside.read_bytes(), expected[0])
+
     def test_reproduction_always_emits_the_reference(self):
         expected = self.build("--reproduce-check")
         self.assertEqual(expected, self.build("--reproduce-check", hit=True))
