@@ -624,11 +624,13 @@ def index(checker):
                 diagnostic = error.diagnostic
                 checker.diagnostics.append(Diagnostic(diagnostic.code, source_name(diagnostic.message), fn.token, ""))
                 continue
-        # After specialization an unused Equal method may have been discarded.
-        if (fn.attrs.get("derived_trait")
-                and not fn.attrs.get("specialization_identity")
-                and not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
-            _check_derived_equal(checker, fn, equal_impls)
+        # The supertrait check below only proves that a generic constructor
+        # has an impl. A derivation must also imply that impl's bounds, even
+        # when Hash itself inherits Equal. Avoid a second missing-impl error.
+        if fn.attrs.get("derived_trait") and not fn.attrs.get("specialization_identity"):
+            if (fn.attrs["trait_generic"] and ty.name in equal_impls
+                    or not any(source_name(t) == "Equal" for t in supers.get(trait, ()))):
+                _check_derived_equal(checker, fn, equal_impls)
         for required in supers.get(trait, []):
             # A generic impl needs an impl of the supertrait for its constructor;
             # each use then proves the supertrait for its own type arguments.
