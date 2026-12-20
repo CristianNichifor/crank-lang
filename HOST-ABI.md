@@ -256,6 +256,9 @@ optional `io.read(view)` / `io.write(view)` / `io.error(view)` /
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
 `rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
 descriptor-relative directory calls and listings need Linux's `/proc/self/fd` because Node has no `openat`).
+On macOS this adapter accepts one file name under handle -1 for file opens,
+creation and unlink. It uses a no-follow open or acts on the name itself.
+No other directory handle falls back to the working directory.
 `list(handle)` returns the listing bytes, null for a generic failure, or a negative status (-2 when unavailable).
 Without `io.files`,
 as in the browser worker (`runtime/js/wasm-worker.mjs`), `path_open` returns -2 and every

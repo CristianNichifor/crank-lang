@@ -6,8 +6,8 @@ import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSy
   mkdirSync, rmdirSync, unlinkSync, renameSync, constants} from 'node:fs';
 
 // Node has no openat. On Linux /proc/self/fd/N names an open directory itself,
-// so one more name under it is the same race-free step; elsewhere core.dir is
-// unavailable rather than checked by path and raced.
+// so one more name under it is the same race-free step. Never reconstruct a
+// descriptor-relative path from the directory name on other hosts.
 const openat = process.platform === 'linux' && existsSync('/proc/self/fd');
 const {O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_APPEND, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK} = constants;
 
@@ -31,7 +31,7 @@ function discard(handle) {
 }
 
 // The last name of a path in the open folder that holds it.
-const inside = (folder, name) => Buffer.concat([Buffer.from(`/proc/self/fd/${folder}/`), name]);
+const inside = (folder, name) => folder === -1 ? name : Buffer.concat([Buffer.from(`/proc/self/fd/${folder}/`), name]);
 
 function openName(folder, name, flags, mode = 0o666) {
   const path = inside(folder, name);
@@ -62,6 +62,19 @@ function beneath(handle, path, act) {
     if (last || next < 0) return next;
     current = next; start = slash + 1;
   }
+}
+
+// On Darwin a single file name under Host.files needs no directory walk.
+// Only the ABI working-directory grant (-1) permits using a relative name.
+// Open with O_NOFOLLOW, or unlink the entry itself, in a single system call.
+function fileBeneath(handle, path, act) {
+  if (process.platform !== 'darwin') return beneath(handle, path, act);
+  if (handle !== -1 || !O_NOFOLLOW || !O_NONBLOCK) return UNAVAILABLE;
+  const name = Buffer.from(path);
+  if (name.includes(47)) return UNAVAILABLE;
+  if (!name.length || name.includes(0) || name.equals(Buffer.from('.')) || name.equals(Buffer.from('..')))
+    return INVALID_PATH;
+  return act(-1, name);
 }
 
 // check answers 0 or the status that refuses what opened.
@@ -176,13 +189,13 @@ export const nodeFiles = {
       try { return openSync(handle < 0 ? '.' : `/proc/self/fd/${handle}/.`, O_RDONLY | O_DIRECTORY); } catch (error) { return failure(error); }
     }
     // Only a regular file opens; O_NONBLOCK keeps a FIFO from blocking before the check.
-    return beneath(handle, path, (folder, name) => directory ? openName(folder, name, O_RDONLY | O_DIRECTORY)
-      : checked(openName(folder, name, O_RDONLY | O_NONBLOCK), regular));
+    if (directory) return beneath(handle, path, (folder, name) => openName(folder, name, O_RDONLY | O_DIRECTORY));
+    return fileBeneath(handle, path, (folder, name) => checked(openName(folder, name, O_RDONLY | O_NONBLOCK), regular));
   },
   // how: 0 empties what is there, once it is open and known to be a regular file, 1 refuses it, 2 writes at its end,
   // and 512 plus permission bits refuses too and gives the new file exactly those.
   create(handle, path, how) {
-    return beneath(handle, path, (folder, name) => {
+    return fileBeneath(handle, path, (folder, name) => {
       const opened = openName(folder, name, O_WRONLY | O_CREAT | (how === 2 ? O_NONBLOCK | O_APPEND : how ? O_EXCL : O_NONBLOCK), how < 512 ? 0o666 : 0o600);
       if (opened >= 0 && how >= 512) {
         try { retryInterrupted(fchmodSync, opened, how - 512); } catch (error) {
@@ -209,7 +222,8 @@ export const nodeFiles = {
   },
   // 0 makes a directory, 1 deletes a file, 2 an empty directory.
   change(handle, path, change) {
-    return beneath(handle, path, (folder, name) => {
+    const resolve = change === 1 ? fileBeneath : beneath;
+    return resolve(handle, path, (folder, name) => {
       try { [mkdirSync, unlinkSync, rmdirSync][change](inside(folder, name)); return 0; } catch (error) { return failure(error); }
     });
   },

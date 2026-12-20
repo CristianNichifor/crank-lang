@@ -2025,8 +2025,12 @@ name while the call runs cannot lead it outside.
 
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import the `env.dir_*`
-calls (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `Unavailable`. The `host_dir_*` intrinsics and
+calls (HOST-ABI.md). The Node host supplies directory operations on Linux
+with `/proc/self/fd`. On macOS, Node can open a file for reading or writing,
+create it or delete its name directly under `Host.files` when the path is
+one name. It refuses nested paths, other directory handles and all other
+directory operations with `Unavailable`. Node on other systems returns
+`Unavailable`. The `host_dir_*` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
 (E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`, `tests/test_dir_changes.py`.

@@ -92,3 +92,7 @@ class FileFailureTests(unittest.TestCase):
 
     def test_node_descriptor_cleanup_and_write_progress(self):
         subprocess.run(['node', SUPPORT / 'fs-failures-node.mjs'], cwd=self.root, check=True, timeout=30)
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX no-follow opens')
+    def test_darwin_node_uses_only_single_names_in_the_working_directory(self):
+        subprocess.run(['node', SUPPORT / 'fs-darwin-node.mjs'], cwd=self.root, check=True, timeout=30)
