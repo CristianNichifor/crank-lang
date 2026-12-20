@@ -385,6 +385,49 @@ pub fn replace_all(pattern: ref Pattern, input: []u8, replacement: []u8, out: mu
     return try replace_pass(ref pattern, input, replacement, mut out, true)
 }
 
+/// Replace at most scratch.len matches. A single cursor pass records spans
+/// before output is touched. Scratch contents are unspecified on return.
+pub fn replace_limit(pattern: ref Pattern, input: []u8, replacement: []u8, scratch: mut []Match, out: mut []u8) -> Error!usize {
+    mut position = cursor()
+    mut count: usize = 0
+    mut copied: usize = 0
+    mut used: usize = 0
+    while count < scratch.len {
+        match next_match(ref pattern, input, mut position) {
+            option.Option.None { break }
+            option.Option.Some(hit) {
+                let gap = hit.start - copied
+                if gap > out.len - used { fail Error.NoRoom }
+                if replacement.len > out.len - used - gap { fail Error.NoRoom }
+                used += gap + replacement.len
+                scratch[count] = hit
+                count += 1
+                copied = hit.end
+            }
+        }
+    }
+    if input.len - copied > out.len - used { fail Error.NoRoom }
+    // A zero-width hit leaves the skipped byte for the next gap or tail.
+    copied = 0
+    used = 0
+    for hit in scratch[0..count] {
+        for i in copied..hit.start {
+            out[used] = input[i]
+            used += 1
+        }
+        for byte in replacement {
+            out[used] = byte
+            used += 1
+        }
+        copied = hit.end
+    }
+    for i in copied..input.len {
+        out[used] = input[i]
+        used += 1
+    }
+    return used
+}
+
 /// Reusable fields of input between non-overlapping matches of pattern.
 pub type Split { private pattern: Pattern, private input: []u8 }
 

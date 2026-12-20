@@ -36,8 +36,8 @@ instructions"; it is not gated. Where perf_event_open is refused
 native rows are skipped with a "native counts unavailable: <reason>" line and
 the gate does not fail.
 
-The direct-wasm and clang-wasm suites also count programs that have no verify
-export (host start-up, printing, channels and trait dispatch) over one whole run
+The direct-wasm and clang-wasm suites also count programs (host start-up, printing,
+channels, trait dispatch and byte replacement) over one whole run
 of main with fixed stdin ("<label> <engine> executed total"), with
 wasm_instruction_profile.run_main(), gated like the other executed costs.
 
@@ -378,7 +378,7 @@ for workload in sys.argv[5].split(','):
             result.update(main_counts(profile, f'{workload} {size} {engine}', run))
 print(json.dumps(result))
 '''
-# Programs without a verify export, counted over one whole run of main with
+# Programs counted over one whole run of main with
 # fixed stdin and exact stdout. Older trees without a fixture have no cost
 # for it. Each fixture is compared to itself across revisions, never to a
 # different payload or dispatch mode in the same revision.
@@ -386,12 +386,15 @@ MAIN_WORKLOADS = (
     ('host-startup', 'examples/utf8-echo.crk', b'', b''),
     ('print-numbers', 'examples/numeric.crk', b'',
      b'square(12) = 144.0\nsum_to(100) = 5050\nclamp(20, 0, 10) = 10.0\n'),
+    ('regex-replace', 'benchmarks/regex-replace/main.crk', b'', b'2584\n'),
+    ('regex-replace-limit', 'benchmarks/regex-replace-limit/main.crk', b'', b'2584\n'),
     ('channel-scalar', 'tests/pass/sync-channel-tasks.crk', b'', b'2016\n'),
     ('channel-record', 'tests/pass/sync-channel-records.crk', b'', b'2016\n'),
     ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),
     ('dyn-mutable', 'tests/pass/dyn-mutable.crk', b'', b'42\n'),
     ('dyn-fallible', 'tests/pass/dyn-fallible.crk', b'', b'5\n25\n-2\n-3\n-3\n-7 0\n'),
     ('data-bounds', 'tests/pass/generic-data-bounds.crk', b'', b'Slot(i32).Some(7)\n'),
+    ('derived-describe', 'tests/pass/traits-derived-describe.crk', b'', b'45\n'),
     ('generic-order', 'tests/pass/traits-derived-generic-order.crk', b'', b'true false true\n'),
 )
 MAIN_SOURCES = tuple(source for _, source, _, _ in MAIN_WORKLOADS) + ('tests/pass/support/derived_generic_order.crk',)
@@ -431,7 +434,7 @@ def _helper(text):
 
 
 def _main_instructions(tree, work, engine, workloads=MAIN_WORKLOADS):
-    """Executed instructions of one whole run of each MAIN_WORKLOADS program (no verify export)."""
+    """Executed instructions of one whole run of each MAIN_WORKLOADS program."""
     helper = work / f'main_helper_{engine}.py'
     helper.write_text(for_tree(_helper(MAIN_HELPER), tree))
     encoded = [(label, source, base64.b64encode(stdin).decode(), base64.b64encode(expected).decode())
