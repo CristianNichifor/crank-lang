@@ -5204,7 +5204,7 @@ def dependency_file(output, targets, sources):
 def with_trap_hook(header):
     """c_runtime.h for a native library with C exports: every trap ends in uni_trap_end of c_trap_hook.h."""
     start = "#if defined(__wasm__) || defined(UNI_FREESTANDING)\nstatic __attribute__((unused)) void uni_trap(void)"
-    silent = "static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }"
+    silent = "static __attribute__((unused, noreturn)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }"
     if header.count(start) != 1 or header.count(silent) != 1: raise ValueError("c_runtime.h has no place for c_trap_hook.h")
     hook = (Path(__file__).parents[3] / "runtime/c/c_trap_hook.h").read_text()
     header = header.replace(silent, "static __attribute__((unused, noinline, cold, noreturn)) void uni_trap(void) "
