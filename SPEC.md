@@ -4146,7 +4146,7 @@ workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
 Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
-are integers or booleans. The command rejects allocation, nested groups
+are integers, floats or booleans. The command rejects allocation, nested groups
 and host I/O. Ordinary Wasm builds remain sequential.
 
 Clang excludes recursion. Direct supports guarded recursion on a separate
@@ -4156,6 +4156,17 @@ Cancellation tokens carry their value at spawn. Published work is never
 retried. After 65,535 submissions, later groups run on the caller. A worker
 trap, timeout or invalid completion fails the invocation. Its shared memory
 is discarded after teardown.
+
+[Runtime-sized batches](docs/reference/work.md) use a fixed number of
+structured tasks. `work.batch(count, grain)` creates a caller-owned range
+of `u32` indices, rejecting zero grain. Each successful `work.claim`
+reserves a disjoint half-open chunk of up to `grain` indices. An empty
+chunk ends admission. Only the first `work.cancel` before exhaustion
+succeeds. It atomically closes admission and preserves the claimed prefix.
+Workers retain their existing chunks. Only joining establishes completion.
+The batch and other values containing inline atomic cells may be moved
+or borrowed. Copying an inline cell, including through private fields
+or bulk buffer operations, is forbidden.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {

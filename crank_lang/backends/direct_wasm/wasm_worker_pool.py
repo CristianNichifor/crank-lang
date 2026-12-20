@@ -18,6 +18,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
     local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
+from crank_lang.backends.shared.wasm_work import work_batch
 from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.semantics.ownership import affine
@@ -68,6 +69,8 @@ def validate_groups(ir, graph):
         if record is not None:
             if record.attrs.get('base_atomic') or record.attrs.get('error_enum'):
                 return
+            if work_batch(record, ir.records):
+                return
             if core_module_path(record.token) == 'host':
                 # The caller mints Host to select an executor. Even a
                 # borrowed, unused capability must stay out of task frames.
@@ -93,7 +96,7 @@ def validate_groups(ir, graph):
                 if target not in live and target not in {'fail', 'assert', 'assert_equal', 'view', 'int.wrapping_add'}:
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
-                                 'literal', 'name', 'binary', 'prefix', 'index', 'array', 'slice', 'member',
+                                 'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
                                  'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'), worker)

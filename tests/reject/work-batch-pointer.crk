@@ -1,0 +1,6 @@
+// expect: E765
+import "base:ptr"
+import "core:work"
+fn main() {
+    unsafe { let jobs = ptr.from_address(work.Batch, 4096) }
+}

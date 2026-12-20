@@ -93,6 +93,10 @@ cell. The program returns zero after checking all 320,000 increments and
 one winner per group. Which task wins can vary. Avoid waiting for another
 task to run, since the caller can execute several tasks in sequence.
 
+Use [runtime-sized batches](work.md) when the number of jobs is known
+only at run time. A fixed number of tasks can claim chunks from the same
+batch and stop further claims without waiting for another task.
+
 ## Passing records between tasks
 
 Move a local record into a spawn with `move` and collect its result with

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.shared.wasm_work import work_batch
 from crank_lang.frontend.frontend import NUMBERS, core_module_path, expression_children
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
@@ -100,6 +101,9 @@ def validate(ir):
             # The frontend marks only declarations from the bundled base:atomic
             # module. It checks cell widths, privacy and constant memory orders.
             return
+        elif ty.name in ir.records and (ir.records[ty.name].attrs.get('error_enum')
+                                        or work_batch(ir.records[ty.name], ir.records)):
+            return
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
         elif ty.name not in NUMBERS and ty.name not in {'bool', 'void'} and not plain_record(ty):
@@ -118,10 +122,10 @@ def validate(ir):
                 # The scalar reference body of atomic.wrapping_add uses this
                 # intrinsic. The shared module emits one atomic fetch-add.
                 scalar_add = fn.attrs.get('base_atomic') and target == 'int.wrapping_add'
-                if target not in live and not scalar_add:
+                if target not in live and target != 'fail' and not scalar_add:
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
-                                 'literal', 'name', 'binary', 'prefix', 'index', 'array', 'slice', 'member',
+                                 'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
                                  'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'))

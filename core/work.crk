@@ -1,0 +1,103 @@
+module core.work
+
+import "base:atomic"
+
+// The low 32 bits count claimed indices. Setting bit 32 closes admission
+// without losing the exact prefix length, even when count is the largest u32.
+pub type Batch {
+    private cursor: atomic.AtomicCell(u64),
+    private count: u32,
+    private grain: u32
+}
+
+pub type Chunk { start: u32, end: u32 }
+
+pub error Error { ZeroGrain = "batch grain must be positive" }
+
+export fn batch(count: u32, grain: u32) -> Error!Batch {
+    if grain == 0 { fail Error.ZeroGrain }
+    return Batch { cursor: atomic.cell(u64, 0), count, grain }
+}
+
+// A successful compare-exchange reserves the entire half-open interval.
+// Empty means exhausted or cancelled. No caller waits for another worker.
+export fn claim(jobs: ref Batch) -> Chunk {
+    mut old = atomic.load(jobs.cursor, atomic.MemoryOrder.sequentially_consistent)
+    while old < (jobs.count as u64) {
+        mut end = old + (jobs.grain as u64)
+        if end > (jobs.count as u64) { end = jobs.count as u64 }
+        let change = atomic.compare_exchange(jobs.cursor, old, end,
+            atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.sequentially_consistent)
+        if change.swapped { return Chunk { start: old as u32, end: end as u32 } }
+        old = change.observed
+    }
+    return Chunk { start: 0, end: 0 }
+}
+
+// Only the first cancellation of a non-exhausted batch succeeds.
+// A worker may still be processing a chunk it claimed before the stop.
+export fn cancel(jobs: ref Batch) -> bool {
+    mut old = atomic.load(jobs.cursor, atomic.MemoryOrder.sequentially_consistent)
+    while old < (jobs.count as u64) {
+        let change = atomic.compare_exchange(jobs.cursor, old, old + 4294967296,
+            atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.sequentially_consistent)
+        if change.swapped { return true }
+        old = change.observed
+    }
+    return false
+}
+
+export fn cancelled(jobs: ref Batch) -> bool {
+    return atomic.load(jobs.cursor, atomic.MemoryOrder.sequentially_consistent) >= 4294967296
+}
+
+export fn claimed(jobs: ref Batch) -> u32 {
+    let n = atomic.load(jobs.cursor, atomic.MemoryOrder.sequentially_consistent)
+    if n >= 4294967296 { return (n - 4294967296) as u32 }
+    return n as u32
+}
+
+fn refused() -> bool {
+    let bad = batch(7, 0) catch |why| { return why == Error.ZeroGrain }
+    return false
+}
+
+test "empty, zero grain, partial final chunk and exhaustion" {
+    assert(refused())
+    let empty = try batch(0, 1)
+    assert_equal(claim(ref empty).end, 0)
+    assert(!cancel(ref empty))
+    let jobs = try batch(5, 3)
+    let first = claim(ref jobs)
+    assert_equal(first.start, 0)
+    assert_equal(first.end, 3)
+    let last = claim(ref jobs)
+    assert_equal(last.start, 3)
+    assert_equal(last.end, 5)
+    assert_equal(claimed(ref jobs), 5)
+    assert(!cancel(ref jobs))
+    assert(!cancelled(ref jobs))
+    assert_equal(claim(ref jobs).end, 0)
+}
+
+test "cancellation is terminal even before the first claim" {
+    let jobs = try batch(5, 1)
+    assert(cancel(ref jobs))
+    assert(!cancel(ref jobs))
+    assert(cancelled(ref jobs))
+    assert_equal(claimed(ref jobs), 0)
+    assert_equal(claim(ref jobs).end, 0)
+}
+
+test "a full u32 range cannot wrap the last claim into the next batch" {
+    let largest = try batch(4294967295, 4294967294)
+    assert_equal(claim(ref largest).end, 4294967294)
+    assert_equal(claim(ref largest).end, 4294967295)
+    assert_equal(claim(ref largest).end, 0)
+    assert_equal(claimed(ref largest), 4294967295)
+    let stopped = try batch(4294967295, 4294967294)
+    assert_equal(claim(ref stopped).end, 4294967294)
+    assert(cancel(ref stopped))
+    assert_equal(claimed(ref stopped), 4294967294)
+    assert_equal(claim(ref stopped).end, 0)
+}

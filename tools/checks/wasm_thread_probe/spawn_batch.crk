@@ -1,0 +1,59 @@
+import "core:work"
+
+// The worker that claims the first chunk may close admission. Other workers
+// finish any chunks they already hold. Every result is local until join.
+fn total(jobs: ref work.Batch, stop: bool) -> u64 {
+    mut sum: u64 = 0
+    while true {
+        let part = work.claim(jobs)
+        if part.start == part.end { break }
+        if stop and part.start == 0 {
+            let first = work.cancel(jobs)
+        }
+        for i in part.start..part.end { sum += (i as u64) + 1 }
+    }
+    return sum
+}
+
+fn execute(executor: task.Executor, jobs: ref work.Batch, stop: bool) -> task.Error!u64 {
+    mut sum: u64 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, total(jobs, stop)
+        let b = try spawn group, total(jobs, stop)
+        let c = try spawn group, total(jobs, stop)
+        let d = try spawn group, total(jobs, stop)
+        let e = try spawn group, total(jobs, stop)
+        let f = try spawn group, total(jobs, stop)
+        let g = try spawn group, total(jobs, stop)
+        let h = try spawn group, total(jobs, stop)
+        let j = try spawn group, total(jobs, stop)
+        sum = try task.join(move a) + try task.join(move b) + try task.join(move c)
+        sum += try task.join(move d) + try task.join(move e) + try task.join(move f)
+        sum += try task.join(move g) + try task.join(move h) + try task.join(move j)
+    }
+    return sum
+}
+
+fn check(executor: task.Executor, rounds: u32) -> i32 {
+    for round in 0..rounds {
+        let count = round * 137
+        let jobs = work.batch(count, round + 1) catch return 1
+        let stop = round % 2 == 1
+        let sum = execute(executor, ref jobs, stop) catch return 2
+        let n = work.claimed(ref jobs) as u64
+        if n > (count as u64) or sum != n * (n + 1) / 2 { return 3 }
+        if work.cancelled(ref jobs) {
+            if !stop or n == 0 or n >= (count as u64) { return 4 }
+        } else {
+            if n != (count as u64) { return 5 }
+        }
+        if work.cancel(ref jobs) or work.claim(ref jobs).end != 0 { return 6 }
+    }
+    return 0
+}
+
+fn main(host: Host) -> i32 { return check(task.parallel(host), 8) }
+
+test "each batch drains or completes exactly its claimed prefix" {
+    assert_equal(check(task.sequential(), 4), 0)
+}

@@ -2737,9 +2737,9 @@ class Checker(ViewTypes):
         return "E764" if declaration.attrs.get("base_atomic") else "E206"
     def reject_cell_copy(self, source, ty):
         """A copy of a cell would be a non-atomic read of it (E761); move or construct one instead."""
-        if source.kind not in {"name", "field", "index"} or not self.exposes_private(ty): return
-        hidden = self.exposes_private(ty)
-        if hidden.attrs.get("base_atomic"):
+        if ty.name in _SCALAR_NAMES or source.kind not in {"name", "field", "member", "index", "deref"}: return
+        hidden = self.exposes_private(ty, atomic_only=True, copying=True)
+        if hidden is not None:
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
     def check_atomic_orders(self, fn, params, args):
@@ -2778,22 +2778,26 @@ class Checker(ViewTypes):
         self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
                   site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
 
-    def exposes_private(self, ty, *, comparison=False):
-        """The declaration whose private fields comparing or printing ty would reveal, else None."""
+    def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
+        """Find hidden fields for comparison, printing, or atomic storage checks."""
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
             if t is None or t in seen: continue
             seen.add(t)
+            # Copying a descriptor does not copy any of its elements.
+            if copying and (t.name in {"slice", "buffer", "ref"} or t.size == "id"): continue
             if t.elem is not None: pending.append(t.elem)
-            pending.extend(t.args)
+            if not copying: pending.extend(t.args)
             declaration = self.records.get(t.name) if t.name in self.records else (
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
             # Vector equality compares public lane values. Its private storage
             # field still cannot be projected or exposed by formatting.
             if comparison and "simd_shape" in declaration.attrs: continue
-            if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+            # An opaque wrapper cannot hide an atomic cell from the no-copy rule.
+            if (not atomic_only or declaration.attrs.get("base_atomic")) and any(
+                    f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
         return None
@@ -2819,10 +2823,9 @@ class Checker(ViewTypes):
     def holds_atomic_cell(self, ty):
         """True when ty is a base:atomic cell or storage containing one."""
         try:
-            hidden = self.exposes_private(ty)
+            return self.exposes_private(ty, atomic_only=True) is not None
         except Fault:
             return False
-        return hidden is not None and bool(hidden.attrs.get("base_atomic"))
     def reject_atomic_pointee(self, pointee, node, operation=None):
         """A raw pointer never addresses a cell: its accesses would bypass base:atomic (E765)."""
         if pointee is not None and not plain_pointee(pointee) and self.holds_atomic_cell(pointee):
@@ -3072,7 +3075,11 @@ class Checker(ViewTypes):
                 info = ("dependent" if infos[0][0] == "dependent" else "owning", infos[0][1] + 1)
             else:
                 kinds = [kind for kind, _ in infos]
-                if self.nominal_declaration(ty).attrs.get("drop"): kinds.append("owning")
+                decl = self.nominal_declaration(ty)
+                # Bulk buffer operations copy elements without invoking atomic loads.
+                if decl.attrs.get("drop") or (decl.attrs.get("base_atomic") and any(
+                        field.attrs.get("private") for field in decl.children)):
+                    kinds.append("owning")
                 info = ("owning" if "owning" in kinds else "dependent" if "dependent" in kinds else "copy",
                         max((height + 1 for _, height in infos), default=0))
             if info is not None:
@@ -3530,8 +3537,8 @@ class Checker(ViewTypes):
                             from crank_lang.frontend.c_interop import validate_callback
                             validate_callback(n, c_records)
                         for typed in (*params, n):
-                            hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
-                            if hidden is not None and hidden.attrs.get("base_atomic"):
+                            ty = typed.attrs["type" if typed is not n else "return"]
+                            if self.exposes_private(ty, atomic_only=True) is not None:
                                 self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n, c_records)
                         if not n.attrs.get("callback"): continue

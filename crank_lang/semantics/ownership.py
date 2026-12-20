@@ -28,13 +28,14 @@ def owns(ty, records):
     return False
 
 def affine(ty, records):
-    """owns, plus host capability tokens: move-only values with no storage to free."""
+    """Owners, host tokens and inline atomic cells. Copying a cell would bypass its atomic operations."""
     if ty.name in {"ref", "slice"} or ty.size == "id": return False
     if owns(ty, records): return True
     if ty.elem: return affine(ty.elem, records)
     declaration = records.get(ty.name)
     if declaration is None: return False
-    if declaration.attrs.get("capability") and any(f.attrs.get("private") for f in declaration.children): return True
+    if (declaration.attrs.get("capability") or declaration.attrs.get("base_atomic")) and any(
+            f.attrs.get("private") for f in declaration.children): return True
     if declaration.attrs.get("intrinsic"): return bool(declaration.children)  # IO holds two streams
     return declaration.kind in {"type", "enum"} and any(affine(f.attrs["type"], records) for f in declaration.children)
 
