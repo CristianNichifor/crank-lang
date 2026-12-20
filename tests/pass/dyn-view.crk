@@ -41,3 +41,23 @@ test "shared trait calls select the receiver at runtime" {
     assert_equal(choose(true, 3), 21)
     assert_equal(choose(false, 3), 25)
 }
+
+fn with_amount(value: ref dyn Scale, amount: ref fn() -> i32) -> i32 {
+    return Scale.apply(value, amount())
+}
+
+fn relay(amount: ref fn() -> i32, value: ref dyn Scale) -> i32 {
+    return with_amount(value, amount)
+}
+
+fn via_product(product: Product, amount: ref fn() -> i32) -> i32 {
+    let a = relay(amount, dyn(Scale, ref product))
+    let b = relay(fn [ref product]() { return product.factor }, dyn(Scale, ref product))
+    return a + b
+}
+
+test "forward a callback and a shared view through specializations" {
+    let product = Product { factor: 7 }
+    let n: i32 = 3
+    assert_equal(via_product(product, fn [copy n]() { return n }), 70)
+}

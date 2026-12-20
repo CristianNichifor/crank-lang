@@ -105,6 +105,22 @@ fn main() { let c = Circle { a: 2 } apply("""
                 self.assertEqual(lines, ["3"])
         self.rejected(prefix.replace("let c", "mut c") + "fn [mut c]() { c.a += 1 return c.a }" + suffix, "E171")
 
+    def test_shared_constructor_rechecks_forwarded_captures(self):
+        prefix = TRAIT + """fn apply(f: ref fn() -> i32, s: ref dyn Shape) { print(f() + Shape.area(s)) }
+fn relay(c: Circle, f: ref fn() -> i32) { apply(f, dyn(Shape, ref c)) }
+"""
+        self.rejected(prefix + """fn main() {
+    mut n: i32 = 1
+    relay(Circle { a: 2 }, fn [mut n]() { n += 1 return n })
+}
+""", "E171")
+        self.rejected(prefix + """fn unused(c: Circle, f: ref fn() -> i32) {
+    mut n: i32 = 1
+    apply(fn [mut n]() { n += 1 return n }, dyn(Shape, ref c))
+}
+fn main() {}
+""", "E171")
+
     def test_loan_cannot_overlap_writes_or_be_sent_to_tasks(self):
         self.rejected(TRAIT + """fn use(s: ref dyn Shape, x: mut Circle) { x.a += Shape.area(s) }
 fn main() { mut c = Circle { a: 2 }

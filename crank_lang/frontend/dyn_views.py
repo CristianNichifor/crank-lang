@@ -83,6 +83,15 @@ def _exclusive_arguments(checker, arg, args, params):
             checker.fail("E171", "Pass only scalar names, literals or arithmetic by value beside a mutable trait view", sibling)
 
 
+def _shared_argument(arg, param):
+    if arg.kind in {"literal", "name"}: return True
+    if arg.kind != "closure": return False
+    # In a template body the literal has not been expanded yet. Its ref
+    # and copy captures will become names, a mut capture an explicit borrow.
+    from crank_lang.frontend.closures import is_ref_fn_param
+    return is_ref_fn_param(param) and all(c.attrs["mode"] in {"copy", "ref"} for c in arg.attrs["captures"])
+
+
 def arguments(checker, fn, args):
     """Check sibling syntax before typing or specializing the call.
 
@@ -124,7 +133,7 @@ def argument(checker, param, arg, args, params):
     loan = arg.children[2]
     if loan.kind != "prefix" or loan.value != mode or loan.children[0].kind != "name":
         checker.fail("E171", f"A borrowed trait argument requires {mode} of a named record", loan)
-    if not exclusive and any(a is not arg and a.kind not in {"literal", "name"} for a in args):
+    if not exclusive and any(a is not arg and not _shared_argument(a, p) for a, p in zip(args, params)):
         checker.fail("E171", "Bind other arguments before borrowing a trait receiver", arg)
     place = loan.children[0]
     concrete = checker.lookup(place.value, place).ty
