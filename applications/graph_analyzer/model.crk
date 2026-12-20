@@ -14,8 +14,13 @@ export fn empty() -> ModelError!Graph { mut heap = system_allocator() return Gra
 export fn node_count(graph: ref Graph) -> usize { return graph.names.len }
 export fn edge_count(graph: ref Graph) -> usize { return graph.targets.len }
 export fn intern(graph: mut Graph, name: []u8) -> ModelError!usize {
+    // A repeated endpoint needs just one hash and one probe sequence.
+    let known: usize = map.get(graph.index, name) catch { return try insert_node(mut graph, name) }
+    return known
+}
+
+fn insert_node(graph: mut Graph, name: []u8) -> ModelError!usize {
     mut heap = system_allocator()
-    if map.contains(mut graph.index, name) { return try map.get(graph.index, name) }
     if graph.names.len == 18446744073709551615 { fail ModelError.OutOfMemory }
     let id = graph.names.len
     let text = try core_text.from_slice(mut heap, name)
