@@ -166,6 +166,14 @@ _COLLECTION_NAME = re.compile(r"[A-Za-z_]\w*")
 _cli_collections = {}
 
 
+def _collection_directory(name, folder):
+    # Check the spelling before Path turns an empty string into "." or
+    # collapses the slashes of a URL. Allow Windows drive letters.
+    if not folder or "\x00" in folder or re.match(r"[A-Za-z][A-Za-z0-9+.-]+://", folder):
+        raise ValueError(f"Collection {name} needs a local directory. Crank never downloads dependencies.")
+    return Path(folder)
+
+
 def set_cli_collections(items):
     """Install the --collection name=dir flags of this process."""
     table = {}
@@ -175,7 +183,7 @@ def set_cli_collections(items):
             raise ValueError(f"--collection expects name=dir, got {item!r}")
         if name in table:
             raise ValueError(f"--collection names {name} twice")
-        table[name] = Path(folder).absolute()
+        table[name] = _collection_directory(name, folder).absolute()
     _checked_collection_table(table)
     _cli_collections.clear()
     _cli_collections.update(table)
@@ -188,7 +196,9 @@ def _checked_collection_table(table):
             raise ValueError(f"Collection {name} is built in and cannot be rebound")
         if not _COLLECTION_NAME.fullmatch(name):
             raise ValueError(f"Collection name {name!r} is not an identifier")
-        root = table[name].resolve()
+        try: root = table[name].resolve()
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f"Cannot resolve collection {name} directory {table[name]}: {error}") from None
         if not root.is_dir():
             raise ValueError(f"Collection {name} root is not a directory: {root}")
         if root in owners:
@@ -218,7 +228,8 @@ def named_collections(entry):
         if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
             raise ValueError(f"{config}: [collections] must map names to directory strings")
         project = config.parent
-        table = {name: project / value for name, value in section.items()}
+        table = {name: project / _collection_directory(name, value)
+                 for name, value in section.items() if name not in _cli_collections}
     table.update(_cli_collections)
     roots = _checked_collection_table(table)
     # The project root may also be a named root: it is not a second name the user chose.
