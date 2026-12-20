@@ -173,3 +173,46 @@ def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=Non
     path = Path(output) / BUILD_FACTS
     write_atomic(path, json.dumps(record, indent=2, sort_keys=True) + "\n")
     return path
+
+
+def _read_reproduction(artifacts):
+    """Only open paths returned by the builder. Receipt names and commands are data."""
+    files = {path.name: path for path in map(Path, artifacts) if path.name != "module.d"}
+    try:
+        raw = files.pop(BUILD_FACTS).read_bytes()
+        record = json.loads(raw)
+    except (KeyError, OSError, ValueError) as error:
+        raise ValueError(f"E817: cannot read {BUILD_FACTS}: {error}") from error
+    required = {"compiler", "compiler_sha256", "host", "target", "locked", "lock_sha256"}
+    if (not isinstance(record, dict) or record.get("format") != FORMAT or not required <= record.keys()
+            or not isinstance(record.get("inputs"), dict) or not record["inputs"]
+            or not isinstance(record.get("outputs"), dict) or not record["outputs"]):
+        raise ValueError(f"E817: invalid {BUILD_FACTS}")
+    outputs = record["outputs"]
+    for name in sorted(files.keys() | outputs.keys()):
+        if name not in files or name not in outputs:
+            raise ValueError(f"E817: {name} missing from build or {BUILD_FACTS}")
+        try:
+            actual = digest_file(files[name])
+        except OSError as error:
+            raise ValueError(f"E817: cannot read {name}: {error}") from error
+        if actual != outputs[name]:
+            raise ValueError(f"E817: {name} differs from its digest in {BUILD_FACTS}")
+    return raw, record
+
+
+def check_reproduction(first, second):
+    """Compare two completed builds, including all recorded options and both file sets."""
+    left_bytes, left = _read_reproduction(first)
+    right_bytes, right = _read_reproduction(second)
+    if left_bytes == right_bytes: return
+    for field in ("outputs", "inputs"):
+        a, b = left.get(field), right.get(field)
+        if isinstance(a, dict) and isinstance(b, dict):
+            for name in sorted(a.keys() | b.keys()):
+                if a.get(name) != b.get(name):
+                    raise ValueError(f"E817: {field} differ between builds: {name}")
+    for key in sorted(left.keys() | right.keys()):
+        if left.get(key) != right.get(key):
+            raise ValueError(f"E817: {BUILD_FACTS} differs between builds: {key}")
+    raise ValueError(f"E817: {BUILD_FACTS} differs between builds")

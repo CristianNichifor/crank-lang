@@ -526,6 +526,8 @@ def run_command(folders):
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
     s.add_argument("--build-facts", action="store_true",
                    help="Write build.json, the facts of the build, also without --release (which writes it)")
+    s.add_argument("--reproduce-check", action="store_true",
+                   help="Write build.json and repeat the build in a fresh folder. Report E817 if facts or artifacts differ")
     s.add_argument("--threads", type=int, metavar="N", default=0,
                    help="Native only: the threads of task.parallel(host), the caller's included; without it every task runs on the caller")
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
@@ -799,7 +801,8 @@ def run_command(folders):
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
             print(json.dumps([vars(t) for t in parser.lossless], indent=2)); return 1 if diagnostics else 0
-        if args.command == "build":
+
+        def build_once(args, *, quiet=False):
             # The build never reads the AST and lowers the checker once.
             from crank_lang.frontend.modules import _compile_path_owned
             if args.library_name is not None:
@@ -809,10 +812,10 @@ def run_command(folders):
             target = None if args.target == "both" else args.target
             checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform)
             checker.include_tests = False
-            report_warnings(checker, source, args.file)
+            if not quiet: report_warnings(checker, source, args.file)
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
-                return 1
+                return None
             if args.emit:
                 if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
                 args.target = "native"
@@ -877,6 +880,24 @@ def run_command(folders):
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,
                                      build_facts=args.release or args.build_facts)
+            return artifacts
+
+        if args.command == "build":
+            if args.reproduce_check:
+                args.build_facts = True
+                # build_once resolves the target and output in place. Start both
+                # checks from the same user options, including implicit targets.
+                repeat = argparse.Namespace(**vars(args))
+            artifacts = build_once(args)
+            if artifacts is None: return 1
+            if args.reproduce_check:
+                from tempfile import TemporaryDirectory
+                from crank_lang.backends.c.build_facts import check_reproduction
+                with TemporaryDirectory(prefix="crank-reproduce-") as folder:
+                    repeat.output = Path(folder)
+                    second = build_once(repeat, quiet=True)
+                    if second is None: return 1
+                    check_reproduction(artifacts, second)
             for path in artifacts: print(path)
             return 0
         cached = None
