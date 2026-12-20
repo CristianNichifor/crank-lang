@@ -445,6 +445,125 @@ export extern "C" fn score(x: i32) -> i32 {
         self.assertNotIn(b'Unsupported\0', info)
         self.assertNotIn(b'\x08local\0', info)
 
+    @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
+    def test_payload_free_enum_needs_no_scalar_type(self):
+        source = self.root / 'main.crk'
+        source.write_text("""enum Flag { Off, On }
+
+export extern "C" fn score() -> i32 {
+    let flag = Flag.On
+    match flag {
+        Flag.On { return 1 }
+        Flag.Off { return 0 }
+    }
+}
+""")
+        offsets = {}
+        self.assertIn('flag', self.debugger_locations(source, 0, offsets))
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        self.assertNotIn('DW_TAG_base_type', info)
+        self.assertNotIn('DW_TAG_variant_part', info)
+        self.assertEqual(info.count('DW_TAG_enumerator'), 2)
+        self.assertIn('"Flag.tag"', info)
+
+    def test_incomplete_enum_payload_omits_whole_layout(self):
+        source = self.root / 'main.crk'
+        source.write_text("""enum Partial { Number(i32), Text(str) }
+
+fn read(input: ref Partial) -> i32 {
+    mut total: i32 = 0
+    match input {
+        Partial.Number(n) { total = n }
+        Partial.Text(t) { total = t.len as i32 }
+    }
+    while total < 0 { total = 0 }
+    return total
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    let local = Partial.Number(x)
+    return read(ref local)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        info = sections(self.original.read_bytes())[-1][1]
+        self.assertIn(b'\x04input\0', info)
+        self.assertNotIn(b'Partial', info)
+        self.assertNotIn(b'\x08local\0', info)
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_tag_selects_aligned_enum_payload_in_caller_storage(self):
+        source = self.root / 'main.crk'
+        source.write_text("""type Sample {
+    valid: bool,
+    align(16) value: i32,
+}
+enum Reading { Empty, Small(i16), Full(Sample) }
+
+fn read(input: ref Reading) -> i32 {
+    mut total: i32 = 0
+    match input {
+        Reading.Empty { return 0 }
+        Reading.Small(n) { total = n as i32 }
+        Reading.Full(sample) { total = sample.value }
+    }
+    while total < -42 { total = -42 }
+    return total
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut reading = Reading.Empty
+    if x > 0 {
+        reading = Reading.Full(Sample { valid: true, value: x })
+    }
+    if x < 0 { reading = Reading.Small(-42) }
+    return read(ref reading)
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 1, offsets)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        types, reader, caller = info.split('DW_TAG_subprogram')
+        self.assertEqual(types.count('DW_TAG_enumeration_type'), 1)
+        self.assertEqual(re.findall(r'DW_TAG_enumerator\s+DW_AT_name\s+\("(\w+)"\)\s+'
+                                    r'DW_AT_const_value\s+\((\d+)\)', types),
+                         [('Empty', '1'), ('Small', '2'), ('Full', '3')])
+        self.assertRegex(types, r'DW_AT_name\s+\("Reading"\)\s+DW_AT_byte_size\s+\(48\)')
+        self.assertRegex(types, r'DW_AT_discr\s+\((0x[0-9a-f]+)\)\s+\1:\s+DW_TAG_member\s+'
+                                r'DW_AT_name\s+\("tag"\)\s+DW_AT_type\s+\(\w+ "Reading.tag"\)\s+'
+                                r'DW_AT_data_member_location\s+\(0\)')
+        variants = types.split('DW_TAG_variant_part')[1].split('DW_TAG_variant')[1:]
+        self.assertEqual(len(variants), 2)
+        for arm, number, name, ty in zip(variants, (2, 3), ('Small', 'Full'), ('i16', 'Sample')):
+            self.assertRegex(arm, rf'DW_AT_discr_value\s+\({number}\)')
+            self.assertIn(f'"{name}"', arm)
+            self.assertRegex(arm, rf'DW_AT_type\s+\(\w+ "{ty}"\)')
+            self.assertRegex(arm, r'DW_AT_data_member_location\s+\(16\)')
+        self.assertRegex(types, r'DW_AT_name\s+\("value"\)\s+DW_AT_type\s+\(\w+ "i32"\)\s+'
+                                r'DW_AT_data_member_location\s+\(16\)')
+        self.assertRegex(caller, r'DW_AT_name\s+\("reading"\)\s+DW_AT_type\s+\(\w+ "Reading"\)')
+        self.assertRegex(reader, r'DW_AT_name\s+\("input"\)\s+DW_AT_type\s+\(\w+ "Reading"\)\s+'
+                                 r'DW_AT_location\s+\(DW_OP_WASM_location 0x0 0x0, DW_OP_plus_uconst 0x0\)')
+        # Stop just after initialization, then inspect the caller's updated
+        # storage from the callee. Read only the payload selected by the tag.
+        pcs = [locations['reading'][0], locations['total'][0]]
+        param = (*locations['total'][:2], 0)
+        for x, tag, result in [(0, 1, 0), (-1, 2, -42), (98765, 3, 98765)]:
+            slots = {'reading': locations['reading'], 'input': param}
+            fields = {'reading': offsets['reading'], 'input': 0}
+            expected = {'input': tag}
+            if tag != 1:
+                slots['payload'] = param
+                fields['payload'] = 16 if tag == 2 else 32
+                expected['payload'] = result
+            getters = {'payload': 'getInt16'} if tag == 2 else {}
+            results, stops, visible = self.debugger_values(slots, pcs, [x], fields, getters)
+            self.assertEqual(results, [result])
+            self.assertEqual(stops, pcs)
+            self.assertEqual(visible, [{'reading': 1}, expected])
+
     @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
     def test_nested_record_mutations_through_scoped_aliases(self):
         source = self.root / 'main.crk'
@@ -978,20 +1097,23 @@ export extern "C" fn score(x: i32) -> i32 {
     return sum
 }
 """)
-        locations = self.debugger_locations(source, 1)
-        self.assertEqual(set(locations), {'sum', 'v', 'piece'})
+        offsets = {}
+        locations = self.debugger_locations(source, 1, offsets)
+        locations['tag'] = locations.pop('value')
+        offsets['tag'] = offsets.pop('value')
+        self.assertEqual(set(locations), {'tag', 'sum', 'v', 'piece'})
         payload, end, _ = locations['v']
         piece, stop, _ = locations['piece']
         self.assertEqual(stop, end)
         self.assertLess(payload, piece)
         code = dict(sections(self.original.read_bytes()))[10]
         self.assertEqual(code[end], 0x05)  # else
-        results, stops, visible = self.debugger_values(locations, [payload, piece], [7, -3])
+        results, stops, visible = self.debugger_values(locations, [payload, piece], [7, -3], offsets)
         self.assertEqual(results, [9, -1])
         self.assertEqual(stops, [payload, piece] * 2)
         self.assertEqual(visible, [
-            {'sum': 0, 'v': 7}, {'sum': 0, 'v': 7, 'piece': 9},
-            {'sum': 0, 'v': -3}, {'sum': 0, 'v': -3, 'piece': -1},
+            {'tag': 2, 'sum': 0, 'v': 7}, {'tag': 2, 'sum': 0, 'v': 7, 'piece': 9},
+            {'tag': 2, 'sum': 0, 'v': -3}, {'tag': 2, 'sum': 0, 'v': -3, 'piece': -1},
         ])
 
     @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')

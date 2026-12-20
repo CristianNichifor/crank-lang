@@ -353,11 +353,18 @@ For a `ref` or `mut` record parameter the debugger reads the caller's
 storage. A by-value parameter can expose its snapshot when the callee
 reads it directly at the incoming address. Both follow the same ABI slot
 lifetime rule. Nonempty records can nest other records, numeric and boolean
-fields, nonempty fixed arrays and supported view descriptors. The debugger
+fields, nonempty fixed arrays, tagged enums and supported view descriptors. The debugger
 uses each field's wasm32 offset and byte size, including padding from `align(N)`. A view
 descriptor exposes a typed wasm32 `data` pointer and a `usize` length
 (`len`). If any field lacks a complete type, the parameter retains its raw
 Wasm location.
+
+For ordinary tagged enums, the debugger can read the four-byte `tag`
+as a variant name. DWARF variant entries describe each positional payload
+at its wasm32 offset only for the matching tag. Empty variants and tag
+zero have no payload entry. The same location rules apply as for records,
+including the restrictions on views in locals. Niche enums, error enums
+and enums with any unsupported payload keep the fallback behavior.
 
 A scalar declared inside a nested `if`, `else` or `while` becomes visible
 after initialization and leaves scope at the arm or loop boundary. The
