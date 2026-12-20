@@ -10,7 +10,8 @@ per-opcode executions and the SIMD share of raw and weighted counts. Every
 matrix round must execute each emitted SIMD instruction once in both debug
 and release. --include-narrow adds the isolated Clang vector experiment.
 Only compiler inventories contribute to coverage.json. Use --require-complete
-to reject candidate rows unseen on the current toolchain.
+to reject candidate rows unseen on the current toolchain. price-decisions.tsv
+shows pending prices and the effect of changing one price at a time.
 """
 import argparse
 import csv
@@ -26,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT))
 from tools.profiling import wasm_instruction_profile as profile
-from tools.profiling.simd_pricing_probe import dynamic
+from tools.profiling.simd_pricing_probe import audit, dynamic
 
 
 def run(*args):
@@ -82,6 +83,35 @@ def coverage(reports, prices):
     unobserved = [f'{subopcode:#04x} {prices[subopcode][0]}'
                   for subopcode in sorted(prices.keys() - observed.keys())]
     return missing, unobserved
+
+
+def write_decisions(path, prices, evidence, counts):
+    """Summarize measured price sensitivities separately for each workload."""
+    samples = {
+        'candidate_loop_257': ('candidate-loop', 257),
+        'direct_matrix_17': ('direct-on', 17),
+        'clang_ambient_65': ('release-on', 65),
+        'hosted_direct_checksum_257': ('hosted-release-direct-vector', 257),
+    }
+    if 'clang-vector.wasm' in counts:
+        samples['narrow_clang_experiment_257'] = ('clang-vector.wasm', 257)
+    with path.open('w', newline='') as output:
+        writer = csv.writer(output, delimiter='\t', lineterminator='\n')
+        writer.writerow(['subopcode', 'mnemonic', 'class', 'production', 'decision', 'candidate_units',
+                         'derivation', 'compiler_builds', 'loop_delta_if_unit',
+                         *(f'{name}_delta_plus_one' for name in samples)])
+        for opcode, (name, op_class, weight) in sorted(prices.items()):
+            label = f'{opcode:#04x} {name}'
+            basis = 'one ordinary guest instruction'
+            if opcode in DIVISION_LANES:
+                scalar, lanes = DIVISION_LANES[opcode]
+                basis = f'{lanes} lanes x scalar {scalar:#04x} at {profile.OP_WEIGHTS[scalar]} units'
+            deltas = []
+            for build, rounds in samples.values():
+                row, = (row for row in counts[build] if row['rounds'] == rounds)
+                deltas.append(row['simd_executions'].get(label, 0))
+            writer.writerow([f'{opcode:#04x}', name, op_class, 'unpriced', 'pending review', weight,
+                             basis, ','.join(evidence[label]), (1 - weight) * deltas[0], *deltas])
 
 
 def binary_counts(binary):
@@ -343,6 +373,16 @@ def hosted_checksums(output, prices, review):
     return reports, counts
 
 
+def clang_probe(path, enabled, optimization, prices, review):
+    common = ['--target=wasm32', '-std=c11', '-ffp-contract=off', '-fno-fast-math',
+              '-Wall', '-Werror', '-ffreestanding', '-fno-builtin', '-nostdlib',
+              '-Wl,--no-entry', '-Wl,--export-memory']
+    simd = ['-msimd128'] if enabled else []
+    run('clang', *common, *optimization, *simd, str(HERE / 'probe.c'), '-o', str(path))
+    report = inventory(path, enabled, prices)
+    return report, dynamic.measure_ambient(review, path.read_bytes(), report, prices)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--include-narrow', action='store_true',
@@ -355,9 +395,6 @@ def main():
     versions = '\n'.join(run(command, '--version') for command in
                          ('clang', 'wasm-ld', 'llvm-objdump', 'node'))
     (output / 'tool-versions.txt').write_text(versions)
-    common = ['--target=wasm32', '-std=c11', '-ffp-contract=off', '-fno-fast-math',
-              '-Wall', '-Werror', '-ffreestanding', '-fno-builtin', '-nostdlib',
-              '-Wl,--no-entry', '-Wl,--export-memory']
     debug = ['-O0', '-g']
     release = ['-O2', '-gline-tables-only']
     builds = {
@@ -368,15 +405,13 @@ def main():
         'release-on-no-autovec': (True, release + ['-fno-vectorize', '-fno-slp-vectorize']),
     }
     prices = candidate_prices()
-    reports, binaries = {}, []
+    review = dynamic.candidate_profiler(prices)
+    audit.check_candidates(prices, review)
+    reports, binaries, counts = {}, [], {}
     for name, (enabled, optimization) in builds.items():
         path = output / f'{name}.wasm'
-        simd = ['-msimd128'] if enabled else []
-        run('clang', *common, *optimization, *simd, str(HERE / 'probe.c'), '-o', str(path))
-        reports[name] = inventory(path, enabled, prices)
+        reports[name], counts[name] = clang_probe(path, enabled, optimization, prices, review)
         binaries.append(str(path))
-    review = dynamic.candidate_profiler(prices)
-    counts = {}
     direct = []
     for debug in (False, True):
         for enabled in (False, True):
@@ -388,8 +423,12 @@ def main():
     smoke = run('node', str(HERE / 'smoke.mjs'), *binaries)
     smoke += run('node', str(HERE / 'direct-smoke.mjs'), *direct)
     loop = dynamic.loop_module()
-    (output / 'candidate-loop.wasm').write_bytes(loop)
-    counts['candidate-loop'] = dynamic.measure(review, loop)
+    loop_path = output / 'candidate-loop.wasm'
+    loop_path.write_bytes(loop)
+    # Disassemble every candidate even when this compiler never emits it.
+    # This synthetic inventory must never satisfy --require-complete.
+    loop_inventory = inventory(loop_path, True, prices, by_index=True)
+    counts['candidate-loop'] = dynamic.measure_loop(review, loop, loop_inventory, prices)
     divisions = dynamic.division_module()
     (output / 'candidate-divisions.wasm').write_bytes(divisions)
     counts['candidate-divisions'] = dynamic.measure_divisions(review, divisions)
@@ -418,6 +457,7 @@ def main():
         'candidate_rows': len(prices), 'missing': missing, 'unobserved': unobserved,
         'observed_in': evidence,
     }, indent=2) + '\n')
+    write_decisions(output / 'price-decisions.tsv', prices, evidence, counts)
     if missing:
         raise SystemExit('Emitted opcodes missing candidate prices: ' + ', '.join(missing))
     if unobserved:

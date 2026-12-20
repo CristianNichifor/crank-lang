@@ -1,4 +1,7 @@
 /* Exercise the scalar-slice exports of the emitted Crank modules. */
+#ifdef PROBE_TIMING
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -49,6 +52,51 @@ static uint64_t next_bits(uint64_t *state) {
 #define EXPECTED(a, b) ((uint64_t)(a) + (uint64_t)(b))
 #endif
 
+#ifdef PROBE_TIMING
+/* Separate translation units and no LTO keep every call observable. Use
+   the same generated input for both modes and check each batch result. */
+#ifdef _WIN32
+#include <windows.h>
+static uint64_t now_ns(void) {
+    LARGE_INTEGER ticks, hz;
+    assert(QueryPerformanceFrequency(&hz) && QueryPerformanceCounter(&ticks));
+    return (uint64_t)((double)ticks.QuadPart * 1e9 / hz.QuadPart);
+}
+#else
+#include <time.h>
+static uint64_t now_ns(void) {
+    struct timespec t;
+    assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);
+    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+#endif
+
+#define TIME_BATCH(FN, N, MODE) do { \
+    uint64_t start = now_ns(); \
+    for (unsigned k = 0; k < PROBE_CALLS; ++k) FN(a, N, b, N, result, N); \
+    uint64_t stop = now_ns(); \
+    assert(stop > start && memcmp(result, expected, sizeof result) == 0); \
+    elapsed[MODE] = stop - start; \
+} while (0)
+
+#define TIME_BOTH(FN, N) do { \
+    uint64_t elapsed[2]; \
+    for (unsigned j = 0; j < PROBE_PAIRS + 2; ++j) { \
+        if (j % 2 == 0) { \
+            TIME_BATCH(FN, N, 0); \
+            TIME_BATCH(vector_##FN, N, 1); \
+        } else { \
+            TIME_BATCH(vector_##FN, N, 1); \
+            TIME_BATCH(FN, N, 0); \
+        } \
+        if (j >= 2) printf("timing %s %llu %llu\n", #FN, \
+            (unsigned long long)elapsed[0], (unsigned long long)elapsed[1]); \
+    } \
+} while (0)
+#else
+#define TIME_BOTH(FN, N)
+#endif
+
 /* Rotate the edge operands through every lane. These include borrows
    across half-lanes and products with only one nonzero cross term. */
 #define TEST(T, U, FN, N) do { \
@@ -84,6 +132,7 @@ static uint64_t next_bits(uint64_t *state) {
             assert(actual == expected[i]); \
         } \
     } \
+    TIME_BOTH(FN, N); \
 } while (0)
 
 int main(void) {

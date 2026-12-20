@@ -884,11 +884,17 @@ may reject valid programs whose safety requires path-sensitive reasoning.
 
 Call-scoped `mut items[index].field` captures the place and checks the index once
 against length. The whole transitive root stays exclusive through later argument
-evaluation and the call; disjoint indices are conservatively overlapping. The one
-exception is subslices of a named base, `mut a[0..k]` with `mut a[k..]`: when each
-range's bounds are integer literals, immutable names or `a.len`, and one range's end
-is the other's start (equal names or ordered literals), the checked ranges cannot
-overlap and both may be passed. A callee
+evaluation and the call; disjoint indices are conservatively overlapping.
+Two subslices of one named base, including
+view fields in a record, may coexist if the end of one is provably at most
+the start of the other. The checker accepts checked affine bounds over
+integer literals, immutable integer bindings and the base's own length.
+It supports addition, subtraction, negation and constant multiplication.
+Within its proof budget it minimizes the endpoint difference over the full
+integer range of each symbol. Bounds and arithmetic still execute in source
+order and can trap. A proof for one binding leaves loans through other
+bindings of the same storage in force. See [stored views](docs/reference/stored-views.md).
+A callee
 cannot move or replace a borrowed owning field. For a deferred call, lexical binding
 identities are retained at registration, but place, index and bounds evaluate at
 cleanup against the current backing. Intervening growth is allowed; moving a root
@@ -1702,19 +1708,38 @@ Windows. On Windows, `core:process` accepts UTF-8 words and starts a
 `.exe` using Microsoft CRT argument quoting. A Wasm build of a program
 that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
-`core:net` provides one preconnected byte stream on the interpreter and
-hosted native builds. Its operations require the `network` permission
-when a permissions table is present. That permission alone supplies no
-connection. The host must explicitly grant one for this launch, as in
-[crank-stream](tools/connected_stream/README.md) with `--network`. Neither
-standard streams nor numeric addresses confer this grant. A Wasm build
-that imports `core:net` is **E209**, including WASI. Reachable network
-calls are unavailable under the freestanding profile (**P001**).
+[Process waits](docs/reference/process.md) can use
+`process.run_timeout(access, program, mut output, mut errors, limit, timeout_ms)`.
+A negative `i32` budget fails before launch. The wait budget starts after
+launch. Zero requests an immediate completion check. At expiry the host
+terminates and reaps the direct child and discards both captures.
+`WaitError.TimedOut` leaves the output builders unchanged. Termination and
+reaping may extend past the budget. The host never relaunches automatically.
+The budget does not bound descendants or temporary storage.
 
-- `net.take(move system) -> net.Error!net.Connection` consumes the Host
-  and claims the launch grant once. Without one it fails with
-  `NotGranted`. The caller cannot select a destination, open a socket,
-  bind, accept or request name resolution.
+`core:net` supports one explicitly granted connection on hosted native builds
+and the interpreter. Reachable operations require the `network` permission
+when a permissions table is present. Neither that permission, standard
+streams nor numeric addresses supply the grant. Importing `core:net` on
+Wasm is **E209**, including WASI. Reachable network calls under the
+freestanding profile are **P001**.
+
+- `net.take(move system)` claims a preconnected stream from the
+  [launcher](tools/connected_stream/README.md).
+- On POSIX, the launcher can authorize one [guest endpoint request](tools/connected_stream/guest-endpoints.md).
+  `net.dial(move system, peer)` requests a connection to the exact numeric
+  peer granted by `--network --guest-dial --peer PEER`.
+  `net.accept_once(move system, local, peer)` requests a single bind, listen
+  and accept under `--network --guest-listen LOCAL --peer PEER`. The peer
+  includes the source port. The listener closes after the first accept,
+  including on denial. No listener or reusable authority reaches the guest.
+- All three calls consume the Host and return `net.Error!net.Connection`.
+  The launcher checks direction, family, address bytes and nonzero ports
+  against the grant before opening an endpoint. It refuses wildcard,
+  scoped and mapped endpoints. No name lookup, fallback or retry occurs.
+  Missing, mismatched and OS-denied grants give `NotGranted`, setup timeout
+  gives `TimedOut` and other socket setup failures give `OpenFailed`.
+  Transport errors can also surface during negotiation.
 - `net.read(mut conn, mut into) -> net.Error!usize` and
   `net.write(mut conn, data) -> net.Error!usize` transfer bytes through
   the dedicated host channel. The slice types are `mut []u8` and `[]u8`.
@@ -2676,8 +2701,8 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`: starting another program of the host (`core:process`) |
-| `network` | Claim, read, write or release the host-granted connection (`core:net`) |
+| `process` | `process.run`, `run_limited` and `run_timeout` start another program of the host (`core:process`) |
+| `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
 | `output` | standard output and error, `print` included |
@@ -3477,6 +3502,17 @@ What `print` writes for a supported value parses back to that value. Importing
 the module costs the code of the parsed types only: programs that parse no
 float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py`.
 
+`parse.unsigned_decimal(text: []u8, limit: u64, detail: mut
+parse.DecimalDetail) -> parse.Error!u64` uses the unsigned integer grammar
+above with an inclusive upper bound of `limit`. Success leaves the caller's
+record unchanged. Failure writes `offset: usize` (zero-based bytes from the
+start of text), `at_end: bool` (offset equals text.len) and `found: u8` (the
+byte at offset, or zero at end). Empty input points to the end. BadCharacter
+points to the first non-digit after the optional sign, or the end for a lone
+sign. OutOfRange points to the minus sign for negative values or the first
+digit that puts the prefix above limit. No input borrow survives in the
+record. See [error context](docs/reference/error-context.md).
+
 ## JSON library
 
 `core:json` validates complete UTF-8 JSON values without allocating.
@@ -3557,6 +3593,22 @@ float carry no float tables. Cases: `tests/pass/parse.crk`, `tests/test_parse.py
   hexadecimal `\u00xx` escapes). Invalid UTF-8 or insufficient space
   (`NoRoom`) leaves the output unchanged, and success leaves bytes beyond the
   returned count unchanged.
+
+### Incremental JSON lines
+
+`core:json_lines.new(mut scratch)` returns a reader borrowing a byte slice.
+Every line may contain at most `scratch.len` bytes, including CR and other
+whitespace but excluding LF. The first excess byte fails with `LineTooLong`.
+Empty LF and CRLF lines are skipped. Pass each chunk to
+`json_lines.feed(mut reader, chunk, last, visitor)`. Set `last` at EOF,
+possibly on an empty chunk, to process a final unterminated record.
+Each nonempty line passes through `json.parse` before the synchronous
+visitor receives a borrowed `json.Value`. The visitor returns
+`json.Error!bool`. False pauses after that record including its delimiter.
+The result counts consumed bytes in this chunk. Resume with the remaining
+suffix and the same final flag. The suffix has not yet been validated.
+Discard the reader after any parsing or visitor error. Earlier callback
+effects remain visible. See [streaming JSON](docs/reference/json-children.md).
 
 ### JSON numeric conversions (`core:json_number`)
 
@@ -3934,20 +3986,19 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
 - With `crank build --target native --threads N --parallel-file-reads`,
-  hosted Linux and macOS builds may run two independent reads together.
-  The flag requires at least two threads and excludes `--memory-limit` and
-  `--emit c`. It grants no permissions. The entire `join_all` scope must
-  use `task.parallel(host)` and consist of two direct spawns of bundled
-  `fs.read` or `fs.read_at` followed by implicit joins. The compiler must
-  prove independent loans and safe argument capture. Both held descriptors
-  must be readable, regular and distinct by device and inode. Uncertain
-  identity, aliases or an unavailable worker keep the reads on the caller
-  in spawn order. Both reads finish before the first error is propagated,
-  in spawn order. Writes remain sequential.
-  The caller must keep both files stable through the pair, including against
-  external modification, and allow changes in access-time ordering. Omit
-  the flag if those conditions cannot be met. See the
-  [read pair rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
+  hosted Linux and macOS builds may run two to eight independent reads
+  together. The flag requires at least two threads and excludes
+  `--memory-limit` and `--emit c`. It grants no permissions. The entire
+  `join_all` scope must use `task.parallel(host)` and consist of two to eight
+  adjacent direct spawns of bundled `fs.read` or `fs.read_at` followed by
+  implicit joins. The compiler must prove independent loans and safe capture
+  for every spawn. Each held file must be readable, regular and distinct
+  from every other file by device and inode. Refusal before dispatch keeps
+  the whole group on the caller in spawn order. All reads finish before
+  the first error propagates in spawn order. Writes remain sequential.
+  Keep all files stable through the group and allow reordered access times.
+  Omit the flag if those conditions cannot be met. See the
+  [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
@@ -4062,6 +4113,21 @@ An open channel can report `Full` or `Empty`, respectively. Concurrent use
 of the same end can report `Busy`. Avoid spinning until another task makes
 progress, since that task may run later on the same thread.
 See [bounded channels](docs/reference/sync.md) for all outcomes and lifetimes.
+
+`sync.record_channel(A, B, C, D, capacity, mut allocator)` constructs a
+`sync.RecordChannel(A, B, C, D)`. Each field type independently takes one of
+the scalar types accepted by `channel_of`. A `sync.Record(A, B, C, D)`
+message contains `first: A`, `second: B`, `third: C` and `fourth: D`.
+`sync.record_sender` and `sync.record_receiver` grant a single
+`sync.RecordSender(A, B, C, D)` and `sync.RecordReceiver(A, B, C, D)`.
+`sync.send_record`, `sync.receive_record`, `sync.close_record_sender` and
+`sync.close_record_receiver` follow the scalar lifetime and error rules.
+All four fields are published together, and a slot becomes reusable only
+after the receiver reads all four. Each slot contains four naturally aligned
+atomic cells in field order. The buffer reserves capacity plus one slots
+using the padded slot stride. Zero or slot-count overflow fails with
+`InvalidCapacity`. Byte-limit or allocation failure returns `OutOfMemory`.
+Operations after construction do not allocate.
 
 ## Cancellation tokens (slice C2)
 
@@ -4278,13 +4344,23 @@ Impls from fields: `impl Equal for Point from fields` makes the compiler write
 `equal(self: ref Point, other: ref Point) -> bool` for a non-generic record or
 enum declared in the same module. A record compares every field in declaration
 order; an enum compares the variant, then its payload. `from` and `fields` are
-contextual words. Only `Equal` is implemented from fields today (E220 for
-another trait); a field or payload whose type is declared in the module without
+contextual words. A field or payload whose type is declared in the module without
 an `Equal` impl is E237, naming the field. The generated impl is an ordinary
 impl: E226 and E227 apply.
 
-Not provided yet: trait parameters, associated types of a concrete type,
-`from fields` for `Hash`, `Order` and `Describe`, and bounds on data declarations.
+After importing `core:sort`, `impl sort.Ordered for T from fields` generates
+`less(self: ref T, other: ref T) -> bool` for a non-generic record or enum
+declared in this module. T must also implement `Equal` (E229). Each field
+and positional payload must satisfy `Ordered`, including generic bounds
+(E223). Records compare fields in declaration order. The first field for
+which `less` succeeds in either direction decides the order. Ties advance
+to the next field. An empty record or a complete tie returns false.
+Enums compare variants in declaration order and then the active payload,
+comparing named fields as for records. E226 and E227 apply. Only `Equal`
+and `Ordered` support `from fields` (E220 for another trait).
+
+Trait parameters, associated types of a concrete type, field derivation
+for `Hash` and `Describe`, and bounds on data declarations remain open.
 
 ## Borrowed trait parameters
 

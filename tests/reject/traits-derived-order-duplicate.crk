@@ -1,0 +1,9 @@
+// expect: E226
+import "core:sort"
+type Key { n: i32 }
+impl Equal for Key from fields
+impl sort.Ordered for Key from fields
+impl sort.Ordered for Key {
+    fn less(self: ref Self, other: ref Self) -> bool { return self.n < other.n }
+}
+fn main() {}

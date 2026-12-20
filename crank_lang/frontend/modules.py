@@ -435,6 +435,7 @@ class ModuleLoader:
         self.inline_sources = {}
         self._entry = None
         self._named_collections = None
+        self.lock_sha256 = None
         self.byte_digests = {}  # file -> digest of the bytes read, once a named root is in use
         self.permissions = None
         self.library_name = None  # --library-name; the stem of the entry file without it
@@ -1185,8 +1186,8 @@ class ModuleLoader:
                     for file, text in others.items():
                         interfaces[file] = (text, at)
             try:
-                check_pinned(self._entry, self.imports, self._named_collections, self.sources,
-                             self.byte_digests, interfaces=interfaces)
+                self.lock_sha256 = check_pinned(self._entry, self.imports, self._named_collections,
+                                                self.sources, self.byte_digests, interfaces=interfaces)
             except ConfigError as error: raise error.fault(token) from None
         program=Node("program",token,children=self.units)
         if getattr(self, "has_simd", False): program.attrs["has_simd"] = True
@@ -1207,6 +1208,7 @@ class ModuleLoader:
         checker.index_sink = index_sink
         if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)
+        checker.lock_sha256 = self.lock_sha256
         checker.module_scopes = self.scopes
         # What the backends compare with the target they emit for (target_files.require_target).
         checker.native_only_imports = dict(self.native_only_imports)

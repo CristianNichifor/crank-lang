@@ -230,6 +230,61 @@ class JsonDifferentialTests(unittest.TestCase):
         for name in ('parse.crk', 'pow5.crk', 'json_number.crk'):
             self.assertNotIn(BUNDLED_CORE / name, paths)
 
+    def test_bounded_json_lines(self):
+        # Split the raw bytes before decoding. A scalar, escape or CRLF may
+        # straddle a chunk. Only a terminated line may be empty CRLF.
+        def records(data, limit):
+            lines = data.split(b'\n')
+            for index, line in enumerate(lines):
+                if len(line) > limit:
+                    yield b'Error.LineTooLong'
+                    return
+                if not line or (index < len(lines) - 1 and line == b'\r'):
+                    continue
+                try:
+                    value = json.loads(line.decode('utf-8'), parse_int=Number,
+                                       parse_float=Number, parse_constant=reject_constant,
+                                       object_pairs_hook=Object)
+                except UnicodeDecodeError:
+                    yield b'Error.InvalidUtf8'
+                    return
+                except ValueError:
+                    yield b'Error.InvalidSyntax'
+                    return
+                if depth(value) > 64:
+                    yield b'Error.NestingLimit'
+                    return
+                yield line.strip(b' \t\r')
+
+        streams = [
+            (0, b'\n\n'), (0, b'0\n'), (1, b'1\r\n'), (2, b'1\r\n'),
+            (4, b'null\ntrue\nnull'), (4, b'null\nfalse\n0'),
+            (8, b'\r\n\n\r'), (8, b'1\n \n2'), (8, b'1\n[0,]\n2'),
+            (8, b'true\n1e+'), (8, b'false\n"\xf0\x9f\x99'), (8, b'?\xff\n'),
+            (8, b'"\xed\xa0\x80"\n'), (8, b'NaN\n'), (8, b'1 2\n'),
+            (128, ' \t{"é":1,"é":2,"🙂":"\\uD83D\\uDE00"}\r\n\n-0.123E+5\n[true,null]'.encode()),
+            (256, b'[' * 64 + b']' * 64 + b'\n' + b'[' * 65 + b']' * 65),
+            (256, b'1' * 256 + b'\n' + b'1' * 257),
+        ]
+        frames = bytearray()
+        expected = []
+        for limit, data in streams:
+            for width in sorted({1, 2, 3, 5, 8, 13, len(data), len(data) + 1}):
+                frames.extend(struct.pack('<HHH', len(data), width, limit))
+                frames.extend(data)
+                expected.append((data, limit, width, [*records(data, limit), b'end']))
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend',
+                                      backend, '--steps', '10000000', FIXTURE.with_name('json-lines.crk')],
+                                     input=frames, capture_output=True, timeout=300, cwd=ROOT)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                output = io.BytesIO(run.stdout)
+                for data, limit, width, lines in expected:
+                    for line in lines:
+                        self.assertEqual(output.readline(), line + b'\n', (data, limit, width))
+                self.assertEqual(output.read(), b'')
+
     def test_strict_grammar_and_raw_spelling(self):
         inputs = list(dict.fromkeys(cases()))
         expected = [oracle(data) for data in inputs]

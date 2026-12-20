@@ -17,7 +17,8 @@ def write(data):
 
 
 def main(path):
-    pipes = tuple(map(int, sys.argv[2:]))
+    request = sys.argv[2:3] == ['--request']
+    pipes = tuple(map(int, sys.argv[3 if request else 2:]))
     if pipes and (len(pipes) != 2 or min(pipes) <= 2 or pipes[0] == pipes[1]):
         raise ValueError('invalid network pipe grant')
     typed = program(path, 'native', bool(pipes))
@@ -32,6 +33,7 @@ def main(path):
                     handle = msvcrt.open_osfhandle(handle, flags)
                 os.set_inheritable(handle, False)
                 return resources.enter_context(os.fdopen(handle, mode, buffering=0))
+            vm.network_request = request
             vm.network_grant = opened(pipes[0], 'rb'), opened(pipes[1], 'wb')
         result = vm.run()
     if isinstance(result, Result):

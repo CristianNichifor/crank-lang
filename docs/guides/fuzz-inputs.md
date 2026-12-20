@@ -36,7 +36,9 @@ starts fresh interpreter, native and Wasm executions for each input. A complete
 run above reports 17 agreements. Use `--release` for optimized Clang builds.
 `--steps` sets the interpreter's execution budget for each case and each
 reduction trial. It defaults to 200,000 steps. Reaching the limit yields an
-inconclusive result.
+inconclusive result. Generated programs also get a fresh interpreter
+budget for every seed and reduction attempt. This budget does not bound
+compilation or execution of the compiled programs.
 
 ## Replay a finding
 
@@ -86,7 +88,10 @@ PY
 
 Add `--minimize` to a single replay or a mutation campaign to shrink the
 first input on which the backends disagree. The tool reruns the original
-case, tries at most 32 byte-range deletions and verifies any shorter result.
+case, tries up to 32 byte-range deletions and verifies any shorter result.
+Use `--trials N` with `--minimize` to choose a limit between 1 and 32.
+Generated programs use the same limit for line or block deletions.
+The original and final verification runs are separate from that limit.
 It reuses the same build. Each accepted deletion preserves the groups of
 agreeing backends and every backend's exit code or trap status. Output bytes
 may change. The original seed file stays untouched.

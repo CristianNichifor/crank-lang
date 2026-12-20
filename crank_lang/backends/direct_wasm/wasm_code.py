@@ -144,11 +144,17 @@ def _decode(code, structural=False):
             elif op == 0xfd and structural:
                 op, position = _vector(code, position)
             elif op == 0xfe and structural:
-                # The private worker probe emits only i32 notify, wait32,
-                # load, store, add and cmpxchg with natural alignment and
-                # no displacement. Decline all other encodings.
+                # Private worker notify/wait32 and full-width integer
+                # load/store/add/exchange/compare-exchange only. Every
+                # memarg has natural alignment and zero displacement.
                 sub = code[position]
-                if sub not in (0x00, 0x01, 0x10, 0x17, 0x1e, 0x48) or code[position + 1:position + 3] != b'\x02\x00':
+                if sub in (0x00, 0x01, 0x10, 0x17, 0x1e, 0x41, 0x48):
+                    memarg = b'\x02\x00'
+                elif sub in (0x11, 0x18, 0x1f, 0x42, 0x49):
+                    memarg = b'\x03\x00'
+                else:
+                    raise Unsupported('Unsupported worker atomic instruction')
+                if code[position + 1:position + 3] != memarg:
                     raise Unsupported('Unsupported worker atomic instruction')
                 op, position = 0xfe00 | sub, position + 3
             elif op == 0xfc:

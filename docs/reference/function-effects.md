@@ -80,17 +80,22 @@ caller. The analysis changes neither scheduling nor permissions.
 
 ### File read pairs
 
-For a complete pair of eligible direct reads the two entries also include
-`conditional`. Its `kind` is `guarded_file_read_pair`. The `companion` and
-`companion_line` identify the other spawn in the same scope, even when
-another branch reuses the handle names. Both entries keep `"runs": "caller"`
-and their ordinary `because` text. Normal builds run file reads on the caller,
-including with `--threads`.
+Each eligible direct read has a `conditional` object. It identifies the
+other reads in the same scope, even when another branch reuses the names.
+
+- For two reads, `kind` is `guarded_file_read_pair`. The `companion` and
+  `companion_line` identify the other spawn.
+- For three to eight reads, `kind` is `guarded_file_read_group`. The
+  `companions` array lists the other spawns in source order. Each item
+  gives the handle name in `task` and the source line in `line`.
+
+All entries keep `"runs": "caller"` and their ordinary `because` text.
+Normal builds run file reads on the caller, including with `--threads`.
 
 The `condition` describes `crank build --target native --threads 2 --parallel-file-reads`.
 Use this option on hosted Linux or macOS with stable files when access-time
 ordering may vary. See the [read pair rules](../design/threads-and-task-io.md#t3a-guarded-read-pairs).
-The compiler requires two
+The compiler requires two to eight
 adjacent direct reads in a `join_all` scope with `task.parallel(host)`,
 independent loans and implicit joins in spawn order. Runtime checks include
 read rights and distinct regular files identified through the held descriptors.
@@ -98,10 +103,10 @@ Aliases such as hard links, unknown identity or an unavailable worker lead to
 the stated `fallback` of caller execution in spawn order. The report examines
 no live files and gives no evidence that a worker ran.
 
-For a recognized read outside an eligible pair, `file_pair_excluded` gives
+For a recognized read outside an eligible group, `file_pair_excluded` gives
 one reason, such as a forwarding call or an intervening statement. A direct
 read with complex arguments may have this explanation even when it lacks
-`file_read`. Unknown calls and writes receive neither pair field. These
+`file_read`. Unknown calls and writes receive neither field. These
 optional fields leave the version 3 scheduling fields unchanged.
 
 ## Command

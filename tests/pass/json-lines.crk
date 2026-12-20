@@ -1,0 +1,105 @@
+import "core:json"
+import "core:json_lines"
+import "core:json_number"
+
+fn main() -> json_lines.Error!void {
+    mut scratch = [4]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    assert_equal(try json_lines.feed(mut reader, "nu", false, fn (value) { assert(false) return false }), 2)
+    assert_equal(try json_lines.feed(mut reader, "ll\n", true, fn (value) {
+                assert_equal(value.kind, json.Kind.Null)
+                assert(value.raw == "null")
+                return true
+        }), 3)
+}
+
+test "a split line may fill the entire scratch buffer" { try main() }
+
+test "pause before a malformed suffix, then resume at the next byte" {
+    mut scratch = [16]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    let input = "\r\n1\r\n2\n[1,]\n3"
+    let used = try json_lines.feed(mut reader, view(input), true, fn (value) {
+            assert(value.raw == "1")
+            return false
+    })
+    assert_equal(used, 5)
+    mut seen: usize = 0
+    let rest = json_lines.feed(mut reader, view(input)[used..input.len], true, fn [mut seen](value) {
+            assert(value.raw == "2")
+            seen += 1
+            return true
+    }) catch |why| {
+        assert(why == json_lines.Error.InvalidSyntax)
+        assert_equal(seen, 1)
+        return
+    }
+    assert(false)
+}
+
+test "stop after a fragmented line and finish without a newline" {
+    mut scratch = [8]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    assert_equal(try json_lines.feed(mut reader, "4", false, fn (value) { assert(false) return false }), 1)
+    let used = try json_lines.feed(mut reader, "2\n13", false, fn (value) {
+            assert(value.raw == "42")
+            return false
+    })
+    assert_equal(used, 2)
+    assert_equal(try json_lines.feed(mut reader, "13", false, fn (value) { assert(false) return false }), 2)
+    mut count: usize = 0
+    assert_equal(try json_lines.feed(mut reader, "", true, fn [mut count](value) {
+                assert(value.raw == "13")
+                count += 1
+                return false
+        }), 0)
+    assert_equal(count, 1)
+    assert_equal(live_allocations(), 0)
+}
+
+test "a consumer can propagate numeric conversion errors" {
+    mut scratch = [32]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    mut sum: u64 = 0
+    let used = json_lines.feed(mut reader, "1\n18446744073709551616\n2", true, fn [mut sum](value) {
+            sum += try json_number.read_u64(value.raw)
+            return true
+    }) catch |why| {
+        assert(why == json_lines.Error.OutOfRange)
+        assert_equal(sum, 1)
+        return
+    }
+    assert(false)
+}
+
+test "an overlong line fails before a delimiter arrives" {
+    mut scratch = [3]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    assert_equal(try json_lines.feed(mut reader, "123", false, fn (value) { assert(false) return false }), 3)
+    let used = json_lines.feed(mut reader, "4", false, fn (value) { assert(false) return false }) catch |why| {
+        assert(why == json_lines.Error.LineTooLong)
+        return
+    }
+    assert(false)
+}
+
+test "complete records use the chunk directly and preserve duplicate members" {
+    mut scratch = [16]u8 { repeat 255 }
+    mut reader = json_lines.new(mut scratch)
+    let input = "{\"x\":1,\"x\":2}\n"
+    mut seen: usize = 0
+    let used = try json_lines.feed(mut reader, view(input), false, fn [mut seen](value) {
+            assert_equal(value.kind, json.Kind.Object)
+            let entries = try json.children(value.raw)
+            for entry in entries {
+                assert(entry.key == "\"x\"")
+                if seen == 0 { assert(entry.value.raw == "1") }
+                else { assert(entry.value.raw == "2") }
+                seen += 1
+            }
+            return true
+    })
+    assert_equal(used, input.len)
+    assert_equal(seen, 2)
+    assert_equal(scratch, [16]u8 { repeat 255 })
+}

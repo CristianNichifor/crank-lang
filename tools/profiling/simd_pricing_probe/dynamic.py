@@ -107,6 +107,17 @@ def measure_divisions(review, binary):
 
 
 def measure(review, binary, *, checksum=False):
+    rows = _samples(review, binary, checksum)
+    if not checksum:
+        for row in rows:
+            n, raw, weighted = row['rounds'], row['raw'], row['weighted']
+            # One f32x4.div and one f64x2.div, with 24 and 16 candidate units.
+            if weighted != raw + n * (23 + 15):
+                raise ValueError(f'Unexpected candidate totals for {n} rounds: {raw}, {weighted}')
+    return rows
+
+
+def _samples(review, binary, checksum):
     rounds = [0, 1, 257, 1, 0]
     records = review.run(binary, 'verify', rounds)
     rows = []
@@ -123,14 +134,67 @@ def measure(review, binary, *, checksum=False):
             # 6 fixed instructions. Each round has 12 control/counter instructions,
             # 50 tested operations, 60 vector operands, 18 scalar inputs and 49 drops.
             count = 6 + n * (12 + 50 + 60 + 18 + 49)
-            # One f32x4.div and one f64x2.div, with 24 and 16 candidate units.
-            if (raw, weighted) != (count, count + n * (23 + 15)):
+            if raw != count:
                 raise ValueError(f'Unexpected candidate totals for {n} rounds: {raw}, {weighted}')
         if record['rounds'] != n or value != expected:
             raise ValueError(f'Incorrect result for {n} rounds: {value}, expected {expected}')
         rows.append(dict(rounds=n, value=value, raw=raw, weighted=weighted))
     if rows[:2] != rows[-2:][::-1]:
         raise ValueError('Repeated calls changed counts or results')
+    return rows
+
+
+def measure_loop(review, binary, inventory, prices):
+    """Check each price independently, including instructions never emitted by this compiler."""
+    labels = {f'{opcode:#04x} {name}': 60 if opcode == 0x0c else 1
+              for opcode, (name, _, _) in prices.items()}
+    difference = labels.keys() ^ inventory['opcodes'].keys()
+    if difference:
+        raise ValueError(f'Candidate loop and price table disagree: {sorted(difference)}')
+    rows = _attribute(review, inventory, prices, lambda profiler: _samples(profiler, binary, False))
+    for row in rows:
+        n = row['rounds']
+        for label, per_round in labels.items():
+            observed = row['simd_executions'][label]
+            if observed != n * per_round:
+                raise ValueError(f'Candidate loop {label}: {observed} executions, expected {n * per_round}')
+        # The remaining scalar instructions all have unit price.
+        if (row['simd_raw'], row['simd_weighted'], row['weighted'] - row['raw']) != (110 * n, 148 * n, 38 * n):
+            raise ValueError(f'Candidate loop costs disagree for {n} rounds')
+    return rows
+
+
+def measure_ambient(review, binary, inventory, prices):
+    """Check mixed vector and scalar division costs in Clang's ordinary C loops."""
+    def sample(profiler):
+        rounds = [0, 1, 3, 8, 63, 64, 65, 1, 0]
+        rows = []
+        records = profiler.run(binary, 'ambient_verify_divisions', rounds)
+        for n, record in zip(rounds, records, strict=True):
+            totals = profiler.totals(profiler.whole_run(record))
+            value = int(record['value'])
+            if record['rounds'] != n or value != 3 * n + 5 * ((n + 1) // 2):
+                raise ValueError(f'Incorrect ambient division sum for {n} elements')
+            rows.append(dict(rounds=n, value=value, raw=int(totals['total']),
+                             weighted=int(totals['total'] + totals['op_weight'])))
+        if rows[:2] != rows[-2:][::-1]:
+            raise ValueError('Repeated ambient calls changed counts')
+        return rows
+
+    ambient = {'opcodes': [label for label, item in inventory['opcodes'].items() if item['ambient']]}
+    rows = _attribute(review, ambient, prices, sample)
+    for row in rows:
+        n = row['rounds']
+        # Each vector divide replaces four f32 or two f64 scalar divisions.
+        # The scalar remainder is compiler dependent. Account for the exact
+        # surcharge on top of raw cost, which already includes each divide.
+        f32 = row['simd_executions'].get('0xe7 f32x4.div', 0)
+        f64 = row['simd_executions'].get('0xf3 f64x2.div', 0)
+        tail32, tail64 = n - 4 * f32, (n + 1) // 2 - 2 * f64
+        extra = 23 * f32 + 15 * f64 + 5 * tail32 + 7 * tail64
+        if min(tail32, tail64) < 0 or row['weighted'] - row['raw'] != extra:
+            raise ValueError(f'Ambient division costs disagree for {n} elements')
+        row.update(scalar_f32_div=tail32, scalar_f64_div=tail64)
     return rows
 
 
@@ -174,6 +238,9 @@ def _attribute(review, inventory, prices, sample):
     The increase in total cost is its execution count. The binary, inputs,
     scalar weights and normal candidate profiler all remain unchanged.
     """
+    missing = [label for label in inventory['opcodes'] if int(label.split()[0], 16) not in prices]
+    if missing:
+        raise ValueError('Emitted opcodes missing candidate prices: ' + ', '.join(missing))
     rows = sample(review)
     for row in rows:
         row.update(simd_executions={}, simd_raw=0, simd_weighted=0)
@@ -200,7 +267,8 @@ def _attribute(review, inventory, prices, sample):
     for opcode in prices:
         isolated.OP_WEIGHTS[0xfd, opcode] = 2
     for row, double in zip(rows, sample(isolated), strict=True):
-        if (row['simd_raw'] > row['raw']
+        if (any(row[k] != double[k] for k in ('rounds', 'value', 'raw'))
+                or row['simd_raw'] > row['raw']
                 or double['weighted'] != row['weighted'] - row['simd_weighted'] + 2 * row['simd_raw']):
             raise ValueError('SIMD execution counts disagree with workload total')
     return rows

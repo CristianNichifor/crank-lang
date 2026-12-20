@@ -155,6 +155,31 @@ class _Snapshot:
         return self.thaw()
 
 
+def _source_mentions_path(sources, located):
+    """The snapshot must never relocate an ordinary string along with source locations."""
+    from crank_lang.frontend.frontend import Fault, _string_value, lex
+    paths = {path for path, _, _ in located}
+    for text in sources:
+        if any(path in text for path in paths):
+            return True
+        # A Windows separator is escaped in a string. Other escapes can hide
+        # a path on any host. Compare decoded literals just as the parser does.
+        if '\\' not in text:
+            continue
+        tokens, _ = lex(text)
+        for token in tokens:
+            if token.kind != 'string' or '\\' not in token.text:
+                continue
+            try:
+                if _string_value(token) in paths:
+                    return True
+            except (Fault, ValueError):
+                # Some tokens (such as test labels) are used verbatim.
+                # If decoding is ambiguous, keep the original roots.
+                return True
+    return False
+
+
 class _RelocatableSnapshot(_Snapshot):
     """A snapshot of a program that has sources under named collection roots.
 
@@ -304,7 +329,7 @@ class SemanticSession:
                 if not located:
                     snapshot = _Snapshot(result, (Ty, Affine))
                 else:
-                    if any(path in text for text in loader.sources.values() for path, _, _ in located):
+                    if _source_mentions_path(loader.sources.values(), located):
                         located = ()  # A source spells one of these paths: pin them.
                     snapshot = _RelocatableSnapshot(result, (Ty, Affine), located, before.collections)
             self._validate()

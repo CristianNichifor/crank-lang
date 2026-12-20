@@ -10,6 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from crank_lang.backends.c.native_build import host_target
 from tools.bench import benchmark_edit_reuse as harness
 
 EXPECTED = "edit-reuse workload 669258675"
@@ -29,6 +30,16 @@ class EditReuseWorkloadTests(unittest.TestCase):
 
         with patch.object(Path, "relative_to", windows_relative_to):
             self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
+
+    def test_pin_detects_crlf_in_a_nested_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entry = harness.prepare(Path(directory) / "workload")
+            source = entry.parent / "graph" / "parser.crk"
+            original = source.read_bytes()
+            self.assertIn(b"\n", original)
+            self.assertNotIn(b"\r", original)
+            source.write_bytes(original.replace(b"\n", b"\r\n"))
+            self.assertNotEqual(harness.workload_sha256(entry.parent), harness.WORKLOAD_SHA256)
 
     def test_workload_is_pinned_and_every_scripted_edit_applies(self):
         self.assertEqual(harness.workload_sha256(), harness.WORKLOAD_SHA256)
@@ -61,8 +72,8 @@ class EditReuseWorkloadTests(unittest.TestCase):
             built = uni("build", harness.WORKLOAD / "main.crk", "--target", "native",
                         "--native-artifact", "exe", "-o", output)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            executable = next(path for path in Path(directory).rglob("*")
-                              if path.is_file() and path.stat().st_mode & 0o111)
+            executable = output / host_target().program_name
+            self.assertTrue(executable.is_file(), executable)
             native = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60)
             self.assertEqual(native.returncode, 0, native.stdout + native.stderr)
             self.assertEqual(native.stdout.splitlines()[0], EXPECTED)

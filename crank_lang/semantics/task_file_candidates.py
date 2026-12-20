@@ -1,15 +1,16 @@
-"""Private queries for file reads and a narrow, still sequential task pair.
+"""Select complete scopes of independent reads for guarded native dispatch.
 
-A future scheduler must still honor surrounding waits, executor availability
-and memory limits, check identity on the held descriptors before dispatch,
-and hold both loans until both calls finish. It must wait for both before the
-first implicit join can propagate an error, then join in source order. On a
-failed guard it must run the original calls at their spawns. The queries do
-not change IR, permissions, scheduling or reports.
+Checked loans prove separation of Crank storage. The runtime still has to
+establish the identity of every held file before starting any read.
 """
 
 from crank_lang.frontend.frontend import TASK_EXECUTOR, Ty, core_module_path
 from crank_lang.frontend.traits import source_name
+
+
+# Bound frame and identity storage on the caller's stack. Larger scopes stay
+# intact on the caller, even if a prefix would pass the guard on its own.
+MAX_FILE_READS = 8
 
 
 def mut_name_binding(node):
@@ -44,57 +45,65 @@ def bundled_read(function, arity):
 
 
 def file_read_pair(scope, ir):
-    """(executor binding, first spawn, second spawn), or None, from checked IR.
+    """The two-read subset of the checked query."""
+    group = file_read_group(scope, ir)
+    return group if group and len(group) == 3 else None
 
-    This is deliberately the entire scope, with only two adjacent direct
-    reads and their implicit joins. task_forms lowers an explicit parallel
-    executor to a compiler helper. A fail_fast scope with two fallible calls
-    needs a probe/checked wrapper; cancellation, deadlines, other work and
-    explicit joins likewise change this shape. Reject all of those. The loan
-    sets were computed by Origins, and must be complete and disjoint. They
-    establish separation of Crank storage, not distinct underlying files.
+
+def file_read_group(scope, ir):
+    """(executor binding, *read spawns), or None, from checked IR.
+
+    Only the entire scope qualifies. Explicit joins, cancellation, deadlines
+    and fail_fast probes all change the required sequence of statements.
     """
     if (scope.kind != "if" or not scope.attrs.get("match_scope") or scope.attrs.get("else")
             or scope.attrs.get("task_wait") or len(scope.children) != 1
             or scope.children[0].kind != "literal" or scope.children[0].value is not True):
         return None
     body = scope.attrs.get("body", ())
-    if file_pair_body_exclusion(body, ir) is not None: return None
-    return tuple(body[:3])
+    if file_group_body_exclusion(body, ir) is not None: return None
+    return tuple(body[:1 + len(body) // 2])
 
 
-def file_pair_body_exclusion(body, ir):
+def file_group_body_exclusion(body, ir):
     """First unmet requirement inside a scope. Placement and ABI are checked separately."""
     if not body or not _parallel_executor(body[0], ir):
         return "the scope requires an explicit task.parallel(host) executor"
-    if len(body) != 5:
-        return "the scope requires exactly two adjacent read spawns and only their implicit joins"
-    _, first, second, first_join, second_join = body
-    if (not _implicit_join(first_join, first.attrs.get("binding"))
-            or not _implicit_join(second_join, second.attrs.get("binding"))):
-        return "both reads require implicit joins in spawn order"
-    first_read = _read_spawn(first, ir)
-    second_read = _read_spawn(second, ir)
-    if first_read is None or second_read is None:
-        return "both spawns require direct bundled reads with simple arguments and complete loans"
-    first_number, first_holds, first_position = first_read
-    second_number, second_holds, second_position = second_read
-    locals_ = {node.attrs["binding"] for node in body[:3]}
-    if (len(locals_) != 3 or locals_ & (first_holds | second_holds | first_position | second_position)
-            or second_number != first_number + 1 or first_holds & second_holds
-            or first_position & second_holds or second_position & first_holds):
-        return "the compiler could not prove independent read inputs and disjoint loans"
+    count, remainder = divmod(len(body) - 1, 2)
+    if remainder or not 2 <= count <= MAX_FILE_READS:
+        return f"the scope requires 2 to {MAX_FILE_READS} adjacent read spawns and only their implicit joins"
+    spawns, joins = body[1:1 + count], body[1 + count:]
+    if any(not _implicit_join(join, spawn.attrs.get("binding")) for spawn, join in zip(spawns, joins)):
+        return "all reads require implicit joins in spawn order"
+
+    # Capturing an offset early must not read any other task's mutable
+    # storage. Multiple reads can share the same immutable offset.
+    locals_ = {node.attrs.get("binding") for node in body[:1 + count]}
+    held, positions = set(), set()
+    previous = None
+    for spawn in spawns:
+        read = _read_spawn(spawn, ir)
+        if read is None:
+            return "all spawns require direct bundled reads with simple arguments and complete loans"
+        number, loans, position = read
+        if (len(locals_) != count + 1 or locals_ & (loans | position)
+                or (previous is not None and number != previous + 1)
+                or loans & (held | positions) or position & held):
+            return "the compiler could not prove independent read inputs and disjoint loans"
+        previous = number
+        held.update(loans)
+        positions.update(position)
     return None
 
 
-def native_file_read_pairs(body, ir):
+def native_file_read_groups(body, ir):
     """Index complete guarded scopes without crossing an enclosing task scope.
 
     Each branch emits its own frames inside the selected arm, after evaluating
     the condition. By-value collection loops and checked ranges create fresh
-    frames and finish both joins before advancing to the next item.
+    frames and finish all joins before advancing to the next item.
     """
-    pairs = {}
+    groups = {}
     def visit(statements):
         for node in statements:
             if node.attrs.get("latched") or node.attrs.get("task_wait"):
@@ -105,13 +114,13 @@ def native_file_read_pairs(body, ir):
             if node.attrs.get("range_scope"):
                 visit(_range_iteration(node))
             elif node.attrs.get("match_scope"):
-                pair = _native_file_read_pair(node, ir)
-                if pair is not None: pairs[id(node)] = pair
+                group = _native_file_read_group(node, ir)
+                if group is not None: groups[id(node)] = group
             else:
                 visit(node.attrs.get("body", ()))
                 visit(node.attrs.get("else", ()))
     visit(body)
-    return pairs
+    return groups
 
 
 def _range_iteration(scope):
@@ -148,19 +157,19 @@ def _range_iteration(scope):
     return body[:-1]
 
 
-def _native_file_read_pair(scope, ir):
-    pair = file_read_pair(scope, ir)
-    if pair is None: return None
+def _native_file_read_group(scope, ir):
+    group = file_read_group(scope, ir)
+    if group is None: return None
     # Validate the private FileAccess ABI before loading its held native
     # descriptor. The query already verifies the record's bundled identity.
-    for spawn in pair[1:]:
+    for spawn in group[1:]:
         target, _ = ir.call_parts(spawn.children[0])
         record = ir.records[ir.functions[target].attrs["params"][0].attrs["type"].name]
         if (not record.attrs.get("capability") or record.kind != "type"
                 or [(field.value, field.attrs.get("type"), field.attrs.get("private")) for field in record.children]
                 != [("handle", Ty("i32"), True), ("rights", Ty("u32"), True)]):
             return None
-    return pair
+    return group
 
 
 def _parallel_executor(node, ir):

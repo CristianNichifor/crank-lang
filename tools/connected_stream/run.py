@@ -88,6 +88,104 @@ def outbound_stream(destination, policy, timeout):
         yield stream
 
 
+@contextmanager
+def listen_once(local, policy, timeout):
+    local = policy.bind(local)
+    family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
+    address = socket.inet_ntop(family, local[:-2])
+    port = int.from_bytes(local[-2:], 'big')
+    with ExitStack() as resources:
+        with socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP) as server:
+            if family == socket.AF_INET6:
+                server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            server.bind((address, port))
+            listener = policy.listener(local, wire(server, server.getsockname()))
+            server.listen(1)
+            server.settimeout(timeout)
+            accepted, peer = server.accept()
+            resources.enter_context(accepted)
+        check_tcp(accepted)
+        if wire(accepted, accepted.getsockname()) != listener.local:
+            raise PermissionError('accepted local endpoint differs')
+        listener.accept(wire(accepted, peer))
+        listener.accept(wire(accepted, accepted.getpeername()))
+        yield accepted
+
+
+class EndpointGrant:
+    """One launch, one frame and at most one socket attempt. POSIX only."""
+
+    def __init__(self, peer, local):
+        self.peer = endpoint(peer)
+        self.local = endpoint(local) if local is not None else b''
+        if self.local and len(self.local) != len(self.peer):
+            raise ValueError('listener and peer must use the same address family')
+        self.used = False
+
+    def open(self, resources, child, timeout, idle):
+        if self.used:
+            raise PermissionError('endpoint grant consumed')
+        self.used = True
+        start = time.monotonic()
+        deadline = start + (timeout if idle is None else min(idle, timeout))
+
+        def remaining():
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise TimeoutError('guest endpoint request timed out')
+            return budget
+
+        def finish_failure():
+            # Let the guest observe its typed error and run cleanup. A
+            # failed setup still makes the launcher fail, even if handled.
+            try:
+                child.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                pass
+
+        # Compare the complete canonical frame, including family lengths and
+        # padding. Only the trusted grant bytes can reach a socket operation.
+        def slot(value):
+            return bytes([len(value)]) + value.ljust(18, b'\0')
+
+        expected = bytes([2 if self.local else 1]) + slot(self.peer) + slot(self.local)
+        frame = bytearray()
+        poll = select.poll()
+        poll.register(child.stdout, select.POLLIN)
+        while len(frame) < len(expected):
+            if not poll.poll(math.ceil(1000 * remaining())):
+                continue
+            chunk = child.stdout.read(len(expected) - len(frame))
+            if not chunk:
+                child.stdin.close()
+                finish_failure()
+                raise PermissionError('missing or incomplete guest endpoint request')
+            frame.extend(chunk)
+        remaining()
+        # As for --connect, the socket attempt has its own setup budget.
+        # Only the synchronous setup wait pauses the guest timers.
+        setup = time.monotonic()
+        try:
+            if frame != expected:
+                raise PermissionError('guest endpoint request differs from grant')
+            if self.local:
+                policy = _NetworkPolicy(local=[self.local], peers=[self.peer])
+                attempt = listen_once(self.local, policy, timeout)
+            else:
+                policy = _NetworkPolicy(outbound=[self.peer])
+                attempt = outbound_stream(self.peer, policy, timeout)
+            stream = resources.enter_context(attempt)
+        except OSError as exc:
+            deadline += time.monotonic() - setup
+            code = 1 if isinstance(exc, PermissionError) else 2 if isinstance(exc, TimeoutError) else 3
+            child.stdin.write(bytes([code]))
+            finish_failure()
+            raise
+        resume = start + (time.monotonic() - setup)
+        child.stdin.write(b'\0')
+        return stream, resume
+
+
 def check_listener(stream):
     check_tcp(stream)
     try:
@@ -216,9 +314,10 @@ def program(path, target, network=False):
     return typed
 
 
-def command(path, backend, folder, pipes=None):
+def command(path, backend, folder, pipes=None, request=False):
     if backend == 'interpreter':
-        return [sys.executable, '-I', HERE / 'interpret.py', path, *map(str, pipes or ())]
+        mode = ['--request'] if request else []
+        return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
     typed = program(path, target, pipes is not None)
     if backend == 'direct-wasm':
@@ -228,7 +327,7 @@ def command(path, backend, folder, pipes=None):
         from crank_lang.backends.c.backend import build
         if backend == 'native':
             from crank_lang.backends.c.native_build import host_target
-            build(typed, folder, target='native', _network_pipes=pipes)
+            build(typed, folder, target='native', _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
     return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
@@ -303,9 +402,9 @@ class RequestBody:
                     raise ConnectionError('cannot finish TCP request') from exc
 
 
-def relay(stream, child, timeout, idle_timeout=None, request_bytes=None):
+def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
     """Two independent, bounded queues. Never change the caller's socket mode."""
-    start = time.monotonic()
+    start = time.monotonic() if start is None else start
     end = start + timeout
     idle_end = end if idle_timeout is None else start + idle_timeout
 
@@ -493,6 +592,10 @@ def main():
     transport.add_argument('--shared-socket', choices=('blocking', 'nonblocking'),
                            help='read socket.share bytes from stdin and restore this mode (Windows only)')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
+    transport.add_argument('--guest-dial', action='store_true',
+                           help='allow net.dial once to --peer (POSIX, requires --network)')
+    transport.add_argument('--guest-listen', metavar='LOCAL',
+                           help='allow net.accept_once at this endpoint from --peer (POSIX, requires --network)')
     parser.add_argument('--network', action='store_true',
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
@@ -514,9 +617,12 @@ def main():
         transfer = relay
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
+    request = args.guest_dial or args.guest_listen is not None
+    if request and (os.name != 'posix' or not args.network):
+        parser.error('guest endpoint requests require POSIX and --network')
     if args.network and args.backend not in ('native', 'interpreter'):
         parser.error('--network requires the interpreter or native backend')
-    if args.accept_local is not None and args.connect is not None:
+    if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
     # can truncate a large argument to a different inherited descriptor.
@@ -533,7 +639,9 @@ def main():
     try:
         path = args.source.resolve()
         with ExitStack() as session:
-            if args.connect is None:
+            if request:
+                grant = EndpointGrant(args.peer, args.guest_listen)
+            elif args.connect is None:
                 stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local,
                                                               args.timeout, args.shared_socket))
             else:
@@ -545,14 +653,17 @@ def main():
                 program(path, 'native', args.network)
             tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
             pipes = NetworkPipes(session) if args.network else None
-            argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None)
+            argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request)
             if args.connect is not None:
                 stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
             guest = pipes.launch(argv, tmp) if pipes else subprocess.Popen(
                 argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
             with guest as child:
                 try:
-                    status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes)
+                    options = {}
+                    if request:
+                        stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
+                    status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
                     return status if status >= 0 else 128 - status
                 finally:
                     if child.poll() is None:

@@ -16,9 +16,9 @@ Integer slots display unsigned bits because Wasm integer types lack signedness.
 Pass --source PATH.crk to recompile a matching debug module and show
 numeric and boolean parameter types for matching by-value slots. Shared
 numeric and boolean borrows use the caller's memory address to show the
-current value. Shared borrows of flat, non-generic records of numeric
-and boolean fields expose members at their wasm32 offsets. Mutable
-numeric and boolean borrows use memory or a verified cache location.
+current value. Shared and mutable record parameters and direct snapshots
+can expose nested members, fixed arrays and view descriptors at wasm32 offsets.
+Mutable numeric and boolean borrows use memory or a verified cache location.
 Source locals cover numeric and boolean bindings in straight-line code and nested
 if/else arms, while bodies, integer ranges and match arms. A range index
 requires a verified guard and step. A mutable local becomes visible after
@@ -27,9 +27,10 @@ every store matches its expected control path.
 The explicitly provided source supplies the local names and signedness.
 The rebuild must match byte for byte. Source-only changes such as renaming
 a binding can leave the binary unchanged, so use the same revision.
-Address-taken scalars in dedicated frame slots become visible after their
-initializer in the matching scope. They leave view at the scope boundary
-or first stack restore. Other aggregates and aliases can be omitted.
+Address-taken scalars and plain records in dedicated frame slots become
+visible after a verified initializer. Stable aliases use the captured address
+after its assignment. Both leave view at the scope boundary or first stack
+restore. Incomplete layouts and unverified captures can be omitted.
 """
 import argparse
 from pathlib import Path
@@ -58,7 +59,7 @@ if __name__ == '__main__':
     parser.add_argument('module', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--wasm-locals', action='store_true', help='include artificial Wasm slot variables')
-    parser.add_argument('--source', type=Path, help='verify a Crank entry file and map source parameters and scalar locals')
+    parser.add_argument('--source', type=Path, help='verify a Crank entry file and map source parameters and locals')
     args = parser.parse_args()
     if args.output.resolve() in (args.module.resolve(), args.source and args.source.resolve()):
         parser.error('choose a separate output path')

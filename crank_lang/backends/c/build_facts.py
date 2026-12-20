@@ -30,6 +30,20 @@ def compiler_version():
     return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else "unknown"
 
 
+def compiler_sha256():
+    """Fingerprint the compiler sources even in edited and history-free checkouts.
+
+    Hash fresh bytes for each receipt. Sorting POSIX names keeps the order
+    independent of directory traversal and the host's path separator.
+    """
+    sources = [_COMPILER_ROOT / "crank", _COMPILER_ROOT / "crank.py", *(_COMPILER_ROOT / "crank_lang").rglob("*.py")]
+    digest = sha256()
+    for name in sorted(path.relative_to(_COMPILER_ROOT).as_posix() for path in sources):
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(sha256((_COMPILER_ROOT / name).read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def host_triple():
     return f"{platform.machine().lower()}-{platform.system().lower()}"
 
@@ -144,10 +158,13 @@ def name_files(value, name):
 _IDENTITY_KEYS = ("source_declaration_id", "function_instance_id")
 
 
-def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=None):
+def write_build_facts(output, facts, inputs, artifacts, *, borrowed_dispatch=None, lock_sha256=None):
     """Write build.json into output and return its path; artifacts are the files the build wrote there."""
-    record = {"format": FORMAT, "compiler": compiler_version(), **facts, "inputs": inputs,
-              "outputs": {Path(path).name: digest_file(path) for path in artifacts if Path(path).is_file()}}
+    # module.d contains checkout-specific absolute paths for make.
+    record = {"format": FORMAT, "compiler": compiler_version(), "compiler_sha256": compiler_sha256(),
+              "locked": lock_sha256 is not None, "lock_sha256": lock_sha256, **facts, "inputs": inputs,
+              "outputs": {path.name: digest_file(path) for path in map(Path, artifacts)
+                          if path.name != "module.d" and path.is_file()}}
     if borrowed_dispatch is not None:
         selections = borrowed_dispatch if isinstance(borrowed_dispatch, tuple) else (borrowed_dispatch,)
         entries = [{"trait": s.trait, "records": s.records} for s in selections]

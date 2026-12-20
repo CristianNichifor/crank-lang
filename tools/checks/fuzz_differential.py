@@ -7,7 +7,7 @@ Wasm; the printed bytes and the outcome (success or trap) must agree.
 Trap text and exit signals are not compared.
 
     python3 tools/checks/fuzz_differential.py --seeds 0:200 --jobs 2 [--release]
-    python3 tools/checks/fuzz_differential.py --seed 17 --minimize
+    python3 tools/checks/fuzz_differential.py --seed 17 --minimize --trials 8 --steps 100000
     python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin
     python3 tools/checks/fuzz_differential.py --replay main.crk --case finding.json
     python3 tools/checks/fuzz_differential.py --replay main.crk --input case.bin --mutations 16 --mutation-seed 7
@@ -33,6 +33,7 @@ from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_STEPS = 200_000
+MAX_TRIALS = 32
 RECORD = 'type Rec { x: i32, y: i64, z: u8, a: i8, b: i16, c: u16 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
@@ -683,14 +684,14 @@ def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS):
     return {'status': status, 'output': b''.join(chunks)}
 
 
-def execute(source, workdir, release=False):
+def execute(source, workdir, release=False, *, steps=DEFAULT_STEPS):
     """Return {backend: {'status', 'output'}} for the four executions of source."""
     from tools.checks.conformance import checked
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / 'main.crk'
     path.write_text(source, encoding='utf-8')
-    return execute_checked(checked(path), workdir, release)
+    return execute_checked(checked(path), workdir, release, steps=steps)
 
 
 def native_status(code, stderr, release):
@@ -736,12 +737,12 @@ def divergence(results):
     return None if len(groups) == 1 else sorted(groups.values())
 
 
-def check_seed(seed, release=False, keep=None, profile='mixed'):
+def check_seed(seed, release=False, keep=None, profile='mixed', steps=DEFAULT_STEPS):
     """Run one seed; return a JSON-ready report entry."""
     with tempfile.TemporaryDirectory(prefix=f'fuzz-{seed}-') as temp:
         try:
             source = GENERATORS[profile](seed)
-            results = execute(source, Path(keep or temp) / str(seed), release)
+            results = execute(source, Path(keep or temp) / str(seed), release, steps=steps)
         except Inconclusive as error:
             return {'seed': seed, 'outcome': 'inconclusive', 'detail': str(error)}
         except Exception as error:  # a generator or build failure is a finding too
@@ -761,8 +762,23 @@ def check_seed(seed, release=False, keep=None, profile='mixed'):
     return entry
 
 
-def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
+def validate_budgets(steps, trials, reduce_failure):
+    if steps is not None and (type(steps) is not int or steps < 1):
+        raise ValueError('--steps must be positive')
+    if trials is not None:
+        if not reduce_failure:
+            raise ValueError('--trials requires --minimize')
+        if type(trials) is not int or not 1 <= trials <= MAX_TRIALS:
+            raise ValueError(f'--trials must be between 1 and {MAX_TRIALS}')
+
+
+def run_cli(seed, count, profile, release, as_json, reduce_failure=False, *, steps=None, trials=None):
     """Run a bounded serial campaign from the public command line."""
+    validate_budgets(steps, trials, reduce_failure)
+    if steps is None:
+        steps = DEFAULT_STEPS
+    if reduce_failure and trials is None:
+        trials = MAX_TRIALS
     if reduce_failure and count != 1:
         raise ValueError('--minimize requires --count 1')
     if not 1 <= count <= 100:
@@ -775,18 +791,23 @@ def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
     for current in range(seed, seed + count):
         # A compiler or host diagnostic must not corrupt the JSON report.
         with redirect_stdout(sys.stderr):
-            entry = check_seed(current, release, profile=profile)
+            entry = check_seed(current, release, profile=profile, steps=steps)
             if reduce_failure and entry['outcome'] == 'diverged':
                 try:
                     source = GENERATORS[profile](current)
                     statuses = {name: result['status'] for name, result in entry['results'].items()}
-                    entry['reproducer'] = minimize(source, release, trials=32, expected=entry['groups'],
-                                                   expected_statuses=statuses)
+                    entry['reproducer'] = minimize(source, release, trials=trials,
+                                                   expected=entry['groups'], expected_statuses=statuses,
+                                                   steps=steps)
                 except Exception as error:
                     # A reduction failure must never hide the original finding.
                     entry['reduction_error'] = str(error)[:2000] or type(error).__name__
         if entry['outcome'] != 'agreed':
             entry['replay'] = f'crank fuzz --seed {current} --profile {profile}' + (' --release' if release else '')
+            if steps != DEFAULT_STEPS:
+                entry['replay'] += f' --steps {steps}'
+            if reduce_failure:
+                entry['replay'] += f' --minimize --trials {trials}'
         entries.append(entry)
         if not as_json:
             detail = entry.get('detail') or entry.get('groups') or entry.get('status')
@@ -801,7 +822,8 @@ def run_cli(seed, count, profile, release, as_json, reduce_failure=False):
     ok = agreed == count
     if as_json:
         print(json.dumps({'ok': ok, 'seed': seed, 'count': count, 'profile': profile,
-                          'release': release, 'entries': entries}, indent=2))
+                          'release': release, 'steps': steps,
+                          'trial_limit': trials, 'entries': entries}, indent=2))
     else:
         print(f'{agreed}/{count} seeds agreed')
     return 0 if ok else 1
@@ -815,14 +837,15 @@ def signature(results):
     return groups, {name: result['status'] for name, result in results.items()}
 
 
-def minimize(source, release=False, *, trials=None, expected=None, expected_statuses=None):
+def minimize(source, release=False, *, trials=None, expected=None, expected_statuses=None,
+             steps=DEFAULT_STEPS):
     """Greedy line/block deletion that keeps the program valid and the divergence shape."""
     from crank_lang.frontend.frontend import Fault
 
     def shape(text):
         with tempfile.TemporaryDirectory(prefix='fuzz-min-') as temp:
             try:
-                return signature(execute(text, temp, release))
+                return signature(execute(text, temp, release, steps=steps))
             except (Fault, Inconclusive, subprocess.CalledProcessError, ValueError):
                 return None
 
@@ -835,10 +858,10 @@ def minimize(source, release=False, *, trials=None, expected=None, expected_stat
         raise ValueError('divergence changed during replay')
     lines = source.splitlines()
     changed = True
-    while changed:
+    while changed and trials != 0:
         changed = False
         index = len(lines) - 1
-        while index >= 0:
+        while index >= 0 and trials != 0:
             end = index
             if lines[index].rstrip().endswith('{'):
                 depth = 0
@@ -847,15 +870,16 @@ def minimize(source, release=False, *, trials=None, expected=None, expected_stat
                     if depth <= 0:
                         break
             if trials is not None:
-                if trials == 0:
-                    return '\n'.join(lines) + '\n'
                 trials -= 1
             candidate = lines[:index] + lines[end + 1:]
             if shape('\n'.join(candidate) + '\n') == target:
                 lines = candidate
                 changed = True
             index = min(index, len(lines)) - 1
-    return '\n'.join(lines) + '\n'
+    reduced = '\n'.join(lines) + '\n'
+    if reduced != source and shape(reduced) != target:
+        raise ValueError('divergence changed after reduction')
+    return reduced
 
 
 MAX_INPUT = 65536
@@ -886,7 +910,7 @@ def mutate_inputs(original, count, seed):
         yield bytes(data)
 
 
-def minimize_input(data, expected, run, *, trials=32):
+def minimize_input(data, expected, run, *, trials=MAX_TRIALS):
     """Delete byte ranges while preserving each backend's status and agreement group."""
     if expected is None or signature(run(data)) != expected:
         raise ValueError('divergence changed during replay')
@@ -963,7 +987,7 @@ def saved_case(path, reduced):
 
 
 def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False,
-           case_path=None, reduced=False, steps=None):
+           case_path=None, reduced=False, steps=None, trials=None):
     """Compile in place to honor project permissions and imports. Run trusted code only."""
     from crank_lang.semantics.host_uses import HostUses
     from tools.checks.conformance import checked
@@ -976,8 +1000,7 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         raise ValueError('--mutations must be between 0 and 100')
     if not 0 <= mutation_seed < 1 << 64:
         raise ValueError('--mutation-seed must fit an unsigned 64-bit integer')
-    if steps is not None and (type(steps) is not int or steps < 1):
-        raise ValueError('--steps must be positive')
+    validate_budgets(steps, trials, reduce_failure)
     path = path.absolute()
     if path.suffix != '.crk' or not path.is_file():
         raise ValueError('--replay requires a .crk file')
@@ -1007,6 +1030,8 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
     if steps is None:
         steps = DEFAULT_STEPS
     report = {'program': str(path), 'release': release, 'steps': steps, 'outcome': 'agreed'}
+    if reduce_failure:
+        report['trial_limit'] = trials or MAX_TRIALS
     if mutations:
         report.update(mutation_seed=mutation_seed, mutations=mutations, agreed=0)
     with tempfile.TemporaryDirectory(prefix='fuzz-replay-') as temp:
@@ -1023,7 +1048,8 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
                 if mutations and divergence(results) is None:
                     report['agreed'] += 1
                     continue
-                report.update(replay_report(path, release, data, results, reduce_with, steps=steps))
+                report.update(replay_report(path, release, data, results, reduce_with,
+                                            steps=steps, trials=trials or MAX_TRIALS))
                 if case_path is not None:
                     # A reduction preserves backend groups and statuses, but stdout may change.
                     report['reproduced'] = signature(results) == signature(expected)
@@ -1039,7 +1065,8 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
     return report
 
 
-def replay_report(path, release, stdin, results, reduce_with=None, *, steps=DEFAULT_STEPS):
+def replay_report(path, release, stdin, results, reduce_with=None, *, steps=DEFAULT_STEPS,
+                  trials=MAX_TRIALS):
     groups = divergence(results)
     entry = {'program': str(path), 'release': release, 'steps': steps, 'input_bytes': len(stdin),
              'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
@@ -1050,7 +1077,7 @@ def replay_report(path, release, stdin, results, reduce_with=None, *, steps=DEFA
         entry['input_base64'] = base64.b64encode(stdin).decode('ascii')
     if groups and reduce_with:
         try:
-            reduced, attempts = minimize_input(stdin, signature(results), reduce_with)
+            reduced, attempts = minimize_input(stdin, signature(results), reduce_with, trials=trials)
             entry.update(minimized_input_base64=base64.b64encode(reduced).decode('ascii'),
                          minimized_input_bytes=len(reduced), reduction_trials=attempts)
         except Exception as error:
@@ -1074,12 +1101,19 @@ def add_replay_options(parser, mode):
     parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
     parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
     parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
-    parser.add_argument('--steps', type=int, help='interpreter step limit for --replay (default 200000)')
+    parser.add_argument('--steps', type=int,
+                        help=f'interpreter steps per seed, input or trial (default {DEFAULT_STEPS})')
+    parser.add_argument('--trials', type=int,
+                        help=f'--minimize deletion attempts, excluding verification (1–{MAX_TRIALS}, default {MAX_TRIALS})')
 
 
 def validate_replay_options(parser, args):
+    try:
+        validate_budgets(args.steps, args.trials, args.minimize)
+    except ValueError as error:
+        parser.error(str(error))
     if args.replay is None:
-        for option in ('case', 'input', 'mutations', 'steps'):
+        for option in ('case', 'input', 'mutations'):
             if getattr(args, option) is not None:
                 parser.error(f'--{option} requires --replay')
     if args.reduced and args.case is None:
@@ -1106,7 +1140,7 @@ def replay_arguments(args, entry):
     if args.reduced:
         command.append('--reduced')
     if args.minimize:
-        command.append('--minimize')
+        command.extend(('--minimize', '--trials', str(args.trials or MAX_TRIALS)))
     return command
 
 
@@ -1117,7 +1151,7 @@ def run_replay_cli(parser, args):
         with redirect_stdout(sys.stderr):
             entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
                            mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize,
-                           case_path=args.case, reduced=args.reduced, steps=args.steps)
+                           case_path=args.case, reduced=args.reduced, steps=args.steps, trials=args.trials)
     except Exception as error:
         entry = replay_error(args.replay.absolute(), error)
     if entry['outcome'] != 'agreed':
@@ -1144,14 +1178,20 @@ def main(argv=None):
         if args.report or args.jobs != 1 or args.profile != 'mixed':
             parser.error('--replay cannot use --report, multiple jobs or generator profiles')
         return run_replay_cli(parser, args)
+    if args.minimize and args.seed is None:
+        parser.error('--minimize requires --seed or --replay')
     if not (shutil.which('node') and shutil.which('clang')):
         parser.error('node and clang are required')
+    steps = args.steps or DEFAULT_STEPS
     if args.seed is not None:
         source = GENERATORS[args.profile](args.seed)
         if args.minimize:
-            source = minimize(source, args.release)
+            try:
+                source = minimize(source, args.release, steps=steps, trials=args.trials or MAX_TRIALS)
+            except ValueError as error:
+                parser.error(str(error))
         print(source)
-        entry = check_seed(args.seed, args.release, profile=args.profile) if not args.minimize else None
+        entry = check_seed(args.seed, args.release, profile=args.profile, steps=steps) if not args.minimize else None
         if entry:
             print(json.dumps(entry, indent=2))
         return 0
@@ -1159,7 +1199,7 @@ def main(argv=None):
     started = time.monotonic()
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         entries = list(pool.map(check_seed, seeds, [args.release] * len(seeds), [None] * len(seeds),
-                                [args.profile] * len(seeds)))
+                                [args.profile] * len(seeds), [steps] * len(seeds)))
     counts = {}
     for entry in entries:
         key = entry['outcome'] if entry['outcome'] != 'agreed' else f"agreed:{entry['status']}"
@@ -1172,7 +1212,7 @@ def main(argv=None):
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps({'release': args.release, 'profile': args.profile,
-                                           'seeds': args.seeds, 'seed_count': len(seeds),
+                                           'seeds': args.seeds, 'seed_count': len(seeds), 'steps': steps,
                                            'seconds': round(time.monotonic() - started, 1),
                                            'counts': counts, 'entries': entries}, indent=2) + '\n')
     return 1 if counts.get('diverged') else 0

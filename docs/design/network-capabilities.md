@@ -2,8 +2,9 @@
 
 The numeric IPv4 and IPv6 foundation is implemented in [core:net_address](../../core/net_address.crk).
 [core:net](../../core/net.crk) supports a preconnected stream on hosted
-native builds and the interpreter. Guest-selected connections and listeners
-remain proposals. Both follow the host token rules in
+native builds and the interpreter. On POSIX, a guest can also request one
+TCP dial or accept from the launcher. Reusable connectors and listeners
+remain proposals. These operations follow the host token rules in
 [SPEC.md](../../SPEC.md) and the [thread and I/O plan](threads-and-task-io.md).
 There are no new host capabilities, permissions or socket imports in the
 numeric slice.
@@ -24,8 +25,8 @@ Parsing or decoding an endpoint grants no authority.
 
 IPv6 uses 16 address octets followed by the same big-endian port. Expanded,
 compressed and mixed IPv6 spellings normalize to the same bytes. IPv4-mapped
-IPv6 remains in the IPv6 family. A future adapter must reject mapped addresses
-unless policy explicitly authorizes their IPv4 destination as well. Never
+IPv6 remains in the IPv6 family. The guest request adapter rejects
+mapped addresses. Never
 strip a scope identifier to compare addresses. Scopes and DNS are unsupported.
 
 The portable module is separate from `core:net`.
@@ -34,7 +35,23 @@ the interpreter, native, Clang Wasm and Direct Wasm, including WASI preview 1.
 The proposed socket API requires WASI 0.2 for Wasm, as the thread and I/O
 plan specifies.
 
-## 2. Host authority (proposal)
+## Guest requests on POSIX
+
+The [one-shot API](../reference/net.md) consumes the host on every path.
+In a [guest request launch](../../tools/connected_stream/guest-endpoints.md),
+the launcher waits for a fixed-size request over dedicated pipes. It checks
+the operation and exact encoded endpoints against its launch arguments
+before opening any socket. A guest that exits without requesting a stream
+causes no connection attempt. Preconnected launches still set up TCP on the
+host before the guest claims the channel. The two grant modes are distinct.
+
+The launcher verifies the connected peer in both directions. For an inbound
+request it also checks the bound local endpoint and closes the listener after
+one accept, even if the client fails the peer check. Only after a successful
+reply do the pipes carry payload. The [endpoint tests](../../tests/test_net_endpoints.py)
+cover these boundaries. The launcher owns the sockets throughout.
+
+## 2. Reusable host authority (proposal)
 
 - A network authority descends from an explicit `Host` leaf. The host can
   supply separate outbound and listening rights. Network access is
@@ -73,7 +90,7 @@ plan specifies.
 No implicit resolver, reconnect, fallback address, background resource
 or ambient socket operation is part of the proposal.
 
-## 3. Implementation order and evidence
+## 3. Direct socket resources and evidence (proposal)
 
 1. Pure numeric values, strict parser and endpoint codec. The current
    [network address fixture](../../tests/pass/net-address.crk) checks
@@ -108,7 +125,7 @@ an explicit numeric peer grant and retains the TCP socket. Its optional
 the response path open. By default the guest receives ordinary pipes
 through `core:io`. Standard streams never confer the `core:net` grant.
 
-With `--network`, an interpreter or native guest may claim a dedicated
+With a preconnected `--network` grant, an interpreter or native guest may claim a dedicated
 channel for this launch. The [guest fixture](../../tests/fixtures/stream-net.crk)
 claims it with `net.take(move system)`, retries only unsent suffixes on
 short writes, and consumes the connection on both success and failure.
@@ -159,8 +176,8 @@ once, without a second lookup or fallback to another destination.
 
 Run the bounded fixtures with
 `python3 -m unittest discover -s tests -p 'test_loopback_*.py'`.
-The Python test harness owns the sockets and policies. There is no guest
-socket API, DNS lookup, new permission or production runtime import.
+The Python test harness owns the sockets and policies. This probe
+exposes no guest socket API, DNS lookup or production runtime import.
 
 ## Private resolution probe
 

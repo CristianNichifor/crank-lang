@@ -41,8 +41,8 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   to read-only storage on some path (E172). No other field of the record, whether `[]T` or
   `mut []T`, may reach what a `mut []T` field can write (E172), so two fields are always
   apart. Two ranges of one slice are allowed when the bounds show it: `s[0..n]` beside
-  `s[n..]`, with `n` a literal or a `let`. Temporaries
-  such as call results are E714.
+  `s[n..]`, or checked arithmetic such as `s[0..2 * n]` beside
+  `s[n + n..]` (slice 3 below). Temporaries such as call results are E714.
 - A view-carrying record is not stored in an array or buffer (E713), in an
   error union only as a result (slice 4, below) and in another record or an
   enum only when its views are all read-only (slices 5 and 7, below). It is
@@ -88,15 +88,25 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
 
 ## Slice 3: disjoint subslices
 
-`f(mut a[0..k], mut a[k..])` and `f(mut a[0..2], a[2..4])` pass two ranges of
-one named base together. The proof is syntactic: each bound is an integer
-literal, an immutable name, or `a.len`, so no argument evaluated between them
-can change it, and one range's end is the other's start (the same name, or
-literals in order). Slicing traps unless `start <= end <= len`, so the ranges
-are disjoint whenever both exist. The checker marks the later argument and
-`crank_lang/semantics/origins.py` excludes roots held only by proven subslices from its read and
-write checks for that argument. Mutable bounds, unrelated names and overlapping
-literals stay E112.
+One call can lend several ranges of the same named base, including
+`f(mut a[0..k + 1], mut a[1 + k..])`. The same rule applies to the slice
+fields of a record. For each pair where either range is mutable, the
+checker must prove that one end is at most the other start.
+
+Bounds may use integer literals, immutable integer names and the base's
+own `.len`, combined with checked addition, subtraction, negation and
+multiplication by a constant. The checker normalizes each expression,
+then finds the least possible difference between the two endpoints over
+the full ranges of the integer types. For instance, `k + 1` is at most
+`k + width + 1` for unsigned `width`. A signed width could be negative.
+All arithmetic and slice checks still run in the written order. Even
+`n + 1 - n` can trap at the addition.
+
+Mutable names, calls (including wrapping arithmetic), nonlinear products
+and expressions beyond the affine proof limits get the ordinary whole-root
+loan. Unproved overlaps remain E112 in calls and E172 in records. A split
+on one named base cannot excuse access through a different binding of the
+same storage. The record continues to pin its sources through its last use.
 
 ## Slice 4: views in fallible results
 

@@ -6,11 +6,12 @@ are relative to the Wasm code section payload.
 """
 from bisect import bisect_left, bisect_right
 from collections import namedtuple
+from dataclasses import dataclass
 import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_set, local_tee, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, RETURN,
+    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, RETURN,
     Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
@@ -67,69 +68,155 @@ def _source_type(ty, carrier):
 
 
 BorrowedScalar = namedtuple('BorrowedScalar', 'name')
-BorrowedRecord = namedtuple('BorrowedRecord', 'name size members')
+DIRECT_ADDRESS = object()
+AliasSlot = namedtuple('AliasSlot', 'index stack boundary', defaults=(None,))
+AliasType = namedtuple('AliasType', 'target stack')
+WasmPointer = namedtuple('WasmPointer', 'target')
+
+
+# Intern once per source type. Identity hashing avoids repeatedly expanding
+# the whole tree when each record has several fields of the same record type.
+@dataclass(frozen=True, eq=False)
+class BorrowedRecord:
+    name: bytes
+    size: int
+    members: tuple
+    has_view: bool = False
+
+
+@dataclass(frozen=True, eq=False)
+class BorrowedArray:
+    size: int
+    count: int
+    element: object
+    has_view: bool
+
+
+_AGGREGATES = (BorrowedRecord, BorrowedArray)
+
+
+def _matches_layout(ty, layout):
+    if isinstance(ty, _AGGREGATES):
+        return layout.kind == 'struct' and layout.size == ty.size
+    return layout.kind == 'scalar' and layout.size == ty[2]
+
+
 CachedScalar = namedtuple('CachedScalar', 'name slot read flush')
 FrameSlot = namedtuple('FrameSlot', 'base stack offset initializers boundary', defaults=(None,))
 
 
-def _borrowed_record(backend, ty):
-    """Describe only complete flat records with known scalar member types."""
-    record = backend.ir.records.get(ty.name)
-    if (not record or record.kind != 'type' or not record.children
-            or ty.name.startswith('@') or record.attrs.get('variant_record')):
-        return None
-    # Some nominal tokens share an integer carrier but carry a size tag.
-    types = [field.attrs['type'] for field in record.children]
-    if any(t.name not in _SOURCE_TYPES or t.size is not None for t in types):
-        return None
-    layout = backend.layouts.layout(ty, 'wasm32')
-    if layout.kind != 'struct' or len(layout.fields) != len(types):
-        return None
-    members = []
-    for field, member, stored in zip(record.children, types, layout.fields):
-        _, encoding, size = _SOURCE_TYPES[member.name]
-        if (stored.name != 'f_' + field.value or stored.layout.kind != 'scalar'
-                or stored.layout.size != size):
+class _MemoryTypes:
+    """Complete source types whose wasm32 layout a debugger can traverse."""
+
+    def __init__(self, backend):
+        self.backend = backend
+        self.types = {}
+
+    def describe(self, ty, *, views=False):
+        # Nominal tokens can share an integer carrier. Empty arrays have a
+        # physical sentinel element that isn't a source element.
+        if ty.name == 'array':
+            if type(ty.size) is not int or ty.size <= 0:
+                return None
+        elif ty.size is not None:
             return None
-        members.append((field.value.encode(), (member.name.encode(), encoding, size), stored.offset))
-    return BorrowedRecord(ty.name.encode(), layout.size, tuple(members))
+        if ty.name in _SOURCE_TYPES:
+            return _source_type(ty.name, _SOURCE_TYPES[ty.name][0])
+        if ty not in self.types:
+            self.types[ty] = None  # Decline recursive views.
+            self.types[ty] = self._aggregate(ty)
+        record = self.types[ty]
+        # Frame locals can outlive a view's backing storage after last use.
+        if record and (views or not record.has_view):
+            return record
+
+    def _aggregate(self, ty):
+        if ty.name == 'array':
+            element = self.describe(ty.elem, views=True)
+            if element is None:
+                return None
+            layout = self.backend.layouts.layout(ty, 'wasm32')
+            data, = layout.fields
+            array = data.layout
+            if (data.name != 'data' or data.offset != 0 or array.kind != 'array'
+                    or array.count != ty.size or array.size != layout.size
+                    or not _matches_layout(element, array.element)):
+                return None
+            return BorrowedArray(layout.size, ty.size, element,
+                                 isinstance(element, _AGGREGATES) and element.has_view)
+        if ty.name == 'slice':
+            element = self.describe(ty.elem, views=True)
+            if element is None:
+                return None
+            layout = self.backend.layouts.layout(ty, 'wasm32')
+            data, length = layout.fields
+            if (data.name != 'data' or data.layout.kind != 'pointer' or data.layout.size != 4
+                    or length.name != 'len' or length.layout.size != 8):
+                return None
+            return BorrowedRecord(str(ty).encode(), layout.size, (
+                (b'data', WasmPointer(element), data.offset),
+                (b'len', _source_type('usize', 0x7e), length.offset)), has_view=True)
+        record = self.backend.ir.records.get(ty.name)
+        if (not record or record.kind != 'type' or not record.children
+                or ty.name.startswith('@') or record.attrs.get('variant_record')):
+            return None
+        layout = self.backend.layouts.layout(ty, 'wasm32')
+        if layout.kind != 'struct' or len(layout.fields) != len(record.children):
+            return None
+        members = []
+        for field, stored in zip(record.children, layout.fields):
+            member = self.describe(field.attrs['type'], views=True)
+            if member is None or stored.name != 'f_' + field.value:
+                return None
+            if not _matches_layout(member, stored.layout):
+                return None
+            members.append((field.value.encode(), member, stored.offset))
+        has_view = any(isinstance(t, _AGGREGATES) and t.has_view for _, t, _ in members)
+        return BorrowedRecord(ty.name.encode(), layout.size, tuple(members), has_view)
 
 
 def source_bindings(backend):
     """Match surviving function names to source slots recorded during emission."""
     bindings = {}
+    memory_types = _MemoryTypes(backend)
     for name in backend.functions:
         fn = backend.ir.functions[name]
-        found = _scope_bindings(fn.children, backend.dwarf_slots, backend.memory)
+        found = _scope_bindings(fn, backend.dwarf_slots, backend.memory, memory_types)
         parameters = {}
         for p in fn.attrs['params']:
             if p.value == '_':
                 continue
             ty = p.attrs['type'].name
-            if p.attrs.get('readonly') or p.attrs['mutable']:
-                if not backend.memory:
+            if backend.dwarf_slots.get(id(p)) is DIRECT_ADDRESS:
+                # The emitter uses the incoming address directly, including
+                # shared and mutable records and stable by-value snapshots.
+                ty = memory_types.describe(p.attrs['type'], views=True)
+            elif p.attrs.get('readonly') or p.attrs['mutable']:
+                if not backend.memory or ty not in _SOURCE_TYPES:
                     continue
-                if ty in _SOURCE_TYPES:
-                    ty = backend.dwarf_slots.get(id(p), BorrowedScalar(ty))
-                elif p.attrs['mutable']:
-                    continue
-                else:
-                    # MemoryEmitter reads a shared record directly at the
-                    # incoming address. No local copy or cache can diverge.
-                    ty = _borrowed_record(backend, p.attrs['type'])
-                    if ty is None:
-                        continue
+                ty = backend.dwarf_slots.get(id(p), BorrowedScalar(ty))
             parameters[p.value.encode()] = ty
         if found or parameters:
             bindings[name.encode()] = found, parameters
     return bindings
 
 
-def _scope_bindings(statements, allocated, memory):
+def _scope_bindings(fn, allocated, memory, memory_types):
     # Record the expected control path for each store in emission order.
     # A branch may skip an assignment, but every path reaching a visible
     # local must first execute its initializer in the declaring scope.
     declarations, paths = {}, {}
+    stable = {p.attrs['binding'] for p in fn.attrs['params'] if 'binding' in p.attrs}
+
+    def stable_place(place):
+        # A field or fixed array element shares its root's storage. A buffer
+        # element could be freed or relocated after the last alias use.
+        while place.kind in ('member', 'index'):
+            parent = place.children[0]
+            if place.kind == 'index' and parent.attrs['resolved'].name != 'array':
+                return False
+            place = parent
+        return place.kind == 'name' and place.attrs.get('binding') in stable
 
     def visit(body, path, *, elided=False):
         for node in body:
@@ -160,13 +247,21 @@ def _scope_bindings(statements, allocated, memory):
                     return False
             elif node.kind == 'assign':
                 target = node.children[0]
+                if target.kind in ('member', 'index') and memory:
+                    # Writes through an address do not rebind the pointer.
+                    continue
                 if target.kind != 'name' or 'binding' not in target.attrs:
                     return False
                 binding = target.attrs['binding']
                 if binding in paths:
                     paths[binding].append(path)
             elif node.kind == 'bind':
-                if id(node) not in allocated or 'binding' not in node.attrs:
+                if 'binding' not in node.attrs:
+                    continue
+                if not node.attrs.get('borrow_alias') or (
+                        node.attrs.get('alias_mutable') and stable_place(node.children[0])):
+                    stable.add(node.attrs['binding'])
+                if id(node) not in allocated:
                     continue
                 ty = node.attrs['resolved'].name
                 # A scope without an emitted end cannot bound its direct
@@ -177,19 +272,35 @@ def _scope_bindings(statements, allocated, memory):
                 # A positional payload's token names the variant, while
                 # the binding itself carries the name from the pattern.
                 named = node.value == node.token.text or node.children[0].kind == 'enum_take'
-                if ty in _SOURCE_TYPES and named and node.value != '_' and not node.value.startswith('@'):
-                    slot = allocated[id(node)]
-                    if isinstance(slot, FrameSlot) and induction:
+                if not named or node.value == '_' or node.value.startswith('@'):
+                    continue
+                slot = allocated[id(node)]
+                if isinstance(slot, AliasSlot):
+                    if induction or node.attrs['binding'] not in stable:
                         continue
-                    if slot in declarations:
-                        return False
-                    stores = paths[node.attrs['binding']] = [path]
-                    declarations[slot] = (node.value.encode(), ty, stores, induction)
+                    target = memory_types.describe(node.attrs['resolved'])
+                    if target is None:
+                        continue
+                    slot, ty = slot.index, AliasType(target, slot.stack)
+                elif isinstance(slot, FrameSlot):
+                    if induction:
+                        continue
+                    ty = memory_types.describe(node.attrs['resolved'])
+                    if ty is None:
+                        continue
+                elif ty not in _SOURCE_TYPES:
+                    continue
+                if slot in declarations:
+                    return False
+                stores = [path]
+                if not isinstance(ty, AliasType):
+                    paths[node.attrs['binding']] = stores
+                declarations[slot] = (node.value.encode(), ty, stores, induction)
             else:
                 return False
         return True
 
-    return declarations if visit(statements, ()) else {}
+    return declarations if visit(fn.children, ()) else {}
 
 
 class _FrameTrace:
@@ -204,7 +315,7 @@ class _FrameTrace:
     def record(self, pc, op, index, length, blocks):
         if op == LOCAL_GET and index == self.base:
             self.starts[pc] = tuple(blocks)
-        elif 0x36 <= op <= 0x3e:  # scalar memory stores
+        elif 0x36 <= op <= 0x3e or op == MEMORY_COPY:
             self.ends[pc + length] = tuple(blocks)
         elif op in (LOCAL_SET, LOCAL_TEE) and index == self.base:
             # Only the prologue may write the frame pointer.
@@ -253,7 +364,9 @@ class _FrameTrace:
                 high = min(high, boundary)
                 slot = slot._replace(boundary=boundary)
             if low < high:
-                result[slot] = name, _source_type(ty, _SOURCE_TYPES[ty][0]), (low, high)
+                if isinstance(ty, str):
+                    ty = _source_type(ty, _SOURCE_TYPES[ty][0])
+                result[slot] = name, ty, (low, high)
         return result
 
 
@@ -287,11 +400,13 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
     pc = reader.pos
     limits, blocks, writes = {}, [], {}
     scope_ends, loop_entries, steps = {}, {}, {}
-    index_reads = {}
+    index_reads, global_writes = {}, {}
     frames = [slot for slot in bindings if isinstance(slot, FrameSlot)]
     trace = _FrameTrace(frames) if frames else None
     try:
         for opcode, index, raw in decode_structure(body[reader.pos:]):
+            if opcode == GLOBAL_SET:
+                global_writes.setdefault(index, []).append(pc)
             if trace:
                 trace.record(pc, opcode, index, len(raw), blocks)
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
@@ -367,7 +482,18 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
             if index not in ranges:
                 continue
             low, high = ranges[index]
-        source_type = _source_type(ty, types[bisect_right(bounds, index)])
+        carrier = types[bisect_right(bounds, index)]
+        if isinstance(ty, AliasType):
+            if carrier != 0x7f:
+                continue
+            index = AliasSlot(index, ty.stack, high)
+            changes = global_writes.get(ty.stack, ())
+            pos = bisect_left(changes, low)
+            if pos < len(changes):
+                high = min(high, changes[pos])
+            source_type = ty.target
+        else:
+            source_type = _source_type(ty, carrier)
         if low < high and source_type:
             variables[index] = (name, source_type, (low, high))
     # Relative to the body start. None denotes a whole-body location.
@@ -518,7 +644,7 @@ def _memory_location(index, offset):
 
 
 def _parameter(index, label, span, ty, carrier):
-    if isinstance(ty, BorrowedRecord) and carrier == 0x7f:
+    if isinstance(ty, _AGGREGATES) and carrier == 0x7f:
         return label, span, ty, _memory_location(index, 0)
     if isinstance(ty, BorrowedScalar) and carrier == 0x7f:
         # The local holds a wasm32 address. Leave that address on the
@@ -530,7 +656,7 @@ def _parameter(index, label, span, ty, carrier):
 
 def _scope_boundary(index, span, size):
     # A stack restore can end a location before its lexical block ends.
-    if isinstance(index, FrameSlot):
+    if isinstance(index, (FrameSlot, AliasSlot)):
         return index.boundary if index.boundary is not None else size
     return span[1]
 
@@ -556,17 +682,31 @@ def _debug_info(subprograms):
         0x02, 0x17,  # DW_AT_location, DW_FORM_sec_offset
         0, 0,
     ])
-    used_types, records = set(), set()
+    used_types, aggregates = set(), {}
+
+    def collect(ty):
+        # Insert a definition only after all of its member references.
+        if isinstance(ty, _AGGREGATES) or isinstance(ty, WasmPointer):
+            if ty in aggregates:
+                return
+            if isinstance(ty, WasmPointer):
+                collect(ty.target)
+            elif isinstance(ty, BorrowedArray):
+                collect(ty.element)
+            else:
+                for _, member, _ in ty.members:
+                    collect(member)
+            aggregates[ty] = None
+        elif ty:
+            used_types.add(ty)
+
     for name, _, _, slots, machine, variables in subprograms:
         if name:
             for _, _, ty, _ in slots.values():
-                if isinstance(ty, BorrowedRecord):
-                    records.add(ty)
-                    used_types.update(member for _, member, _ in ty.members)
-                elif ty:
-                    used_types.add(ty)
+                collect(ty)
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
-            used_types.update(ty for _, ty, _ in variables.values())
+            for _, ty, _ in variables.values():
+                collect(ty)
     if used_types:
         abbrev += bytes([
             10, 0x05, 0,  # Typed parameter with a whole-body location
@@ -587,8 +727,14 @@ def _debug_info(subprograms):
             0x0b, 0x0b,  # DW_AT_byte_size, DW_FORM_data1
             0, 0,
         ])
-    if records:
+    if aggregates:
         abbrev += bytes([
+            15, 0x01, 1,  # DW_TAG_array_type, element type and byte size
+            0x49, 0x13, 0x0b, 0x0f, 0, 0,
+            16, 0x21, 0,  # DW_TAG_subrange_type, DW_AT_lower_bound and DW_AT_count
+            0x22, 0x0f, 0x37, 0x0f, 0, 0,
+            14, 0x0f, 0,  # DW_TAG_pointer_type, type and byte size
+            0x49, 0x13, 0x0b, 0x0b, 0, 0,
             12, 0x13, 1,  # DW_TAG_structure_type, children
             0x03, 0x08,  # DW_AT_name, DW_FORM_string
             0x0b, 0x0f,  # DW_AT_byte_size, DW_FORM_udata
@@ -612,8 +758,15 @@ def _debug_info(subprograms):
         label, encoding, size = ty
         info += b'\x07' + label + b'\0' + bytes([encoding, size])
 
-    for record in sorted(records):
+    for record in aggregates:
         references[record] = len(info) + 4
+        if isinstance(record, BorrowedArray):
+            info += b'\x0f' + struct.pack('<I', references[record.element]) + uleb(record.size)
+            info += b'\x10\x00' + uleb(record.count) + b'\0'
+            continue
+        if isinstance(record, WasmPointer):
+            info += b'\x0e' + struct.pack('<IB', references[record.target], 4)
+            continue
         info += b'\x0c' + record.name + b'\0' + uleb(record.size)
         for label, ty, offset in record.members:
             info += b'\x0d' + label + b'\0' + struct.pack('<I', references[ty]) + uleb(offset)
@@ -644,7 +797,12 @@ def _debug_info(subprograms):
         # A branch or loop ends at its else/end opcode. Siblings have distinct
         # ends, so they can never acquire each other's locals.
         scopes = {}
-        for index in sorted(variables, key=lambda i: (1, i.offset) if isinstance(i, FrameSlot) else (0, i)):
+        def slot_order(slot):
+            if isinstance(slot, FrameSlot):
+                return 1, slot.offset
+            return 0, slot.index if isinstance(slot, AliasSlot) else slot
+
+        for index in sorted(variables, key=slot_order):
             variable, ty, span = variables[index]
             boundary = _scope_boundary(index, span, end - start)
             scopes.setdefault(boundary, []).append((index, variable, ty, span))
@@ -662,8 +820,12 @@ def _debug_info(subprograms):
                 open_ends.append(high)
             for index, variable, ty, span in entries:
                 info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
-                location = (_memory_location(index.base, index.offset)
-                            if isinstance(index, FrameSlot) else _local_value(index))
+                if isinstance(index, FrameSlot):
+                    location = _memory_location(index.base, index.offset)
+                elif isinstance(index, AliasSlot):
+                    location = _memory_location(index.index, 0)
+                else:
+                    location = _local_value(index)
                 info += location_list(start, location, span)
         info += bytes(len(open_ends))
         for index, ty in sorted(machine.items()):

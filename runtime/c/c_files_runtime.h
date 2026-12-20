@@ -93,6 +93,11 @@ static int uni_sys_open(const wchar_t *name, int flags) {
 #define uni_sys_read read
 #define uni_sys_write write
 #define uni_sys_close close
+static int uni_file_stat(int handle, struct stat *info) {
+    int failed;
+    do failed=fstat(handle,info); while (failed && errno==EINTR);
+    return failed;
+}
 #endif
 /* In a process started with a standard stream closed, the first file opened would
    get its descriptor, and print would write into that file. */
@@ -172,7 +177,13 @@ static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
     if (handle<0) return uni_file_failure(cause);
 #ifndef _WIN32
     struct stat info;
-    if (!directory && !fstat(handle,&info) && S_ISDIR(info.st_mode)) { close(handle); return UNI_FILE_DIRECTORY; }
+    if (!directory) {
+        int failed=uni_file_stat(handle,&info);
+        if (failed || S_ISDIR(info.st_mode)) {
+            close(handle);
+            return failed ? UNI_FILE_FAILED : UNI_FILE_DIRECTORY;
+        }
+    }
 #endif
     return handle;
 }
@@ -251,7 +262,7 @@ static uni_i64 uni_file_size(uni_i32 file) {
     return _fstat64(file,&info) ? -1 : (uni_i64)info.st_size;
 #else
     struct stat info;
-    return fstat(file,&info) ? -1 : (uni_i64)info.st_size;
+    return uni_file_stat(file,&info) ? -1 : (uni_i64)info.st_size;
 #endif
 }
 /* Classify the held object, without consulting its path or moving its cursor. */
@@ -278,7 +289,7 @@ static int uni_file_kind(uni_i32 file) {
     }
 #else
     struct stat info;
-    do failed=fstat(file,&info); while (failed && errno==EINTR);
+    failed=uni_file_stat(file,&info);
     if (!failed) {
         if (S_ISREG(info.st_mode)) return 0;
         if (S_ISDIR(info.st_mode) || S_ISCHR(info.st_mode) || S_ISBLK(info.st_mode) ||

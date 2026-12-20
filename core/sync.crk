@@ -161,6 +161,114 @@ export fn receive(comptime T: Type, rx: ref TypedReceiver(T)) -> Error!T {
 export fn close_sender(comptime T: Type, tx: ref TypedSender(T)) -> Error!void { try enter(tx.lease.cells, TX, CLOSED) }
 export fn close_receiver(comptime T: Type, rx: ref TypedReceiver(T)) -> Error!void { try enter(rx.lease.cells, RX, CLOSED) }
 
+// Fixed arity keeps the layout explicit. A Record is a copyable value for
+// admitted field types. A published RecordSlot is never copied as a unit.
+pub type Record(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    first: A, second: B, third: C, fourth: D
+}
+type RecordSlot(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    first: atomic.AtomicCell(A),
+    second: atomic.AtomicCell(B),
+    third: atomic.AtomicCell(C),
+    fourth: atomic.AtomicCell(D)
+}
+pub type RecordChannel(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    private control: [4]atomic.AtomicCell(u64),
+    private slots: Buffer(RecordSlot(A, B, C, D))
+}
+pub type RecordSender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    private lease: SendLease,
+    private slots: []RecordSlot(A, B, C, D)
+}
+pub type RecordReceiver(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    private lease: ReceiveLease,
+    private slots: []RecordSlot(A, B, C, D)
+}
+
+export fn record_channel(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    capacity: usize, allocator: mut Allocator) -> Error!RecordChannel(A, B, C, D)
+where A: Payload, B: Payload, C: Payload, D: Payload {
+    if capacity == 0 or capacity == 18446744073709551615 { fail Error.InvalidCapacity }
+    let count = capacity + 1
+    mut slots = try buffer.reserve(RecordSlot(A, B, C, D), mut allocator, count)
+    for i in 0..count {
+        let slot = RecordSlot(A, B, C, D) {
+            first: atomic.cell(A, Payload.empty(A)),
+            second: atomic.cell(B, Payload.empty(B)),
+            third: atomic.cell(C, Payload.empty(C)),
+            fourth: atomic.cell(D, Payload.empty(D))
+        }
+        try buffer.push(mut slots, move slot)
+    }
+    let control = [4]atomic.AtomicCell(u64) {
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
+    }
+    return RecordChannel(A, B, C, D) { control: move control, slots: move slots }
+}
+
+export fn record_sender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    ch: ref RecordChannel(A, B, C, D)) -> Error!RecordSender(A, B, C, D) {
+    let cells = view(ch.control)
+    let slots = view(ch.slots)
+    try claim(cells, TX)
+    return RecordSender(A, B, C, D) { lease: SendLease { cells }, slots }
+}
+
+export fn record_receiver(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    ch: ref RecordChannel(A, B, C, D)) -> Error!RecordReceiver(A, B, C, D) {
+    let cells = view(ch.control)
+    let slots = view(ch.slots)
+    try claim(cells, RX)
+    return RecordReceiver(A, B, C, D) { lease: ReceiveLease { cells }, slots }
+}
+
+export fn send_record(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    tx: ref RecordSender(A, B, C, D), value: Record(A, B, C, D)) -> Error!void {
+    let cells = view(tx.lease.cells)
+    try enter(cells, TX, BUSY)
+    defer store(cells, TX, LIVE)
+    if load(cells, RX) == CLOSED { fail Error.Closed }
+    let tail = load(cells, TAIL) as usize
+    let after = next(tail, tx.slots.len)
+    if after == load(cells, HEAD) as usize { fail Error.Full }
+    atomic.store(A, tx.slots[tail].first, value.first, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(B, tx.slots[tail].second, value.second, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(C, tx.slots[tail].third, value.third, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(D, tx.slots[tail].fourth, value.fourth, atomic.MemoryOrder.sequentially_consistent)
+    store(cells, TAIL, after as u64)
+}
+
+export fn receive_record(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    rx: ref RecordReceiver(A, B, C, D)) -> Error!Record(A, B, C, D) {
+    let cells = view(rx.lease.cells)
+    try enter(cells, RX, BUSY)
+    defer store(cells, RX, LIVE)
+    let closed = load(cells, TX) == CLOSED
+    let head = load(cells, HEAD) as usize
+    if head == load(cells, TAIL) as usize {
+        if closed { fail Error.Closed }
+        fail Error.Empty
+    }
+    let value = Record(A, B, C, D) {
+        first: atomic.load(A, rx.slots[head].first, atomic.MemoryOrder.sequentially_consistent),
+        second: atomic.load(B, rx.slots[head].second, atomic.MemoryOrder.sequentially_consistent),
+        third: atomic.load(C, rx.slots[head].third, atomic.MemoryOrder.sequentially_consistent),
+        fourth: atomic.load(D, rx.slots[head].fourth, atomic.MemoryOrder.sequentially_consistent)
+    }
+    store(cells, HEAD, next(head, rx.slots.len) as u64)
+    return value
+}
+
+export fn close_record_sender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    tx: ref RecordSender(A, B, C, D)) -> Error!void {
+    try enter(tx.lease.cells, TX, CLOSED)
+}
+
+export fn close_record_receiver(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    rx: ref RecordReceiver(A, B, C, D)) -> Error!void {
+    try enter(rx.lease.cells, RX, CLOSED)
+}
+
 fn expect_busy(result: Error!void) {
     result catch |why| {
         assert(why == Error.Busy)

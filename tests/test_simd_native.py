@@ -259,6 +259,61 @@ class IntegerArithmeticProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Missing packed sub in u32"):
             check_specializations(asm.replace("08: psubd", "08: psubq"), symbols, "x86_64", "sub", True)
 
+    def test_sse2_wide_multiply_requires_all_partial_products_in_each_body(self):
+        from tools.checks.simd_native_probe.arithmetic import check_specializations
+
+        product = "  00: pmuludq %xmm0, %xmm1\n"
+        addition = "  04: paddq %xmm0, %xmm1\n"
+        asm = "0000 <word>:\n" + product * 2 + "0010 <wide>:\n" + product * 3 + addition
+        symbols = {"i32": "word", "u64": "wide"}
+        check_specializations(asm, symbols, "x86_64", "mul", True)
+        with self.assertRaisesRegex(RuntimeError, "2 packed products in word"):
+            check_specializations(asm.replace(product, "", 1), symbols, "x86_64", "mul", True)
+        with self.assertRaisesRegex(RuntimeError, "3 packed products in wide"):
+            check_specializations(asm.replace(product * 3, product * 2), symbols, "x86_64", "mul", True)
+        with self.assertRaisesRegex(RuntimeError, "cross-term addition in wide"):
+            check_specializations(asm.replace("paddq", "paddd"), symbols, "x86_64", "mul", True)
+        with self.assertRaisesRegex(RuntimeError, "Missing packed mul in i32"):
+            check_specializations(asm.replace("pmuludq", "pmullq"), symbols, "x86_64", "mul", True)
+
+    def test_arithmetic_timings_need_complete_paired_samples_and_oracle(self):
+        from tools.checks.simd_native_probe.arithmetic import LANES, timings
+
+        samples = "".join(f"timing add_{ty} 120 90\ntiming add_{ty} 140 70\n" for ty in LANES)
+        output = samples + "scalar and opt-in wrapping results matched\n"
+        result = timings(output, 2, 10)["shapes"]["u64"]
+        self.assertEqual(result["scalar_median_ns_per_call"], 13)
+        self.assertEqual(result["vector_median_ns_per_call"], 8)
+        self.assertEqual(result["batch_ns_scalar_vector"], [[120, 90], [140, 70]])
+        with self.assertRaisesRegex(RuntimeError, "completion marker"):
+            timings(samples, 2, 10)
+        with self.assertRaisesRegex(RuntimeError, "Expected 2 timing pairs for u64"):
+            timings(output.replace("timing add_u64 120 90\n", ""), 2, 10)
+        with self.assertRaisesRegex(RuntimeError, "Invalid timing"):
+            timings(output.replace("120", "0"), 2, 10)
+
+    @unittest.skipUnless(shutil.which("clang"), "requires Clang")
+    def test_paired_timing_harness_runs_the_differential_oracle(self):
+        from tools.checks.simd_native_probe.arithmetic import LANES, fixture_for, timings
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, checker, diagnostics, _ = compile_path(fixture_for(root, "mul"))
+            self.assertEqual(diagnostics, [])
+            sources = []
+            for enabled in (False, True):
+                source, _ = CBackend(checker, profile="freestanding", experimental_simd_int=enabled).generate()
+                path = root / ("vector.c" if enabled else "scalar.c")
+                rename = "".join(f"#define add_{ty} vector_add_{ty}\n" for ty in LANES)
+                path.write_text((rename if enabled else "") + source)
+                sources.append(path)
+            exe = root / "probe.exe"
+            subprocess.run(["clang", "-std=c11", "-DPROBE_WRAPPING_MUL", "-DPROBE_DIFFERENTIAL",
+                            "-DPROBE_TIMING", "-DPROBE_PAIRS=2", "-DPROBE_CALLS=5000",
+                            *sources, FIXTURE / "harness.c", "-o", exe], check=True, timeout=60)
+            output = subprocess.check_output([exe], text=True, timeout=30)
+            self.assertEqual(timings(output, 2, 5000)["shapes"].keys(), LANES.keys())
+
     def test_arm64_wide_multiply_checks_both_scalar_lanes(self):
         from tools.checks.simd_native_probe.arithmetic import check_specializations
 

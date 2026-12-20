@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.modules import compile_path
 from tools.checks.conformance import checked
 
@@ -90,7 +91,7 @@ def emitted(folder):
     folder = Path(folder).resolve()
     backend = CBackend(checked(folder / 'app/main.crk'))
     source = backend.generate()[0]
-    units = {str(Path(name).relative_to(folder)) if Path(name).is_relative_to(folder) else Path(name).name: text
+    units = {Path(name).relative_to(folder).as_posix() if Path(name).is_relative_to(folder) else Path(name).name: text
              for name, text in backend.native_modules.items()}
     return backend, source, units | {'entry': backend.native_entry, 'header': backend.native_header}
 
@@ -179,7 +180,7 @@ pub fn added(w: []u8) -> New { return New { q: tag(), w: w } }
             self.assertRegex(source, r'(?m)^int32_t exported\(int32_t ')
             out = Path(folder, 'out')
             build(checked(Path(folder, 'app/main.crk')), out, target='native', native_artifact='exe')
-            run = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=60)
+            run = subprocess.run([out / host_target().program_name], capture_output=True, text=True, timeout=60)
             self.assertEqual((run.stdout, run.returncode), (OUTPUT, 0))
 
     def test_every_unit_holds_the_same_layout_of_a_shared_type(self):
@@ -244,7 +245,7 @@ fn main() -> Error!void {
             for optimize in (False, True):
                 out = Path(folder, f'out-{optimize}')
                 build(checked(Path(folder, 'app/main.crk')), out, target='native', optimize=optimize, native_artifact='exe')
-                run = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=60)
+                run = subprocess.run([out / host_target().program_name], capture_output=True, text=True, timeout=60)
                 self.assertEqual((run.stdout, run.returncode), ('21 21\n', 0))
 
     def test_a_new_import_compiles_two_objects(self):

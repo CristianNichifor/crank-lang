@@ -44,3 +44,50 @@ and ten bytes of values, including both occurrences of a duplicate key.
 ./crank test benchmarks/json-children/main.crk --backend all
 python3 tools/profiling/wasm_instruction_profile.py benchmarks/json-children/main.crk --function verify --rounds 0 64 --engine direct
 ```
+
+## Reading JSON Lines in bounded space
+
+Use `core:json_lines` when records arrive in chunks. The
+[streaming sensor example](../../examples/json-lines-stream.crk) reads
+512 bytes at a time from standard input and accepts lines up to 4096 bytes.
+It prints the count only after validating the final line.
+
+```crk test
+import "core:json_lines"
+
+test "pause after one record and resume on the same chunk" {
+    mut scratch = [16]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    let chunk = view("42\ntrue")
+    let used = try json_lines.feed(mut reader, chunk, true, fn (value) {
+            assert(value.raw == "42")
+            return false
+    })
+    assert_equal(used, 3)
+    let rest = try json_lines.feed(mut reader, chunk[used..], true, fn (value) {
+            assert(value.raw == "true")
+            return true
+    })
+    assert_equal(rest, 4)
+}
+```
+
+- `new(mut scratch)` borrows the storage for the lifetime of the reader.
+  The byte limit includes whitespace and the CR in CRLF. LF is excluded.
+  The first excess byte fails with `LineTooLong`, even before a delimiter.
+- Pass `false` as the third argument while more bytes may arrive. Pass
+  `true` for the final chunk, which may be empty. This also processes a
+  final record without a newline. A chunk can split a UTF-8 character,
+  an escape, a number, or CRLF.
+- Empty LF and CRLF lines are skipped. Other whitespace-only records fail.
+  Each complete line goes through `json.parse` before the visitor receives
+  its borrowed `json.Value`. Use the value only during the call. A record
+  wholly inside a chunk is read directly. A fragmented record is copied
+  into scratch and validated once complete.
+- The visitor returns `json.Error!bool`. Returning `true` continues and
+  `false` pauses after the current line, including its delimiter. The
+  result of `feed` counts bytes consumed from this chunk. Pass any remaining
+  bytes back with the same final flag. The suffix has yet to be checked.
+- Parsing and visitor errors propagate through `json_lines.Error`.
+  Discard the reader after failure. Earlier visitor effects remain visible,
+  so defer publishing a report until the whole stream succeeds.

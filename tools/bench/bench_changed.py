@@ -99,7 +99,7 @@ DIRECT = ('crank_lang/backends/direct_wasm/*', 'runtime/js/*', 'tools/profiling/
 CORE = ('core/*.crk',)
 CONFIG = ('tools/bench/benchmark_config_arena*.py', 'tools/bench/config_arena_counters.py', 'benchmarks/config-arena/*',
           'examples/config-arena*')
-PROGRAMS = ('crank_lang/backends/direct_wasm/direct_wasm*.py', 'crank_lang/backends/c/backend.py',
+PROGRAMS = ('tests/fixtures/task-file-read-group.crk', 'crank_lang/backends/direct_wasm/direct_wasm*.py', 'crank_lang/backends/c/backend.py',
             'crank_lang/backends/shared/backend_*.py', 'core/*', 'examples/*', 'benchmarks/programs/*',
             'applications/log_summary/*.crk', 'applications/config_check/*.crk', 'applications/kv/*',
             'tools/bench/benchmark_programs*', 'tools/profiling/wasm_instruction_profile.py',
@@ -302,7 +302,8 @@ def probe_clang_wasm(tree, work):
 
 
 PROGRAM_WORKLOADS = ('expressions', 'packets', 'nbody', 'binary-trees', 'word-count', 'identifier-intern', 'read-input', 'json', 'sort', 'group-by', 'fmt-ints', 'fmt-mixed',
-                     'typed-errors', 'log-summary', 'config-check', 'kv', 'random', 'split-once', 'random-fill')
+                     'typed-errors', 'log-summary', 'config-check', 'kv', 'random', 'split-once', 'random-fill',
+                     'reading-queue', 'task-read-group')
 PROGRAM_SIZES = ('small', 'medium')
 PROGRAM_ENGINES = {'direct': ('--wasm-backend', 'direct', '--release'), 'clang': ('--release',)}
 

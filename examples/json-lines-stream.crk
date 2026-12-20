@@ -1,0 +1,64 @@
+// Count sensor readings of 20 or more, one JSON array per nonempty line.
+// Publish the count only after the final line has passed validation.
+import "core:host"
+import "core:io"
+import "core:json"
+import "core:json_lines"
+import "core:json_number"
+
+error Error { include io.Error, include json_lines.Error }
+
+fn count_chunk(reader: mut json_lines.Reader, chunk: []u8, last: bool, count: mut u64) -> json_lines.Error!void {
+    let used = try json_lines.feed(mut reader, chunk, last, fn [mut count](line) {
+            if line.kind != json.Kind.Array { fail json.Error.InvalidSyntax }
+            let readings = try json.children(line.raw)
+            for reading in readings {
+                if try json_number.read_u64(reading.value.raw) >= 20 {
+                    if count == int.max_value(u64) { fail json.Error.OutOfRange }
+                    count += 1
+                }
+            }
+            return true
+    })
+    assert_equal(used, chunk.len)
+}
+
+fn main(system: host.Host) -> Error!void {
+    mut block = [512]u8 { repeat 0 }
+    mut scratch = [4096]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    mut count: u64 = 0
+    while true {
+        let n = try io.read(system.stdin, mut block)
+        try count_chunk(mut reader, block[0..n], n == 0, mut count)
+        if n == 0 { break }
+    }
+    print(count)
+}
+
+test "accept readings across short reads and flush the last array at EOF" {
+    mut scratch = [16]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    mut count: u64 = 0
+    try count_chunk(mut reader, "[18,2", false, mut count)
+    assert_equal(count, 0)
+    try count_chunk(mut reader, "1,24]\r", false, mut count)
+    try count_chunk(mut reader, "\n\n[]\n[20,19]", false, mut count)
+    assert_equal(count, 2)
+    try count_chunk(mut reader, "", true, mut count)
+    assert_equal(count, 3)
+    assert_equal(live_allocations(), 0)
+}
+
+test "reject a final partial array" {
+    mut scratch = [16]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    mut count: u64 = 0
+    try count_chunk(mut reader, "[99]\n[20,", false, mut count)
+    count_chunk(mut reader, "", true, mut count) catch |why| {
+        assert(why == json_lines.Error.InvalidSyntax)
+        assert_equal(count, 1)
+        return
+    }
+    assert(false)
+}

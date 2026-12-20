@@ -152,10 +152,17 @@ def lock_text(project, roots, origins=None):
 
 def read_lock(path):
     """{root name: {"path", "tree", "origin", "files": {path: digest}}} of a crank.lock, or LockError."""
-    try: text = path.read_bytes().decode("utf-8")
+    return _lock_snapshot(path)[0]
+
+
+def _lock_snapshot(path):
+    """Return parsed roots and the exact bytes used for their validation."""
+    try:
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
     except OSError as error: raise LockError(f"{path} cannot be read: {error.strerror}") from None
     except UnicodeDecodeError as error: raise LockError(f"{path}: {error}") from None
-    return _parse_lock(path, text)[1]
+    return _parse_lock(path, text)[1], raw
 
 
 def read_lock_text(text):
@@ -336,6 +343,8 @@ def unsafe_word(source):
 def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=None):
     """E802 and E805 for the files this build read from named roots.
 
+    Return the SHA-256 of the lock used, or None if no pins were checked.
+
     imports lists (importer, module spelling, file, token) in the order of discovery; sources holds
     the text that was parsed and digests the digest of the bytes it was decoded from, so a file costs
     no second read. A file without a digest (an editor buffer, a check from the cache) is read again.
@@ -357,11 +366,12 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
     if not reached: return
     project, lock_path, config = lock_place(entry)
     package = read_package(config, roots) if config is not None else None
+    lock_sha256 = None
     if not _unlocked and (config is not None or lock_path.is_file()):
         first = reached[0][2]
         hint = "Run crank lock and review the change, or pass --unlocked for this one command."
         if not lock_path.is_file(): raise Fault("E802", f"{lock_path} is missing, and this build reads named roots", first, hint)
-        try: lock = read_lock(lock_path)
+        try: lock, raw = _lock_snapshot(lock_path)
         except LockError as error: raise Fault("E802", str(error), first, hint) from None
         for path, (name, relative), token in reached:
             source = sources.get(str(path))
@@ -371,7 +381,8 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
             wanted, found = lock[name]["files"].get(relative), (digests or {}).get(str(path)) or _digest_again(path, source)
             if wanted is None: raise Fault("E802", f"{path} is not in {lock_path}: root {name} has no entry {relative}; it has {found}", token, hint)
             if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
-    if config is None: return
+        lock_sha256 = hashlib.sha256(raw).hexdigest()
+    if config is None: return lock_sha256
     allowed = package.allow_unsafe if package is not None else ()
     # Only selected bodies are in sources. E299 reads sibling interfaces only.
     for path, (name, _), token in reached:
@@ -381,3 +392,4 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
             raise Fault("E805", f"{path}:{word.line} uses {word.text}, and {name} is not in allow-unsafe of {config}", token,
                         f'Add "{name}" to allow-unsafe in [package] after reviewing the root, or remove the import. '
                         f"[permissions] then decides what {name} may call.")
+    return lock_sha256

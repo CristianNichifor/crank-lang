@@ -1,0 +1,71 @@
+module benchmarks.programs.reading_queue
+import "core:io"
+import "core:json_lines"
+import "core:parse"
+import "core:sort"
+import "core:sync"
+
+error Error { include io.Error, include json_lines.Error, include sync.Error }
+
+type Peak { value: u64, index: usize }
+impl Equal for Peak from fields
+impl sort.Ordered for Peak from fields
+
+type Summary { count: usize, peak: Peak, rejected: usize }
+
+// Each JSON line should contain a decimal sample. Preserve the byte offset
+// of rejected readings and the last index of a maximum in the summary.
+fn summarize(input: []u8, heap: mut Allocator) -> Error!Summary {
+    let queue = try sync.record_channel(u64, usize, usize, bool, 4, mut heap)
+    let tx = try sync.record_sender(queue)
+    let rx = try sync.record_receiver(queue)
+    mut scratch = [64]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    mut at: usize = 0
+    mut count: usize = 0
+    mut peak = Peak { value: 0, index: 0 }
+    mut rejected: usize = 0
+    while at < input.len {
+        mut end = at + 17
+        if end > input.len { end = input.len }
+        mut sample: u64 = 0
+        mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: false }
+        mut seen = false
+        mut valid = false
+        let used = try json_lines.feed(mut reader, input[at..end], end == input.len, fn [mut seen, mut valid, mut sample, mut detail](value) {
+                seen = true
+                sample = parse.unsigned_decimal(value.raw, 65535, mut detail) catch |why| { return false }
+                valid = true
+                return false
+        })
+        at += used
+        if seen {
+            count += 1
+            try sync.send_record(tx, sync.Record(u64, usize, usize, bool) { first: sample, second: count, third: detail.offset, fourth: valid })
+            let row = try sync.receive_record(rx)
+            if row.fourth {
+                let current = Peak { value: row.first, index: row.second }
+                if sort.Ordered.less(peak, current) { peak = current }
+            } else {
+                rejected += row.third + 1
+            }
+        }
+    }
+    return Summary { count, peak, rejected }
+}
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let input = try io.read_stream(host.stdin, mut heap)
+    let result = try summarize(view(input), mut heap)
+    print(result.count, result.peak.value, result.peak.index, result.rejected)
+}
+
+test "equal peaks and invalid decimal positions across a chunk boundary" {
+    mut heap = system_allocator()
+    let result = try summarize("42\n0.5\n65536\n42\n7\n42", mut heap)
+    assert_equal(result.count, 6)
+    assert_equal(result.peak.value, 42)
+    assert_equal(result.peak.index, 6)
+    assert_equal(result.rejected, 7)
+}

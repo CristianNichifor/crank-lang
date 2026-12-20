@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.backends.c import native_build
 from crank_lang.backends.c.backend import CBackend, _link_reusing, _macho_staged_objects, _shared_link_options, build
 from crank_lang.backends.c.native_build import MACHO
 from crank_lang.frontend.modules import compile_path
@@ -63,6 +64,34 @@ class ReproducibleBuilds(unittest.TestCase):
         if not shutil.which(linker):
             self.skipTest("Mach-O cross-linking requires ld64.lld")
         return driver
+
+    def test_macho_lto_links_freestanding_dylibs_without_an_sdk(self):
+        driver = self.macho_driver()
+        folder = self.root / "thin, full"
+        folder.mkdir()
+        dest = folder / "module.so"
+        with patch.object(native_build, "host_target", return_value=MACHO):
+            for mode in ("thin", "full"):
+                with self.subTest(mode=mode):
+                    command = [*driver, "-dynamiclib", "-nostdlib", "-Wl,-undefined,error",
+                               *native_build.lto_link_options(mode),
+                               *native_build.thinlto_cache_options(mode, folder),
+                               "-flto=" + mode, "-x", "c", "-", "-o", dest]
+                    subprocess.run(command, input="int answer(void) { return 42; }",
+                                   check=True, text=True, timeout=60)
+                    data = dest.read_bytes()
+                    self.assertEqual(data[:4], b"\xcf\xfa\xed\xfe")  # MH_MAGIC_64
+                    self.assertEqual(int.from_bytes(data[12:16], "little"), 6)  # MH_DYLIB
+                    self.assertIn(b"_answer\0", data)
+                    self.assertNotIn(b"libSystem", data)
+                    if mode == "thin":
+                        self.assertTrue(native_build.thinlto_cache_entries(folder))
+                    dest.unlink()
+                    failed = subprocess.run(command, input="int missing(void); int answer(void) { return missing(); }",
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn("missing", failed.stderr)
+                    self.assertFalse(dest.exists())
 
     def test_macho_debug_map_names_published_objects_even_on_the_first_link(self):
         driver = self.macho_driver()
