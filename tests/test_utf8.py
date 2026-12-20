@@ -106,6 +106,25 @@ class Utf8Tests(unittest.TestCase):
         self.assertEqual(vm.live, 0)
 
     def test_strict_oracle_both_freestanding_guests(self):
+        self.check_guests(self.validation, self.vectors, 'validator')
+
+    def test_stream_counts_and_offsets_at_every_split(self):
+        ir = checked(ROOT / 'tests/pass/utf8-stream.crk')
+        vectors = []
+        for wire in scalar_vectors():
+            try:
+                expected = len(wire.decode('utf-8'))
+            except UnicodeDecodeError as error:
+                expected = -1 - error.start
+            vectors.append((int.from_bytes(wire, 'little'), len(wire), expected))
+        out = self.folder / 'native-stream'
+        _, manifest = build(ir, out, optimize=True, target='native')
+        actual = native_results(out, manifest['probe']['symbol'], vectors)
+        for (word, length, expected), result in zip(vectors, actual, strict=True):
+            self.assertEqual(result, expected, (hex(word), length))
+        self.check_guests(ir, vectors, 'stream')
+
+    def check_guests(self, ir, vectors, label):
         script = """
             import assert from 'node:assert/strict';
             import {readFileSync as read} from 'node:fs';
@@ -120,15 +139,15 @@ class Utf8Tests(unittest.TestCase):
         """
         for engine in ('clang','direct'):
             with self.subTest(engine=engine):
-                out = self.folder / (engine+'-validator')
+                out = self.folder / (engine+'-'+label)
                 if engine == 'clang':
-                    build(self.validation, out, target='wasm', optimize=True, profile='freestanding')
+                    build(ir, out, target='wasm', optimize=True, profile='freestanding')
                 else:
-                    build_direct(self.validation, out, profile='freestanding')
+                    build_direct(ir, out, profile='freestanding')
                 evidence = json.loads((out/'module.profile.json').read_text())['wasm']
                 self.assertEqual((evidence['imports'],evidence['memory_grow'],evidence['allocator']), (0,0,False))
                 result = subprocess.run(['node','--input-type=module','-e',script,out],
-                                        input=json.dumps(self.vectors), text=True, capture_output=True, timeout=30)
+                                        input=json.dumps(vectors), text=True, capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_echo_exact_status_bytes_and_errors_on_reused_guests(self):
