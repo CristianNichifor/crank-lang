@@ -20,6 +20,7 @@ Choose one mode and replace the example source with your Crank entry file.
 | Mode | Required options |
 | --- | --- |
 | Connect once | `--connect DESTINATION --peer GRANT` |
+| [Connect by pinned name](names.md) | `--connect-name NAME:PORT --name-record NAME=ENDPOINT --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
 | [Accept in order (POSIX)](#accept-in-order-on-posix) | `--fd FD --accept-local LOCAL --peer FIRST --next-peer SECOND` |

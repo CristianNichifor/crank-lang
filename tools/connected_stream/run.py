@@ -2,7 +2,6 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 import errno
-import ipaddress
 import math
 import os
 from pathlib import Path
@@ -24,25 +23,12 @@ from crank_lang.interpreter._network_policy import _NetworkPolicy
 from crank_lang.ir.ir import lower
 from crank_lang.semantics.host_uses import HostUses
 
+if __package__:
+    from ._names import endpoint, named_target
+else:  # crank-stream imports run from this directory, independent of any installed tools package.
+    from _names import endpoint, named_target
+
 CHUNK = 65536
-
-
-def endpoint(text):
-    host, sep, port = text.rpartition(':')
-    if (not sep or not port.isascii() or not port.isdecimal() or port.startswith('0')
-            or len(port) > 5 or int(port) > 65535):
-        raise ValueError('expected a numeric endpoint with a port from 1 to 65535')
-    if '%' in host:
-        raise ValueError('scoped endpoints are unsupported')
-    if host.startswith('[') and host.endswith(']'):
-        address = ipaddress.IPv6Address(host[1:-1])
-        if address.ipv4_mapped is not None:
-            raise ValueError('mapped IPv6 endpoints require separate IPv4 authority')
-    else:
-        address = ipaddress.IPv4Address(host)
-    if address.is_unspecified:
-        raise ValueError('wildcard addresses are unsupported')
-    return address.packed + int(port).to_bytes(2, 'big')
 
 
 def peer_grant(text):
@@ -682,10 +668,14 @@ def serve_peers(args, path, transfer):
 def main(*, _windows_requests=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
+    parser.add_argument('--name-record', action='append', metavar='NAME=ENDPOINT',
+                        help='pin a service to a numeric endpoint (repeatable, no DNS)')
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument('--fd', type=int, help='inherited TCP descriptor (POSIX only, 3 or higher)')
     transport.add_argument('--shared-socket', choices=('blocking', 'nonblocking'),
                            help='read socket.share bytes from stdin and restore this mode (Windows only)')
+    transport.add_argument('--connect-name', metavar='NAME:PORT',
+                           help='connect once through an exact --name-record matching --peer')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     transport.add_argument('--guest-dial', action='store_true',
                            help='allow net.dial once to --peer (POSIX, requires --network)')
@@ -706,6 +696,15 @@ def main(*, _windows_requests=False):
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.connect_name is not None:
+        if not args.name_record:
+            parser.error('--connect-name requires --name-record')
+        try:
+            args.connect = named_target(args.connect_name, args.name_record, args.peer)
+        except (ValueError, PermissionError) as exc:
+            parser.error(str(exc))
+    elif args.name_record:
+        parser.error('--name-record requires --connect-name')
     if args.scratch_files and (not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir()):
         parser.error('--scratch-files requires Linux with /proc/self/fd')
     if os.name == 'nt':

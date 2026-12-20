@@ -1,9 +1,13 @@
 """A pinned service name never substitutes for numeric outbound authority."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import io
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -84,3 +88,77 @@ class NameTests(unittest.TestCase):
                     self.assertEqual(reply.result(), b'\x00\xff\r\n')
                     with self.assertRaisesRegex(PermissionError, 'consumed'):
                         grant.open(stack, None, 1, None)
+
+
+class NamedLauncherTests(unittest.TestCase):
+    def test_launcher_uses_its_own_name_table_with_an_unrelated_tools_package(self):
+        with tempfile.TemporaryDirectory() as root:
+            unrelated = Path(root) / 'tools'
+            unrelated.mkdir()
+            (unrelated / '__init__.py').write_text('')
+            result = subprocess.run([sys.executable, run.ROOT / 'crank-stream', '--help'], cwd=root,
+                                    env={**os.environ, 'PYTHONPATH': root}, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b'--connect-name', result.stdout)
+
+    def test_denial_precedes_program_compilation_and_any_network_operation(self):
+        peer = '127.0.0.1:8080'
+        target = ['--connect-name', 'echo.test:8080']
+        record = ['--name-record', 'echo.test=' + peer]
+        for flags, message in (
+                (target, 'requires --name-record'),
+                (['--connect', peer, *record], 'requires --connect-name'),
+                ([*target, *record, '--guest-dial'], 'not allowed'),
+                ([*target, *record, '--accept-local', peer], 'requires --fd'),
+                ([*target, *record, '--name-record', 'ECHO.TEST=' + peer], 'duplicate service record'),
+                ([*target, *record, '--name-record', 'other=127.0.0.1:0'], 'port from'),
+                ([*target, '--name-record', 'echo.test'], 'NAME=ENDPOINT'),
+                ([*target, '--name-record', 'echo.test=127.0.0.2:8080'], 'differs from outbound grant'),
+                ([*target, '--name-record', 'echo.test=[::1]:8080'], 'lookup not granted'),
+                (['--connect-name', 'echo.test:8081', *record], 'lookup not granted'),
+                (['--connect-name', 'echo.test:08080', *record], 'port from'),
+                (['--connect-name', 'localhost:8080', *record], 'lookup not granted')):
+            argv = ['crank-stream', 'absent.crk', '--peer', peer, *flags]
+            with (self.subTest(flags=flags), patch.object(sys, 'argv', argv),
+                  patch.object(sys, 'stderr', io.StringIO()) as errors,
+                  patch.object(socket, 'socket') as create, patch.object(socket, 'getaddrinfo') as lookup,
+                  patch.object(run, 'run_session') as launch):
+                with self.assertRaises(SystemExit) as failure:
+                    run.main()
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn(message, errors.getvalue())
+                create.assert_not_called()
+                lookup.assert_not_called()
+                launch.assert_not_called()
+
+    def test_family_selects_one_exact_answer_without_a_resolver(self):
+        grant = '[0:0:0:0:0:0:0:1]:80'
+        records = ['echo.test=127.0.0.1:80', 'Echo.Test=[::1]:80', 'echo.test=[::2]:81']
+        with patch.object(socket, 'getaddrinfo', side_effect=AssertionError):
+            self.assertEqual(run.named_target('ECHO.test:80', records, grant), grant)
+            self.assertEqual(run.named_target('ECHO.test:80', records, '127.0.0.1:80'), '127.0.0.1:80')
+
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'requires Node and Clang')
+    def test_named_connection_and_typed_take(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            for typed in ((False, True) if backend in ('interpreter', 'native') else (False,)):
+                with self.subTest(backend=backend, typed=typed), ExitStack() as stack:
+                    server, peer = bound(stack)
+                    server.listen(1)
+                    server.settimeout(30)
+                    source = run.ROOT / 'tests/fixtures/stream-net.crk' if typed else run.HERE / 'reply.crk'
+                    argv = [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
+                            '--connect-name', f'ECHO.test:{server.getsockname()[1]}',
+                            '--name-record', 'other.test=127.0.0.1:1', '--name-record', 'echo.test=' + peer,
+                            '--peer', peer]
+                    if typed:
+                        argv.append('--network')
+                    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                        try:
+                            with server.accept()[0] as client:
+                                self.assertEqual(exchange(client), b'ready\n\x00\xff\r\ndone\n')
+                            out, err = child.communicate(timeout=15)
+                            self.assertEqual((child.returncode, out, err), (0, b'', b''))
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
