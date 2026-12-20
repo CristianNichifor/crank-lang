@@ -845,7 +845,7 @@ class DirectWasmBackend:
 
     def indirect_call(self, ty):
         """call_indirect for a value of fn type ty; the slot is on top of the stack."""
-        params = tuple(SCALARS[p.name] for p in ty.args)
+        params = tuple("i32" if is_aggregate(p) else SCALARS[p.name] for p in ty.args)
         if is_aggregate(ty.elem):
             return call_indirect(self.module.signature_index(("i32", *params), None))
         result = None if ty.elem == VOID else SCALARS[ty.elem.name]
@@ -1354,6 +1354,8 @@ class FunctionEmitter:
         if n.kind == "function_ref": return self.backend.function_value(n.value)
         if n.kind == "call" and n.attrs.get("indirect"):
             callee, *args = n.children
+            # This emitter only reads the target from an unaliased Wasm local.
+            # A mut parameter selects MemoryEmitter, which snapshots the target.
             return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
         if n.kind == "cast":
             if "raw_source" in n.attrs:

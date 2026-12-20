@@ -486,9 +486,11 @@ def is_function_type(ty):
     return ty.name == "fn" and ty.size is None
 
 
-# Slice 1 of function values passes only scalars, so a value is a plain code
-# address with the callee's ordinary calling convention on every backend.
+# Thin function values use the callee's ordinary calling convention.
+# EnvPtr is internal to compiler-generated dispatch slots.
 FUNCTION_VALUE_SCALARS = frozenset(NUMBERS | {"bool", ENV_POINTER})
+# Match full types so an Id, timer or task token cannot pass as its integer representation.
+_FUNCTION_FIELD_TYPES = frozenset(Ty(name) for name in _SCALAR_NAMES)
 
 
 def slab_type(element):
@@ -2843,6 +2845,19 @@ class Checker(ViewTypes):
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
+    def function_value_part(self, ty, generated):
+        if ty.name in FUNCTION_VALUE_SCALARS and ty.elem is None:
+            return True
+        if (generated or ty.elem is not None or ty.args or ty.name in self.generics
+                or ty.name in self.data.applications or ty.name.startswith("@")):
+            return False
+        record = self.records.get(ty.name)
+        return bool(record and record.kind == "type" and record.children
+                    and not any(record.attrs.get(key) for key in
+                                ("distinct", "variant_record", "c_layout", "capability", "intrinsic", "base_atomic"))
+                    and all(not field.attrs.get("private") and field.attrs["type"] in _FUNCTION_FIELD_TYPES
+                            for field in record.children)
+                    and self.plain_value(ty))
     def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if ty.name == "error" and ty.size: self.error_enum(ty, node)
         if mentions_ref(ty):
@@ -2866,15 +2881,22 @@ class Checker(ViewTypes):
             return
         if is_function_type(ty):
             result = ty.elem
-            if ty.args and ty.args[0].name == ENV_POINTER:
+            generated = bool(ty.args and ty.args[0].name == ENV_POINTER)
+            if generated:
                 # Compiler-generated dispatch slots retain typed error boundaries.
                 # Source function values cannot name the erased environment type.
                 while result.name == "error":
                     result = result.elem
-            if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
-                    or not (result == VOID or (result.name in FUNCTION_VALUE_SCALARS and result.elem is None))):
-                self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
-                          "Function values pass numbers and bool; wrap other data in a direct call.")
+            if (any(not self.function_value_part(p, generated) for p in ty.args)
+                    or not (result == VOID or self.function_value_part(result, generated))):
+                self.fail("E711", f"Function type {ty} requires scalars or plain scalar-field records", node,
+                          "Pass numbers, bool, or a copyable record with public fields of those types.")
+            # A record takes one address in the Wasm ABI, including a leading
+            # address for a record result. Keep the runner's 1000 parameter limit.
+            record_result = result.name in self.records
+            if (len(ty.args) + record_result > 1000
+                    and (record_result or any(p.name in self.records for p in ty.args))):
+                self.fail("E711", "Function type with records exceeds 1000 ABI parameters", node)
             return
         if ty.name == "@simd.Vector":
             if ty.elem.name not in self.generics and ty.elem not in self.data.valid_vector_elements():
@@ -3563,8 +3585,8 @@ class Checker(ViewTypes):
                             self.fail("E233", "Functions with comptime usize parameters cannot take ref fn parameters yet", p,
                                       "Take the length as a runtime parameter.")
                         if p.attrs.get("readonly") and is_function_type(p.attrs["type"]):
-                            # A ref fn is specialised to direct calls, so the scalar-only
-                            # rule of thin function values (E711) does not apply.
+                            # A ref fn is specialised to direct calls, so the signature
+                            # restrictions of thin function values (E711) do not apply.
                             for part in (*p.attrs["type"].args, p.attrs["type"].elem):
                                 if part != VOID: self.valid_type(part, p, True)
                         else: self.valid_type(p.attrs["type"], p, True)

@@ -2705,7 +2705,12 @@ class MemoryEmitter(FunctionEmitter):
             callee, *args = n.children
             ty = n.attrs["resolved"]
             result = into if into is not None else self.slot(ty) if is_aggregate(ty) else b""
-            code = result + self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
+            # call_indirect consumes the table index last. Capture it first,
+            # before an argument can replace the callable through a mut borrow.
+            # eager evaluates record operands into separate caller frame slots.
+            signature = callee.attrs["resolved"]
+            code, target = self.capture(self.expr(callee), signature)
+            code += result + self.eager(args) + local_get(target) + self.backend.indirect_call(signature)
             return code if into is not None else code + result
         name, args = self.backend.ir.call_parts(n)
         ty = n.attrs["resolved"]

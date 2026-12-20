@@ -3364,16 +3364,26 @@ with ordinary call syntax, `f(x)`; a function value stored in a record field
 is read into a local first (`let g = r.apply; g(x)`), since calls are
 qualified and `value.method()` is not a call through a field.
 
-- Parameters and result are numbers or `bool` (`void` result allowed), so a
-  value is a plain code address with the callee's ordinary calling convention
-  (E711 otherwise).
+- Parameters and results may be numbers, `bool` or plain records. A result may
+  also be `void`. A plain record here is a nonempty, copyable, non-generic
+  Crank `type` whose fields are all public numbers or `bool`. Field alignment
+  is allowed. Nested records, tokens, distinct types, C-layout records and
+  types with `Cleanup` are excluded (E711).
+- A call selects the function before evaluating arguments. Each argument
+  is copied by value from left to right, so a later argument may change the
+  original binding without changing the copy already passed. A record result
+  is an independent value.
 - Only functions without `comptime`, `mut` or read-only `ref` parameters,
   without a capability and without `extern` linkage are values (E710).
 - Function values are copyable, own nothing, and cannot be printed.
-- Lowering: the interpreter keeps the callee name; C uses a function pointer;
+- Calls use the callee's ordinary calling convention. The interpreter keeps
+  the callee name. C uses a function pointer with records passed by value.
   Direct Wasm stores the callee's slot in one funcref table and calls it with
-  `call_indirect`. The table and element section exist only in modules that
-  take a function value, so programs without function values are unchanged.
+  `call_indirect`. The caller provides a slot for each record argument and a
+  leading result address for a returned record. A signature using records
+  may have at most 1000 parameters counting that result address (E711).
+  The table and element section exist only in modules that take a function
+  value.
 
 Capturing closures are a later slice: they need an environment record whose
 ownership and lifetime follow the existing value rules, a two-word value
@@ -3408,8 +3418,8 @@ type: a borrowed callable that the callee may call or pass on to another
   and no indirect call. A `ref` capture of a number or `bool` is passed by
   value, since the borrow already forbids writes during the call. The number of such
   copies has no limit; a chain of them without end is E183 ("Copies without end").
-- Unlike thin `fn` values (E711), a `ref fn` type may take and return any
-  value type, including records, slices and `E!T`, since every call is direct.
+- A `ref fn` type may take and return any value type, including nested
+  records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
   come from its plain arguments, then from the literal's parameter types, in
