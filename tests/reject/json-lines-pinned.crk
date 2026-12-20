@@ -1,0 +1,9 @@
+// expect: E715
+import "core:json_lines"
+
+fn main() -> json_lines.Error!void {
+    mut scratch = [4]u8 { repeat 0 }
+    mut reader = json_lines.new(mut scratch)
+    scratch[0] = 0
+    let used = try json_lines.feed(mut reader, "null", true, fn (value) { return true })
+}
