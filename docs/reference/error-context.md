@@ -52,6 +52,35 @@ fn main() {
 value out of range at offset 4
 ```
 
+## Signed fields
+
+`parse.signed_decimal(text, lower, upper, mut detail)` returns
+`parse.Error!i64`. Both bounds are inclusive. It accepts the same signs,
+leading zeroes and negative zero as `parse.value(i64, text)`. Success leaves
+the record untouched. Empty input and bad characters have the same locations
+and precedence as in the unsigned parser.
+
+For a well-formed number outside the interval, `OutOfRange` points to
+
+- Byte zero if the sign rules out the interval, including an implicit plus.
+- The first digit that puts the magnitude past the bound for that sign.
+  For example, `-1290` with lower bound −128 points to `9`.
+- The end if the magnitude falls short, as in `-2` for −50 through −10.
+
+Reversed bounds define an empty interval. Every well-formed number then
+fails at the end of the field.
+
+```crk test
+import "core:parse"
+
+test "temperature below the sensor minimum" {
+    mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: false }
+    assert_equal(parse.signed_decimal("-410", -40, 125, mut detail) catch 0, 0)
+    assert_equal(detail.offset, 2)
+    assert_equal(detail.found, '1')
+}
+```
+
 ## Adding a line and rendering a message
 
 In the validator, `port` propagates a parse failure with `try` into
@@ -62,7 +91,7 @@ The application chooses when to call `describe` and how much space to
 give it. If the buffer fills, the caller can retry with a larger buffer
 using the same error and location. Only use the output length on success.
 
-The parser uses the same unsigned conversion as `parse.value` and revisits
+Both parsers reuse the integer conversions in `parse.value` and revisit
 input only on failure. No parser allocation, message formatting, hidden
 error chain or source stack is involved. Programs needing only the type's
 own bounds and a code can continue to call `parse.value`.
