@@ -1,7 +1,6 @@
 /* core:process, emitted only for programs that run another one. posix_spawnp
-   starts the child; its stdout and stderr go to unlinked temporary files, read
-   back after it ends, so no full pipe can stall it. Native only: a Wasm build of
-   a program that imports core:process is E209 before any C is compiled. */
+   starts the child; Linux bounded runs drain both pipes into capped files.
+   Wasm imports of core:process are E209 before any C is compiled. */
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -36,23 +35,93 @@ static int uni_process_now(uni_u64 *now) {
     return -1;
 #endif
 }
+typedef struct {
+    int reader, writer, file;
+    uni_u64 remaining;
+} uni_process_stream;
+
+#ifdef __linux__
+#include <poll.h>
+#include <sys/ioctl.h>
+/* Generated C may select POSIX feature macros without _GNU_SOURCE. */
+extern int pipe2(int [2], int);
+static int uni_process_pipe(uni_process_stream *stream) {
+    int ends[2];
+    if (pipe2(ends,O_CLOEXEC)<0) return -1;
+    stream->reader=ends[0];
+    stream->writer=uni_file_above(ends[1]);
+    return stream->writer<0 || fcntl(stream->reader,F_SETFL,O_NONBLOCK)<0 ? -1 : 0;
+}
+
+/* Always consume a chunk, even if the prefix and truncation byte are full. */
+static int uni_process_chunk(uni_process_stream *stream, int available) {
+    char data[16384];
+    int fd=stream->reader;
+    if (available>(int)sizeof data) available=sizeof data;
+    ssize_t n=read(fd,data,available);
+    if (n<0) return errno==EAGAIN || errno==EINTR ? 0 : -1;
+    if (!n) {
+        stream->reader=-1;
+        return close(fd)<0 ? -1 : 0;
+    }
+    ssize_t keep=(uni_u64)n>stream->remaining ? (ssize_t)stream->remaining : n;
+    for (ssize_t at=0; at<keep;) {
+        ssize_t written=write(stream->file,data+at,keep-at);
+        if (written<0 && errno==EINTR) continue;
+        if (written<=0) return -1;
+        at+=written;
+    }
+    stream->remaining-=keep;
+    return (int)n;
+}
+static int uni_process_turn(uni_process_stream streams[2], int delay) {
+    struct pollfd fds[2]={{streams[0].reader,POLLIN,0},{streams[1].reader,POLLIN,0}};
+    int ready=poll(fds,2,delay);
+    if (ready<0) return errno==EINTR ? 0 : -1;
+    for (int i=0; i<2; ++i)
+        if (fds[i].revents && uni_process_chunk(&streams[i],16384)<0) return -1;
+    return 0;
+}
+/* Do not wait for EOF from descendants. Snapshot both before reading either. */
+static int uni_process_finish(uni_process_stream streams[2]) {
+    int pending[2]={0,0};
+    for (int i=0; i<2; ++i) {
+        int fd=streams[i].reader;
+        if (fd>=0 && ioctl(fd,FIONREAD,&pending[i])<0) return -1;
+    }
+    for (int i=0; i<2; ++i) {
+        while (pending[i]>0 && streams[i].remaining) {
+            int n=uni_process_chunk(&streams[i],pending[i]);
+            if (n<=0) return -1;
+            pending[i]-=n;
+        }
+    }
+    return 0;
+}
+#endif
 /* The spawning thread exclusively owns this child until waitpid reaps it.
    A finite wait polls only that PID, leaving the host's SIGCHLD handler alone.
    Recheck completion before acting on expiry, even for a zero budget. */
-static int uni_process_wait(pid_t child, int *status, int timeout_ms) {
-    int result=0;
-    if (timeout_ms>=0) {
-        uni_u64 start, budget=(uni_u64)timeout_ms*1000000, step=1000000;
-        result=uni_process_now(&start);
-        while (!result) {
-            pid_t ready=waitpid(child,status,WNOHANG);
-            if (ready==child) return 0;
-            if (ready<0 && errno!=EINTR) {
-                /* No longer our PID if an embedder has reaped it. */
-                if (errno==ECHILD) return -1;
-                result=-1;
-                break;
-            }
+static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_process_stream *streams, int result) {
+    uni_u64 start=0, budget=(uni_u64)timeout_ms*1000000, step=1000000;
+    if (!result && timeout_ms>=0) result=uni_process_now(&start);
+    while (!result && (timeout_ms>=0 || streams)) {
+        pid_t ready=waitpid(child,status,WNOHANG);
+        if (ready==child) {
+#ifdef __linux__
+            if (streams) return uni_process_finish(streams);
+#endif
+            return 0;
+        }
+        if (ready<0) {
+            if (errno==EINTR) continue;
+            if (errno==ECHILD) return -1;
+            result=-1;
+            break;
+        }
+        uni_u64 delay=step;
+        if (step<16000000) step*=2;
+        if (timeout_ms>=0) {
             uni_u64 now;
             if (uni_process_now(&now)<0 || now<start) {
                 result=-1;
@@ -63,30 +132,33 @@ static int uni_process_wait(pid_t child, int *status, int timeout_ms) {
                 result=-6;
                 break;
             }
-            uni_u64 delay=budget-elapsed;
-            if (delay>step) delay=step;
-            if (step<16000000) step*=2;
-            struct timespec nap={0,(long)delay};
-            if (nanosleep(&nap,NULL)<0 && errno!=EINTR) {
-                result=-1;
-                break;
-            }
+            if (delay>budget-elapsed) delay=budget-elapsed;
         }
-        /* Still reap after a racing exit or a failed termination request. */
-        if (kill(child,SIGKILL)<0 && errno!=ESRCH) result=-1;
+#ifdef __linux__
+        if (streams) {
+            result=uni_process_turn(streams,(int)((delay+999999)/1000000));
+            if (streams[0].reader<0 && streams[1].reader<0) streams=NULL;
+            continue;
+        }
+#endif
+        struct timespec nap={0,(long)delay};
+        if (nanosleep(&nap,NULL)<0 && errno!=EINTR) result=-1;
     }
+    /* Still reap after a racing exit or a failed termination request. */
+    if (result && kill(child,SIGKILL)<0 && errno!=ESRCH) result=-1;
     while (waitpid(child,status,0)<0) if (errno!=EINTR) return -1;
     return result;
 }
 /* words: the program and each argument, ended by a zero byte. handles gets the
    two handles of the captured output; the result is the exit status, 128 and the
    signal, or a negative status: -4 not found, -5 permission denied, -1 failed.
-   A third word supplies the wait budget in ms; -6 means timed out and reaped. */
+   Timed forms have a third word with the wait budget in ms (-6 on expiry
+   and reap). Extended forms end in a little-endian 64-bit prefix limit. */
 static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *handles, uni_u64 room) {
     if (room<8 || length==0 || length>(1u<<30) || words[length-1]!=0) return -1;
     if (words[0]==0) return -4;
     int timeout_ms=-1;
-    if (room==12) {
+    if (room==12 || room==20) {
         if (handles[11]&128) return -1;
         timeout_ms=handles[8]|(handles[9]<<8)|(handles[10]<<16)|(handles[11]<<24);
     }
@@ -97,17 +169,34 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     for (size_t k=0, at=0; k<count; k++) { argv[k]=(char *)words+at; at+=strlen(argv[k])+1; }
     argv[count]=0;
     int out=uni_process_capture(), err=out<0 ? -1 : uni_process_capture(), cause=-1;
+    uni_process_stream pair[2]={{-1,-1,out,0},{-1,-1,err,0}}, *streams=NULL;
+    int prepared=out>=0 && err>=0;
+#ifdef __linux__
+    if (prepared && (room==16 || room==20)) {
+        uni_u64 limit=0;
+        for (int i=1; i<=8; ++i) limit=(limit<<8)|handles[room-i];
+        if (limit!=(uni_u64)-1) {
+            streams=pair;
+            pair[0].remaining=pair[1].remaining=limit+1;
+            prepared=!uni_process_pipe(pair) && !uni_process_pipe(pair+1);
+        }
+    }
+#endif
     posix_spawn_file_actions_t actions;
     pid_t child;
-    if (out>=0 && err>=0 && !posix_spawn_file_actions_init(&actions)) {
-        cause=posix_spawn_file_actions_adddup2(&actions,out,1);
-        if (!cause) cause=posix_spawn_file_actions_adddup2(&actions,err,2);
+    if (prepared && !posix_spawn_file_actions_init(&actions)) {
+        cause=posix_spawn_file_actions_adddup2(&actions,streams ? pair[0].writer : out,1);
+        if (!cause) cause=posix_spawn_file_actions_adddup2(&actions,streams ? pair[1].writer : err,2);
         if (!cause) cause=posix_spawnp(&child,argv[0],&actions,0,argv,environ);
         posix_spawn_file_actions_destroy(&actions);
     }
     free(argv);
-    int status=0;
-    if (!cause) cause=uni_process_wait(child,&status,timeout_ms);
+    int status=0, failed=0;
+    for (int i=0; i<2; ++i)
+        if (pair[i].writer>=0 && close(pair[i].writer)<0) failed=-1;
+    if (!cause) cause=uni_process_wait(child,&status,timeout_ms,streams,failed);
+    for (int i=0; i<2; ++i)
+        if (pair[i].reader>=0 && close(pair[i].reader)<0) cause=-1;
     if (cause || lseek(out,0,SEEK_SET)<0 || lseek(err,0,SEEK_SET)<0) {
         int out_failed=out>=0 && close(out)<0;
         int err_failed=err>=0 && close(err)<0;

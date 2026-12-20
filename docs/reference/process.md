@@ -13,19 +13,38 @@ and captures what it writes. The interpreter and hosted native builds support PO
 
 `output` and `errors` are `ByteBuilder`s of the caller, so the captured bytes stay in
 the caller's allocator. The child inherits standard input, the environment and the
-working directory. Its stdout and stderr go to temporary files in `TMPDIR`
-that are read back after it ends. Without `TMPDIR`, POSIX uses `/tmp` and the
-Windows interpreter uses Python's temporary directory. Windows native builds
-use the host temporary path from `GetTempPathW`. A child that writes much to both
-never stalls on a full pipe. If the selected directory is unusable or either
-capture cannot be prepared, all three operations return `Failed` without starting the child.
+working directory. The host prepares two temporary files in `TMPDIR` before launch.
+Without `TMPDIR`, POSIX uses `/tmp` and the Windows interpreter uses Python's
+temporary directory. Windows native builds use the host temporary path from
+`GetTempPathW`. If the selected directory is unusable or either capture cannot
+be prepared, all three operations return `Failed` without starting the child.
 
 The `usize` limit applies separately to the new bytes from each stream. A
 flag is true only when the child wrote more than the limit on that stream.
-With a zero limit, the flags report which streams were nonempty. The limit
-bounds retained bytes. All three operations wait for the direct child and use
-temporary storage for its full output without a disk quota. The caller owns
-the builders and can reuse the command.
+With a zero limit, the flags report which streams were nonempty. The caller
+owns the builders and can reuse the command.
+
+## Capture storage
+
+On Linux, the interpreter and hosted native runtime use pipes for
+`run_limited` and `run_timeout` when `limit` is below the maximum `usize`.
+The child's stdout and stderr are then nonseekable. The host drains both
+streams while waiting, reading up to 16 KiB per stream per turn even after
+the prefixes fill. Each temporary file holds at most **limit + 1 bytes**.
+The extra byte distinguishes an exact fit from truncation. This bound
+covers file contents, excluding filesystem overhead, kernel pipe buffers,
+fixed-size transfer buffers and the caller's builders.
+
+After observing the direct child's exit, the host snapshots the pending byte
+counts on both pipes and reads only as much of each snapshot as needed.
+Descendants can contribute bytes before the snapshots. The host closes
+the pipes without waiting for descendants, so later writes may fail with
+a broken pipe. If capture fails while the child is running, the host requests
+termination and reaps it before returning `Failed`. There is no retry.
+
+On other hosts, and for `run` or the maximum `usize` limit on Linux, the
+child writes directly to seekable temporary files. Storage for the full
+output is unbounded even when the number of bytes appended is limited.
 
 ## Wait budgets
 
@@ -50,7 +69,7 @@ embedders must leave reaping of these children to the runtime.
 | --- | --- |
 | `NotFound` | no program of that name, also on the `PATH` |
 | `PermissionDenied` | the host refused to start it, or the token lacks the right |
-| `Failed` | the program could not be started or waited for, a capture read or close failed, or an argument holds a zero byte |
+| `Failed` | the program could not be started or waited for, a capture read, write or close failed, or an argument holds a zero byte |
 
 `process.WaitError` includes `process.Error` and adds `TimedOut`.
 
@@ -136,7 +155,7 @@ handle while the temporary duplicates exist.
 
 ## Separate pipe experiment
 
-The public operations use seekable files. The [private capture probe](../../runtime/c/c_process_windows_capture.h)
+The public Windows operations use seekable files. The [private capture probe](../../runtime/c/c_process_windows_capture.h)
 uses a pair of anonymous pipes. Each turn drains up to 4096 bytes per stream
 even after the caller's buffers fill. The probe retains each prefix and flags
 truncation independently. After the direct child exits, the probe checks the

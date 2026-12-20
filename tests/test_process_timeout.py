@@ -53,6 +53,13 @@ with open("launches", "a") as log:
     print(os.getpid(), *sys.argv[1:], file=log)
 os.write(1, b"abcd")
 os.write(2, b"xyz")
+if sys.platform == "linux":
+    import stat
+    assert all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (1, 2))
+    for _ in range(256):
+        os.write(1, b"x" * 4096)
+        if len(sys.argv) == 1:
+            os.write(2, b"y" * 4096)
 if len(sys.argv) == 1:
     time.sleep(30)
 sys.exit(37)

@@ -344,6 +344,14 @@ static pid_t check_wait(pid_t child, int *status, int flags) {
     if (wait_fault == 2 && flags == WNOHANG) { errno = EIO; return -1; }
     return waitpid(child, status, flags);
 }
+#ifdef __linux__
+static int fail_capture;
+static ssize_t store(int fd, const void *data, size_t size) {
+    if (fail_capture) { errno = ENOSPC; return -1; }
+    return write(fd, data, size);
+}
+#define write store
+#endif
 #define waitpid check_wait
 #define clock_gettime(id, ts) (wait_fault == 1 ? -1 : clock_gettime(id, ts))
 #define mkstemp capture
@@ -381,6 +389,32 @@ int main(void) {
         for (int i = 0; i < count; ++i)
             assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
     }
+
+#ifdef __linux__
+    wait_fault = count = 0;
+    uni_u8 bounded[16] = "????????";
+    bounded[8] = 3;
+    const uni_u8 flood[] = "sh\0-c\0head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero";
+    assert(uni_process_run(flood, sizeof flood, bounded, sizeof bounded) == 0);
+    for (int i = 0; i < 2; ++i) {
+        assert(lseek(files[i], 0, SEEK_END) == 4);
+        assert(close(files[i]) == 0);
+    }
+
+    /* Once the first byte arrives, failure must kill and reap, never retry. */
+    count = 0;
+    fail_capture = 1;
+    memset(bounded, '?', 8);
+    const uni_u8 noisy[] = "sh\0-c\0printf x >> log; printf abc; exec sleep 30";
+    assert(uni_process_run(noisy, sizeof noisy, bounded, sizeof bounded) == -1);
+    assert(!memcmp(bounded, "????????", 8));
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    for (int i = 0; i < count; ++i)
+        assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+    int log = open("log", O_RDONLY);
+    assert(log >= 0 && lseek(log, 0, SEEK_END) == 1 && close(log) == 0);
+    assert(unlink("log") == 0);
+#endif
 
     /* The two captures must stay separate even if mkstemp can take fd 0
        and fd 1, and the parent must not acquire new standard streams. */

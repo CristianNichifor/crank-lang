@@ -1,6 +1,7 @@
 """core:process for the interpreter, including Windows executable selection."""
 import os
 import subprocess
+import sys
 import tempfile
 
 NOT_FOUND, PERMISSION_DENIED, TIMED_OUT, FAILED = -4, -5, -6, -1
@@ -47,6 +48,68 @@ def _windows_executable(program, path):
     raise FileNotFoundError(program)
 
 
+def _bounded(child, out, err, limit, timeout):
+    """Drain fairly until direct-child exit, then only its pending snapshot."""
+    import array
+    import fcntl
+    import select
+    import termios
+    import time
+
+    deadline = None if timeout is None else time.monotonic() + timeout
+    poll = select.poll()
+    streams = {child.stdout.fileno(): out, child.stderr.fileno(): err}
+    remaining = dict.fromkeys(streams, limit + 1)
+    for fd in streams:
+        os.set_blocking(fd, False)
+        poll.register(fd, select.POLLIN)
+
+    def drain(fd, size):
+        try:
+            data = os.read(fd, size)
+        except BlockingIOError:
+            return 0
+        if not data:
+            poll.unregister(fd)
+            del streams[fd]
+            return 0
+        keep = min(remaining[fd], len(data))
+        offset = 0
+        while offset < keep:
+            n = os.write(streams[fd].fileno(), data[offset:keep])
+            if not n:
+                raise OSError("short capture write")
+            offset += n
+        remaining[fd] -= keep
+        return len(data)
+
+    while child.poll() is None:
+        delay = 16
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise subprocess.TimeoutExpired(child.args, timeout)
+            delay = min(delay, max(1, int(left * 1000)))
+        if not streams:
+            child.wait(timeout=None if deadline is None else left)
+            break
+        for fd, _ in poll.poll(delay):
+            drain(fd, 16384)
+
+    # Descendants may keep either pipe open and continue writing indefinitely.
+    pending = {}
+    for fd in streams:
+        count = array.array("i", [0])
+        fcntl.ioctl(fd, termios.FIONREAD, count)
+        pending[fd] = min(count[0], remaining[fd])
+    for fd, size in pending.items():
+        while size:
+            n = drain(fd, min(size, 16384))
+            if not n:
+                raise OSError("short capture read")
+            size -= n
+
+
 def run(words, handles):
     """Run the program of words (each argument ended by a zero byte) to its end.
 
@@ -54,10 +117,10 @@ def run(words, handles):
     start, are written to handles as two little-endian i32. The result is the exit
     status, 128 and the signal for one that a signal ended, or a negative status."""
     if len(handles) < 8 or not words or words[-1] != 0: return FAILED
-    # The optional third word supplies a finite wait budget. subprocess.run
-    # kills and waits for the direct child before raising TimeoutExpired.
+    # Timed calls put the budget after the descriptors. The extended forms
+    # also carry an eight-byte prefix limit at the end.
     timeout = None
-    if len(handles) == 12:
+    if len(handles) in (12, 20):
         budget = int.from_bytes(bytes(handles[i] for i in range(8, 12)), "little", signed=True)
         if budget < 0: return FAILED
         timeout = budget / 1000
@@ -84,12 +147,32 @@ def run(words, handles):
             try: os.fstat(0)
             except OSError: stdin = subprocess.DEVNULL
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
+            limit = (1 << 64) - 1
+            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20):
+                limit = int.from_bytes(bytes(handles[i] for i in range(len(handles) - 8, len(handles))), "little")
+            bounded = limit < (1 << 64) - 1
+            if bounded and 0 in (out.fileno(), err.fileno()):
+                stdin = subprocess.DEVNULL
             try:
-                done = subprocess.run(argv, executable=executable, stdin=stdin, stdout=out, stderr=err,
-                                      close_fds=True, shell=False, check=False, timeout=timeout)
+                if bounded:
+                    done = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, bufsize=0)
+                else:
+                    done = subprocess.run(argv, executable=executable, stdin=stdin, stdout=out, stderr=err,
+                                          close_fds=True, shell=False, check=False, timeout=timeout)
             except subprocess.TimeoutExpired: return TIMED_OUT
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
+            if bounded:
+                with done:
+                    try:
+                        _bounded(done, out, err, limit, timeout)
+                    except BaseException as error:
+                        # Popen.__exit__ waits for the child even if kill fails.
+                        done.kill()
+                        if isinstance(error, subprocess.TimeoutExpired):
+                            return TIMED_OUT
+                        raise
             # A Windows DWORD exit code is not a POSIX signal. Never confuse
             # its high bit with a negative host error or transfer stale handles.
             if _WINDOWS and not 0 <= done.returncode <= 0x7fffffff: return FAILED

@@ -50,6 +50,9 @@ fn main(host: Host) -> process.Error!void {
 CHILD = r'''from pathlib import Path
 import sys
 assert sys.argv[1:] == ["", "literal %PATH% & café"]
+if sys.platform == "linux":
+    import os, stat
+    assert all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (1, 2))
 with Path("launches").open("ab") as log:
     log.write(b"x")
 sys.stderr.buffer.write(b"E" * 4096 + b"F")
@@ -64,6 +67,43 @@ EXPECTED = """37 1 0 true true
 
 
 class CaptureTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
+    def test_limit_caps_both_files_and_discards_excess_without_blocking(self):
+        child = b"""import os, threading
+def flood(fd):
+    for _ in range(256):
+        assert os.write(fd, bytes([fd]) * 4096) == 4096
+thread = threading.Thread(target=flood, args=(1,))
+thread.start()
+flood(2)
+thread.join()
+"""
+        for limit in (0, 3, 4096, (1 << 63) + 1):
+            handles = bytearray(8) + (10000).to_bytes(4, "little") + limit.to_bytes(8, "little")
+            command = os.fsencode(sys.executable) + b"\0-c\0" + child + b"\0"
+            self.assertEqual(os_process.run(command, handles), 0)
+            for i in range(2):
+                fd = int.from_bytes(handles[4*i:4*i+4], "little")
+                try:
+                    size = min(limit + 1, 1 << 20)
+                    self.assertEqual(os.fstat(fd).st_size, size)
+                    self.assertEqual(os.read(fd, size), bytes([i + 1]) * size)
+                finally:
+                    os.close(fd)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
+    def test_failed_write_reaps_and_does_not_retry(self):
+        handles = bytearray(b"????????") + (3).to_bytes(8, "little")
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "log"
+            command = b"sh\0-c\0echo $$ >> \"$1\"; printf abc >&2; exec sleep 30\0sh\0" + os.fsencode(log) + b"\0"
+            with patch.object(os, "write", side_effect=OSError("disk full")):
+                self.assertEqual(os_process.run(command, handles), os_process.FAILED)
+            self.assertEqual(handles[:8], b"????????")
+            pid, = log.read_text().splitlines()
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(int(pid), os.WNOHANG)
+
     def test_reads_at_most_the_limit_and_one_byte_per_stream(self):
         def capture(words, handles):
             handles[:] = (41).to_bytes(4, "little") + (42).to_bytes(4, "little")
