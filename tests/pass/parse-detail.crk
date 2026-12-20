@@ -16,6 +16,11 @@ fn main() -> parse.Error!void {
     assert_equal(try parse.unsigned_decimal("65535", 65535, mut detail), 65535)
     assert_equal(detail.offset, 4)
     assert(!detail.at_end)
+    let low: i64 = int.min_value(i64)
+    assert_equal(try parse.signed_decimal("-9223372036854775808", low, 0, mut detail), low)
+    assert_equal(signed_rejection("-9223372036854775809", low, 0, mut detail), "value out of range")
+    assert_equal(detail.offset, 19)
+    assert_equal(detail.found, '9')
 }
 
 test "missing input and a NUL in the field have distinct locations" {
@@ -70,4 +75,76 @@ test "the bound can be the full width of u64" {
     assert_equal(rejected("184467440737095516160x", limit, mut detail), "Error.BadCharacter")
     assert_equal(detail.offset, 21)
     assert_equal(detail.found, 'x')
+}
+
+fn signed_rejection(text: []u8, lower: i64, upper: i64, detail: mut parse.DecimalDetail) -> str {
+    parse.signed_decimal(text, lower, upper, mut detail) catch |why| {
+        return error_message(why)
+    }
+    return "unexpected success"
+}
+
+test "signed decimal preserves detail at both i64 endpoints" {
+    let low: i64 = int.min_value(i64)
+    let high: i64 = int.max_value(i64)
+    mut detail = parse.DecimalDetail { offset: 5, found: '?', at_end: true }
+    assert_equal(try parse.signed_decimal("-9223372036854775808", low, low, mut detail), low)
+    assert_equal(try parse.signed_decimal("+9223372036854775807", high, high, mut detail), high)
+    assert_equal(try parse.signed_decimal("-000", 0, 0, mut detail), 0)
+    assert_equal(detail.offset, 5)
+    assert_equal(detail.found, '?')
+    assert(detail.at_end)
+    assert_equal(signed_rejection("-9223372036854775809", low, high, mut detail), "value out of range")
+    assert_equal(detail.offset, 19)
+    assert_equal(detail.found, '9')
+    assert(!detail.at_end)
+    assert_equal(signed_rejection("9223372036854775808", low, high, mut detail), "value out of range")
+    assert_equal(detail.offset, 18)
+    assert_equal(detail.found, '8')
+}
+
+test "signed range locations include a sign, a digit and the end" {
+    mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: true }
+    assert_equal(signed_rejection("-001290", -128, 9, mut detail), "value out of range")
+    assert_equal(detail.offset, 5)
+    assert_equal(detail.found, '9')
+    assert_equal(signed_rejection("+100", -128, 9, mut detail), "value out of range")
+    assert_equal(detail.offset, 2)
+    assert_equal(detail.found, '0')
+    assert_equal(signed_rejection("-1", 1, 5, mut detail), "value out of range")
+    assert_equal(detail.offset, 0)
+    assert_equal(detail.found, '-')
+    assert_equal(signed_rejection("1", -5, -1, mut detail), "value out of range")
+    assert_equal(detail.offset, 0)
+    assert_equal(detail.found, '1')
+    assert_equal(signed_rejection("-2", -50, -10, mut detail), "value out of range")
+    assert_equal(detail.offset, 2)
+    assert(detail.at_end)
+    assert_equal(detail.found, 0)
+    assert_equal(signed_rejection("2", 10, 50, mut detail), "value out of range")
+    assert_equal(detail.offset, 1)
+    assert(detail.at_end)
+    assert_equal(signed_rejection("20", 50, 10, mut detail), "value out of range")
+    assert_equal(detail.offset, 2)
+    assert(detail.at_end)
+}
+
+test "syntax wins over signed overflow and reversed bounds" {
+    mut detail = parse.DecimalDetail { offset: 5, found: '?', at_end: false }
+    assert_equal(signed_rejection("", 1, 0, mut detail), "empty input")
+    assert_equal(detail.offset, 0)
+    assert(detail.at_end)
+    assert_equal(signed_rejection("+", 1, 0, mut detail), "bad character")
+    assert_equal(detail.offset, 1)
+    assert(detail.at_end)
+    assert_equal(signed_rejection("-184467440737095516160x!", -1, 1, mut detail), "bad character")
+    assert_equal(detail.offset, 22)
+    assert_equal(detail.found, 'x')
+    assert(!detail.at_end)
+    mut field = [3]u8 { '-', 0, '5' }
+    assert_equal(signed_rejection(view(field), 1, 0, mut detail), "bad character")
+    field[1] = '2'
+    assert_equal(detail.offset, 1)
+    assert_equal(detail.found, 0)
+    assert(!detail.at_end)
 }

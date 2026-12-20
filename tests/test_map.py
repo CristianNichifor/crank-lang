@@ -330,6 +330,48 @@ fn main() -> map.Error!void {{
                              capture_output=True, timeout=300)
         self.assertEqual((run.returncode, run.stdout.splitlines()[:2]), (0, [b'0', b'0']), run.stderr.decode()[-500:])
 
+    def test_ordered_take_matches_insertion_order_under_collision_churn(self):
+        # All six-byte keys begin in the same slot through every growth.
+        # Removing and reinserting fills the byte slab repeatedly.
+        keys = congruent_keys(12, 64)
+        order = {}
+        probes, expected = [], []
+        for step in range(160):
+            i = (step * 7 + step // 13) % len(keys)
+            probes.append(i)
+            if i in order:
+                del order[i]
+            else:
+                order[i] = None
+            expected.extend(order)
+        lines, live = self.run_main(MAP + f"""
+fn main() -> map.Error!void {{
+    mut heap = system_allocator()
+    mut m = try map.new(u8, mut heap, 0)
+    let keys = {array(b''.join(keys))}
+    let probes = {array(probes)}
+    let expected = {array(expected)}
+    mut cursor: usize = 0
+    for id in probes {{
+        let start = id as usize * 6
+        let key = keys[start..start + 6]
+        if map.contains(mut m, key) {{
+            assert_equal(try map.take_ordered(mut m, key), id)
+        }} else {{
+            try map.add(mut m, key, id)
+        }}
+        for entry in m {{
+            assert_equal(entry.value, expected[cursor])
+            let at = entry.value as usize * 6
+            assert_equal(try map.get(m, keys[at..at + 6]), entry.value)
+            cursor += 1
+        }}
+    }}
+    assert_equal(cursor, expected.len)
+}}
+""", 'ordered.crk', limit=20000000)
+        self.assertEqual((lines, live), ([], 0))
+
     def test_validation_duplicates_and_missing_keys(self):
         lines, live = self.run_main(MAP + ERRORS + """
 fn run() -> map.Error!i32 {

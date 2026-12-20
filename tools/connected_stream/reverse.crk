@@ -1,0 +1,59 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:io"
+import "core:path"
+
+error Error { include task.Error, include io.ExactReadError, include fs.Error, include path.Error }
+
+// Save the previous record before receiving the next. Neither buffer is
+// reused until both tasks have joined. A short frame never reaches the peer.
+fn receive(system: ref host.Host, file: mut host.FileAccess, count: u8) -> Error!void {
+    mut previous = [4]u8 { repeat 0 }
+    mut next = [4]u8 { repeat 0 }
+    mut got: usize = 0
+    if count == 0 { return }
+    try io.read_exact(ref system.stdin, mut previous, mut got)
+    for i in 1..count {
+        try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+            let save = try spawn group, fs.write(mut file, view(previous))
+            let read = try spawn group, io.read_exact(ref system.stdin, mut next, mut got)
+        }
+        previous = next
+    }
+    try fs.write(mut file, view(previous))
+}
+
+// One count byte, then that many four-byte records, returned last first.
+fn reverse(system: ref host.Host) -> Error!void {
+    mut count = [1]u8 { 0 }
+    mut got: usize = 0
+    try io.read_exact(ref system.stdin, mut count, mut got)
+    mut heap = system_allocator()
+    let name = try path.parse(mut heap, "records")
+    mut writer = try dir.create_new(system.files, name)
+    let result = receive(ref system, mut writer, count[0])
+    let closed = fs.close(move writer)
+    try result
+    try closed
+    mut reader = try dir.open_read(system.files, name)
+    defer fs.discard(move reader)
+    mut bytes = [4]u8 { repeat 0 }
+    mut remaining = count[0] as u64
+    while remaining > 0 {
+        remaining -= 1
+        try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+            let load = try spawn group, fs.read_exact_at(mut reader, mut bytes, remaining * 4)
+            try task.join(move load)
+            let send = try spawn group, io.write_stream(ref system.stdout, view(bytes))
+        }
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    reverse(ref system) catch |why| {
+        if why == Error.UnexpectedEof { return 3 }
+        return 4
+    }
+    return 0
+}

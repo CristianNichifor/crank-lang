@@ -11,10 +11,6 @@ error Error { include map.Error, include mem.Error, include io.Error, Failed = "
 // sum of squared counts (kept incrementally).
 type Group { count: u64, sum: u64 }
 
-fn key_byte(byte: u8) -> bool {
-    return (byte >= 97 and byte <= 122) or (byte >= 48 and byte <= 57) or byte == 95
-}
-
 fn group(data: []u8) -> Error!void {
     mut heap = system_allocator()
     mut slots = try map.new(Group, mut heap, 1024)
@@ -22,23 +18,34 @@ fn group(data: []u8) -> Error!void {
     mut total: u64 = 0
     mut top: u64 = 0
     mut squares: u64 = 0
+    // Classify all possible input bytes once, including bytes outside ASCII.
+    mut key_byte = [256]bool { repeat false }
+    for i in 'a'..('z' + 1) { key_byte[i] = true }
+    for i in '0'..('9' + 1) { key_byte[i] = true }
+    key_byte['_'] = true
     mut pos: usize = 0
     while pos < data.len {
         let start = pos
-        while pos < data.len and pos - start <= 16 and key_byte(data[pos]) { pos += 1 }
-        if pos == start or pos - start > 16 or pos == data.len or data[pos] != 44 { fail Error.Failed }
+        while pos < data.len and pos - start <= 16 and key_byte[data[pos]] { pos += 1 }
+        if pos == start or pos - start > 16 or pos == data.len or data[pos] != ',' { fail Error.Failed }
         let key = data[start..pos]
         pos += 1
         mut digits: usize = 0
         mut value: u64 = 0
-        while pos < data.len and data[pos] != 10 {
-            if data[pos] < 48 or data[pos] > 57 or digits == 10 { fail Error.Failed }
-            value = value * 10 + ((data[pos] - 48) as u64)
+        while pos < data.len {
+            // Bytes below '0' wrap into 208..255. Only a digit gives 0..9.
+            let digit = int.wrapping_sub(data[pos], '0')
+            if digit > 9 { break }
+            if digits == 10 { fail Error.Failed }
+            value = value * 10 + (digit as u64)
             digits += 1
             pos += 1
         }
         if digits == 0 or value > 4294967295 { fail Error.Failed }
-        if pos < data.len { pos += 1 }
+        if pos < data.len {
+            if data[pos] != '\n' { fail Error.Failed }
+            pos += 1
+        }
         let entry = mut try map.get_or_add(mut slots, key, Group {count: 0, sum: 0})
         entry.count += 1
         entry.sum += value

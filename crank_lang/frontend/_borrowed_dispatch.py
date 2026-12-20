@@ -79,7 +79,18 @@ class _Layouts:
         return table
 
 
-def _validate_target(table, slot):
+def _view_argument(checker, ty):
+    """Only flat public scalar fields can cross a source view slot by value."""
+    if ty.name in _PLAIN_SCALARS:
+        return True
+    record = checker.records.get(ty.name)
+    return bool(record and record.kind == "type" and record.children
+                and all(not f.attrs.get("private") and f.attrs["type"].name in _PLAIN_SCALARS
+                        for f in record.children)
+                and checker.plain_value(ty))
+
+
+def _validate_target(table, slot, *, source_view=False):
     """Check the target against its declaring trait before binding any cells."""
     checker = table.checker
     dispatcher = checker.trait_dispatch.get(slot.method)
@@ -111,6 +122,7 @@ def _validate_target(table, slot):
     if using or (result != VOID and result.name not in _PLAIN_SCALARS):
         raise ValueError("borrowed dispatch requires a scalar or void payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
-        if mutable or readonly or comptime or ty.name not in _PLAIN_SCALARS:
+        if mutable or readonly or comptime or (ty.name not in _PLAIN_SCALARS
+                                               and not (source_view and _view_argument(checker, ty))):
             raise ValueError("borrowed dispatch requires by-value scalar arguments")
     return expected

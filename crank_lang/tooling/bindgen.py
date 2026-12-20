@@ -254,10 +254,11 @@ class Header:
         if not all(wide.low <= value <= wide.high for value in values):
             raise Unmapped("enum values cannot be represented together in 64 bits")
         spelling = "long" if signed else "unsigned long"
-        if self.macos or any(item["type"]["qualType"] != spelling for item in entries
-                             if item.get("kind") == "EnumConstantDecl"):
+        if any(item["type"]["qualType"] != spelling for item in entries
+               if item.get("kind") == "EnumConstantDecl"):
             raise Unmapped(f"cannot verify {spelling} as the enum's underlying type")
-        return wide.name
+        # On Darwin only unsigned long has an exact Crank spelling (size_t).
+        return self.type(spelling, "field")
 
     def enum(self, name):
         if name not in self.enums: raise Unmapped(f"enum {name} is not declared")
@@ -389,7 +390,12 @@ def constants(header, pattern, clang, flags, taken):
 def shown(path, base):
     # Relative to the folder of the generated file, so the comment is the same on every machine
     # and --check finds the header from wherever it runs.
-    return os.path.relpath(Path(path).resolve(), Path(base).resolve())
+    path, base = Path(path).resolve(), Path(base).resolve()
+    try:
+        return os.path.relpath(path, base)
+    except ValueError:
+        # Windows cannot express a path relative to another drive.
+        return str(path)
 
 
 def included(header, clang, flags):
@@ -406,7 +412,8 @@ def _target(clang, flags, experimental_macos):
     if done.returncode:
         raise Unmapped(f"clang cannot determine the target: {done.stderr.strip()}")
     triple = done.stdout.strip()
-    macos = bool(re.match(r"(x86_64|arm64|aarch64)-apple-(darwin|macosx)", triple))
+    macos = bool(re.fullmatch(
+        r"(x86_64|arm64|aarch64)-apple-(darwin|macosx?)(?:[0-9]+(?:\.[0-9]+){0,2})?", triple))
     if not (experimental_macos and macos) and not re.match(r"(x86_64|aarch64)-[^-]+-linux", triple):
         raise Unmapped(f"target {triple} is not a supported 64-bit Linux target")
 
@@ -428,6 +435,14 @@ typedef char check_signed[__builtin_types_compatible_p(__INT64_TYPE__, {wide}) ?
 typedef char check_unsigned[__builtin_types_compatible_p(__UINT64_TYPE__, unsigned {wide}) ? 1 : -1];
 enum bindgen_positive {{ bindgen_zero }};
 typedef char check_enum[__builtin_types_compatible_p(enum bindgen_positive, unsigned int) ? 1 : -1];
+"""
+    if macos:
+        probe += """
+#if !defined(__MACH__) || !defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
+#error expected a macOS target
+#endif
+enum bindgen_wide { bindgen_high = 1ULL << 40 };
+typedef char check_wide[__builtin_types_compatible_p(enum bindgen_wide, unsigned long) ? 1 : -1];
 """
     done = subprocess.run([clang, *flags, "-fsyntax-only", "-x", "c", "-"], input=probe,
                           capture_output=True, text=True)

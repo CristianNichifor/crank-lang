@@ -1,0 +1,28 @@
+// Validate a configuration on stdin. The location survives the input buffer.
+import "core:config_detail"
+import "core:io"
+
+error Error { include config_detail.Error, include io.Error }
+
+fn load(place: mut config_detail.Location) -> Error!usize using IO {
+    mut heap = system_allocator()
+    let input = try io.read_all(mut heap)
+    let entries = try config_detail.parse(mut heap, input, mut place)
+    return entries.storage.len
+}
+
+fn main(host: Host) -> i32 {
+    mut place = config_detail.location()
+    with IO = stdio(host) {
+        let count = load(mut place) catch |why| {
+            if place.line == 0 {
+                print(error_message(why))
+                return 2
+            }
+            print("line", place.line, "column", place.column, "offset", place.offset, error_message(why))
+            return 1
+        }
+        print("entries", count)
+        return 0
+    }
+}

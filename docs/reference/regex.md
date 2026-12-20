@@ -16,6 +16,7 @@ allocator, host capability or mutable pattern.
 | `regex.split(ref pattern, input)` | a reusable `regex.Split` yielding read-only `[]u8` fields |
 | `regex.split_limit(ref pattern, input, limit)` | a reusable `regex.LimitedSplit` yielding at most `limit` fields |
 | `regex.replace_all(ref pattern, input, replacement, mut out)` | `regex.Error!usize` giving the written byte count |
+| `regex.replace_limit(ref pattern, input, replacement, mut scratch, mut out)` | `regex.Error!usize` after at most `scratch.len` substitutions |
 | `regex.full_match(ref pattern, input)` | whether the entire input matches |
 
 `find` chooses the smallest start offset, then the longest match beginning
@@ -175,6 +176,32 @@ Use a separate output buffer. A sizing pass checks capacity before writing.
 prefix length, adds no terminator and leaves the unused suffix untouched.
 The function uses fixed working storage. It makes at most two cursor passes
 and spends additional time linear in the output length.
+
+### Limiting substitutions
+
+To normalize the first two separators of a log entry while preserving its
+message, lend two match slots. The slot count limits substitutions, including
+zero-width matches. With zero slots the function copies the input unchanged.
+
+```crk test
+import "core:regex"
+
+test "log columns" {
+    let spaces = try regex.compile(" +")
+    mut spans = [2]regex.Match { repeat regex.Match { start: 0, end: 0 } }
+    mut out = [32]u8 { repeat 0 }
+    let n = try regex.replace_limit(ref spaces, "12:04  INFO   two  spaces", "\t", mut spans, mut out)
+    assert(out[0..n] == view("12:04\tINFO\ttwo  spaces"))
+}
+```
+
+The function searches the original input once with a cursor. It stops
+requesting matches when scratch fills. A single search can still inspect
+the entire suffix. After checking output capacity, the function copies
+the gaps, literal replacements and remaining suffix using the recorded
+offsets. The same output guarantees as `replace_all` apply on success and
+on `NoRoom`. Scratch contents are unspecified on either outcome. Reuse
+the slots without clearing them. Neither operation allocates.
 
 ## Syntax
 

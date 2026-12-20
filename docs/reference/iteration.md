@@ -41,6 +41,20 @@ backends already inline, and `has_item` is exactly the hand loop's condition.
 them: it fixes each one by the type it writes in that position, and every use
 of the name within one impl must be the same type (E221 otherwise).
 
+For a named, nongeneric record or enum such as `Ring`, write
+`Ring.Item` or `Ring.Cursor` in a type annotation or an explicit type
+argument to a generic function. Exactly one trait in scope must fix that
+name through a written impl method without method-level compile-time
+parameters. A missing, ambiguous or circular binding is E392. A second
+trait fixing the same name is ambiguous even if the types agree. Use the
+concrete type directly in that case.
+
+The [projection example](../../tests/pass/traits-concrete-associated.crk)
+also shows how to store a projected value in a field. In a client module,
+select both the type and the trait with `import readings.{Source, Read}`.
+The type resolves before storage, ownership and argument checking. All the
+usual rules for its concrete representation apply.
+
 A function bounded by `where T: Iterable` may loop over a `ref T` and may name
 `T.Item` and `T.Cursor` in its signature and body. Inside the function they are
 opaque types; each instance binds them to the types the impl for its `T`

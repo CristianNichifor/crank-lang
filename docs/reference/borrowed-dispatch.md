@@ -85,10 +85,23 @@ shared by every view of the same trait and record type. Parent methods come
 first, followed by local methods in declaration order. Calling through the
 view needs no allocation or type test.
 
-Every method must be object-safe, take by-value scalar arguments after its
-receiver, return a scalar or void and require no capability. Each needs a
-concrete implementation, including overrides of defaults. The function
-receiving the view must be ordinary and non-generic. Exclusive views are call-scoped.
+Every method must be object-safe and require no capability. After the receiver,
+pass scalars or [flat records](../../tests/pass/dyn-record.crk) by value.
+Each record must be a nonempty plain value with only public integer, float
+or boolean fields. The caller evaluates the record once and passes its fields
+in declaration order. A method taking records can pass at most 998 scalars
+after expansion, leaving room for the receiver and a typed result address.
+The result can be a scalar or void,
+including either wrapped in one or more typed error results. Handle each
+layer with the usual `try` or `catch`. In the [fallible store example](../../tests/pass/dyn-fallible.crk),
+`try Inspect.peek(s, offset)` propagates a `Write` error and leaves a
+`Read!i32` for the caller to handle.
+
+A slot selects the same implementation as a direct call on the concrete
+record. A matching override takes precedence over a default body, including
+for inherited methods. A generic implementation is specialized for the
+concrete receiver. The function receiving the view must be ordinary and
+non-generic. Exclusive views are call-scoped.
 Neither kind can be copied into another binding, stored in a container,
 returned, captured or sent to a task.
 
@@ -129,8 +142,9 @@ test "mutation reaches the original record" {
 ```
 
 The [two-receiver example](../../tests/pass/dyn-mutable.crk) also calls
-a shared method inherited from a parent trait. When creating, forwarding
-or calling through an exclusive view, pass other arguments by value.
+a shared method inherited from a parent trait. When creating or forwarding
+an exclusive view, pass only scalars by value alongside the view. To pass a
+record to a method through the view, bind it to a local name first.
 Scalar names and literals can be combined with unary negation and the
 arithmetic operators `+`, `-`, `*`, `/` and `%`. Bind calls and field reads
 before the loan starts. Even in arithmetic, reading through a live alias

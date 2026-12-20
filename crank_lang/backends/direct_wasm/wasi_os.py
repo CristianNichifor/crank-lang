@@ -107,12 +107,13 @@ def install_wasi_collect(backend, kind, fail, payload, layout, messages, cap):
         code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
         code += local_get(i) + local_get(entries) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
         code += entry(i) + local_get(i) + const(1, "i32") + OP["i32.add"] + local_set(i)
-        # Key bytes must match; an entry's NUL ends it, so it never matches a name byte.
+        # The first '=' ends the key, even when the value contains another '='.
         code += const(0, "i32") + local_set(j)
         code += OP["block"] + BLOCK_VOID + OP["loop"] + BLOCK_VOID
         code += local_get(j) + local_get(name_len) + OP["i32.ge_u"] + OP["br_if"] + b"\x01"
         code += local_get(start) + local_get(j) + OP["i32.add"] + memory_op("i32.load8_u") + local_tee(length)
         code += OP["i32.eqz"] + OP["br_if"] + b"\x02"
+        code += local_get(length) + const(EQUALS, "i32") + OP["i32.eq"] + OP["br_if"] + b"\x02"
         code += local_get(length) + local_get(name) + local_get(j) + OP["i32.add"] + memory_op("i32.load8_u")
         code += OP["i32.ne"] + OP["br_if"] + b"\x02"
         code += local_get(j) + const(1, "i32") + OP["i32.add"] + local_set(j)

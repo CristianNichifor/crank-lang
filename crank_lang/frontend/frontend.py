@@ -696,6 +696,8 @@ def type_operand(node, qualified=False, *, parameters=()):
     T.Item remains a member and is a type only for a type parameter T.
     The caller checks the associated name against the parameter's bounds.
     """
+    if "projected_operand" in node.attrs:
+        return node.attrs["projected_operand"]
     if "simd_type_operand" in node.attrs:
         return node.attrs["simd_type_operand"]
     if node.kind == "name":
@@ -1620,7 +1622,19 @@ class Parser:
                 parameters.append(Node("param", name, name.text, attrs={"type": self.typ()}))
                 if not self.accept(","): break
             self.expect(")")
-        return {"type_params": parameters} if parameters else {}
+        attrs = {"type_params": parameters} if parameters else {}
+        if self.accept("where"):
+            from crank_lang.frontend.traits import parse_bound
+            bounds = {}
+            names = {param.value for param in parameters}
+            while True:
+                name = self.t
+                parse_bound(self, bounds)
+                if name.text not in names:
+                    raise Fault("E220", f"Bound on {name.text} needs a declared data type parameter", name)
+                if not self.accept(","): break
+            attrs["bounds"] = bounds
+        return attrs
     def program(self):
         if self.internal_name is not None:
             self.diagnostics.append(Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
@@ -2723,9 +2737,9 @@ class Checker(ViewTypes):
         return "E764" if declaration.attrs.get("base_atomic") else "E206"
     def reject_cell_copy(self, source, ty):
         """A copy of a cell would be a non-atomic read of it (E761); move or construct one instead."""
-        if source.kind not in {"name", "field", "index"} or not self.exposes_private(ty): return
-        hidden = self.exposes_private(ty)
-        if hidden.attrs.get("base_atomic"):
+        if ty.name in _SCALAR_NAMES or source.kind not in {"name", "field", "member", "index", "deref"}: return
+        hidden = self.exposes_private(ty, atomic_only=True, copying=True)
+        if hidden is not None:
             self.fail("E761", f"{self.display(hidden)} cannot be copied", source,
                       "Move it with move, or borrow it as a call argument.")
     def check_atomic_orders(self, fn, params, args):
@@ -2764,22 +2778,26 @@ class Checker(ViewTypes):
         self.fail("E223", f"{shown} does not implement Equal, so == cannot compare it",
                   site, f"Add impl Equal for {shown} from fields, or write the impl by hand.")
 
-    def exposes_private(self, ty, *, comparison=False):
-        """The declaration whose private fields comparing or printing ty would reveal, else None."""
+    def exposes_private(self, ty, *, comparison=False, atomic_only=False, copying=False):
+        """Find hidden fields for comparison, printing, or atomic storage checks."""
         seen, pending = set(), [ty]
         while pending:
             t = pending.pop()
             if t is None or t in seen: continue
             seen.add(t)
+            # Copying a descriptor does not copy any of its elements.
+            if copying and (t.name in {"slice", "buffer", "ref"} or t.size == "id"): continue
             if t.elem is not None: pending.append(t.elem)
-            pending.extend(t.args)
+            if not copying: pending.extend(t.args)
             declaration = self.records.get(t.name) if t.name in self.records else (
                 self.nominal_declaration(t) if t.args and t.name in self.data.templates else None)
             if declaration is None: continue
             # Vector equality compares public lane values. Its private storage
             # field still cannot be projected or exposed by formatting.
             if comparison and "simd_shape" in declaration.attrs: continue
-            if any(f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
+            # An opaque wrapper cannot hide an atomic cell from the no-copy rule.
+            if (not atomic_only or declaration.attrs.get("base_atomic")) and any(
+                    f.attrs.get("private") for f in declaration.children) and not self.same_module(declaration):
                 return declaration
             pending.extend(f.attrs["type"] for f in declaration.children)
         return None
@@ -2805,10 +2823,9 @@ class Checker(ViewTypes):
     def holds_atomic_cell(self, ty):
         """True when ty is a base:atomic cell or storage containing one."""
         try:
-            hidden = self.exposes_private(ty)
+            return self.exposes_private(ty, atomic_only=True) is not None
         except Fault:
             return False
-        return hidden is not None and bool(hidden.attrs.get("base_atomic"))
     def reject_atomic_pointee(self, pointee, node, operation=None):
         """A raw pointer never addresses a cell: its accesses would bypass base:atomic (E765)."""
         if pointee is not None and not plain_pointee(pointee) and self.holds_atomic_cell(pointee):
@@ -2847,8 +2864,14 @@ class Checker(ViewTypes):
                 self.valid_type(ty.elem, node)
             return
         if is_function_type(ty):
+            result = ty.elem
+            if ty.args and ty.args[0].name == ENV_POINTER:
+                # Compiler-generated dispatch slots retain typed error boundaries.
+                # Source function values cannot name the erased environment type.
+                while result.name == "error":
+                    result = result.elem
             if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
-                    or not (ty.elem == VOID or (ty.elem.name in FUNCTION_VALUE_SCALARS and ty.elem.elem is None))):
+                    or not (result == VOID or (result.name in FUNCTION_VALUE_SCALARS and result.elem is None))):
                 self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
                           "Function values pass numbers and bool; wrap other data in a direct call.")
             return
@@ -3052,7 +3075,11 @@ class Checker(ViewTypes):
                 info = ("dependent" if infos[0][0] == "dependent" else "owning", infos[0][1] + 1)
             else:
                 kinds = [kind for kind, _ in infos]
-                if self.nominal_declaration(ty).attrs.get("drop"): kinds.append("owning")
+                decl = self.nominal_declaration(ty)
+                # Bulk buffer operations copy elements without invoking atomic loads.
+                if decl.attrs.get("drop") or (decl.attrs.get("base_atomic") and any(
+                        field.attrs.get("private") for field in decl.children)):
+                    kinds.append("owning")
                 info = ("owning" if "owning" in kinds else "dependent" if "dependent" in kinds else "copy",
                         max((height + 1 for _, height in infos), default=0))
             if info is not None:
@@ -3510,8 +3537,8 @@ class Checker(ViewTypes):
                             from crank_lang.frontend.c_interop import validate_callback
                             validate_callback(n, c_records)
                         for typed in (*params, n):
-                            hidden = self.exposes_private(typed.attrs["type" if typed is not n else "return"])
-                            if hidden is not None and hidden.attrs.get("base_atomic"):
+                            ty = typed.attrs["type" if typed is not n else "return"]
+                            if self.exposes_private(ty, atomic_only=True) is not None:
                                 self.fail("E768", "An atomic cell cannot cross the C ABI", typed)
                         validate_foreign_declaration(n, c_records)
                         if not n.attrs.get("callback"): continue
@@ -3562,10 +3589,11 @@ class Checker(ViewTypes):
                     if self.index_sink is not None and n.kind == "fn":
                         self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
                     if self.mut_view_record(self.ret):
-                        # The caller's one exclusive argument becomes the record's only writable source.
+                        # Calls must lend disjoint slices. The origin checker pins only those the result borrows.
                         mutable = [p for p in params if p.attrs["mutable"]]
-                        if len(mutable) != 1 or mutable[0].attrs["type"].name != "slice":
-                            self.fail("E713", f"View-carrying record {self.ret} has a mut view field and can be returned only from a function with exactly one mut parameter, a mut []T", n, "Keep it in a local or pass it as a parameter.")
+                        if not mutable or any(p.attrs["type"].name != "slice" for p in mutable):
+                            self.fail("E713", f"Returning {self.ret} with a mut view field requires at least one mut parameter, and every mut parameter must be a slice", n,
+                                      "Borrow the writable fields from mut []T parameters.")
                     if self.ret.name in ALLOCATOR_TYPES:
                         self.fail("E172", "Arena cannot be returned", n)
                     self.c_boundary = False
@@ -3591,6 +3619,9 @@ class Checker(ViewTypes):
                         if not self.returns(n.children): n.children.append(Node("return", end))
                         if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
+        if self.data.bounded and not self.diagnostics:
+            try: self.data.check_bounds(self)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
         # Generic calls in function bodies can introduce further concrete cells.
         if len(self.data.invalid_cells) > reported_cells:
             self.diagnostics.extend(list(self.data.invalid_cells.values())[reported_cells:])
@@ -6027,9 +6058,10 @@ def compile_source(source):
     diagnostics = list(parser.diagnostics)
     from crank_lang.frontend.modules import PRELUDE_NAMES
     if not diagnostics and (re.search(rf"\b(?:{'|'.join(PRELUDE_NAMES)})", source) or program.attrs.get("enums_read")
+                            or any(trait.attrs["types"] for trait in program.attrs.get("traits", {}).values())
                             or any(node.kind == "import" for node in program.children)):
-        # Imports, the prelude (Host, stdio, Equal) and the error enums of the builtins
-        # need the module loader, which takes the source as an in-memory entry.
+        # The loader binds concrete associated types even in a single file.
+        # It also resolves imports, the prelude and the error enums of builtins.
         from crank_lang.frontend.modules import ModuleLoader
         loader = ModuleLoader()
         from pathlib import Path

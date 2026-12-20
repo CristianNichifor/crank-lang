@@ -193,17 +193,48 @@ class ReproducibleEmissionTests(unittest.TestCase):
         self.assertEqual(len(summary["skipped"]), 2)
 
 
+def darwin_test_library_options():
+    # The kernel object must have no undefined symbols. The ctypes harness
+    # itself is hosted, and dyld requires a load command even for a dylib
+    # with no imported symbols. Give only this link the SDK's libSystem.
+    from crank_lang.backends.c.native_build import macos_sdk
+    return ["-dynamiclib", "-isysroot", str(macos_sdk()), "-Wl,-undefined,error", "-lSystem"]
+
+
 def freestanding_library(output):
-    # Apple's system linker expects libSystem. ld64.lld can link a dylib
-    # directly from the object, without supplying any host runtime symbols.
-    options = ["-dynamiclib", "-fuse-ld=lld", "-Wl,-undefined,error"] if sys.platform == "darwin" else ["-shared"]
+    options = darwin_test_library_options() if sys.platform == "darwin" else ["-shared"]
     library = output / "module.so"
-    subprocess.run(["clang", *options, "-nostdlib", output / "module.o", "-o", library],
+    subprocess.run(["clang", "-nostdlib", output / "module.o", *options, "-o", library],
                    check=True, timeout=60)
     return ctypes.CDLL(str(library))
 
 
 class NativeFreestandingTests(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("clang", "ld64.lld", "llvm-objdump")),
+                         "Mach-O cross-linker and inspector required")
+    def test_darwin_harness_loads_libsystem_even_without_imports(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sdk = Path(folder) / "Test SDK"
+            stub = sdk / "usr/lib/libSystem.tbd"
+            stub.parent.mkdir(parents=True)
+            stub.write_text("""--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-macos, x86_64-macos ]
+install-name: '/usr/lib/libSystem.B.dylib'
+...
+""")
+            dest = Path(folder) / "module.so"
+            with patch("crank_lang.backends.c.native_build.macos_sdk", return_value=sdk):
+                options = darwin_test_library_options()
+            for arch in ("arm64", "x86_64"):
+                with self.subTest(arch=arch):
+                    subprocess.run(["clang", f"--target={arch}-apple-macos11", "-fuse-ld=lld",
+                                    "-nostdlib", "-x", "c", "-", *options, "-o", dest],
+                                   input="int kernel(void) { return 7; }", text=True, check=True, timeout=60)
+                    deps = subprocess.run(["llvm-objdump", "--macho", "--dylibs-used", dest],
+                                          capture_output=True, text=True, check=True, timeout=60)
+                    self.assertIn("/usr/lib/libSystem.B.dylib", deps.stdout)
+
     def test_integer_matrix(self):
         from test_kernel_k0_integers import matrix
         source, cases = matrix()

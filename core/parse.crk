@@ -184,6 +184,48 @@ fn signed(text: []u8, limit: u64) -> Error!i64 {
     return total as i64
 }
 
+/// Parse an i64 in the inclusive interval lower through upper.
+/// Only failure writes detail. Syntax errors win even for an empty interval.
+export fn signed_decimal(text: []u8, lower: i64, upper: i64, detail: mut DecimalDetail) -> Error!i64 {
+    let number = signed(text, 9223372036854775807) catch |why| {
+        signed_failure(text, lower, upper, why, mut detail)
+        fail why
+    }
+    if number < lower or number > upper {
+        signed_failure(text, lower, upper, Error.OutOfRange, mut detail)
+        fail Error.OutOfRange
+    }
+    return number
+}
+
+fn signed_failure(text: []u8, lower: i64, upper: i64, why: Error, detail: mut DecimalDetail) {
+    let offset = signed_offset(text, lower, upper, why)
+    detail.offset = offset
+    detail.at_end = offset == text.len
+    detail.found = 0
+    if offset < text.len { detail.found = text[offset] }
+}
+
+fn signed_offset(text: []u8, lower: i64, upper: i64, why: Error) -> usize {
+    match why {
+        Error.Empty { return 0 }
+        Error.BadCharacter { return decimal_offset(text, 0, why) }
+        Error.OutOfRange {
+            if lower > upper { return text.len }
+            // A prefix can grow in magnitude but cannot change sign. A
+            // magnitude too small to reach the interval fails at end.
+            if text[0] == '-' {
+                if lower > 0 { return 0 }
+                mut limit: u64 = 0
+                if lower < 0 { limit = (-(lower + 1)) as u64 + 1 }
+                return 1 + decimal_offset(text[1..], limit, why)
+            }
+            if upper < 0 { return 0 }
+            return decimal_offset(text, upper as u64, why)
+        }
+    }
+}
+
 // Floats round to nearest, ties to even, whatever the length of the text. A
 // result too small for the type is zero or a subnormal; one too large is
 // OutOfRange. inf and nan read back what print writes.

@@ -1,0 +1,11 @@
+// expect: E160
+import "core:sync"
+
+fn main() -> sync.BlockError!void {
+    mut heap = system_allocator()
+    let ch = try sync.block_channel(u8, 2, 1, mut heap)
+    let tx = try sync.block_sender(ch)
+    let duplicate = tx
+    try sync.send_block(duplicate, view("hi"))
+    try sync.send_block(tx, view("ok"))
+}

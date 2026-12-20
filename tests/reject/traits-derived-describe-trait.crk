@@ -1,0 +1,5 @@
+// expect: E220
+trait Describe { fn describe(self: ref Self) -> str }
+type Empty {}
+impl Describe for Empty from fields
+fn main() {}

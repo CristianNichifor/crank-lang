@@ -1,4 +1,5 @@
 import "base:mem"
+import "base:c"
 
 error Error { include mem.Error, Expected = "expected" }
 
@@ -44,6 +45,27 @@ fn ordinary_error() -> Error!void {
     return
 }
 
+extern "C" fn register_byte(cell: MutPtr(u8), callback: CFn(fn(u8) -> u8)) -> void;
+extern "C" fn apply_byte() -> void;
+extern "C" fn unregister_byte() -> void;
+extern "C" fn released_bytes() -> i32;
+
+extern "C" fn increment(value: u8) -> u8 { return value + 1 }
+
+fn registered(stop: bool) -> Error!void {
+    mut bytes = [3]u8 { 1, 5, 9 }
+    unsafe {
+        // Only the middle byte is retained. Unregister before leaving its owner.
+        register_byte(c.offset(c.pointer_of(mut bytes), 1), c.function_of(increment))
+        defer unregister_byte()
+        apply_byte()
+        if stop { try fail_now() }
+    }
+    assert_equal(bytes[0], 1)
+    assert_equal(bytes[1], 6)
+    assert_equal(bytes[2], 9)
+}
+
 fn main() -> i32 {
     assert_equal(normal() catch -1, 7)
     assert_equal(live_allocations(), 0)
@@ -51,5 +73,11 @@ fn main() -> i32 {
     ordinary_error() catch assert_equal(live_allocations(), 0)
     assert_equal(live_allocations(), 0)
     unsafe {assert_equal(event_state(), 2143)}
-    return 0
+    registered(false) catch return 1
+    unsafe { assert_equal(released_bytes(), 1) }
+    registered(true) catch {
+        unsafe { assert_equal(released_bytes(), 2) }
+        return 0
+    }
+    return 2
 }

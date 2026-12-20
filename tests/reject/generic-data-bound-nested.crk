@@ -1,0 +1,7 @@
+// expect: E223
+import "core:sort"
+type Key(comptime T: Type) where T: sort.Ordered { value: T }
+enum Slot(comptime T: Type) { Empty, Some(Key(T)) }
+fn main() {
+    print(Slot(str).Empty)
+}

@@ -1,4 +1,7 @@
 // expect: E713
+// Even an unused generic returning a writable record needs a mutable slice.
 type Sink(comptime T: Type) { out: mut []T, at: usize }
-fn make(comptime T: Type, out: mut []T, other: mut []T) -> Sink(T) { return Sink(T) { out: out, at: 0 } }
+
+fn make(comptime T: Type, out: []T) -> Sink(T) { return Sink(T) { out, at: 0 } }
+
 fn main() {}

@@ -1,0 +1,27 @@
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+error Error { include task.Error, include fs.Error, include path.Error }
+
+fn writes(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let left = try path.parse(mut heap, "left")
+    let middle = try path.parse(mut heap, "middle")
+    let last = try path.parse(mut heap, "last")
+    mut a = try dir.append(host.files, left)
+    defer fs.discard(move a)
+    mut b = try dir.append(host.files, middle)
+    defer fs.discard(move b)
+    mut c = try dir.append(host.files, last)
+    defer fs.discard(move c)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.write(mut a, "AAA")
+        let second = try spawn tasks, fs.write(mut b, "BBB")
+        let third = try spawn tasks, fs.write(mut c, "CCC")
+    }
+}
+
+fn main(host: Host) {
+    writes(move host) catch |why| { print(error_name(why)) }
+}

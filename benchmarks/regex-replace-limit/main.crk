@@ -1,0 +1,32 @@
+import "core:regex"
+
+export extern "C" fn verify(rounds: u64) -> u64 {
+    let pattern = regex.compile("a*") catch |why| { return 0 }
+    mut out = [4]u8 { repeat 0 }
+    mut spans = [3]regex.Match { repeat regex.Match { start: 0, end: 0 } }
+    mut sum: u64 = 0
+    for i in 0 as u32..rounds as u32 {
+        mut input = "baa"
+        if i % 2 == 1 { input = "aa" }
+        let count = regex.replace_limit(ref pattern, view(input), "-", mut spans, mut out) catch |why| { return 0 }
+        for j in 0..count { sum += out[j] as u64 }
+    }
+    return sum
+}
+
+fn main() { print(verify(16)) }
+
+test "three replacement slots suffice even for empty matches" {
+    assert_equal(verify(0), 0)
+    assert_equal(verify(1), 233)
+    assert_equal(verify(2), 323)
+    assert_equal(verify(16), 2584)
+}
+
+test "normalize only the first two log separators" {
+    let spaces = try regex.compile(" +")
+    mut spans = [2]regex.Match { repeat regex.Match { start: 0, end: 0 } }
+    mut out = [32]u8 { repeat 0 }
+    let n = try regex.replace_limit(ref spaces, "12:04  INFO   two  spaces", "\t", mut spans, mut out)
+    assert(out[0..n] == view("12:04\tINFO\ttwo  spaces"))
+}

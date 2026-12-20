@@ -1,0 +1,94 @@
+module core.utf8_stream
+
+import "core:utf8"
+
+pub error Error {
+    include utf8.Error,
+    StreamTooLong = "UTF-8 stream exceeds the byte counter",
+}
+
+pub type Validator {
+    private bytes: u64,
+    private scalars: u64,
+    private width: u8,
+    private remaining: u8,
+    private low: u8,
+    private high: u8,
+    private invalid: bool,
+}
+
+export fn new() -> Validator {
+    return Validator { bytes: 0, scalars: 0, width: 0, remaining: 0, low: 128, high: 191, invalid: false }
+}
+
+/// Byte length of the complete valid prefix. On malformed or truncated input
+/// this is the zero-based offset of the ill-formed sequence's first byte.
+export fn valid_bytes(state: ref Validator) -> u64 {
+    return state.bytes
+}
+
+/// Accept a chunk without retaining its bytes. An unfinished scalar can
+/// continue in the next chunk. Malformed input invalidates this validator.
+export fn feed(state: mut Validator, chunk: []u8) -> Error!void {
+    if state.invalid { fail Error.InvalidUtf8 }
+    let pending = (state.width - state.remaining) as u64
+    if chunk.len as u64 > int.max_value(u64) - state.bytes - pending { fail Error.StreamTooLong }
+    for byte in chunk {
+        if state.remaining != 0 {
+            if byte < state.low or byte > state.high {
+                state.invalid = true
+                fail Error.InvalidUtf8
+            }
+            state.low = 128
+            state.high = 191
+            state.remaining -= 1
+            if state.remaining == 0 {
+                state.bytes += state.width as u64
+                state.scalars += 1
+                state.width = 0
+            }
+        } else if byte < 128 {
+            state.bytes += 1
+            state.scalars += 1
+        } else {
+            if byte < 194 or byte > 244 {
+                state.invalid = true
+                fail Error.InvalidUtf8
+            }
+            state.width = 2
+            if byte >= 240 { state.width = 4 }
+            else if byte >= 224 { state.width = 3 }
+            state.remaining = state.width - 1
+            // Only the first continuation needs the tighter bounds for
+            // shortest encodings, surrogates and the U+10FFFF ceiling.
+            if byte == 224 { state.low = 160 }
+            if byte == 237 { state.high = 159 }
+            if byte == 240 { state.low = 144 }
+            if byte == 244 { state.high = 143 }
+        }
+    }
+}
+
+/// Check for a truncated final scalar and return the scalar count. This
+/// read-only check can be repeated or followed by more chunks.
+export fn finish(state: ref Validator) -> utf8.Error!u64 {
+    if state.invalid or state.remaining != 0 { fail utf8.Error.InvalidUtf8 }
+    return state.scalars
+}
+
+test "byte limit includes the pending prefix and rejects the whole chunk" {
+    mut state = new()
+    let limit: u64 = int.max_value(u64)
+    state.bytes = limit - 2
+    state.scalars = state.bytes
+    try feed(mut state, [1]u8 {194})
+    feed(mut state, [2]u8 {128, 65}) catch |why| {
+        assert(why == Error.StreamTooLong)
+        assert_equal(valid_bytes(state), limit - 2)
+        try feed(mut state, [1]u8 {128})
+        assert_equal(valid_bytes(state), limit)
+        assert_equal(try finish(state), limit - 1)
+        return
+    }
+    assert(false)
+}

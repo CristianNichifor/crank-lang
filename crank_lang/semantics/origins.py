@@ -1,6 +1,6 @@
-"""Inferred origin sets for non-owning, read-only views.
+"""Inferred origin sets for borrowed views.
 
-A returned view may originate only from read-only slice parameters. Local views
+Returned records with writable fields can borrow mut slice parameters. Local views
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
@@ -235,12 +235,17 @@ class Origins:
         a call, and every argument that can carry storage is a place. Nothing sets the record or the
         bindings of those places again in this function, so the places name that storage for good."""
         while value.kind == "prefix": value = value.children[0]
-        function = self.ir.functions.get(self.ir.call_parts(value)[0]) if value.kind == "call" and "indirect" not in value.attrs else None
+        if value.kind != "call" or "indirect" in value.attrs: return None
+        name, arguments = self.ir.call_parts(value)
+        function = self.ir.functions.get(name)
         if function is None or identity in self.rebound_bindings(): return None
+        returned = self.summaries.get(name) if self.mut_view_record(function.attrs["return"]) else None
         places = set()
-        for argument, parameter in zip(self.ir.call_parts(value)[1], function.attrs["params"]):
+        for index, (argument, parameter) in enumerate(zip(arguments, function.attrs["params"])):
             ty = parameter.attrs["type"]
             if ty == BOOL or ty.name in NUMBERS: continue
+            # Scratch slices were exclusive during the call, but lend nothing to the record.
+            if returned is not None and ty.name == "slice" and parameter.attrs["mutable"] and index not in returned: continue
             place = self.access_path(argument)
             if place is None or place[1] in self.rebound: return None  # rebound_bindings() ran above
             places.add(place[1:])
@@ -389,8 +394,8 @@ class Origins:
         return found
 
     def lend(self, identity, value):
-        """Record where the mut slices in a new binding were taken from: {field: place}, or {None: place},
-        and whether no two fields can write the same storage."""
+        """Record where the mut slices in a new binding were taken from: by literal field,
+        by returned parameter index for calls, or {None: place} for a single place."""
         lent, written = self.lending_places(value), self.field_writes.get(id(value), {})
         apart = sum(map(len, written.values())) == len(set().union(*written.values()))
         if None in lent.values(): self.lent_by.pop(identity, None)
@@ -401,6 +406,15 @@ class Origins:
             fields = {field.value: field.attrs for field in self.ir.records[value.attrs["resolved"].name].children}
             return {name: self.lending_place(held) for name, held in value.attrs["fields"].items()
                     if fields[name]["type"].name == "slice" and fields[name]["mutable"]}
+        if value.kind == "call" and self.mut_view_record(value.attrs["resolved"]):
+            name, arguments = self.ir.call_parts(value)
+            if name in self.summaries:
+                # The call checked these arguments pairwise exclusive. A write through
+                # any result field may therefore use their grants, until a descriptor
+                # is redirected. A scratch argument absent from the summary lends nothing.
+                params = self.ir.functions[name].attrs["params"]
+                return {i: self.lending_place(arguments[i]) for i in self.summaries[name]
+                        if i >= 0 and params[i].attrs["mutable"]}
         return {None: self.lending_place(value)}
 
     def lending_place(self, value):
@@ -843,8 +857,8 @@ class Origins:
             # E!mut V projects from the one mut parameter; the caller pins its argument.
             return info['kind'] == 'parameter' and info['mutable']
         if info['kind'] == 'parameter' and info['mutable'] and info['type'].name == 'slice':
-            # A record with a mut view field returns its function's single mut []T
-            # parameter (frontend E713); the caller pins that argument while it is live.
+            # Only records with writable view fields may return mutable slice
+            # origins. The caller pins the union across all return paths.
             return self.mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
                 and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
@@ -943,6 +957,11 @@ class Origins:
         return {key: (roots | right[key][0], writable and right[key][1])
                 for key, (roots, writable) in left.items()}
 
+    @staticmethod
+    def common_lenders(first, second):
+        """A grant survives a join only if both incoming paths still have the same lender."""
+        return {held: lender for held, lender in first.items() if second.get(held) == lender}
+
     def leave_scope(self, active):
         # A loop can create a new binding at the same declaration on its next
         # iteration. A descriptor into the prior instance stays expired.
@@ -1030,6 +1049,8 @@ class Origins:
                 self.expression(source)
                 self.kept_temporaries = outer_temporaries  # destroyed before the body
             jumps = {"break": None, "continue": None}
+            if self.redirects and lent:
+                jumps["break_lenders"] = jumps["continue_lenders"] = lent
             self.loop_exits.append((len(self.scopes), self.active, jumps, node))
             reaches_back = self.block(node.attrs["body"], initial, live_out=node.attrs["live_before"])
             self.loop_exits.pop()
@@ -1038,12 +1059,20 @@ class Origins:
             if "rebound_continue" in jumps:
                 self.rebound_task_loans |= jumps["rebound_continue"].intersection(self.task_loans)
             next_head = self.join_redirects(entry, back)
-            # A binding from before the loop may lose its lender in the body, for the next step too.
+            # Only fallthrough and continue reach the next step. Break jumps
+            # contribute to the exit below once the loop head has settled.
+            if "continue_lenders" in jumps:
+                if not reaches_back:
+                    self.lent_by = jumps["continue_lenders"]
+                elif jumps["continue_lenders"] is not lent:
+                    self.lent_by = self.common_lenders(jumps["continue_lenders"], self.lent_by)
             settled = all(self.lent_by.get(held) == places for held, places in lent.items())
             # Shifting a slice can keep its root but change the next iteration's indices.
             if (next_head == head and self.static_views() == static and settled and self.locks == locks
                     and self.rebound_task_loans == rebound):
                 self.redirects = self.join_redirects(head, jumps["break"])
+                if "break_lenders" in jumps and jumps["break_lenders"] is not lent:
+                    self.lent_by = self.common_lenders(jumps["break_lenders"], self.lent_by)
                 if "rebound_break" in jumps:
                     self.rebound_task_loans |= jumps["rebound_break"].intersection(self.task_loans)
                 break
@@ -1161,7 +1190,8 @@ class Origins:
                 result = self.function.attrs["return"]
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
-                    self.fail("E713", "A returned view-carrying record may borrow only from read-only slice parameters or its function's single mut []T parameter", node)
+                    self.fail("E713", "A returned record contains a view that cannot leave this function", node,
+                              "Borrow from read-only parameters or static storage. A record with mut view fields may also borrow mut []T parameters.")
                 returns_view = result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result)
                 if returns_view:
                     if roots or result.name != "error": self.validate_view(roots, node, returned=True)
@@ -1173,6 +1203,7 @@ class Origins:
                 self.expression(node.children[0])
                 before, given_before = self.redirects.copy(), self.given
                 rebound_before = self.rebound_task_loans
+                lenders_before = self.lent_by.copy() if self.redirects and self.lent_by else None
                 test = node.children[0]
                 failed = {test.children[0].attrs.get("binding")} if test.kind == "enum_is" and test.attrs["tag"] == "error" else set()
                 # In the branch of a failed result there is no value to destroy, at any depth.
@@ -1182,9 +1213,13 @@ class Origins:
                 self.guards, self.pinned = guards, pinned
                 self.redirects, given_then, self.given = before, self.given, given_before
                 rebound_yes, self.rebound_task_loans = self.rebound_task_loans, rebound_before
+                if lenders_before is not None:
+                    lenders_yes, self.lent_by = self.lent_by, lenders_before
                 no = self.redirects if self.block(node.attrs["else"], live_out=node.attrs["live_after"]) else None
                 if no is None: self.rebound_task_loans = rebound_yes
                 elif yes is not None: self.rebound_task_loans |= rebound_yes
+                if lenders_before is not None and yes is not None:
+                    self.lent_by = lenders_yes if no is None else self.common_lenders(lenders_yes, self.lent_by)
                 self.given = self.given | given_then
                 joined = self.join_redirects(yes, no)
                 if joined is None:
@@ -1205,6 +1240,9 @@ class Origins:
                                                   if node.value in {None, frame[3].attrs.get("label")})
                 self.check_defers(scope, loop.attrs["live_after" if node.kind == "break" else "live_before"])
                 jumps[node.kind] = self.join_redirects(jumps[node.kind], self.leave_scope(active))
+                if "break_lenders" in jumps:
+                    key = node.kind + "_lenders"
+                    jumps[key] = self.common_lenders(jumps[key], self.lent_by)
                 if self.rebound_task_loans:
                     key = "rebound_" + node.kind
                     jumps[key] = jumps.get(key, frozenset()) | self.rebound_task_loans
@@ -1251,7 +1289,7 @@ class Origins:
         self.path_views = set()
         self.parents = {}
         self.locks = {}
-        self.lent_by = {}  # a binding -> ({field, or None: the place that its mut slice was taken from}, apart)
+        self.lent_by = {}  # a binding -> (lending_places, apart)
         self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
         # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).
         self.rebound, self.rebound_roots = None, function.children

@@ -52,7 +52,8 @@ The `replay` field contains a shell command that reruns the original invocation
 with absolute paths and the same settings. Rerunning a campaign regenerates its
 inputs from the original seed file and mutation seed.
 
-Replay a divergence directly from a saved JSON report of up to 2 MiB.
+Replay a divergence or interpreter step-limit finding directly from a saved
+JSON report of up to 2 MiB.
 Supply the trusted program explicitly. The tool ignores the program path
 in the report and checks the current project's permissions again.
 
@@ -62,15 +63,15 @@ in the report and checks the current project's permissions again.
 ```
 
 The tool restores the exact stdin bytes, interpreter step budget and debug or
-release mode. It runs one case without regenerating mutations. The new report sets
-`reproduced` when the same backends disagree with the same exit codes or
+release mode. It runs one case without regenerating mutations. For a divergence,
+the new report sets `reproduced` when the same backends disagree with the same exit codes or
 trap statuses. `exact_match` also requires identical stdout for each backend.
 The command exits 0 if all four backends now agree and 1 if any divergence
 remains, even if it differs from the original finding.
 
-For a larger report or a campaign that ended in an execution error or an
-inconclusive case, extract the input manually. Use the same project, compiler
-release mode and interpreter step budget.
+For a larger report, an execution error or an inconclusive case without a
+recorded `step_limit_site`, extract the input manually. Use the same project,
+compiler release mode and interpreter step budget.
 
 ```sh
 python3 - "$work/report.json" "$work/failed.bin" <<'PY'
@@ -106,5 +107,29 @@ zero bytes. The reduced input can equal the original if no deletion worked.
 If the disagreement changes during verification or execution fails, the
 report includes `reduction_error` and keeps the original finding. A
 divergence still exits with status 1.
+
+## Reduce an interpreter step-limit finding
+
+A large input can exhaust the interpreter budget before a single compiled
+backend runs. With `--minimize`, replay tries to isolate a smaller input
+that hits R001 at the same file, line and column with the same step count.
+It checks each deletion with a fresh interpreter. The trial and verification
+limits are the same as for a divergence.
+
+```sh
+work=$(mktemp -d)
+python3 -c 'import sys; sys.stdout.buffer.write(bytes(1024))' > "$work/seed.bin"
+./crank fuzz --replay tests/fixtures/host-stream-read.crk --steps 500 \
+  --input "$work/seed.bin" --minimize > "$work/limit.json"
+./crank fuzz --replay tests/fixtures/host-stream-read.crk \
+  --case "$work/limit.json" --reduced
+```
+
+Both commands exit 1 if the budget runs out. The outcome remains
+`inconclusive`. A saved case restores the step budget and reports
+`reproduced` when `step_limit_site` matches, including the recorded path.
+Moving the project can change this comparison. No stdout comparison
+is available for an interrupted interpreter. A repeated limit alone
+cannot establish a backend mismatch or an infinite loop.
 
 For generated Crank programs, see [the compiler guide](compiler-guide.md).

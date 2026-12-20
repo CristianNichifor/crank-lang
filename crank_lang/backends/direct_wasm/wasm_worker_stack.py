@@ -1,9 +1,9 @@
-"""Private W3 stack experiment for the Direct Wasm binary encoder.
+"""Fixed stacks for the Direct Wasm worker runner and private probes.
 
 One instance claims one fixed 64 KiB page in fresh, zeroed shared memory.
 The first word is the claim flag. An optional passive image initializes
 the rest of page zero's header once, before other pages can be claimed.
-No allocator or production worker entry uses this layout. Discard trapped
+No allocator uses this layout. Discard trapped
 instances and never recycle a slot in live memory.
 """
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align

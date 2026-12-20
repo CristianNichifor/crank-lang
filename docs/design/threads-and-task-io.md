@@ -55,9 +55,10 @@ compatibility: an old form is deleted when its replacement lands.
 - **`base:atomic`** (`base/atomic.crk`): `AtomicCell(T)` with load, store, swap,
   compare-exchange and add; natively `__atomic_*` builtins, on Wasm the plain body
   because no Wasm memory is shared.
-- **Missing.** Tasks that do I/O never run on a thread; the number of tasks at a scope is
-  fixed in the source (`spawn` in a loop is E309, parallel-parts B); there is no channel;
-  no Wasm build has a second thread.
+- **Limits.** Only [guarded reads](#t3a-guarded-read-pairs) can dispatch
+  file I/O to workers. The number of tasks at a scope is fixed in the source
+  (`spawn` in a loop is E309). See [channels](../reference/sync.md) and
+  [Wasm workers](../reference/wasm-workers.md) for supported operations.
 
 ### 1.2 Proposed thread model (proposal)
 
@@ -280,7 +281,7 @@ phase C library breadth.
 ### 3.2 Two ways to wait (proposal)
 
 **Blocking host calls on pool threads (first).** The proposed first experiment is restricted
-to independent regular-file reads, described below. Keep writes on the caller and
+to independent regular-file reads, described below. By default keep writes on the caller and
 complete them before evaluating a later spawn argument or running an inline task
 that could observe them. The [file ordering fixture](../../tests/fixtures/task-file-order.crk)
 covers independent writes, appends through hard links and a size query in a spawn
@@ -290,6 +291,37 @@ A pool thread can block in the host call while the other threads keep running.
 Concurrency-design P11 still applies: a blocked worker occupies one of the bounded
 pool's threads until it returns. This experiment addresses reading a handful of files
 and leaves suspension for large numbers of network connections.
+
+#### Guarded writes
+
+The [write fixture](../../tests/fixtures/task-file-write-group.crk) appends
+to three files. To opt in on hosted Linux or macOS, use
+
+```sh
+./crank build tests/fixtures/task-file-write-group.crk --target native --threads 2 --parallel-file-writes --build-facts -o outputs/append
+```
+
+This flag is a promise about every qualifying group in the program.
+Use exclusive, stable ordinary files. Reserve sufficient space, quota
+and independent failure budgets. Do not rely on the order of filesystem
+timestamps or external observations between the writes. A successful
+identity check alone cannot establish these conditions. Leave the flag
+off for shared budgets, special files, ordered output or externally
+visible intermediate states.
+
+The compiler selects a whole top-level parallel `join_all` scope only
+when every argument is a simple mutable file binding or literal bytes.
+This excludes computed arguments, observations between spawns, mixed
+reads and writes, explicit joins, deadlines and cancellation. The
+caller owns every frame and keeps all loans until completion. The
+runtime checks all write rights before inspecting held descriptors.
+Hard links, pipes and failed identity queries keep the entire group on
+the caller. If no worker can start, execution also stays on the caller.
+Each call keeps its normal partial-write and error behavior. The caller
+joins in source order after all writes complete, even on failure. No
+write is retried as a whole, rolled back or made durable by this option.
+The [execution tests](../../tests/test_task_file_writes.py) exercise
+actual overlap, late fallback, partial failure and descriptor cleanup.
 
 #### T3a. Guarded read pairs
 
@@ -311,7 +343,9 @@ memory limit or C-only emission. Without the option, `--threads` and
 cancellation adapter stays disabled. Use stable files and allow reordered
 access times, as described below.
 
-**Static eligibility.** Require an entire checked `join_all` scope with two
+**Static eligibility.** The rules here apply to the flag alone. For the
+combined flags see [file read deadlines](#file-read-deadlines). Require an
+entire checked `join_all` scope with two
 to eight consecutive direct spawns of the resolved bundled
 `fs.read` or `fs.read_at` declarations, followed by their original implicit joins
 in source order. The executor must be the compiler-recognized explicit parallel
@@ -357,7 +391,7 @@ The transitions below apply to the entire scope unless they name a single task.
 | Refused | If a check fails or no worker can start, the caller executes every call once in spawn order. A statically ineligible scope uses ordinary calls at their spawns. |
 | Queued | The pool lock gives one thread the right to start each task. The caller runs the first task and can take back unstarted tasks. If the queue fills, the caller takes the excess. |
 | Running | The selected thread runs the original bundled function once. It may block in the host call. No read is replayed after it starts. |
-| Cancelled or timed out | Only the private adapter below observes stops during a group. A stopped invocation still finishes its capability check and publishes its own result. |
+| Cancelled or timed out | A [deadline group](#file-read-deadlines) observes expiry during a wait. Only private tests can also signal a wake. Every invocation publishes its own result. |
 | Complete | After a thread finishes writing a result and buffer, it signals completion. The caller waits for every invocation, including after an error. |
 | Joined | The caller performs the original implicit joins in spawn order. The first typed error propagates. No worker can touch these frames or buffers after the wait. Ordinary scope cleanup runs once, including on an error exit. |
 
@@ -366,8 +400,8 @@ pool can run tasks in any order even if the caller eventually takes them all
 back. Fatal traps retain their existing termination semantics. Writes,
 opens, closes, renames and resizes remain on the caller.
 
-**Private cancellation tests.** The public flag does not enable cancellation
-or deadlines. A test host may lend a wake descriptor and an absolute monotonic
+**Private cancellation tests.** The parallel read flag alone leaves
+ordinary deadline behavior unchanged. A test host may lend a wake descriptor and an absolute monotonic
 deadline until the group returns. Before dispatch, a stop observed before,
 between or after identity queries is latched for the whole group. If both are
 observed at one check, cancellation wins over timeout. A later wake cannot
@@ -377,7 +411,7 @@ deadline. Bytes read and cursor progress survive a racing wake. A denied
 capability keeps its normal error. The adapter records a stopped read's
 specific outcome in its private slot and the bundled call returns
 `fs.Error.ReadFailed`. This adapter does not change public
-[single-read deadlines](#file-read-deadlines).
+[read deadlines](#file-read-deadlines).
 
 The opt-in assumes that the contents, sizes and read-relevant metadata of all
 underlying files remain stable for the group, including against modifications by
@@ -507,8 +541,45 @@ and one spawn, with simple mutable names for both arguments. An explicit
 `task.parallel(host)` executor also works, but this read stays on the caller.
 The option adds no permissions or workers. A sequential scope needs no
 thread grant. The build rejects programs with no eligible scope and rejects
-`--parallel-file-reads`, `--memory-limit` and `--emit c` in combination with
-this option. Build facts record `file_read_deadlines` when enabled.
+`--memory-limit` and `--emit c`. Build facts record `file_read_deadlines`
+when enabled.
+
+For a positioned read, add a third parameter `position: u64` to the
+forwarding function and use `return try fs.read_at(mut file, mut data, position)`.
+Pass a literal or simple name at the spawn. The captured value must be
+independent of all mutable loans in the group. A positioned read leaves the
+cursor unchanged and needs a regular file. It fails on a FIFO without
+waiting for data. The same rules apply to [mixed groups of cursor and
+positioned reads](../../tests/fixtures/task-file-deadline-at.crk).
+
+For [several reads sharing a deadline](../../tests/fixtures/task-file-deadline-group.crk),
+enable both options together. Build from the repository root with
+
+```sh
+./crank build tests/fixtures/task-file-deadline-group.crk --target native --threads 2 --parallel-file-reads --file-read-deadlines --build-facts -o outputs/deadline-group
+```
+
+This combination requires at least one eligible deadline group. In a
+`task.parallel(host)` scope with `join_all`, set one deadline and spawn
+two to eight tasks forwarding `fs.read` or `fs.read_at`. Use simple names,
+disjoint loans and implicit joins. The [placement and held-file checks](#t3a-guarded-read-pairs)
+apply. A FIFO or duplicate identity keeps the whole group on the caller in
+source order. Exclude competing FIFO readers even on fallback. Stable,
+distinct regular files may run together when access times can be reordered.
+Ordinary guarded groups and single-read deadlines still work in the same build.
+Build facts record `file_read_deadline_groups` for the combined flags.
+The per-spawn `guarded_file_reads` list covers ordinary groups only.
+The separate `guarded_deadline_reads` list identifies eligible deadline
+spawns and their peers. Each list appears only when nonempty. Neither
+list establishes that a worker ran.
+
+The caller captures every spawn gate before any group read. A gate that
+has expired skips the call. A live gate still checks file rights. If the
+deadline expires during the identity checks, no worker starts for this
+group. Each admitted read uses the original absolute deadline, including on
+caller fallback. After dispatch, one read may finish while another expires.
+Bytes read and cursor positions survive. The caller collects all results
+before propagating the first error in spawn order. No read is replayed.
 
 The deadline limits the wait for input after open. Each check uses the
 original deadline. No wake descriptor is opened. A test clock never advances
@@ -588,7 +659,7 @@ sequential result of the same fixture.
 | T1 | Windows pool: a Win32 thread branch in `runtime/c/c_runtime.h` beside pthreads | every threaded fixture passes with `--threads 4` on the Windows runner; Linux and macOS unchanged |
 | T2 | Words for what may cross: `task.Givable` and `task.Shareable` in `base:task`, derived from fields; `core:host`'s `Shareable` deleted; diagnostics name the missing property | rejection fixtures for each row of the table in 1.2 name the property; no change in emitted code |
 | T3a | Opt-in guarded groups of two to eight independent regular-file reads (section 3.2) | actual worker use and caller fallback, agreement with sequential results on four backends, reuse and sanitizer checks, measured count and elapsed time; conditional report metadata |
-| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | broader file effects and parallel writes require a separate ordering, failure and cancellation decision before implementation; corresponding four-backend fixtures and TSan clean |
+| T3b | Further tasks with exclusive host tokens (T-3); arena opening inside a task (slot table lock) | literal write groups have an [opt-in contract](#guarded-writes). Broader file effects still need ordering, failure and cancellation decisions; corresponding four-backend fixtures and TSan clean |
 | T4 | Cancellable blocking file I/O: `fs.cancellable`, wake descriptors on three OSes | a read blocked on a pipe ends with `task cancelled` within the documented bound on Linux, macOS and Windows; no descriptor leaks; Wasm fixtures show the error at the next call |
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |
 | W2 | Browser host: entry in a worker, cross-origin isolation documented in HOST-ABI.md | the JavaScript glue test runs a threaded fixture in a headless browser, or is listed as not covered with the reason |

@@ -1,0 +1,54 @@
+trait Hash { fn hash(self: ref Self) -> u64 }
+
+type Pair { first: u64, second: u64 }
+enum Event { Stop, Data(Pair), Point { x: u64, y: u64 }, End }
+type Empty {}
+type Key(comptime T: Type) { value: T }
+impl(comptime U: Type) Equal for Key(U) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) Hash for Key(K) where K: Hash from fields
+
+impl Hash for Event from fields
+impl Hash for Pair from fields
+impl Hash for Empty from fields
+impl Equal for Event from fields
+impl Equal for Pair from fields
+impl Equal for Empty from fields
+impl Hash for u64 { fn hash(self: ref Self) -> u64 { return self ^ 42 } }
+
+fn lookup(comptime T: Type, key: ref T) -> u64 where T: Hash {
+    return Hash.hash(key)
+}
+
+fn main() {
+    let a = Pair { first: 3, second: 5 }
+    print(lookup(a), lookup(Event.Data(a)), lookup(Event.Stop))
+}
+
+test "equal keys have equal hashes and field order matters" {
+    let a = Pair { first: 3, second: 5 }
+    let b = Pair { first: 3, second: 5 }
+    let c = Pair { first: 5, second: 3 }
+    assert(a == b)
+    assert_equal(lookup(a), lookup(b))
+    assert(lookup(a) != lookup(c))
+    assert_equal(lookup(Empty {}), 14695981039346656037)
+}
+
+test "only the active payload contributes" {
+    let a = Event.Data(Pair { first: 3, second: 5 })
+    let b = Event.Data(Pair { first: 3, second: 5 })
+    let p = Event.Point { x: 3, y: 5 }
+    assert(a == b)
+    assert_equal(lookup(a), lookup(b))
+    assert(lookup(a) != lookup(p))
+    assert(lookup(Event.Stop) != lookup(Event.End))
+}
+
+test "generic keys specialize the hash for each field type" {
+    let a = Key(u64) { value: 3 }
+    let b = Key(Pair) { value: Pair { first: 3, second: 5 } }
+    assert_equal(lookup(a), int.wrapping_mul(14695981039346656037 ^ lookup(a.value), 1099511628211))
+    assert_equal(lookup(b), int.wrapping_mul(14695981039346656037 ^ lookup(b.value), 1099511628211))
+}

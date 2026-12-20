@@ -16,6 +16,7 @@ TRIPLE = ROOT / 'tools/checks/wasm_thread_probe/spawn_three.crk'
 WIDE = TRIPLE.with_name('spawn_nine.crk')
 ATOMIC = TRIPLE.with_name('spawn_atomic.crk')
 RECORDS = TRIPLE.with_name('spawn_records.crk')
+RECURSIVE = TRIPLE.with_name('spawn_recursive.crk')
 TOOLCHAIN = all(shutil.which(name) for name in ('clang', 'wasm-ld', 'node'))
 
 
@@ -23,6 +24,88 @@ class WasmWorkersCliTests(unittest.TestCase):
     def cli(self, folder, *args):
         return subprocess.run([sys.executable, ROOT / 'crank', *args], cwd=folder,
                               capture_output=True, text=True, timeout=60)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node')
+    def test_direct_is_explicit_and_runs_recursive_groups(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for flags in [(), ('--wasm-backend', 'clang')]:
+                refused = self.cli(folder, 'run-wasm-workers', RECURSIVE, *flags)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn('recursive calls', refused.stderr)
+                self.assertEqual(refused.stdout, '')
+            for workers in (1, 2, 8):
+                with self.subTest(workers=workers):
+                    result = self.cli(folder, 'run-wasm-workers', RECURSIVE, '--wasm-backend', 'direct',
+                                      '--workers', str(workers))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    row = json.loads(result.stdout)
+                    self.assertEqual((row['result'], row['submissions']), (0, 32))
+                    self.assertEqual('threadIds' in row, workers > 1)
+                    ids = row.get('threadIds', [row['threadId']])
+                    self.assertEqual(row['threadId'], ids[0])
+                    self.assertEqual(len(set(ids)), workers)
+                    self.assertGreater(min(ids), 0)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node')
+    def test_direct_starts_only_executing_peers_and_preserves_signed_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'worker example.crk'
+            # The wider group is reachable but its executor can be sequential.
+            prefix = TRIPLE.read_text().split('fn main(')[0] + PROGRAM.split('fn main(')[0]
+            for executor, groups, count in [('task.sequential()', 2, 1), ('task.parallel(host)', 6, 2)]:
+                source.write_text(prefix + """
+fn main(host: Host) -> i32 {
+    let a = compute(task.parallel(host), 17) catch return 1
+    if check(%s) != 0 { return 2 }
+    let b = compute(task.parallel(host), 3) catch return 3
+    return b - a
+}
+""" % executor)
+                result = self.cli(folder, 'run-wasm-workers', source.name, '--wasm-backend', 'direct', '--workers', '8')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                row = json.loads(result.stdout)
+                self.assertEqual((row['result'], row['submissions']), (-280, groups))
+                self.assertEqual(len(row['threadIds']), count)
+                self.assertEqual(row['threadId'], row['threadIds'][0])
+
+    def test_direct_requires_project_thread_permission(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'restricted.crk'
+            source.write_text(PROGRAM)
+            (source.parent / 'crank.toml').write_text('[permissions]\nproject = []\n')
+            refused = self.cli(folder, 'run-wasm-workers', source.name, '--wasm-backend', 'direct')
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn('E410', refused.stderr)
+            self.assertIn('project uses threads', refused.stderr)
+            self.assertEqual(refused.stdout, '')
+
+    def test_direct_refuses_effects_and_loan_conflicts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'bad.crk'
+            for program, reason in [
+                (PROGRAM.replace('return sum', 'print(limit) return sum', 1), 'unsupported host effects: output'),
+                (WIDE.read_text().replace('mut p2, 2', 'mut p1, 2'), 'E172'),
+            ]:
+                source.write_text(program)
+                refused = self.cli(folder, 'run-wasm-workers', source.name, '--wasm-backend', 'direct')
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(reason, refused.stderr)
+                self.assertEqual(refused.stdout, '')
+                self.assertNotIn('Traceback', refused.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node')
+    def test_direct_timeout_and_later_trap_have_no_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'trap.crk'
+            source.write_text(PROGRAM.replace('return sum', 'return 120 / (18 - limit)', 1)
+                              .replace('let result =', 'let warmup = compute(task.parallel(host), 14) catch return 1\n'
+                                                       '    let result ='))
+            for ms, reason in [('1', 'invocation exceeded 1 ms'), ('30000', 'worker trapped in task group 2')]:
+                result = self.cli(folder, 'run-wasm-workers', source.name, '--wasm-backend', 'direct', '--timeout-ms', ms)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
 
     @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
     def test_worker_result_and_scalar_default(self):
@@ -40,6 +123,21 @@ class WasmWorkersCliTests(unittest.TestCase):
             module = (Path(folder) / 'plain/module.wasm').read_bytes()
             self.assertNotIn(b'start_worker', module)
             self.assertNotIn(b'run_peer', module)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_runtime_sequential_executor_finishes_each_task_at_spawn(self):
+        source = ROOT / 'tests' / 'fixtures' / 'task-runtime-sequential.crk'
+        with tempfile.TemporaryDirectory() as folder:
+            for backend in ('clang', 'direct'):
+                for workers in (1, 2, 8):
+                    with self.subTest(backend=backend, workers=workers):
+                        result = self.cli(folder, 'run-wasm-workers', source, '--wasm-backend', backend,
+                                          '--workers', str(workers))
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        row = json.loads(result.stdout)
+                        self.assertEqual((row['result'], row['submissions']), (6, 2))
+                        if workers > 1:
+                            self.assertEqual(row['threadIds'], [row['threadId']])
 
     @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
     def test_atomic_cells_shared_between_caller_and_three_workers(self):
@@ -62,8 +160,8 @@ class WasmWorkersCliTests(unittest.TestCase):
     def test_records_do_not_hide_unsupported_field_types(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'invalid.crk'
-            source.write_text(RECORDS.read_text().replace('ticket: u32 }', 'ticket: u32, weight: f32 }')
-                              .replace('Receipt { value, ticket }', 'Receipt { value, ticket, weight: 1.0 }'))
+            source.write_text(RECORDS.read_text().replace('ticket: u32 }', 'ticket: u32, nested: Message }')
+                              .replace('Receipt { value, ticket }', 'Receipt { value, ticket, nested: Message { value: 0, negate: false } }'))
             result = self.cli(folder, 'run-wasm-workers', source.name)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('unsupported task program type Receipt', result.stderr)

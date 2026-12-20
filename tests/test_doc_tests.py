@@ -172,6 +172,22 @@ test "wrong" {{ assert(1 == 2) }}
         path = self.document(f"{FENCE}crk test\nfn main() {{ print(6 * 7) }}\n{FENCE}\n{FENCE}text\n42\n{FENCE}\n")
         self.assertEqual(crank_docs(path, "--backend", "native"), (0, "1/1 doc examples passed\n"))
 
+    def test_doc_test_children_receive_both_budgets_only_for_test_blocks(self):
+        from unittest.mock import patch
+        from crank import compile_path, evaluate
+        path = self.document(f'{FENCE}crk test\nfn main() {{}}\ntest "ok" {{ assert(true) }}\n{FENCE}\n')
+        with patch.object(doc_tests.subprocess, "run") as child:
+            child.return_value.returncode = 0
+            child.return_value.stdout = child.return_value.stderr = b""
+            status = doc_tests.run([path], evaluate, compile_path, lambda _: None, steps=500,
+                                   backend="all", timeout_ms=1234, as_json=True)
+        self.assertEqual(status, 0)
+        commands = [call.args[0] for call in child.call_args_list]
+        self.assertEqual([cmd[2] for cmd in commands], ["run", "run", "run", "test"])
+        for cmd in commands[:-1]:
+            self.assertNotIn("--compiled-timeout-ms", cmd)
+        self.assertEqual(commands[-1][-4:], ["--steps", "500", "--compiled-timeout-ms", "1234"])
+
     def test_backend_output_is_compared(self):
         from unittest.mock import patch
         from crank import compile_path, evaluate

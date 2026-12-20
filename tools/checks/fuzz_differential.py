@@ -659,6 +659,13 @@ class Inconclusive(Exception):
     """The program exceeded an interpreter budget; it says nothing about parity."""
 
 
+class StepLimit(Inconclusive):
+    def __init__(self, diagnostic):
+        super().__init__(diagnostic.message)
+        token = diagnostic.token
+        self.site = {'file': token.file, 'line': token.line, 'column': token.col}
+
+
 def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS):
     from crank_lang.frontend.frontend import Fault, error_messages
     from crank_lang.interpreter.runtime import Interpreter, Result
@@ -677,7 +684,7 @@ def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS):
         status = f'exit:{value if isinstance(value, int) else 0}'
     except Fault as error:
         if error.diagnostic.code == 'R001':
-            raise Inconclusive(error.diagnostic.message) from error
+            raise StepLimit(error.diagnostic) from error
         status = 'trap'
     except RecursionError as error:
         raise Inconclusive('host recursion limit') from error
@@ -912,8 +919,25 @@ def mutate_inputs(original, count, seed):
 
 def minimize_input(data, expected, run, *, trials=MAX_TRIALS):
     """Delete byte ranges while preserving each backend's status and agreement group."""
-    if expected is None or signature(run(data)) != expected:
-        raise ValueError('divergence changed during replay')
+    return reduce_bytes(data, lambda candidate: expected is not None and signature(run(candidate)) == expected,
+                        trials, 'divergence')
+
+
+def minimize_step_limit(typed, data, steps, site, trials):
+    """Retry only the interpreter. No compiled backend ran for the failed input."""
+    def matches(candidate):
+        try:
+            interpret(typed, candidate, steps=steps)
+        except StepLimit as limit:
+            return limit.site == site
+        return False
+
+    return reduce_bytes(data, matches, trials, 'step limit')
+
+
+def reduce_bytes(data, matches, trials, finding):
+    if not matches(data):
+        raise ValueError(f'{finding} changed during replay')
     original = data
     width = len(data)
     attempts = 0
@@ -923,15 +947,15 @@ def minimize_input(data, expected, run, *, trials=MAX_TRIALS):
                 break
             candidate = data[:start] + data[start + width:]
             attempts += 1
-            if signature(run(candidate)) == expected:
+            if matches(candidate):
                 data = candidate
                 # Restart at the new midpoint after a successful deletion.
                 width = (len(data) + 1) // 2
                 break
         else:
             width //= 2
-    if data != original and signature(run(data)) != expected:
-        raise ValueError('divergence changed after reduction')
+    if data != original and not matches(data):
+        raise ValueError(f'{finding} changed after reduction')
     return data, attempts
 
 
@@ -952,8 +976,8 @@ def saved_case(path, reduced):
     if len(raw) > limit:
         raise ValueError('--case exceeds 2 MiB')
     report = json.loads(raw)
-    if not isinstance(report, dict) or report.get('outcome') != 'diverged' or type(report.get('release')) is not bool:
-        raise ValueError('--case requires a saved divergence with a release setting')
+    if not isinstance(report, dict) or type(report.get('release')) is not bool:
+        raise ValueError('--case requires a saved finding with a release setting')
 
     def decode(data, key):
         value = data.get(key)
@@ -966,6 +990,19 @@ def saved_case(path, reduced):
     size = report.get(prefix + 'input_bytes')
     if type(size) is not int or len(stdin) != size or size > MAX_INPUT:
         raise ValueError('invalid saved input size')
+    steps = report.get('steps', DEFAULT_STEPS)
+    if type(steps) is not int or steps < 1:
+        raise ValueError('invalid saved interpreter step limit')
+    if report.get('outcome') == 'inconclusive':
+        site = report.get('step_limit_site')
+        if ('steps' not in report or 'results' in report or 'groups' in report
+                or not isinstance(site, dict) or set(site) != {'file', 'line', 'column'}
+                or not isinstance(site['file'], str)
+                or any(type(site[k]) is not int or site[k] < 1 for k in ('line', 'column'))):
+            raise ValueError('invalid saved interpreter step limit site')
+        return stdin, report['release'], steps, None, site
+    if report.get('outcome') != 'diverged' or 'step_limit_site' in report:
+        raise ValueError('--case requires a saved divergence or interpreter step limit')
     entries = report.get('results')
     backends = ('interpreter', 'native', 'clang-wasm', 'direct-wasm')
     if not isinstance(entries, dict) or set(entries) != set(backends):
@@ -980,10 +1017,7 @@ def saved_case(path, reduced):
     groups = divergence(expected)
     if not groups or groups != report.get('groups'):
         raise ValueError('saved divergence groups do not match backend results')
-    steps = report.get('steps', DEFAULT_STEPS)
-    if type(steps) is not int or steps < 1:
-        raise ValueError('invalid saved interpreter step limit')
-    return stdin, report['release'], steps, expected
+    return stdin, report['release'], steps, expected, None
 
 
 def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False,
@@ -1014,7 +1048,7 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         raise ValueError('replay supports standard streams only, found: ' + ', '.join(refused))
     stdin = b''
     if case_path is not None:
-        stdin, saved_release, saved_steps, expected = saved_case(case_path, reduced)
+        stdin, saved_release, saved_steps, expected, expected_site = saved_case(case_path, reduced)
         if release and not saved_release:
             raise ValueError('--release conflicts with the saved debug build')
         if steps is not None and steps != saved_steps:
@@ -1052,13 +1086,20 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
                                             steps=steps, trials=trials or MAX_TRIALS))
                 if case_path is not None:
                     # A reduction preserves backend groups and statuses, but stdout may change.
-                    report['reproduced'] = signature(results) == signature(expected)
-                    if not reduced:
+                    report['reproduced'] = expected is not None and signature(results) == signature(expected)
+                    if expected is not None and not reduced:
                         report['exact_match'] = results == expected
             except Exception as error:
                 # Save the input even if execution stopped before all backends returned.
                 report.update(replay_error(path, error), input_bytes=len(data),
                               input_base64=base64.b64encode(data).decode('ascii'))
+                if case_path is not None:
+                    report['reproduced'] = isinstance(error, StepLimit) and error.site == expected_site
+                if isinstance(error, StepLimit):
+                    report['step_limit_site'] = error.site
+                    if reduce_failure:
+                        save_reduction(report, lambda: minimize_step_limit(
+                            typed, data, steps, report['step_limit_site'], trials or MAX_TRIALS))
             if mutations:
                 report['case'] = index
             break
@@ -1076,14 +1117,18 @@ def replay_report(path, release, stdin, results, reduce_with=None, *, steps=DEFA
     if groups:
         entry['input_base64'] = base64.b64encode(stdin).decode('ascii')
     if groups and reduce_with:
-        try:
-            reduced, attempts = minimize_input(stdin, signature(results), reduce_with, trials=trials)
-            entry.update(minimized_input_base64=base64.b64encode(reduced).decode('ascii'),
-                         minimized_input_bytes=len(reduced), reduction_trials=attempts)
-        except Exception as error:
-            # Even a failed or unstable reduction must keep the original finding.
-            entry['reduction_error'] = str(error)[:2000] or type(error).__name__
+        save_reduction(entry, lambda: minimize_input(stdin, signature(results), reduce_with, trials=trials))
     return entry
+
+
+def save_reduction(entry, reduce):
+    try:
+        reduced, attempts = reduce()
+        entry.update(minimized_input_base64=base64.b64encode(reduced).decode('ascii'),
+                     minimized_input_bytes=len(reduced), reduction_trials=attempts)
+    except Exception as error:
+        # Even a failed or unstable reduction must keep the original finding.
+        entry['reduction_error'] = str(error)[:2000] or type(error).__name__
 
 
 def parse_seeds(text):
@@ -1096,7 +1141,7 @@ def parse_seeds(text):
 def add_replay_options(parser, mode):
     mode.add_argument('--replay', type=Path, metavar='FILE', help='compare stdin on a trusted Crank program')
     inputs = parser.add_mutually_exclusive_group()
-    inputs.add_argument('--case', type=Path, help='replay the stdin and settings of a saved divergence report')
+    inputs.add_argument('--case', type=Path, help='restore stdin and settings from a divergence or step-limit report')
     inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
     parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
     parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
@@ -1168,7 +1213,7 @@ def main(argv=None):
     mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
     parser.add_argument('--jobs', type=int, default=1)
-    parser.add_argument('--minimize', action='store_true', help='reduce a divergent --seed program or --replay stdin')
+    parser.add_argument('--minimize', action='store_true', help='reduce a divergence or a --replay step-limit finding')
     parser.add_argument('--report', type=Path, help='write a JSON report')
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
                         help='mixed programs, check-elision boundaries, or integer SIMD operations')

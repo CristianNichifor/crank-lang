@@ -735,7 +735,7 @@ static __attribute__((noinline, unused)) void uni_integer(uni_i64 x, int is_unsi
 static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }
 #else
 /* Output printed before a trap stays observable, as in Wasm and the interpreter. */
-static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
+static __attribute__((unused, noreturn)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
 #endif
 /* Runtime identity namespace; tokens never recycle. A threaded build counts
    atomically; a wrap to 0 is the exhaustion its caller traps on (R009). */
@@ -949,8 +949,7 @@ __declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *count);
 __declspec(dllimport) int __stdcall QueryPerformanceFrequency(long long *frequency);
 static inline uni_i64 uni_monotonic_ns(void) {
     long long count, frequency;
-    QueryPerformanceCounter(&count);
-    QueryPerformanceFrequency(&frequency);
+    if (!QueryPerformanceCounter(&count) || !QueryPerformanceFrequency(&frequency) || frequency <= 0) uni_trap();
     /* Split so count * 1e9 does not overflow for long uptimes. */
     return (uni_i64)(count / frequency) * 1000000000
          + (uni_i64)((count % frequency) * 1000000000 / frequency);
@@ -974,9 +973,9 @@ extern int clock_gettime(int, struct timespec *);
 static inline uni_i64 uni_monotonic_ns(void) {
     struct timespec ts;
 #ifdef UNI_CLOCK_C11
-    timespec_get(&ts, TIME_UTC);
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) uni_trap();
 #else
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) uni_trap();
 #endif
     return (uni_i64)ts.tv_sec * 1000000000 + (uni_i64)ts.tv_nsec;
 }
@@ -986,21 +985,27 @@ static inline uni_i64 uni_monotonic_ns(void) {
 /* time.since_epoch: the wall clock, nanoseconds since 1970-01-01 UTC. */
 static inline uni_i64 uni_wall_ns(void) {
     struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) uni_trap();
     return (uni_i64)ts.tv_sec * 1000000000 + (uni_i64)ts.tv_nsec;
 }
 /* time.sleep: at least nanos; a signal that wakes it early resumes the rest. */
 #ifdef _WIN32
 __declspec(dllimport) void __stdcall Sleep(unsigned long milliseconds);
 static inline void uni_sleep_ns(uni_i64 nanos) {
-    if (nanos > 0) Sleep((unsigned long)((nanos + 999999) / 1000000));
+    if (nanos <= 0) return;
+    /* The outer sleep loop recomputes the remaining span. Avoid INFINITE. */
+    uni_u64 millis = ((uni_u64)nanos + 999999) / 1000000;
+    Sleep((unsigned long)(millis < 0xffffffffu ? millis : 0xfffffffeu));
 }
 #else
 extern int nanosleep(const struct timespec *, struct timespec *);
 static inline void uni_sleep_ns(uni_i64 nanos) {
     if (nanos <= 0) return;
     struct timespec wait = { (time_t)(nanos / 1000000000), (long)(nanos % 1000000000) }, rest;
-    while (nanosleep(&wait, &rest)) wait = rest;
+    while (nanosleep(&wait, &rest)) {
+        if (errno != EINTR) uni_trap();
+        wait = rest;
+    }
 }
 #endif
 #endif

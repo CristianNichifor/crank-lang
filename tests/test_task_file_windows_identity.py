@@ -1,0 +1,190 @@
+"""Private Windows read guard. An SDK model exercises refusal on other hosts."""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.native_build import COFF
+from tools.checks.conformance import checked
+from tools.checks.task_file_windows import WindowsReadProbe
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / 'tests/fixtures/task-file-read-group.crk'
+
+# Query the real guard and dispatch seam with deterministic Win32 replies.
+# Distinguish files in the *last* byte of the 128-bit ID and high volume bits.
+MODEL = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+#define UNI_THREADS 2
+#define UNI_TASK_FILE_LIMIT 8
+typedef unsigned char uni_u8;
+typedef unsigned uni_task;
+typedef uint32_t DWORD;
+typedef void *HANDLE;
+typedef struct { int Directory, DeletePending; } FILE_STANDARD_INFO;
+typedef struct { DWORD FileAttributes; } FILE_BASIC_INFO;
+typedef struct {
+    uint64_t VolumeSerialNumber;
+    struct { unsigned char Identifier[16]; } FileId;
+} FILE_ID_INFO;
+enum { FileStandardInfo, FileBasicInfo, FileIdInfo, FILE_TYPE_DISK,
+       FILE_ATTRIBUTE_DEVICE=4, FILE_ATTRIBUTE_DIRECTORY=16, FILE_ATTRIBUTE_REPARSE_POINT=1024 };
+static int selected, lookups, failed=-1, pipe_fd, invalid, calls;
+static DWORD last;
+static DWORD GetLastError(void) { return last; }
+static void SetLastError(DWORD error) { last=error; }
+static intptr_t _get_osfhandle(int fd) {
+    ++lookups; errno=EMFILE; last=42;
+    return fd==invalid ? -1 : fd;
+}
+static DWORD GetFileType(HANDLE file) { return (intptr_t)file==pipe_fd ? 0 : FILE_TYPE_DISK; }
+static FILE_STANDARD_INFO info;
+static FILE_BASIC_INFO basic;
+static FILE_ID_INFO ids[9];
+static int GetFileInformationByHandleEx(HANDLE file, int kind, void *out, DWORD bytes) {
+    int fd=(int)(intptr_t)file;
+    if (fd==8 && failed==kind) return 0;
+    if (kind==FileStandardInfo) { assert(bytes==sizeof info); memcpy(out,&info,bytes); }
+    else if (kind==FileBasicInfo) { assert(bytes==sizeof basic); memcpy(out,&basic,bytes); }
+    else { assert(kind==FileIdInfo && bytes==sizeof ids[fd]); memcpy(out,&ids[fd],bytes); }
+    return 1;
+}
+static void uni_task_group(uni_task **tasks, unsigned count, uni_u8 executor) {
+    assert(count==8 && tasks && calls++==0);
+    for (unsigned i=0; i<count; ++i) assert(*tasks[i]==i);
+    selected=executor;
+}
+#include "c_task_file_windows.h"
+#include "c_task_file_group.h"
+static int files[8]={1,2,3,4,5,6,7,8};
+static void check(int enabled, int expected, int total) {
+    uni_task frames[8], *tasks[8];
+    for (unsigned i=0; i<8; ++i) { frames[i]=i; tasks[i]=&frames[i]; }
+    calls=lookups=0; errno=EDOM; last=71;
+    uni_task_file_group(tasks,files,8,enabled);
+    assert(calls==1 && selected==expected && lookups==total && errno==EDOM && last==71);
+}
+int main(void) {
+    for (int i=1; i<=8; ++i) { ids[i].VolumeSerialNumber=1; ids[i].FileId.Identifier[15]=i; }
+    assert(!uni_task_files_distinct(files,1) && !uni_task_files_distinct(files,9));
+    assert(!lookups && uni_task_files_independent(1,8));
+    check(1,1,8); check(0,0,0);
+    files[7]=1; check(1,0,0);
+    files[7]=-1; check(1,0,0);
+    files[7]=8; invalid=8; check(1,0,8); invalid=0;
+    pipe_fd=4; check(1,0,4); pipe_fd=0;
+    for (failed=0; failed<=FileIdInfo; ++failed) check(1,0,8);
+    info.Directory=1; check(1,0,1); info.Directory=0;
+    info.DeletePending=1; check(1,0,1); info.DeletePending=0;
+    basic.FileAttributes=FILE_ATTRIBUTE_DEVICE; check(1,0,1);
+    basic.FileAttributes=FILE_ATTRIBUTE_REPARSE_POINT; check(1,0,1);
+    basic.FileAttributes=FILE_ATTRIBUTE_DIRECTORY; check(1,0,1); basic.FileAttributes=0;
+    ids[8].VolumeSerialNumber=0; check(1,0,8);
+    ids[8].VolumeSerialNumber=1; ids[8].FileId.Identifier[15]=0; check(1,0,8);
+    ids[8]=ids[1]; check(1,0,8);
+    ids[8].VolumeSerialNumber+=UINT64_C(1)<<32; check(1,1,8);
+    return 0;
+}
+'''
+
+HOST = r'''
+#undef NDEBUG
+#include <assert.h>
+int main(int argc, char **argv) {
+    assert(argc==2);
+    int left=uni_sys_open(L"left", UNI_OPEN_READ), right=uni_sys_open(L"right", UNI_OPEN_READ);
+    assert(left>=0 && right>=0);
+    int ends[2], copy=_dup(left);
+    assert(copy>=0 && !_pipe(ends,4096,_O_BINARY));
+    assert(_lseeki64(left,1,SEEK_SET)==1 && _lseeki64(right,2,SEEK_SET)==2);
+    errno=EDOM; SetLastError(71);
+    assert(uni_task_files_independent(left,right));
+    assert(GetLastError()==71 && errno==EDOM);
+    assert(!uni_task_files_independent(left,copy));
+    assert(!uni_task_files_independent(left,ends[0]));
+    assert(_lseeki64(copy,0,SEEK_CUR)==1 && _lseeki64(right,0,SEEK_CUR)==2);
+    assert(!_close(copy) && !_close(left) && !_close(right));
+    assert(!_close(ends[0]) && !_close(ends[1]));
+    /* Replace the path while retaining the original identity through two handles. */
+    assert(CopyFileW(L"left",L"replace",TRUE));
+    HANDLE initial=CreateFileW(L"replace", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(initial!=INVALID_HANDLE_VALUE);
+    int held=_open_osfhandle((intptr_t)initial, _O_BINARY | _O_RDONLY);
+    assert(held>=0 && MoveFileW(L"replace",L"moved"));
+    assert(CopyFileW(L"left",L"replace",TRUE));
+    int same=uni_sys_open(L"moved", UNI_OPEN_READ), fresh=uni_sys_open(L"replace", UNI_OPEN_READ);
+    assert(same>=0 && fresh>=0);
+    assert(!uni_task_files_independent(held,same) && uni_task_files_independent(held,fresh));
+    assert(!_close(same) && !_close(fresh) && !_close(held));
+    assert(DeleteFileW(L"replace") && DeleteFileW(L"moved"));
+    int result=uni_generated_main();
+    assert(dispatches==1 && admitted==(argv[1][0]=='1'));
+    return result;
+}
+'''
+
+
+def source(folder):
+    program = folder / 'read.crk'
+    program.write_text(FIXTURE.read_text().replace('fs.read_at(mut right, mut b, offset)',
+                                                  'fs.read(mut right, mut b)'))
+    generated = WindowsReadProbe(checked(program)).generate()[0]
+    call = 'uni_task_group(tasks,count,executor);'
+    assert generated.count(call) == 1
+    return ('#define main uni_generated_main\nstatic int admitted, dispatches;\n' +
+            generated.replace(call, '++dispatches; admitted=executor; ' + call) + '\n#undef main\n' + HOST)
+
+
+class WindowsReadGuardTests(unittest.TestCase):
+    def test_only_groups_without_positioned_reads(self):
+        ir = checked(FIXTURE)
+        self.assertNotIn('uni_task_win_disk_id', WindowsReadProbe(ir).generate()[0])
+        public = CBackend(ir)
+        public.task_file_pair_experiment = True
+        text = public.generate()[0]
+        self.assertIn('uni_task_file_group(', text)
+        self.assertNotIn('uni_task_win_disk_id', text)
+        self.assertNotIn('c_task_file_windows.h', public.runtime_headers)
+        with tempfile.TemporaryDirectory() as temp:
+            probe = source(Path(temp))
+            self.assertIn('uni_task_win_disk_id', probe)
+            self.assertIn('uni_task_file_group(', probe)
+            self.assertNotIn('uni_task_file_requested', probe)
+            self.assertNotIn('#define UNI_FILE_AT 1', probe)
+
+    @unittest.skipUnless(sys.platform != 'win32' and shutil.which('clang'), 'portable Win32 model needs Clang')
+    def test_guard_and_whole_group_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'model.c'
+            path.write_text(MODEL)
+            binary = Path(temp) / 'model'
+            subprocess.run(['clang', '-std=c11', '-O2', '-I', ROOT / 'runtime/c', path, '-o', binary],
+                           check=True, timeout=30)
+            subprocess.run([binary], check=True, timeout=10)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'Windows Clang')
+    def test_native_pool_and_hard_link_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder / 'module.c'
+            path.write_text(source(folder))
+            binary = folder / 'module.exe'
+            subprocess.run(['clang', '-std=c11', '-DUNI_THREADS=2', '-O2', path, *COFF.link_options(),
+                            '-o', binary],
+                           check=True, timeout=60)
+            for name, data in zip(('left', 'right', 'middle', 'last'), (b'ab', b'xy', b'12', b'de')):
+                (folder / name).write_bytes(data)
+            for mode, expected in [('1', b'97 120 49 100\n98 121 50 101\n'), ('0', b'97 120 49 97\n98 121 50 98\n')]:
+                if mode == '0':
+                    (folder / 'last').unlink()
+                    (folder / 'last').hardlink_to(folder / 'left')
+                run = subprocess.run([binary, mode], cwd=folder, capture_output=True, timeout=20)
+                self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))

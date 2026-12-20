@@ -1,0 +1,70 @@
+# Runtime-sized batches
+
+Use `core:work` to divide a runtime-sized range among a fixed set of
+structured tasks. Each task asks for another chunk as soon as it finishes
+the last one. A slow chunk need not hold up admission of other chunks.
+
+```crk test
+import "core:work"
+
+fn squares(jobs: ref work.Batch) -> u64 {
+    mut sum: u64 = 0
+    while true {
+        let chunk = work.claim(jobs)
+        if chunk.start == chunk.end { break }
+        for i in chunk.start..chunk.end { sum += (i as u64) * (i as u64) }
+    }
+    return sum
+}
+
+fn compute(executor: task.Executor, count: u32) -> task.Error!u64 {
+    let jobs = work.batch(count, 7) catch return 0
+    mut result: u64 = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let first = try spawn group, squares(ref jobs)
+        let second = try spawn group, squares(ref jobs)
+        result = try task.join(move first) + try task.join(move second)
+    }
+    return result
+}
+
+test "sum the squares from zero through nine" {
+    assert_equal(try compute(task.sequential(), 10), 285)
+}
+```
+
+Pass `task.parallel(host)` for a native thread pool or the opt-in
+[Wasm worker command](wasm-workers.md). The same code works sequentially.
+A single participant may claim the entire range. Never wait for a peer
+to claim a chunk or use a chunk as proof of a mutable borrow.
+
+## Lifetime and cancellation
+
+- `work.batch(count, grain)` covers `0..count` with two `u32` arguments.
+  A zero count is valid. Zero grain returns `work.Error.ZeroGrain`.
+  Each batch holds one atomic cursor and two scalar bounds in caller
+  storage. It needs no allocator, queue entries or per-job handles.
+- Borrow the same batch by reference. `work.claim(ref jobs)` returns
+  a `work.Chunk` with an inclusive start and exclusive end. The final
+  chunk may be shorter than the grain. An empty chunk means admission
+  has ended. Claims never overlap.
+- `work.cancel(ref jobs)` returns true only for the first successful
+  close of a nonempty remaining range. Cancellation and claims compete
+  on the same atomic word. After a successful stop all later claims
+  are empty and `work.cancelled(ref jobs)` stays true. Already claimed
+  chunks remain the responsibility of their workers.
+- `work.claimed(ref jobs)` counts reserved indices. A worker can still
+  be using them. Join the tasks before consuming the completed results.
+  An early worker return does not reissue its chunk. A worker that wants
+  to stop admission on failure must explicitly call `work.cancel`.
+- Create a new batch for each submission. The batch cannot be copied or
+  reset. A move requires an unborrowed owner. Task-scope cleanup and
+  normal error propagation still apply.
+
+For a cancellation example with nine claimants and different range
+sizes, run the [worker fixture](../../tools/checks/wasm_thread_probe/spawn_batch.crk).
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_batch.crk --workers 8
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_batch.crk --workers 8 --wasm-backend direct
+```

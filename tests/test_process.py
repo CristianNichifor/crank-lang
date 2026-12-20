@@ -339,11 +339,25 @@ static int set_flags(int fd, int op, int flags) {
     return fcntl(fd, op, flags);
 }
 #include <sys/wait.h>
+#include <sys/resource.h>
 static int wait_fault;
 static pid_t check_wait(pid_t child, int *status, int flags) {
     if (wait_fault == 2 && flags == WNOHANG) { errno = EIO; return -1; }
     return waitpid(child, status, flags);
 }
+#ifdef __linux__
+static int request_kill(pid_t child, int sig) {
+    if (wait_fault == 3) { errno = EPERM; return -1; }
+    return kill(child, sig);
+}
+#define kill request_kill
+static int fail_capture;
+static ssize_t store(int fd, const void *data, size_t size) {
+    if (fail_capture) { errno = ENOSPC; return -1; }
+    return write(fd, data, size);
+}
+#define write store
+#endif
 #define waitpid check_wait
 #define clock_gettime(id, ts) (wait_fault == 1 ? -1 : clock_gettime(id, ts))
 #define mkstemp capture
@@ -381,6 +395,70 @@ int main(void) {
         for (int i = 0; i < count; ++i)
             assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
     }
+
+#ifdef __linux__
+    /* If termination is refused, release the pipe readers before the
+       blocking wait. This finite writer cannot finish on a full pipe. */
+    count = 0;
+    wait_fault = 3;
+    uni_u8 refused[20] = "????????";
+    const uni_u8 writer[] = "head\0-c\0" "4194304\0/dev/zero";
+    assert(uni_process_run(writer, sizeof writer, refused, sizeof refused) == -1);
+    assert(!memcmp(refused, "????????", 8));
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+
+    wait_fault = count = 0;
+    uni_u8 bounded[16] = "????????";
+    bounded[8] = 3;
+    const uni_u8 flood[] = "sh\0-c\0head -c 1048576 /dev/zero >&2; head -c 1048576 /dev/zero";
+    assert(uni_process_run(flood, sizeof flood, bounded, sizeof bounded) == 0);
+    for (int i = 0; i < 2; ++i) {
+        assert(lseek(files[i], 0, SEEK_END) == 4);
+        assert(close(files[i]) == 0);
+    }
+
+    /* After exit only the truncation byte is needed from this snapshot. */
+    uni_process_stream final[2] = {{-1, -1, STDOUT_FILENO, 1}, {-1, -1, -1, 0}};
+    assert(uni_process_pipe(final) == 0);
+    assert(write(final[0].writer, "abcd", 4) == 4);
+    assert(uni_process_finish(final) == 0);
+    char rest[4];
+    assert(read(final[0].reader, rest, sizeof rest) == 3 && !memcmp(rest, "bcd", 3));
+    assert(close(final[0].reader) == 0 && close(final[0].writer) == 0);
+
+    /* The backing file belongs to this process. Exceeding its file limit
+       must fail the capture without signalling the host or losing the child. */
+    struct rlimit original;
+    assert(getrlimit(RLIMIT_FSIZE, &original) == 0);
+    struct rlimit small = {8, original.rlim_max};
+    assert(setrlimit(RLIMIT_FSIZE, &small) == 0);
+    assert(signal(SIGXFSZ, SIG_DFL) != SIG_ERR);
+    const uni_u8 too_large[] = "sh\0-c\0printf x >> attempts; exec /usr/bin/printf abcdefghi";
+    count = 0;
+    memset(bounded, '?', 8);
+    bounded[8] = 16;
+    assert(uni_process_run(too_large, sizeof too_large, bounded, sizeof bounded) == -1);
+    assert(!memcmp(bounded, "????????", 8));
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    assert(setrlimit(RLIMIT_FSIZE, &original) == 0);
+    int attempts = open("attempts", O_RDONLY);
+    assert(attempts >= 0 && lseek(attempts, 0, SEEK_END) == 1 && close(attempts) == 0);
+    assert(unlink("attempts") == 0);
+
+    /* Once the first byte arrives, failure must kill and reap, never retry. */
+    count = 0;
+    fail_capture = 1;
+    memset(bounded, '?', 8);
+    const uni_u8 noisy[] = "sh\0-c\0printf x >> log; printf abc; exec sleep 30";
+    assert(uni_process_run(noisy, sizeof noisy, bounded, sizeof bounded) == -1);
+    assert(!memcmp(bounded, "????????", 8));
+    assert(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    for (int i = 0; i < count; ++i)
+        assert(fcntl(files[i], F_GETFD) == -1 && errno == EBADF);
+    int log = open("log", O_RDONLY);
+    assert(log >= 0 && lseek(log, 0, SEEK_END) == 1 && close(log) == 0);
+    assert(unlink("log") == 0);
+#endif
 
     /* The two captures must stay separate even if mkstemp can take fd 0
        and fd 1, and the parent must not acquire new standard streams. */

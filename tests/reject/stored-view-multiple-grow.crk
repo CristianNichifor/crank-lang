@@ -1,0 +1,17 @@
+// expect: E715
+import "base:mem"
+
+type Pair { left: mut []u8, right: mut []u8 }
+
+fn pair(left: mut []u8, right: mut []u8) -> Pair {
+    return Pair { left, right }
+}
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut bytes = try buffer.fill(mut heap, 2, 0 as u8)
+    mut other = [1]u8 { 0 }
+    mut both = pair(mut other[0..], mut bytes[0..])
+    try buffer.grow(mut bytes, 4096)
+    both.right[0] = 1
+}

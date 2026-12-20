@@ -1,13 +1,27 @@
 """Cross-check bindgen's ABI assumptions without target SDKs or a linker."""
-from pathlib import Path
+import ntpath
+from pathlib import Path, PureWindowsPath
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from crank_lang.tooling.bindgen import Unmapped, generate
+from crank_lang.tooling.bindgen import Unmapped, generate, shown
 
 LAYOUT = Path(__file__).resolve().parent / 'fixtures/bindgen/layout.h'
 PROMOTION = LAYOUT.with_name('promotion.h')
+
+
+class BindgenPaths(unittest.TestCase):
+    def test_windows_provenance_round_trips_across_drives(self):
+        base = PureWindowsPath('D:/project/bindings')
+        for header, expected in ((base / 'api.h', 'api.h'), (PureWindowsPath('C:/sdk/api.h'), r'C:\sdk\api.h')):
+            with self.subTest(header=header), patch.object(Path, 'resolve', side_effect=[header, base]), \
+                    patch('crank_lang.tooling.bindgen.os') as windows:
+                windows.path = ntpath
+                saved = shown(header, base)
+                self.assertEqual(saved, expected)
+                self.assertEqual(base / saved, header)
 
 
 @unittest.skipUnless(shutil.which('clang'), 'needs clang')

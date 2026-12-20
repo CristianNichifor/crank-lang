@@ -1,8 +1,7 @@
-"""Run a Crank program over one explicitly granted TCP stream."""
+"""Run a Crank program over explicitly granted TCP streams, sequentially or in one bounded batch."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import errno
-import ipaddress
 import math
 import os
 from pathlib import Path
@@ -24,25 +23,12 @@ from crank_lang.interpreter._network_policy import _NetworkPolicy
 from crank_lang.ir.ir import lower
 from crank_lang.semantics.host_uses import HostUses
 
+if __package__:
+    from ._names import endpoint, named_target
+else:  # crank-stream imports run from this directory, independent of any installed tools package.
+    from _names import endpoint, named_target
+
 CHUNK = 65536
-
-
-def endpoint(text):
-    host, sep, port = text.rpartition(':')
-    if (not sep or not port.isascii() or not port.isdecimal() or port.startswith('0')
-            or len(port) > 5 or int(port) > 65535):
-        raise ValueError('expected a numeric endpoint with a port from 1 to 65535')
-    if '%' in host:
-        raise ValueError('scoped endpoints are unsupported')
-    if host.startswith('[') and host.endswith(']'):
-        address = ipaddress.IPv6Address(host[1:-1])
-        if address.ipv4_mapped is not None:
-            raise ValueError('mapped IPv6 endpoints require separate IPv4 authority')
-    else:
-        address = ipaddress.IPv4Address(host)
-    if address.is_unspecified:
-        raise ValueError('wildcard addresses are unsupported')
-    return address.packed + int(port).to_bytes(2, 'big')
 
 
 def peer_grant(text):
@@ -112,8 +98,43 @@ def listen_once(local, policy, timeout):
         yield accepted
 
 
+def _pipe_available(fd):
+    # CPython on Windows. Peek the private pipe without consuming any bytes.
+    import _winapi
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fd)
+    return lambda: _winapi.PeekNamedPipe(handle)[0]
+
+
+def _request_reader(reader):
+    if os.name == 'nt':
+        available = _pipe_available(reader.fileno())
+
+        def read(size, budget):
+            try:
+                count = available()
+            except BrokenPipeError:
+                return b''
+            if not count:
+                time.sleep(min(budget, 0.01))
+                return None
+            # This pipe has a single reader. Leave any payload for the relay.
+            return reader.read(min(size, count))
+    else:
+        poll = select.poll()
+        poll.register(reader, select.POLLIN)
+
+        def read(size, budget):
+            if poll.poll(math.ceil(1000 * budget)):
+                return reader.read(size)
+            return None
+
+    return read
+
+
 class EndpointGrant:
-    """One launch, one frame and at most one socket attempt. POSIX only."""
+    """One launch, one frame and at most one socket attempt."""
 
     def __init__(self, peer, local):
         self.peer = endpoint(peer)
@@ -121,6 +142,14 @@ class EndpointGrant:
         if self.local and len(self.local) != len(self.peer):
             raise ValueError('listener and peer must use the same address family')
         self.used = False
+
+    def frame(self):
+        # Compare the complete canonical frame, including family lengths and
+        # padding. Only the trusted grant bytes can reach a socket operation.
+        def slot(value):
+            return bytes([len(value)]) + value.ljust(18, b'\0')
+
+        return bytes([2 if self.local else 1]) + slot(self.peer) + slot(self.local)
 
     def open(self, resources, child, timeout, idle):
         if self.used:
@@ -143,19 +172,13 @@ class EndpointGrant:
             except subprocess.TimeoutExpired:
                 pass
 
-        # Compare the complete canonical frame, including family lengths and
-        # padding. Only the trusted grant bytes can reach a socket operation.
-        def slot(value):
-            return bytes([len(value)]) + value.ljust(18, b'\0')
-
-        expected = bytes([2 if self.local else 1]) + slot(self.peer) + slot(self.local)
+        expected = self.frame()
         frame = bytearray()
-        poll = select.poll()
-        poll.register(child.stdout, select.POLLIN)
+        read = _request_reader(child.stdout)
         while len(frame) < len(expected):
-            if not poll.poll(math.ceil(1000 * remaining())):
+            chunk = read(len(expected) - len(frame), remaining())
+            if chunk is None:
                 continue
-            chunk = child.stdout.read(len(expected) - len(frame))
             if not chunk:
                 child.stdin.close()
                 finish_failure()
@@ -184,6 +207,156 @@ class EndpointGrant:
         resume = start + (time.monotonic() - setup)
         child.stdin.write(b'\0')
         return stream, resume
+
+
+class EndpointBatch:
+    """One bounded POSIX guest session, one live TCP stream, a fixed grant order."""
+
+    def __init__(self, peers, local):
+        self.grants = tuple(EndpointGrant(peer, local) for peer in peers)
+        if not 2 <= len(self.grants) <= 8:
+            raise ValueError('expected two to eight batch grants')
+        self.used = False
+
+    def serve(self, child, timeout):
+        if self.used:
+            raise PermissionError('batch grant consumed')
+        self.used = True
+        deadline = time.monotonic() + timeout
+
+        def remaining():
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise TimeoutError('batch deadline expired')
+            return budget
+
+        read = _request_reader(child.stdout)
+        writable = select.poll()
+        writable.register(child.stdin, select.POLLOUT)
+        os.set_blocking(child.stdin.fileno(), False)
+
+        def reply(data):
+            view = memoryview(data)
+            while view:
+                if not writable.poll(math.ceil(1000 * remaining())):
+                    continue
+                remaining()
+                count = child.stdin.write(view)
+                if count:
+                    view = view[count:]
+
+        def receive(size):
+            frame = bytearray()
+            while len(frame) < size:
+                chunk = read(size - len(frame), remaining())
+                if chunk is None:
+                    continue
+                if not chunk:
+                    raise PermissionError('incomplete batch operation')
+                frame.extend(chunk)
+            return bytes(frame)
+
+        def accept(grant, server, scope, active):
+            policy = _NetworkPolicy(local=[grant.local], peers=[grant.peer])
+            local = policy.bind(grant.local)
+            if server is None:
+                family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
+                server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
+                if family == socket.AF_INET6:
+                    server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
+                policy.listener(local, wire(server, server.getsockname()))
+                server.listen(1)
+            listener = policy.listener(local, wire(server, server.getsockname()))
+            server.settimeout(remaining())
+            stream, address = server.accept()
+            active.enter_context(stream)
+            check_tcp(stream)
+            if wire(stream, stream.getsockname()) != listener.local:
+                raise PermissionError('accepted local endpoint differs')
+            listener.accept(wire(stream, address))
+            listener.accept(wire(stream, stream.getpeername()))
+            return server, stream
+
+        def run(scope, active):
+            server = stream = None
+            index = 0
+            while True:
+                opcode = read(1, remaining())
+                if opcode is None:
+                    continue
+                if not opcode:
+                    if not index:
+                        raise PermissionError('missing batch request')
+                    return
+                if opcode in (b'\1', b'\2'):
+                    if stream is not None or index >= len(self.grants):
+                        raise PermissionError('batch already connected or grants exhausted')
+                    grant = self.grants[index]
+                    frame = opcode + receive(38)
+                    if frame != grant.frame():
+                        raise PermissionError('batch request differs from next grant')
+                    index += 1
+                    remaining()
+                    if grant.local:
+                        server, stream = accept(grant, server, scope, active)
+                        if index == len(self.grants):
+                            server.close()
+                    else:
+                        stream = active.enter_context(outbound_stream(
+                            grant.peer, _NetworkPolicy(outbound=[grant.peer]), remaining()))
+                    reply(b'\0')
+                    continue
+                if opcode == b'\5':
+                    if stream is None:
+                        raise PermissionError('no active batch connection')
+                    active.close()
+                    stream = None
+                    reply(b'\0\0\0')
+                    continue
+                if opcode not in (b'\3', b'\4'):
+                    raise PermissionError('invalid batch operation')
+                size = int.from_bytes(receive(2), 'big')
+                if not size:
+                    raise PermissionError('empty batch transfer')
+                # Drain a complete bounded write before replying, even on refusal.
+                # Otherwise the guest may still be blocked filling the command pipe.
+                if opcode == b'\4':
+                    data = receive(size)
+                if stream is None:
+                    raise PermissionError('no active batch connection')
+                if opcode == b'\3':
+                    stream.settimeout(remaining())
+                    data = stream.recv(size)
+                    reply(b'\0' + len(data).to_bytes(2, 'big') + data)
+                else:
+                    stream.settimeout(remaining())
+                    count = stream.send(data)
+                    if not count:
+                        raise BrokenPipeError('no TCP write progress')
+                    reply(b'\0' + count.to_bytes(2, 'big'))
+
+        try:
+            with ExitStack() as scope, ExitStack() as active:
+                run(scope, active)
+        except OSError as exc:
+            # One error terminates the whole batch. Never read or retry another
+            # command after an uncertain transfer. Give the guest time to clean up.
+            code = 1 if isinstance(exc, PermissionError) else 2 if isinstance(exc, TimeoutError) else 3
+            try:
+                # A deadline can expire partway through a reply. Never append
+                # an error byte that the guest could mistake for TCP payload.
+                if time.monotonic() < deadline:
+                    child.stdin.write(bytes([code]))
+            except BrokenPipeError:
+                pass
+            child.stdin.close()
+            try:
+                child.wait(timeout=min(1, max(0, deadline - time.monotonic())))
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        return child.wait(timeout=remaining())
 
 
 def check_listener(stream):
@@ -234,12 +407,10 @@ def read_share(available, read, deadline):
 def shared_socket(deadline):
     # CPython on Windows. The parent targets this process with socket.share(pid)
     # and writes the record on a dedicated pipe. Never parse a socket handle.
-    import _winapi
     import msvcrt
 
-    handle = msvcrt.get_osfhandle(0)
     msvcrt.setmode(0, os.O_BINARY)
-    record = read_share(lambda: _winapi.PeekNamedPipe(handle)[0], lambda n: os.read(0, n), deadline)
+    record = read_share(_pipe_available(0), lambda n: os.read(0, n), deadline)
     return socket.fromshare(record)
 
 
@@ -292,7 +463,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
             yield accepted
 
 
-def program(path, target, network=False):
+def program(path, target, network=False, scratch=False):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
@@ -308,18 +479,22 @@ def program(path, target, network=False):
     if not network and 'network' in used:
         raise PermissionError('core:net requires an explicit --network grant')
     denied = used - {'input', 'output', 'network'}
+    if scratch:
+        denied.discard('files')
     if denied or typed.source_native_only_token is not None:
         raise PermissionError('stream program has forbidden effects: ' +
                               ', '.join(sorted(denied) or ['native-only feature']))
     return typed
 
 
-def command(path, backend, folder, pipes=None, request=False):
+def command(path, backend, folder, pipes=None, request=False, scratch=False):
     if backend == 'interpreter':
-        mode = ['--request'] if request else []
+        mode = ['--batch'] if request == 2 else ['--request'] if request else []
+        if scratch:
+            mode.append('--scratch-files')
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
-    typed = program(path, target, pipes is not None)
+    typed = program(path, target, pipes is not None, scratch)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder)
@@ -330,7 +505,8 @@ def command(path, backend, folder, pipes=None, request=False):
             build(typed, folder, target='native', _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
-    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
+    files = [(ROOT / 'runtime/js/wasm-node-files.mjs').as_uri()] if scratch else []
+    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder, *files]
 
 
 class NetworkPipes:
@@ -402,7 +578,7 @@ class RequestBody:
                     raise ConnectionError('cannot finish TCP request') from exc
 
 
-def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
+def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None, cancelled=None):
     """Two independent, bounded queues. Never change the caller's socket mode."""
     start = time.monotonic() if start is None else start
     end = start + timeout
@@ -413,6 +589,8 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
 
     def remaining(progress=False):
         nonlocal idle_end
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('parallel session cancelled')
         now = time.monotonic()
         if now >= min(end, idle_end):
             raise timeout_error()
@@ -430,8 +608,10 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
         budget = remaining()
         if child.stdout.closed and not outgoing:
             try:
-                return child.wait(timeout=budget)
+                return child.wait(timeout=budget if cancelled is None else min(budget, 0.25))
             except subprocess.TimeoutExpired:
+                if cancelled is not None:
+                    continue  # check cancellation and the absolute deadline again
                 raise timeout_error() from None
         poll = select.poll()
         events = 0
@@ -480,7 +660,7 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
                 continue
 
 
-def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None):
+def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
     """Relay one owned connection where socket polling cannot include pipes.
 
     Each pump holds at most one chunk. Killing the guest releases blocking pipe
@@ -488,7 +668,7 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
     """
     import threading
 
-    start = time.monotonic()
+    start = time.monotonic() if start is None else start
     end = start + timeout
     idle_end = end if idle_timeout is None else start + idle_timeout
     stopped = threading.Event()
@@ -584,22 +764,140 @@ def stop(signum, frame):
     raise SystemExit(128 + signum)
 
 
-def main():
+def run_session(args, path, transfer, session, stream=None, grant=None):
+    """Use fresh pipes, build directory and guest process for one launch."""
+    if args.connect is not None:
+        policy = peer_grant(args.peer)
+        destination = policy.connect(endpoint(args.connect))
+    request = 2 if isinstance(grant, EndpointBatch) else grant is not None
+    prepared = prepare_session(args, path, session, request)
+    if args.connect is not None:
+        stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+    return exchange(args, transfer, session, prepared, stream, grant)
+
+
+def prepare_session(args, path, session, request):
+    # Reject a missing grant or forbidden effect before initiating
+    # an outbound connection or relaying any inherited peer bytes.
+    scratch = getattr(args, 'scratch_files', False)
+    if args.backend == 'interpreter':
+        program(path, 'native', args.network, scratch)
+    tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
+    pipes = NetworkPipes(session) if args.network else None
+    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request, scratch)
+    # Never make the compiler outputs accessible via the guest directory token.
+    cwd = tmp
+    if scratch:
+        cwd = Path(tmp) / 'scratch'
+        cwd.mkdir(mode=0o700)
+    return argv, cwd, pipes
+
+
+def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled=None):
+    argv, cwd, pipes = prepared
+    guest = pipes.launch(argv, cwd) if pipes else subprocess.Popen(
+        argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
+    with guest as child:
+        try:
+            if isinstance(grant, EndpointBatch):
+                status = grant.serve(child, args.timeout)
+                return status if status >= 0 else 128 - status
+            options = {}
+            if cancelled is not None:
+                options['cancelled'] = cancelled
+            if grant is not None:
+                stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
+            status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
+            return status if status >= 0 else 128 - status
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def serve_parallel(args, path, transfer, listener, peers):
+    """Admit the whole ordered list before starting any guest. Join in grant order."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    cancelled = Event()
+    with ExitStack() as batch:
+        prepared = [prepare_session(args, path, batch, False) for _ in peers]
+        streams = [batch.enter_context(granted_stream(os.dup(listener.fileno()), peer,
+                                                     args.accept_local, args.timeout))
+                   for peer in peers]
+
+        def run_one(stream, job):
+            # Close promptly on completion even while another peer is stalled.
+            with stream:
+                if cancelled.is_set():
+                    raise InterruptedError('parallel session cancelled')
+                return exchange(args, transfer, batch, job, stream, cancelled=cancelled)
+
+        with ThreadPoolExecutor(max_workers=len(peers)) as pool:
+            try:
+                jobs = [pool.submit(run_one, stream, job) for stream, job in zip(streams, prepared)]
+                # All admitted guests complete, even on a sibling failure.
+                wait(jobs)
+                return next((code for job in jobs if (code := job.result())), 0)
+            except BaseException:
+                cancelled.set()
+                raise
+
+
+def serve_peers(args, path, transfer):
+    # Validate the entire ordered grant list before the first accept. A later
+    # grant never authorizes an earlier connection, even from the same IP.
+    peers = [args.peer, *args.next_peer]
+    local = endpoint(args.accept_local)
+    remotes = [endpoint(peer) for peer in peers]
+    if any(len(remote) != len(local) for remote in remotes):
+        raise ValueError('listener and peer must use the same address family')
+    if len(set(remotes)) != len(peers):
+        raise ValueError('each peer may be granted only once')
+    with socket.socket(fileno=args.fd) as listener:
+        listener.set_inheritable(False)
+        if args.parallel_peers:
+            return serve_parallel(args, path, transfer, listener, peers)
+        for peer in peers:
+            # granted_stream owns and closes this duplicate, restoring the
+            # shared blocking mode before any guest executes.
+            with ExitStack() as session:
+                stream = session.enter_context(granted_stream(os.dup(listener.fileno()), peer,
+                                                              args.accept_local, args.timeout))
+                status = run_session(args, path, transfer, session, stream)
+            if status:
+                return status
+    return 0
+
+
+def main(*, _windows_requests=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
+    parser.add_argument('--name-record', action='append', metavar='NAME=ENDPOINT',
+                        help='pin a service to a numeric endpoint (repeatable, no DNS)')
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument('--fd', type=int, help='inherited TCP descriptor (POSIX only, 3 or higher)')
     transport.add_argument('--shared-socket', choices=('blocking', 'nonblocking'),
                            help='read socket.share bytes from stdin and restore this mode (Windows only)')
+    transport.add_argument('--connect-name', metavar='NAME:PORT',
+                           help='connect once through an exact --name-record matching --peer')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     transport.add_argument('--guest-dial', action='store_true',
                            help='allow net.dial once to --peer (POSIX, requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (POSIX, requires --network)')
+    parser.add_argument('--also-peer', action='append', metavar='PEER',
+                        help='authorize another exact peer in this guest batch (POSIX, up to 7 times)')
+    parser.add_argument('--scratch-files', action='store_true',
+                        help='grant a fresh temporary working directory per session (Linux)')
     parser.add_argument('--network', action='store_true',
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
-    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
+    parser.add_argument('--accept-local', help='accept on a listener bound to this exact IP:port')
+    parser.add_argument('--parallel-peers', action='store_true',
+                        help='admit the whole ordered listener grant list and run one guest per peer concurrently')
+    parser.add_argument('--next-peer', action='append', metavar='PEER',
+                        help='accept one more exact peer in order (POSIX listener, up to 7 times)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--request-bytes', type=int, metavar='N',
@@ -607,6 +905,17 @@ def main():
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.connect_name is not None:
+        if not args.name_record:
+            parser.error('--connect-name requires --name-record')
+        try:
+            args.connect = named_target(args.connect_name, args.name_record, args.peer)
+        except (ValueError, PermissionError) as exc:
+            parser.error(str(exc))
+    elif args.name_record:
+        parser.error('--name-record requires --connect-name')
+    if args.scratch_files and (not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir()):
+        parser.error('--scratch-files requires Linux with /proc/self/fd')
     if os.name == 'nt':
         if args.fd is not None:
             parser.error('Windows requires --shared-socket instead of --fd')
@@ -618,18 +927,31 @@ def main():
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     request = args.guest_dial or args.guest_listen is not None
-    if request and (os.name != 'posix' or not args.network):
+    # Private target tests only until the Windows transport is verified.
+    if request and (not args.network or (os.name == 'nt' and not _windows_requests)):
         parser.error('guest endpoint requests require POSIX and --network')
     if args.network and args.backend not in ('native', 'interpreter'):
         parser.error('--network requires the interpreter or native backend')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
+    if args.parallel_peers and not args.next_peer:
+        parser.error('--parallel-peers requires --next-peer')
+    if args.next_peer:
+        if args.fd is None or args.accept_local is None:
+            parser.error('--next-peer requires --fd and --accept-local')
+        if len(args.next_peer) > 7:
+            parser.error('at most 7 --next-peer grants are allowed')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
     # can truncate a large argument to a different inherited descriptor.
     if args.fd is not None and not 3 <= args.fd <= 2147483647:
         parser.error('use an fd between 3 and 2147483647')
     if args.request_bytes is not None and not 0 <= args.request_bytes < 1 << 64:
         parser.error('use a request size between 0 and 18446744073709551615 bytes')
+    if args.also_peer:
+        if os.name != 'posix' or not request:
+            parser.error('--also-peer requires POSIX and --guest-dial or --guest-listen')
+        if args.request_bytes is not None or args.idle_timeout is not None:
+            parser.error('batch requests use --timeout only')
     if not 0 < args.timeout <= 86400:
         parser.error('use a timeout in (0, 86400]')
     if args.idle_timeout is not None and not 0 < args.idle_timeout <= 86400:
@@ -638,36 +960,18 @@ def main():
     signal.signal(signal.SIGINT, stop)
     try:
         path = args.source.resolve()
+        if args.next_peer:
+            return serve_peers(args, path, transfer)
         with ExitStack() as session:
-            if request:
+            stream = grant = None
+            if args.also_peer:
+                grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen)
+            elif request:
                 grant = EndpointGrant(args.peer, args.guest_listen)
             elif args.connect is None:
                 stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local,
                                                               args.timeout, args.shared_socket))
-            else:
-                policy = peer_grant(args.peer)
-                destination = policy.connect(endpoint(args.connect))
-            # Reject a missing grant or forbidden effect before initiating
-            # an outbound connection or relaying any inherited peer bytes.
-            if args.backend == 'interpreter':
-                program(path, 'native', args.network)
-            tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
-            pipes = NetworkPipes(session) if args.network else None
-            argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request)
-            if args.connect is not None:
-                stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
-            guest = pipes.launch(argv, tmp) if pipes else subprocess.Popen(
-                argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
-            with guest as child:
-                try:
-                    options = {}
-                    if request:
-                        stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
-                    status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
-                    return status if status >= 0 else 128 - status
-                finally:
-                    if child.poll() is None:
-                        child.kill()
+            return run_session(args, path, transfer, session, stream, grant)
     except (OSError, ValueError, subprocess.SubprocessError, Fault) as exc:
         parser.exit(1, f'connected stream: {exc}\n')
 

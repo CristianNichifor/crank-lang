@@ -1,0 +1,6 @@
+// expect: E223
+trait Hash { fn hash(self: ref Self) -> u64 }
+enum Event { Stop, Point { label: str } }
+impl Equal for Event from fields
+impl Hash for Event from fields
+fn main() {}

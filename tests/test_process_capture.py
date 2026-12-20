@@ -50,6 +50,9 @@ fn main(host: Host) -> process.Error!void {
 CHILD = r'''from pathlib import Path
 import sys
 assert sys.argv[1:] == ["", "literal %PATH% & café"]
+if sys.platform == "linux":
+    import os, stat
+    assert all(stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in (1, 2))
 with Path("launches").open("ab") as log:
     log.write(b"x")
 sys.stderr.buffer.write(b"E" * 4096 + b"F")
@@ -64,6 +67,79 @@ EXPECTED = """37 1 0 true true
 
 
 class CaptureTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
+    def test_file_size_limit_is_a_capture_failure_even_with_default_sigxfsz(self):
+        subprocess.run([sys.executable, "-c", r"""
+import os
+import resource
+import signal
+import tempfile
+from crank_lang.interpreter import os_process
+
+with tempfile.TemporaryDirectory() as folder:
+    os.chdir(folder)
+    signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+    signals = {signal.SIGXFSZ}
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (8, 8))
+    for blocked in (False, True):
+        if blocked:
+            signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+            signal.raise_signal(signal.SIGXFSZ)
+        handles = bytearray(b"????????") + (16).to_bytes(8, "little")
+        words = b'sh\0-c\0printf x >> attempts; printf abcdefghi >&2; exec sleep 30\0'
+        assert os_process.run(words, handles) == os_process.FAILED
+        assert handles[:8] == b"????????"
+        assert signal.getsignal(signal.SIGXFSZ) == signal.SIG_DFL
+        assert (signal.SIGXFSZ in signal.pthread_sigmask(signal.SIG_BLOCK, set())) == blocked
+        assert (signal.SIGXFSZ in signal.sigpending()) == blocked
+        assert os.stat("attempts").st_size == 1
+        os.unlink("attempts")
+        try:
+            os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        else:
+            raise AssertionError("child not reaped")
+"""], cwd=ROOT, check=True, timeout=10)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
+    def test_limit_caps_both_files_and_discards_excess_without_blocking(self):
+        child = b"""import os, threading
+def flood(fd):
+    for _ in range(256):
+        assert os.write(fd, bytes([fd]) * 4096) == 4096
+thread = threading.Thread(target=flood, args=(1,))
+thread.start()
+flood(2)
+thread.join()
+"""
+        for limit in (0, 3, 4096, (1 << 63) + 1):
+            handles = bytearray(8) + (10000).to_bytes(4, "little") + limit.to_bytes(8, "little")
+            command = os.fsencode(sys.executable) + b"\0-c\0" + child + b"\0"
+            self.assertEqual(os_process.run(command, handles), 0)
+            for i in range(2):
+                fd = int.from_bytes(handles[4*i:4*i+4], "little")
+                try:
+                    size = min(limit + 1, 1 << 20)
+                    self.assertEqual(os.fstat(fd).st_size, size)
+                    self.assertEqual(os.read(fd, size), bytes([i + 1]) * size)
+                finally:
+                    os.close(fd)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux bounded capture")
+    def test_failed_write_reaps_and_does_not_retry(self):
+        handles = bytearray(b"????????") + (3).to_bytes(8, "little")
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "log"
+            command = b"sh\0-c\0echo $$ >> \"$1\"; printf abc >&2; exec sleep 30\0sh\0" + os.fsencode(log) + b"\0"
+            with patch.object(os, "write", side_effect=OSError("disk full")):
+                self.assertEqual(os_process.run(command, handles), os_process.FAILED)
+            self.assertEqual(handles[:8], b"????????")
+            pid, = log.read_text().splitlines()
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(int(pid), os.WNOHANG)
+
     def test_reads_at_most_the_limit_and_one_byte_per_stream(self):
         def capture(words, handles):
             handles[:] = (41).to_bytes(4, "little") + (42).to_bytes(4, "little")

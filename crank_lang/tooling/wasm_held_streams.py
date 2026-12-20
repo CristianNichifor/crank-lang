@@ -114,6 +114,10 @@ class HeldFilter:
         No guest borrow survives a yield. Keep both host owners available
         exclusively until the iterator terminates or the caller closes it.
         """
+        deadline = self._deadline(limit, timeout_ms, frames, cancel)
+        yield from self._steps_until(source, destination, limit, deadline, frames, cancel)
+
+    def _deadline(self, limit, timeout_ms, frames, cancel):
         if type(limit) is not int or not 1 <= limit <= MAX_CHUNK:
             raise ValueError(f'limit must be 1..{MAX_CHUNK}')
         if type(timeout_ms) is not int or not 1 <= timeout_ms <= 60_000:
@@ -122,8 +126,10 @@ class HeldFilter:
             raise ValueError('frames must be a positive integer')
         if self.cancellable != (cancel is not None):
             raise ValueError('supply a cancellation pollable exactly when built with cancellable=True')
+        return monotonic_ns() + timeout_ms * 1_000_000
+
+    def _steps_until(self, source, destination, limit, deadline, frames, cancel):
         cancellation = (cancel,) if self.cancellable else ()
-        deadline = monotonic_ns() + timeout_ms * 1_000_000
         consumed = accepted = 0
         for _ in range(frames):
             prefix = bytearray()
@@ -185,16 +191,28 @@ class HeldFilter:
 
     def transfer(self, source, destination, limit, timeout_ms, *, frames=1, cancel=None):
         """Run synchronously, backing off when a ready stream cannot progress."""
-        for progress in self.steps(source, destination, limit, timeout_ms, frames=frames, cancel=cancel):
+        deadline = self._deadline(limit, timeout_ms, frames, cancel)
+        return self._transfer_until(source, destination, limit, deadline, frames, cancel)
+
+    def _transfer_until(self, source, destination, limit, deadline, frames, cancel):
+        for progress in self._steps_until(source, destination, limit, deadline, frames, cancel):
             if progress.status != 'would-block':
                 return progress
             sleep(0.001)
 
 
-def run_filter(args):
-    """Compile first, then lend inherited streams to a bounded WASI session."""
-    if not args.allow_stdin or not args.allow_stdout:
-        raise ValueError('run-wasi-filter requires --allow-stdin and --allow-stdout')
+def run_filter(args, parser):
+    """Compile first, then lend streams to a bounded WASI session."""
+    if args.preopen_files is not None:
+        if args.allow_stdin or args.allow_stdout:
+            parser.error('--preopen-files excludes --allow-stdin and --allow-stdout')
+        from .wasm_preopen_streams import _check_names
+        src, name, dst, output = args.preopen_files
+        if not src or not dst:
+            raise ValueError('--preopen-files requires two explicit directory paths')
+        _check_names(name, output)
+    elif not (args.allow_stdin and args.allow_stdout):
+        parser.error('both --allow-stdin and --allow-stdout are required without --preopen-files')
     if args.frames < 1:
         raise ValueError('--frames must be a positive integer')
     if not 1 <= args.limit <= MAX_CHUNK:
@@ -210,14 +228,14 @@ def run_filter(args):
         raise ValueError('run-wasi-filter requires WASI 0.2 support in Wasmtime (tested with wasmtime==51.0.0)')
     binary = build_filter(args.file, backend=args.wasm_backend, read_some=args.read_some)
     try:
-        progress = _transfer_stdio(wasmtime, component, binary, args)
+        progress = _transfer_session(wasmtime, component, binary, args)
     except (wasmtime.WasmtimeError, wasmtime.Trap) as error:
         raise ValueError(f'WASI filter failed: {error}') from error
     print(json.dumps(vars(progress)), file=sys.stderr)
     return 0 if progress.status in ('complete', 'eof') and progress.consumed == progress.accepted else 1
 
 
-def _transfer_stdio(wasmtime, component, binary, args):
+def _transfer_session(wasmtime, component, binary, args):
     options = wasmtime.Config()
     options.consume_fuel = True
     engine = wasmtime.Engine(options)
@@ -226,6 +244,9 @@ def _transfer_stdio(wasmtime, component, binary, args):
     with wasmtime.Store(engine) as store:
         store.set_fuel(20_000_000)
         config = wasmtime.WasiConfig()
+        if args.preopen_files is not None:
+            from .wasm_preopen_streams import transfer_files
+            return transfer_files(engine, linker, store, config, binary, args)
         config.inherit_stdin()
         config.inherit_stdout()
         store.set_wasi(config)

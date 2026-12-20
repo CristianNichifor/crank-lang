@@ -52,7 +52,7 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               write_profile_evidence)
 
 # Internal test switches. Public read scheduling is selected per build
-# through parallel_file_threads and never installs a cancellation adapter.
+# through parallel_file_threads. Only file_read_deadlines installs the public deadline adapter.
 TASK_FILE_PAIR_EXPERIMENT = False
 TASK_FILE_CANCEL_EXPERIMENT = False
 
@@ -265,7 +265,9 @@ def without_unused_random(ir):
 class CBackend(NativeBoundsFacts):
     # --memory-limit in bytes; build() sets it before generate().
     memory_limit = None
-    # Session factories bypass __init__. They always use scalar SIMD emission.
+    # Session factories bypass __init__ and build(). They use ordinary scalar
+    # emission without test coverage, including when reusing native objects.
+    native_lines = None
     _native_vector_add_widths = ()
     _native_vector_compare_widths = ()
     _native_simd_int = False
@@ -3128,11 +3130,14 @@ class CBackend(NativeBoundsFacts):
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
         previous_store = None
-        group_context = (file_group, []) if file_group is not None else None
-        single = None
-        if self.task_file_cancel_experiment and file_group is None:
-            from crank_lang.backends.c.task_file_single import single_read, emit_single_read
-            single = single_read(body, self)
+        single = deadline = None
+        if self.task_file_cancel_experiment:
+            from crank_lang.backends.c.task_file_single import DeadlineGroup, single_read, emit_single_read
+            if isinstance(file_group, DeadlineGroup):
+                deadline, file_group = file_group, file_group.group
+            elif file_group is None:
+                single = single_read(body, self)
+        group_context = (file_group, [], deadline) if file_group is not None else None
         for i, n in enumerate(body):
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
@@ -3176,12 +3181,12 @@ class CBackend(NativeBoundsFacts):
         counters = ["uni_live_allocations", *(["uni_native_provider_runtime.live_allocations"] if self.provider_enabled else [])]
         return " + ".join(map(self.counter_value, counters))
 
-    def task_spawn(self, n, file_executor=None):
+    def task_spawn(self, n, file_executor=None, deadline=None):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
         An ordinary pooled callee makes no observable effect (semantics/drop_calls.why_on_caller): it may
         allocate from the system heap and return an owned value, so the result is the same on any thread.
-        A validated file read group instead supplies its executor and waits on the runtime guard. A read-only
+        A validated file group instead supplies its executor and waits on the runtime guard. A read-only
         or mut parameter, such as a capture of a closure specialisation, travels as a pointer into
         the caller's frame, which outlives the task. The frame lives in the caller's block, which waits for
         the task before any statement that can leave it (the task_wait attribute)."""
@@ -3229,6 +3234,15 @@ class CBackend(NativeBoundsFacts):
         self.line(condition)
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
+        # A library can receive either executor at runtime. A sequential
+        # spawn must finish before the next spawn evaluates its arguments.
+        if file_executor is None:
+            executor = self.env[n.attrs["task_parallel"]]
+            self.line(f"if (!{executor}) uni_task_run_{key}(&{frame}.task);")
+        # In the private experiment, no host control means a call at this spawn,
+        # before the next deadline refresh. Never replay it at the wait.
+        if deadline and not self.file_read_deadlines:
+            self.line(f"if (!uni_task_file_requested) {local} = {call(values)};")
         self.line("#else")
         self.line(f"{local} = {call(values)};")
         self.line("#endif")
@@ -3237,7 +3251,7 @@ class CBackend(NativeBoundsFacts):
         self.env[n.value] = local
         if file_executor is not None:
             return frame, local, file_executor
-        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, self.env[n.attrs["task_parallel"]])
+        self.__dict__.setdefault("task_frames", {})[n.value] = (frame, local, executor)
 
     def lent_address(self, node, target):
         """What a mut parameter takes: the address of the place, or a descriptor of a slice."""
@@ -3247,28 +3261,65 @@ class CBackend(NativeBoundsFacts):
         return pointer
 
     def task_wait(self, handles):
-        """Runs the consecutive spawns of one batch: a single submission, then their results."""
+        """Submit a parallel group once. Sequential frames already hold their results."""
         frames = [self.task_frames.pop(handle) for handle in handles]
+        executor = frames[0][2]
         group = self.fresh("task_group")
         self.line("#if UNI_THREADS")
         self.line(f"uni_task *{group}[] = {{{', '.join(f'&{frame}.task' for frame, _, _ in frames)}}};")
-        self.line(f"uni_task_group({group}, {len(frames)}, {frames[0][2]});")
+        self.line(f"if ({executor}) uni_task_group({group}, {len(frames)}, {executor});")
         for frame, local, _ in frames:
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
-    def task_file_wait(self, frames):
-        """Finish all reads and publish every result before the first implicit join."""
+    # One access mode per build. Select the IR query and rights bit together.
+    parallel_file_writes = False
+    task_file_target = "!defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
+
+    def task_file_identity(self):
+        return self.runtime_text("c_task_file_identity.h")
+
+    def task_file_groups(self, fn):
+        if self.parallel_file_writes:
+            from crank_lang.semantics.task_file_writes import native_file_write_groups
+            return native_file_write_groups(fn.children, self.ir)
+        from crank_lang.semantics.task_file_candidates import native_file_read_groups
+        deadline_group = None
+        if self.task_file_cancel_experiment:
+            from crank_lang.backends.c.task_file_single import deadline_group
+        return native_file_read_groups(fn.children, self.ir, deadline_group=deadline_group)
+
+    def task_file_wait(self, frames, deadline=None):
+        """Finish all operations and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         count = len(frames)
-        files = [self.temporary(Ty("i32"), f"{frame}.a0->f_handle") for frame, _, _ in frames]
+        if deadline and self.file_read_deadlines:
+            # Lend a fresh caller-owned control through the synchronous group wait.
+            # A frozen test clock needs no host checks and retains ordinary reads.
+            control, previous = self.fresh("read_group"), self.fresh("previous_group")
+            self.line(f"uni_task_file_control {control} = {{0}};")
+            self.line(f"uni_task_file_control *{previous} = "
+                      f"uni_task_file_group_enter(&{control}, {self.env[deadline.clock]});")
+        elif deadline:
+            self.line("if (uni_task_file_requested) {")
+            self.indent += 1
+        # The generated deadline gate prepends its captured expiry flag.
+        argument = "a1" if deadline else "a0"
+        files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle") for frame, _, _ in frames]
         # Check all rights before a single identity query. On refusal each
         # bundled function still performs its own rights check in spawn order.
-        rights = " & ".join(f"{frame}.a0->f_rights" for frame, _, _ in frames)
-        executor = f"({frames[0][2]} && ({rights} & 1u))"
+        rights = " & ".join(f"{frame}.{argument}->f_rights" for frame, _, _ in frames)
+        executor = f"({frames[0][2]} && ({rights} & {2 if self.parallel_file_writes else 1}u))"
         if self.task_file_cancel_experiment:
             slots = ", ".join(f"&{frame}.slot" for frame, _, _ in frames)
-            executor = f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor})"
+            clock, limit = "0", "0"
+            if deadline:
+                clock, limit = self.env[deadline.clock], self.env[deadline.limit]
+                live = " && ".join(f"!{frame}.a0" for frame, _, _ in frames)
+                executor = f"({live} && {executor})"
+            scope_only = int(deadline is not None and self.file_read_deadlines)
+            executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
+                        f"{clock}, {limit}, {scope_only})")
         if count == 2:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
@@ -3277,8 +3328,16 @@ class CBackend(NativeBoundsFacts):
             tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
             self.line(f"uni_task *{group}[] = {{{tasks}}};")
             self.line(f"uni_task_file_group({group}, (int[]){{{', '.join(files)}}}, {count}, {executor});")
-        for frame, local, _ in frames:
+        for i, (frame, local, _) in enumerate(frames):
             self.line(f"{local} = {frame}.result;")
+            if deadline:
+                cancelled, expired = deadline.tags[i]
+                self.line(f"{local}.failed = uni_task_file_outcome({frame}.slot, {local}.failed, {cancelled}u, {expired}u);")
+        if deadline and self.file_read_deadlines:
+            self.line(f"uni_task_file_requested = {previous};")
+        elif deadline:
+            self.indent -= 1
+            self.line("}")
         self.line("#endif")
 
     def stmt(self, n, file_group=None, previous=None):
@@ -3308,11 +3367,11 @@ class CBackend(NativeBoundsFacts):
 
     def emit_statement(self, n, file_group=None, previous=None):
         if file_group is not None:
-            group, frames = file_group
+            group, frames, deadline = file_group
             if any(n is spawn for spawn in group[1:]):
-                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value]))
+                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value], deadline=deadline))
                 if n is group[-1]:
-                    self.task_file_wait(frames)
+                    self.task_file_wait(frames, deadline)
                 return
         k = n.kind
         if n.attrs.get("task_wait"):
@@ -3731,7 +3790,8 @@ class CBackend(NativeBoundsFacts):
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
                 tuple(sorted(self.preserved_recursive_functions)),
-                self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines)
+                self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,
+                self.parallel_file_writes)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -3809,8 +3869,7 @@ class CBackend(NativeBoundsFacts):
                 self.joined, self.joined_exit = self.joined_arm(fn.children), None
                 self.file_groups = None
                 if self.task_file_pair_experiment and self.memory_limit is None:
-                    from crank_lang.semantics.task_file_candidates import native_file_read_groups
-                    self.file_groups = native_file_read_groups(fn.children, self.ir)
+                    self.file_groups = self.task_file_groups(fn)
                 vector_body = self._native_simd_int and self.native_simd_body(fn)
                 self.block(fn.children)
                 if vector_body:
@@ -3960,7 +4019,7 @@ class CBackend(NativeBoundsFacts):
                 source, sink = self._network_pipes
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
                 if self._network_request:
-                    header += "#define UNI_NET_REQUEST 1\n"
+                    header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
             header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
@@ -3974,20 +4033,28 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_group\(", body) for body in bodies)
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
-        if self.file_read_deadlines:
+        if self.parallel_file_writes and not (has_pair or has_group):
+            raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
+                             "in a top-level parallel join_all scope with implicit joins")
+        if self.file_read_deadlines and self.task_file_pair_experiment:
+            if not any(re.search(r"(?m)^[ \t]*uni_task_file_control \*\w+ = uni_task_file_group_enter\(", body)
+                       for body in bodies):
+                raise ValueError("--file-read-deadlines with --parallel-file-reads requires a time.cancel_after "
+                                 "parallel group of 2 to 8 implicitly joined tasks forwarding fs.read or fs.read_at")
+        if self.file_read_deadlines and not self.task_file_pair_experiment:
             if not any(re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_deadline_enter\(", body)
                        for body in bodies):
                 raise ValueError("--file-read-deadlines requires a time.cancel_after scope with one implicitly joined "
-                                 "task forwarding fs.read")
+                                 "task forwarding fs.read or fs.read_at")
             header += "\n" + self.runtime_text("c_cancel_file_read.h")
             header += "\n" + self.runtime_text("c_task_file_cancel.h")
         elif has_pair or has_group or has_single:
-            # Keep source without eligible reads unchanged, including on an emitted-body
+            # Keep source without eligible file calls unchanged, including on an emitted-body
             # cache hit. The alternate branch at each spawn is an immediate call.
             # A caller-only executor still needs the cancellation slots. The
             # runtime skips the identity guard and pool with fewer than two threads.
             minimum = 1 if self.task_file_cancel_experiment else 2
-            header += ("\n#if !defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
+            header += (f"\n#if {self.task_file_target}"
                        f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if has_group:
@@ -4007,7 +4074,7 @@ class CBackend(NativeBoundsFacts):
                 header += "\n#if UNI_TASK_FILE_PAIR_ENABLED || defined(UNI_TASK_WIN_PIPE)\n"
                 header += self.runtime_text("c_task_file_cancel.h") + "\n#endif\n"
             if has_pair or has_group:
-                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.runtime_text("c_task_file_identity.h")
+                header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.task_file_identity()
                 if has_group:
                     header += "\n" + self.runtime_text("c_task_file_group.h")
                 header += "\n#endif\n"
@@ -4018,6 +4085,8 @@ class CBackend(NativeBoundsFacts):
         if self.uses_random:
             header += "\n" + self.runtime_text("c_random_runtime.h")
         if getattr(self, "uses_process", False):
+            # POSIX_SPAWN_SETSID for Linux group timeouts.
+            header = "#if defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE 1\n#endif\n" + header
             header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h")
             for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
                 header += self.runtime_text(runtime) + "\n"
@@ -4244,7 +4313,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          _network_pipes=None, _network_request=False,
+          parallel_write_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4258,19 +4327,23 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if file_read_deadlines:
         if target != "native" or emit is not None or profile != "hosted":
             raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
-        if parallel_file_threads is not None or experimental_file_threads is not None:
-            raise ValueError("--file-read-deadlines cannot be combined with parallel file reads")
+        if experimental_file_threads is not None:
+            raise ValueError("--file-read-deadlines cannot be combined with experimental_file_threads")
         if memory_limit is not None:
             raise ValueError("--file-read-deadlines cannot be combined with --memory-limit")
-    if parallel_file_threads is not None:
+    if parallel_write_threads is not None and (parallel_file_threads is not None or file_read_deadlines):
+        raise ValueError("--parallel-file-writes cannot be combined with --parallel-file-reads or --file-read-deadlines")
+    file_flag = "--parallel-file-writes" if parallel_write_threads is not None else "--parallel-file-reads"
+    file_threads = parallel_write_threads if parallel_write_threads is not None else parallel_file_threads
+    if file_threads is not None:
         if experimental_file_threads is not None:
-            raise ValueError("--parallel-file-reads conflicts with experimental_file_threads")
+            raise ValueError(f"{file_flag} conflicts with experimental_file_threads")
         if target != "native" or emit is not None or profile != "hosted":
-            raise ValueError("--parallel-file-reads requires hosted --target native without --emit c")
-        if type(parallel_file_threads) is not int or not 2 <= parallel_file_threads <= 0x7fffffff:
-            raise ValueError("--parallel-file-reads requires --threads N with 2 <= N <= 2147483647")
+            raise ValueError(f"{file_flag} requires hosted --target native without --emit c")
+        if type(file_threads) is not int or not 2 <= file_threads <= 0x7fffffff:
+            raise ValueError(f"{file_flag} requires --threads N with 2 <= N <= 2147483647")
         if memory_limit is not None:
-            raise ValueError("--parallel-file-reads cannot be combined with --memory-limit")
+            raise ValueError(f"{file_flag} cannot be combined with --memory-limit")
     # Private, build-local read-pair experiment. No change to CLI defaults or
     # to the thread budget of a later build in the same process.
     if experimental_file_threads is not None:
@@ -4392,7 +4465,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if foreign_bitcode:
         from crank_lang.backends.c.native_build import foreign_bitcode_inputs
         bitcode_inputs, bitcode_pin = foreign_bitcode_inputs(foreign_bitcode, compiler, native_lto)
-    emitter=CBackend(checker, profile=profile, _owned_lowering=_owned_lowering,
+    emitter_type = CBackend
+    if _native_lines is not None:
+        if target != "native" or not getattr(checker, "include_tests", False):
+            raise ValueError("native coverage requires a native test build")
+        emitter_type = _native_lines.emitter(CBackend)
+    emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
                      borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,
                      experimental_narrow_compare=native_simd or experimental_narrow_compare,
@@ -4402,6 +4480,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    emitter.native_lines = _native_lines
     if _network_pipes is not None:
         if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
                 or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
@@ -4425,13 +4504,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.file_read_deadlines = True
         emitter.task_file_cancel_experiment = True
         emitter.task_file_pair_experiment = False
-    elif parallel_file_threads is not None:
+    if file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
         if sys.platform not in ("linux", "darwin"):
-            raise ValueError("--parallel-file-reads requires Linux or macOS")
-        emitter.file_threads = parallel_file_threads
+            raise ValueError(f"{file_flag} requires Linux or macOS")
+        emitter.file_threads = file_threads
+        emitter.parallel_file_writes = parallel_write_threads is not None
         emitter.task_file_pair_experiment = True
-        emitter.task_file_cancel_experiment = False
+        emitter.task_file_cancel_experiment = file_read_deadlines
     elif experimental_file_threads is not None:
         emitter.file_threads = experimental_file_threads
         minimum = 1 if TASK_FILE_CANCEL_EXPERIMENT else 2
@@ -4587,7 +4667,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     return artifacts, manifest
 
 
-def _guarded_file_read_facts(emitter, facts):
+def _guarded_file_facts(emitter, facts):
     """Report only the native arm compiled by the recorded driver command.
 
     The generated source also contains an immediate-call fallback. Its mere
@@ -4601,8 +4681,14 @@ def _guarded_file_read_facts(emitter, facts):
     # Pruning unused runtime features may remove functions from the emitted IR.
     ir = emitter.ir
     emitted = replace(ir, task_functions=ir.task_functions & ir.functions.keys())
-    entries = [entry for entry in report(emitted, experimental_file_pairs=True) if "conditional" in entry]
-    if emitter.task_file_cancel_experiment:
+    query = None
+    if emitter.file_read_deadlines:
+        from crank_lang.backends.c.task_file_single import deadline_group
+        query = deadline_group
+    tasks = report(emitted, experimental_file_pairs=True, deadline_group=query,
+                   write_groups=emitter.parallel_file_writes)
+    entries = [entry for entry in tasks if "conditional" in entry]
+    if emitter.task_file_cancel_experiment and not emitter.file_read_deadlines:
         for entry in entries:
             entry["conditional"]["condition"] += ", no observed cancellation or expired deadline"
     return entries
@@ -4615,9 +4701,17 @@ def _with_build_facts(emitter, output, artifacts, sources):
     if facts is None and wasm is None: return artifacts
     if facts is not None and getattr(emitter, "file_read_deadlines", False):
         facts = {**facts, "file_read_deadlines": True}
+        if emitter.task_file_pair_experiment:
+            facts["file_read_deadline_groups"] = True
     if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
-        reads = _guarded_file_read_facts(emitter, facts)
-        if reads: facts = {**facts, "guarded_file_reads": reads}
+        groups = _guarded_file_facts(emitter, facts)
+        if emitter.parallel_file_writes and groups:
+            facts = {**facts, "guarded_file_writes": groups}
+        reads = [] if emitter.parallel_file_writes else groups
+        deadlines = [entry for entry in reads if entry["conditional"].get("deadline")]
+        ordinary = [entry for entry in reads if not entry["conditional"].get("deadline")]
+        if deadlines: facts = {**facts, "guarded_deadline_reads": deadlines}
+        if ordinary: facts = {**facts, "guarded_file_reads": ordinary}
     from crank_lang.backends.c.build_facts import input_digests, wasm_only_facts, write_build_facts
     if facts is None: facts = wasm_only_facts(wasm)
     elif wasm is not None: facts = {**facts, "wasm": wasm}
@@ -4736,6 +4830,7 @@ def _shared_link_options(native, emitter, manifest, *, require_defined, publishe
     if emitter.ir.tests:
         if emitter.profile != "freestanding":
             names.append("crank_live_allocations")
+            if getattr(emitter, "native_lines", None) is not None: names.append("crank_set_test_hits")
             if emitter.memory_limit is not None:
                 names.append("crank_live_bytes")
         if emitter.watch_stack:
@@ -4817,7 +4912,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         # cost a frame each. Debug and LTO builds keep per-module objects.
         # A static library is always one unit: only its exports are global then, so
         # two of them link into one program.
-        whole = native_artifact == "static" or (optimize and native_lto == "none")
+        # Coverage probes share a translation-unit-local pointer set by the test child.
+        whole = native_artifact == "static" or (optimize and native_lto == "none") or emitter.native_lines is not None
         watch = stack_watch_source() if emitter.watch_stack and sys.platform == "linux" else None
         if emitter.watch_stack and emitter.ir.tests and sys.platform == "darwin":
             # The isolated child installs its own hook. No signal handlers in macOS programs.
@@ -5108,7 +5204,7 @@ def dependency_file(output, targets, sources):
 def with_trap_hook(header):
     """c_runtime.h for a native library with C exports: every trap ends in uni_trap_end of c_trap_hook.h."""
     start = "#if defined(__wasm__) || defined(UNI_FREESTANDING)\nstatic __attribute__((unused)) void uni_trap(void)"
-    silent = "static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }"
+    silent = "static __attribute__((unused, noreturn)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }"
     if header.count(start) != 1 or header.count(silent) != 1: raise ValueError("c_runtime.h has no place for c_trap_hook.h")
     hook = (Path(__file__).parents[3] / "runtime/c/c_trap_hook.h").read_text()
     header = header.replace(silent, "static __attribute__((unused, noinline, cold, noreturn)) void uni_trap(void) "

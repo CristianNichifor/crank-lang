@@ -1,0 +1,14 @@
+// expect: E713
+type Writer { out: mut []u8 }
+
+fn choose(a: mut []u8, b: mut []u8, first: bool) -> Writer {
+    if first { return Writer { out: a } }
+    return Writer { out: b }
+}
+
+fn escape(a: mut []u8, first: bool) -> Writer {
+    mut local = [1]u8 { 0 }
+    return choose(mut a, mut local[0..], first)
+}
+
+fn main() {}

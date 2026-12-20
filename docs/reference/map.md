@@ -16,14 +16,15 @@ A string-keyed table. Keys are valid UTF-8; the map stores their bytes, not a
 | `get_or_add(V, mut m, key, value) -> map.Error!mut V` | Any `V`. The stored value, after inserting `value` when the key is absent; a value not inserted is dropped once. Write through it with `let n = mut try map.get_or_add(mut m, key, 0)` then `n += 1`; a `Buffer` value can be pushed to in place. One hash and one lookup; a key that is already stored is neither validated nor copied, and allocates nothing. An absent invalid key is `invalid UTF-8`. |
 | `update(V, mut m, key, value) -> map.Error!V` | Any `V`. Replaces only an existing value and returns the previous value. The key and count stay unchanged. Returns `invalid UTF-8` or `key not found` and drops the offered value on error. |
 | `take(V, mut m, key) -> map.Error!V` | Any `V`. Removes the entry, drops the stored key and returns its value. Returns `key not found` when absent. |
+| `take_ordered(V, mut m, key) -> map.Error!V` | Like `take`, preserving the relative order of every remaining entry. |
 | `remove(V, mut m, key) -> bool` | Any `V`. Removes the entry and drops both its key and value. Returns `true` when removed or `false` when absent. |
 
 `add`, `set` and `update` reject an invalid key with `invalid UTF-8`; `add` and
 `set` validate only a key they are about to insert, since an invalid key equals
-no stored key. `contains`,
-`get`, `take` and `remove` compare bytes without validating, so an invalid key
-is absent. `update`, `take` and `remove` allocate nothing and retain the
-existing capacity. `take` and `remove` decrement the count on success.
+no stored key. `contains`, `get`, `take`, `take_ordered` and `remove` compare
+bytes without validating, so an invalid key is absent. `update`, `take`,
+`take_ordered` and `remove` allocate nothing and retain the existing capacity.
+All three removal operations decrement the count on success.
 
 Inserts can also return `allocation failed`. If the entry count is already at
 2147483648, or the live keys would pass 4 GiB, insertion returns `map too large`. Every error leaves the
@@ -33,9 +34,16 @@ Inserts can also return `allocation failed`. If the entry count is already at
 
 `for entry in m` gives every entry once: `entry.value` and `map.key_of(m, entry)`.
 `for mut value in m` gives each value to change. The order is insertion order
-until the first removal. `take` and `remove` move the last entry into the
-removed one's place, and later inserts still go to the end. `set`, `update` and
-growth keep the order.
+until the first successful `take` or `remove`. These operations move the last
+entry into the removed one's place. `set`, `update` and growth keep the
+order of existing entries. Use `take_ordered` for every removal to retain insertion
+order. Reinserting an absent key always appends it.
+
+When at least two entries follow the removed entry, `take_ordered` shifts
+the suffix in place and scans the index once to adjust positions. This adds
+work proportional to the suffix length and index capacity, even on a sparse
+map. It uses no additional allocation.
+See the [owned value example](../../tests/pass/map-ordered.crk).
 
 A program never sees an entry move during its own loop: the loop borrows the map,
 so a removal, an insert or any other change in its body is refused (E112 for
@@ -61,7 +69,7 @@ operation O(n) and n inserts O(n^2). Correctness never depends on the hash.
 
 ## Removal
 
-`take` and `remove` close the gap in the index and in the entries, and leave
+All three removal operations close the gap in the index and in the entries, and leave
 the key's bytes behind, marked as removed. The bytes are reclaimed when the key
 slab is full, at least half of it belongs to removed keys, and the removed bytes
 are at least as many as the index has slots, so a map reserved for many keys

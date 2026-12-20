@@ -668,8 +668,10 @@ class _Rewriter:
             wait = [Node("bind", t, "nanos", [nanos], {"mutable": False, "type": I64}),
                     Node("bind", t, "start", [clock_now()], {"mutable": False, "type": I64}),
                     Node("bind", t, "left", [name("nanos")], {"mutable": True, "type": I64}), loop]
+            positive = Node("binary", t, ">", [name("nanos"), Node("literal", t, 0)])
+            guarded = [wait[0], Node("if", t, children=[positive], attrs={"else": [], "body": wait[1:]})]
             return [Node("if", t, children=[Node("binary", t, "==", [raw, Node("literal", t, 1)])],
-                         attrs={"else": [], "body": wait})]
+                         attrs={"else": [], "body": guarded})]
         name = self.helper("__time_sleep", [("clock", TIME_CLOCK), ("span", TIME_DURATION)], VOID, body)
         return Node("call", token, children=[Node("name", token, name), clock, span])
 

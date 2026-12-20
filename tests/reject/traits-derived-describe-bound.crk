@@ -1,0 +1,5 @@
+// expect: E223
+import "core:format"
+type Key(comptime T: Type) { value: T }
+impl(comptime K: Type) format.Describe for Key(K) from fields
+fn main() {}

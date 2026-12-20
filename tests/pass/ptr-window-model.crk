@@ -1,0 +1,33 @@
+// expect: 21
+import "base:ptr"
+
+fn adjust(window: mut []u32) {
+    if window.len == 0 { return }
+    unsafe {
+        let start = ptr.of_mut(mut window)
+        let end = ptr.offset(start, window.len as i64)
+        for i in 0..window.len {
+            let at = ptr.offset(end, 0 - ((i + 1) as i64))
+            ptr.write(at, ptr.read(at) + (i as u32) + 1)
+        }
+    }
+}
+
+fn windows() -> usize {
+    mut cases: usize = 0
+    for low in 0..(6 as usize) {
+        for high in low..(6 as usize) {
+            mut data = [5]u32 { 3, 5, 7, 11, 13 }
+            mut model = data
+            for i in low..high { model[i] += (high - i) as u32 }
+            adjust(mut data[low..high])
+            for i in 0..data.len { assert_equal(data[i], model[i]) }
+            cases += 1
+        }
+    }
+    return cases
+}
+
+fn main() { print(windows()) }
+
+test "raw reverse walk preserves both guards" { assert_equal(windows(), 21) }

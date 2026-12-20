@@ -3,6 +3,7 @@ from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
+import io
 import os
 import socket
 import subprocess
@@ -92,7 +93,77 @@ class GuestClaimTests(unittest.TestCase):
                 self.assertIsNone(vm.network_grant)
 
 
-@unittest.skipUnless(os.name == 'posix' and hasattr(run.select, 'poll'), 'POSIX guest endpoint launcher')
+class WindowsRequestTests(unittest.TestCase):
+    def test_fragmented_header_leaves_payload_and_excludes_only_socket_setup(self):
+        peer = '127.0.0.1:8080'
+        frame = b'\x01\x06' + run.endpoint(peer) + bytes(31)
+        child = Mock()
+        child.stdout.read.side_effect = io.BytesIO(frame + b'payload').read
+        available = Mock(side_effect=[0, 3, 43])
+        clock = 0
+
+        def advance(delay):
+            nonlocal clock
+            clock += delay
+
+        def setup(*args):
+            advance(5)
+            return ExitStack()
+
+        with ExitStack() as session, patch.object(run, 'os') as platform, \
+                patch.object(run, '_pipe_available', return_value=available), \
+                patch.object(run, 'outbound_stream', side_effect=setup), \
+                patch.object(run, 'time') as timer:
+            platform.name = 'nt'
+            timer.monotonic.side_effect = lambda: clock
+            timer.sleep.side_effect = advance
+            _, start = run.EndpointGrant(peer, None).open(session, child, 20, 2)
+            self.assertAlmostEqual(clock - start, .01)
+            self.assertEqual(child.stdout.read(), b'payload')
+            child.stdin.write.assert_called_once_with(b'\0')
+
+    def test_closed_pipe_denies_once_before_socket(self):
+        with ExitStack() as session, patch.object(run, 'os') as platform, \
+                patch.object(run, '_pipe_available', return_value=Mock(side_effect=[1, BrokenPipeError])), \
+                patch.object(socket, 'socket') as create:
+            platform.name = 'nt'
+            child = Mock()
+            child.stdout.read.return_value = b'\x01'
+            grant = run.EndpointGrant('127.0.0.1:80', None)
+            with self.assertRaisesRegex(PermissionError, 'incomplete'):
+                grant.open(session, child, 2, None)
+            with self.assertRaisesRegex(PermissionError, 'consumed'):
+                grant.open(session, child, 2, None)
+            create.assert_not_called()
+            child.stdin.close.assert_called_once_with()
+
+    def test_threaded_transfer_inherits_request_deadlines(self):
+        for timeout, idle, reason in [(10, 1, 'idle stream'), (1, None, 'stream session')]:
+            stream, child = Mock(), Mock()
+            child.poll.return_value = None
+            child.stdout.read.return_value = b''
+            stream.recv.return_value = b''
+            with patch.object(run, 'time', Mock(monotonic=lambda: 2)):
+                with self.assertRaisesRegex(TimeoutError, reason):
+                    run.threaded_relay(stream, child, timeout, idle, start=0)
+            child.stdout.read.assert_not_called()
+            stream.recv.assert_not_called()
+            child.kill.assert_called_once_with()
+
+    def test_windows_public_gate_and_required_network(self):
+        for mode in (['--guest-dial'], ['--guest-listen', '127.0.0.1:9000']):
+            for private, flags in [(False, ['--network']), (True, [])]:
+                argv = ['crank-stream', 'missing.crk', '--peer', '127.0.0.1:8080', *mode, *flags]
+                with patch.object(sys, 'argv', argv), patch.object(sys, 'stderr', io.StringIO()) as err, \
+                        patch.object(run, 'os') as platform, self.assertRaises(SystemExit) as failure:
+                    platform.name = 'nt'
+                    run.main(_windows_requests=private)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('require POSIX and --network', err.getvalue())
+
+
+@unittest.skipUnless(os.name == 'nt' or (os.name == 'posix' and hasattr(run.select, 'poll')),
+                     'guest endpoint launcher')
 class EndpointTests(unittest.TestCase):
     def setUp(self):
         self.resources = ExitStack()
@@ -158,7 +229,10 @@ class EndpointTests(unittest.TestCase):
         reserve.close()
         listen = socket.socket.listen
 
+        listeners = []
+
         def start(server, backlog):
+            listeners.append(server)
             listen(server, backlog)
             other.connect(address)
 
@@ -167,9 +241,12 @@ class EndpointTests(unittest.TestCase):
         with patch.object(socket.socket, 'listen', start), self.assertRaises(PermissionError):
             with run.listen_once(wire, policy, 2):
                 self.fail('unexpected peer')
+        self.assertEqual([server.fileno() for server in listeners], [-1])
         self.assertEqual(other.recv(1), b'')
         with socket.socket() as next_client, self.assertRaises(ConnectionRefusedError):
-            next_client.settimeout(2)
+            # Winsock can retry a refused loopback connect for more than two seconds.
+            # Require the actual refusal, never a timeout, even on a busy runner.
+            next_client.settimeout(15 if os.name == 'nt' else 2)
             next_client.connect(address)
 
     def test_dial_and_accept_on_both_hosts(self):
@@ -212,7 +289,7 @@ class EndpointTests(unittest.TestCase):
                     reply = pool.submit(respond)
                 with patch.object(sys, 'argv', argv), patch.object(run.signal, 'signal'), \
                         patch.object(socket, 'getaddrinfo', side_effect=AssertionError):
-                    self.assertEqual(run.main(), 0)
+                    self.assertEqual(run.main(_windows_requests=os.name == 'nt'), 0)
                 self.assertEqual(reply.result(timeout=15), b'\x00\xff\r\n')
 
     def test_rejected_programs_and_wrong_claims_leave_listener_empty(self):
@@ -235,9 +312,13 @@ class EndpointTests(unittest.TestCase):
                         message = b'missing or incomplete guest endpoint request'
                     else:
                         message = b'differs from grant'
-                    result = subprocess.run([sys.executable, run.ROOT / 'crank-stream', source, '--backend',
-                                             backend, '--network', '--guest-dial', '--peer', peer],
-                                            capture_output=True, timeout=30)
+                    launcher = [sys.executable, run.ROOT / 'crank-stream']
+                    if os.name == 'nt':
+                        launcher = [sys.executable, '-c', 'from tools.connected_stream import run; '
+                                    'raise SystemExit(run.main(_windows_requests=True))']
+                    result = subprocess.run([*launcher, source, '--backend', backend, '--network',
+                                             '--guest-dial', '--peer', peer],
+                                            cwd=run.ROOT, capture_output=True, timeout=30)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(message, result.stderr)
                     with self.assertRaises(BlockingIOError):

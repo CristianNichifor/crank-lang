@@ -48,18 +48,27 @@ change. The Python compiler remains authoritative.
 | [#256](https://github.com/CristianNichifor/crank-lang/pull/256) (`a25ef89f`) | Shared trait parameters, structured tasks, guarded native file reads, integer and floating-point SIMD, WASI stream filters and a TCP host for standard streams |
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
 | [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
-| Nightly · validation pending | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
+| [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · merged as `af514bef` | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
+| [Nightly](docs/status/production-readiness.md#nightly) | Trait bounds on records and enums, concrete associated types, derived hashing and descriptions, flat record arguments in borrowed methods, grouped read deadlines, block channels, floating-point Wasm workers, Direct Wasm artifact reuse and native statement coverage |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
-for backend coverage, opt-in features and remaining limits.
+for backend coverage, opt-in features and remaining limits. The 34 passing
+checks for #259 cover the merged snapshot. Nightly changes have separate tests.
 
 ## Choose a feature
 
 | Goal | Start here | Boundary |
 | --- | --- | --- |
-| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | Fixed capacity, one sender and one receiver. Operations can return `Full` or `Empty` immediately. |
-| Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. Writes stay sequential. |
-| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | `--file-read-deadlines` applies to eligible single reads on hosted Linux or macOS. It cannot interrupt an in-flight syscall. |
+| Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
+| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
+| Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. |
+| Write to independent files | [Guarded writes](docs/design/threads-and-task-io.md#guarded-writes) | Use `--parallel-file-writes --threads 2` for eligible literal writes only when storage and failure budgets are independent. |
+| Submit native jobs from C | [Scoped team example](tools/checks/native_team/README.md) | A POSIX host can submit, cancel and join bounded batches of scalar calls to a pure Crank export. |
+| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or add it to the parallel options above for a checked group. A syscall can outlast the deadline. |
+| Compare and hash records | [Generic bounds](docs/reference/generic-data-contract.md) · [Derived hashing](docs/reference/derived-hash.md) | Field-derived ordering and hashing require equality and matching field implementations. |
+| Print a record or enum | [Derived descriptions](docs/reference/derived-describe.md) | Each field needs a compatible description. The caller supplies writer scratch space. |
+| Locate a configuration error | [Error context](docs/reference/error-context.md) · [Validator](examples/config-location.crk) | Lines and byte columns start at one. The absolute byte offset starts at zero. |
+| Validate UTF-8 across chunks | [Streaming validator](docs/reference/utf8.md#validate-a-stream-and-count-scalar-values) · [Count example](examples/utf8-count.crk) | A split sequence can continue in the next chunk. Finish the stream to detect incomplete input. |
 | Work with C | [Imports, headers and callbacks](docs/reference/c-interop.md) · [Calling Crank](docs/guides/calling-crank.md) | Foreign code is trusted. Pointer operations and C calls require lexical `unsafe`. |
 | Build a kernel | [Freestanding profiles](docs/reference/freestanding.md) | Native relocatable objects or host-independent Wasm, subject to the profile checks. |
 | Control allocation | [Arenas](docs/reference/arenas.md) · [Native providers](docs/reference/native-provider-runtime.md) | The allocator is explicit. Each owner must fit within its storage lifetime. |
@@ -92,7 +101,8 @@ For example, build the integer checksum workload with
 
 For compute-only programs with parallel task groups, the experimental
 [`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
-Clang Wasm with one to eight Node workers. Try a shared atomic counter
+with one to eight Node workers. It defaults to Clang Wasm. Select Direct
+Wasm with `--wasm-backend direct`. Try a shared atomic counter
 and a single-winner claim. The JSON result should show `"result":0` and
 `"submissions":8`.
 
@@ -101,7 +111,9 @@ and a single-winner claim. The JSON result should show `"result":0` and
 ```
 
 For a streaming byte transform, [`crank run-wasi-filter`](docs/guides/wasi-held-streams.md)
-builds and runs a WASI 0.2 filter with explicit stdin and stdout grants.
+builds and runs a WASI 0.2 filter. Grant stdin and stdout explicitly or use
+`--preopen-files IN_DIR INPUT OUT_DIR OUTPUT` with trusted directories,
+a regular input file and a new output name. The transform receives only bytes.
 Both Wasm backends support this command with the optional Wasmtime Python bindings.
 
 Bound live heap bytes on any backend with `--memory-limit`; an allocation past
@@ -119,7 +131,12 @@ For TCP programs, use [`./crank-stream`](tools/connected_stream/README.md)
 on POSIX or `python crank-stream` on Windows. The host can connect once to
 an explicitly granted numeric endpoint or use a connection or listener
 passed by POSIX descriptor or Windows socket sharing. Crank programs
-read and write through `core:io` on all four backends. Run
+read and write through `core:io` on all four backends. On POSIX, the host
+can use an inherited listener and [ordered peer grants](tools/connected_stream/README.md#accept-in-order-on-posix)
+to serve up to eight connections, each in a fresh guest. Add `--parallel-peers`
+to admit the full list before running the guests concurrently. The
+[name table](tools/connected_stream/names.md) can select a destination
+from an explicit mapping. Its numeric peer grant is still required. Run
 `./crank-stream --help` for options.
 
 For a separate application stream on the interpreter or hosted native
@@ -127,7 +144,10 @@ backend, use [`--network`](tools/connected_stream/README.md) with
 [`core:net`](tests/fixtures/stream-net.crk). Use `net.take` for one preconnected
 stream. On POSIX, [guest requests](tools/connected_stream/guest-endpoints.md)
 let a program dial one granted numeric peer or accept one connection from
-an exact source address and port. A `network` permission alone never opens a socket.
+an exact source address and port. For two to eight successive connections
+in the same guest, use [ordered batches](docs/reference/net.md#ordered-batches)
+and grant each additional peer with `--also-peer`. A `network` permission
+alone never opens a socket.
 For fixed-size messages, [`net.read_exact` and `net.write_all`](docs/reference/net.md)
 report how many bytes transferred even when a call fails.
 

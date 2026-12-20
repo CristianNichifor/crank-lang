@@ -25,6 +25,51 @@ PRELUDE_NAMES = ("Host", "stdio", "Equal")
 # The module each prelude name comes from.
 PRELUDE_MODULES = {"Host": "core:host", "stdio": "core:host", "Equal": "base:equal"}
 
+def _project_associated(loader, sites, scope, aliases, program):
+    """Resolve concrete Name.Item annotations after all impl signatures are qualified."""
+    from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
+    concrete = {n.value for n in loader.units
+                if n.kind in {"type", "enum"} and not n.attrs.get("type_params") and not n.attrs.get("distinct")}
+    candidates = {}
+    for fn in loader.units:
+        tag = fn.attrs.get("trait_impl")
+        if not tag or tag[0] not in scope or fn.attrs.get("trait_generic"): continue
+        owner = impl_self_type(fn)
+        if owner.name not in concrete or owner.args: continue
+        dispatcher = loader.trait_table[tag[0]].get(tag[1])
+        if not dispatcher or not dispatcher.attrs.get("trait_types"): continue
+        # Method-local compile-time parameters cannot fix a type for the entire impl.
+        if any(p.attrs.get("method_comptime") for p in fn.attrs["params"]): continue
+        bound = {}
+        if conforms(_shape(fn, owner, len(impl_parameters(fn))), _shape(dispatcher, owner, 1),
+                    dispatcher.attrs["trait_types"], bound):
+            for member, actual in bound.items():
+                candidates.setdefault((owner.name, member), {})[tag[0]] = actual
+
+    def replace(t, node, nested=False):
+        if not isinstance(t, Ty): return t
+        if t.name == "@projection":
+            owner, spelling, member = t.size
+            key = owner, member
+            choices = candidates.get(key, {})
+            if len(choices) != 1:
+                reason = "Ambiguous" if choices else "Unknown"
+                loader.error("E392", f"{reason} associated type {spelling}.{member}", node.token,
+                             "Bring exactly one trait with an impl fixing this name into scope.")
+            if nested:
+                loader.error("E392", f"An impl must fix a concrete type before projecting {spelling}.{member}", node.token)
+            return replace(next(iter(choices.values())), node, True)
+        if t.elem is None and not t.args: return t
+        return Ty(t.name, replace(t.elem, node, nested), t.size,
+                  tuple(replace(arg, node, nested) for arg in t.args))
+
+    for name, target in aliases.items():
+        aliases[name] = replace(target, program)
+    for node in sites.values():
+        for key, value in node.attrs.items():
+            if isinstance(value, Ty): node.attrs[key] = replace(value, node)
+
+
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
 
@@ -166,6 +211,14 @@ _COLLECTION_NAME = re.compile(r"[A-Za-z_]\w*")
 _cli_collections = {}
 
 
+def _collection_directory(name, folder):
+    # Check the spelling before Path turns an empty string into "." or
+    # collapses the slashes of a URL. Allow Windows drive letters.
+    if not folder or "\x00" in folder or re.match(r"[A-Za-z][A-Za-z0-9+.-]+://", folder):
+        raise ValueError(f"Collection {name} needs a local directory. Crank never downloads dependencies.")
+    return Path(folder)
+
+
 def set_cli_collections(items):
     """Install the --collection name=dir flags of this process."""
     table = {}
@@ -175,7 +228,7 @@ def set_cli_collections(items):
             raise ValueError(f"--collection expects name=dir, got {item!r}")
         if name in table:
             raise ValueError(f"--collection names {name} twice")
-        table[name] = Path(folder).absolute()
+        table[name] = _collection_directory(name, folder).absolute()
     _checked_collection_table(table)
     _cli_collections.clear()
     _cli_collections.update(table)
@@ -188,7 +241,9 @@ def _checked_collection_table(table):
             raise ValueError(f"Collection {name} is built in and cannot be rebound")
         if not _COLLECTION_NAME.fullmatch(name):
             raise ValueError(f"Collection name {name!r} is not an identifier")
-        root = table[name].resolve()
+        try: root = table[name].resolve()
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f"Cannot resolve collection {name} directory {table[name]}: {error}") from None
         if not root.is_dir():
             raise ValueError(f"Collection {name} root is not a directory: {root}")
         if root in owners:
@@ -218,7 +273,8 @@ def named_collections(entry):
         if not isinstance(section, dict) or not all(type(value) is str for value in section.values()):
             raise ValueError(f"{config}: [collections] must map names to directory strings")
         project = config.parent
-        table = {name: project / value for name, value in section.items()}
+        table = {name: project / _collection_directory(name, value)
+                 for name, value in section.items() if name not in _cli_collections}
     table.update(_cli_collections)
     roots = _checked_collection_table(table)
     # The project root may also be a named root: it is not a second name the user chose.
@@ -525,7 +581,7 @@ class ModuleLoader:
             if name not in scope: self.error("E220", f"Unknown trait {name}", token)
             return scope[name]
         for n in program.children:
-            if n.kind != "fn": continue
+            if n.kind != "fn" and not n.attrs.get("bounds"): continue
             for key in ("trait_dispatch", "trait_impl"):
                 tag = n.attrs.get(key)
                 if tag:
@@ -836,6 +892,7 @@ class ModuleLoader:
         # which resolved it with no import before MutableIterable existed.
         siblings = {trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
+        projections = {}
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):
                 for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
@@ -862,6 +919,9 @@ class ModuleLoader:
                 return alias_imports[t.name]
             if "." in t.name and t.name.split(".")[0] not in parameters:
                 namespace, member = t.name.split(".", 1)
+                if namespace not in namespaces and namespace in mapping and not t.args and t.elem is None:
+                    projections[id(context)] = context
+                    return Ty("@projection", size=(mapping[namespace], namespace, member))
                 name = qualified(namespace, member, context.token)
                 known = True
             else:
@@ -918,12 +978,28 @@ class ModuleLoader:
             if operand.kind == "name" and operand.value not in parameters and operand.value in vector_aliases:
                 operand.attrs["simd_type_operand"] = vector_aliases[operand.value]
 
+        def check_type_operand(operand, parameters, *, argument=False):
+            # Keep value members out of type positions. A named declaration
+            # can also supply an associated type after all impls are known.
+            try:
+                raw = type_operand(operand, parameters=parameters)
+            except Fault as fault:
+                if fault.diagnostic.code != "E130": raise
+                raw = type_operand(operand, parameters=parameters | mapping.keys())
+                resolved = ty(raw, operand, parameters, argument=argument)
+                if id(operand) not in projections: raise
+                operand.attrs["projected_operand"] = resolved
+                return
+            ty(raw, operand, parameters, argument=argument)
+
         def check_applied_operand(operand, parameters):
             check_vector_operand(operand, parameters)
+            if operand.kind == "member" and operand.children[0].kind == "name" and operand.children[0].value in mapping:
+                check_type_operand(operand, parameters)
             if operand.kind == "call":
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
-                    ty(type_operand(operand, parameters=parameters), operand, parameters)
+                    check_type_operand(operand, parameters)
         # Trait methods resolve on the receiver type in the checker.
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
@@ -940,7 +1016,7 @@ class ModuleLoader:
                 if index < len(arguments):
                     operand = arguments[index]
                     check_vector_operand(operand, parameters)
-                    ty(type_operand(operand, parameters=parameters), operand, parameters, argument=True)
+                    check_type_operand(operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
@@ -992,7 +1068,13 @@ class ModuleLoader:
                     check_function_operands(callee, arguments, parameters, strict, callee.value)
                 elif callee.kind == "member":
                     owner = callee.children[0]
-                    if callee.value in known_methods: n.attrs["trait_scope"] = trait_ids
+                    if callee.value in known_methods:
+                        # bind_namespace_members checked the export of ns.Trait. The call
+                        # can be its only use here, with no bound or impl in trait_ids.
+                        if owner.kind == "name" and owner.value in resolved_symbols and owner.value in self.trait_table:
+                            n.attrs["trait_scope"] = (owner.value,)
+                        else:
+                            n.attrs["trait_scope"] = trait_ids
                     head = owner.children[0] if owner.kind == "call" else owner
                     if head.kind == "name" and mapping.get(head.value, head.value) in self.enums:
                         check_applied_operand(owner, parameters)
@@ -1084,6 +1166,7 @@ class ModuleLoader:
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
         from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
+        if projections: _project_associated(self, projections, trait_ids, self.exported_aliases[path], program)
         associated = {}
         for method, dispatcher, trait in trait_checks:
             self_type = impl_self_type(method)

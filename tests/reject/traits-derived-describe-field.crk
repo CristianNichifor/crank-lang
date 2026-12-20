@@ -1,0 +1,5 @@
+// expect: E223
+import "core:format"
+enum Event { Stop, Point { label: f32 } }
+impl format.Describe for Event from fields
+fn main() {}

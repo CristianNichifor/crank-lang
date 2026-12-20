@@ -91,6 +91,27 @@ This checksum is a simple byte sum, not a cryptographic checksum.
 ./crank fmt --check examples/telemetry.crk
 ```
 
+For statement and branch coverage on the interpreter, run
+`./crank test tests/fixtures/coverage/main.crk --coverage`. To observe
+the code that Clang runs, use the native test runner.
+
+```sh
+./crank test tests/fixtures/coverage/main.crk --backend native --native-coverage --json
+```
+
+The `native_coverage` object gives covered and total emitted statement
+lines and each file's missed line numbers. This example covers six of ten.
+The native runner counts a user line when an instrumented statement starts.
+A hit survives an expected trap. The denominator includes emitted statements
+in unselected tests. A line with multiple statements counts once. Compiler
+lowering may introduce or remove statements. Bundled modules, branch counts,
+separate match arm and defer sites, and documentation examples are excluded.
+
+The runner compiles one instrumented C unit and uses a separate process and
+shared bitmap per test. The bitmap needs one host byte per emitted line,
+with a minimum of one byte. Its storage is outside the guest allocation budget.
+Use ordinary builds for performance measurements.
+
 Run the differential fuzzer on generated programs with a reproducible seed.
 Each seed compares printed bytes and outcomes across the interpreter, native
 C, Clang Wasm and Direct Wasm. Matching traps count as agreement.
@@ -135,6 +156,14 @@ workspace symbols, folding, semantic tokens, quick fixes from "did you mean"
 hints and formatting. Names resolve through
 the checker (an index sink records what each name was bound to), and
 positions use UTF-16 columns unless the client offers UTF-32.
+
+An edit to an imported module refreshes diagnostics in its open importers,
+including those that import it indirectly. Open buffers take precedence over
+disk contents until closed. For edits outside the editor, configure the client
+to send `workspace/didChangeWatchedFiles` for `*.crk`, `crank.toml` and
+`crank.lock`. Creating or deleting a source file can change module resolution,
+so those notifications and project configuration changes recheck all open
+entries.
 
 `test --backend all` executes embedded tests through the interpreter, native
 library, and Wasm module. `verify` checks output agreement in debug and optimized
@@ -731,6 +760,20 @@ measure different costs.
   rule `module.d` names real folders and has no digest; a debug `module.c` names source
   folders, so its digest follows them.
 
+For repeated builds in a trusted output directory with a single writer, run
+`./crank build examples/word-count.crk --target wasm --wasm-backend direct --release --reuse-direct -o outputs/words`.
+Crank checks the source again. A matching `.direct-reuse` receipt lets it skip
+lowering and emission when the compiler, options, permissions, lock, imports,
+loaded sources and all four output digests match. The receipt is local to this
+build directory. Keep it with the outputs you built yourself. It detects
+accidental changes and cannot authenticate another writer. Deleting the receipt
+forces fresh emission. A compiler profile counts a hit as `direct_artifacts_reused`.
+
+This option covers hosted core modules without WASI, memory limits or
+`--no-trap`. A build that discovers an additional formatter input during
+emission leaves no new receipt. With `--reproduce-check`, the comparison
+build always emits into a fresh directory.
+
 `--emit c` writes only `module.c`, `module.h` and the dependency file `module.d`, and
 `--native-artifact static` writes `libmodule.a`, for the build system of another
 program: see [calling Crank](calling-crank.md).
@@ -769,7 +812,9 @@ is an exit status, not printed output. The message of an unhandled error is prin
 and the exit status is 1. Wasm uses the generated `uni_run` entry and explicit host
 imports for output/input. For WASI 0.2 stream processing, use
 [`crank run-wasi-filter`](wasi-held-streams.md) with an exported byte
-transform and explicit `--allow-stdin` and `--allow-stdout` grants.
+transform. Grant standard streams with `--allow-stdin` and `--allow-stdout`
+or supply `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT` for two trusted
+directories, an existing regular input and a new output.
 This command supports Direct Wasm and Clang Wasm through Wasmtime.
 
 ## Choosing execution options
@@ -779,7 +824,7 @@ This command supports Direct Wasm and Clang Wasm through Wasmtime.
 | Run a test on the interpreter, native, Clang Wasm and Direct Wasm | `./crank test tests/pass/dyn-local.crk --backend all` |
 | Inspect effects before selecting a task executor | `./crank effects tests/fixtures/task-file-read-branches.crk --target native` |
 | Use eligible native read pairs with stable files | [`--threads 2 --parallel-file-reads`](../design/threads-and-task-io.md#t3a-guarded-read-pairs) |
-| Bound a wait on an exclusively held FIFO | [`--file-read-deadlines`](../design/threads-and-task-io.md#file-read-deadlines) for a single eligible task |
+| Bound a wait on an exclusively held FIFO | [`--file-read-deadlines`](../design/threads-and-task-io.md#file-read-deadlines) for one task or add `--threads 2 --parallel-file-reads` for an eligible group |
 | Request packed operations on x86-64 or AArch64 | [`--native-simd`](../reference/simd-int.md#native-integer-simd) |
 | Use shared Wasm memory for eligible compute tasks | [`run-wasm-workers`](../reference/wasm-workers.md), experimental Clang Wasm and Node only |
 

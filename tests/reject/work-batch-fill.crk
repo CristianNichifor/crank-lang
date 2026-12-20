@@ -1,0 +1,8 @@
+// expect: E122
+import "base:mem"
+import "core:work"
+fn fill(jobs: ref work.Batch) -> mem.Error!Buffer(work.Batch) {
+    mut heap = system_allocator()
+    return buffer.fill(mut heap, 5, jobs)
+}
+fn main() {}

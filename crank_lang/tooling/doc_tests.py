@@ -149,15 +149,18 @@ def _same(printed, expected):
     return clean(printed) == clean(expected)
 
 
-def _compiled(example, action, path, backend):
+def _compiled(example, action, path, backend, *, steps, timeout_ms):
     """(ok, output) of crank ACTION on a compiled backend, in a process of its own."""
-    done = subprocess.run([sys.executable, str(ROOT / "crank"), action, str(path), "--backend", backend],
-                          input=example.stdin or b"", capture_output=True, timeout=300)
+    command = [sys.executable, str(ROOT / "crank"), action, str(path), "--backend", backend]
+    if action == "test":
+        if backend == "all": command.extend(["--steps", str(steps)])
+        if timeout_ms is not None: command.extend(["--compiled-timeout-ms", str(timeout_ms)])
+    done = subprocess.run(command, input=example.stdin or b"", capture_output=True, timeout=300)
     text = done.stdout.decode(errors="replace")
     return done.returncode == 0, text if done.returncode == 0 and action == "run" else text + done.stderr.decode(errors="replace")
 
 
-def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter"):
+def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter", *, timeout_ms=None):
     """Why the example fails, or None. The source keeps its line numbers from the document.
 
     A check is the same on every backend. With all, a run is compared on each of
@@ -190,14 +193,15 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
         for action in example.actions:
             if action == "check" or backend == "interpreter": continue
             for compiled in (BACKENDS[1:] if backend == "all" and action == "run" else [backend]):
-                ok, printed = _compiled(example, action, path, compiled)
+                ok, printed = _compiled(example, action, path, compiled, steps=steps, timeout_ms=timeout_ms)
                 if not ok: return _in_document(f"{action} failed [{compiled}]\n{printed}", example, path.parent).rstrip()
                 if action == "run" and example.expected is not None and not _same(printed, example.expected):
                     return f"output differs [{compiled}]\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
     return None
 
 
-def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backend="interpreter", text=None, silent_when_none=False):
+def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backend="interpreter", text=None,
+        silent_when_none=False, *, timeout_ms=None):
     """Run every example under the paths; the exit status. as_json shows one object instead of lines."""
     records = []
     found = [example for file in files(paths) for example in examples(file)]
@@ -206,7 +210,7 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
     if found and not selected:
         raise ValueError(f"--filter {text!r} matches none of the {len(found)} doc examples (it is compared with FILE:LINE)")
     for example in selected:
-        reason = failure(example, evaluate, compile_path, steps, backend)
+        reason = failure(example, evaluate, compile_path, steps, backend, timeout_ms=timeout_ms)
         records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
                         "ok": reason is None, "reason": reason})
         if reason is not None and not as_json:

@@ -89,6 +89,13 @@ class InterpreterRandomFillTests(unittest.TestCase):
         self.assertEqual(probe_interpreter(vm, 0), 0)
         self.assertEqual(probe_interpreter(vm, 1), -2)
 
+    def test_unsupported_provider(self):
+        for cause in {errno.ENOSYS, getattr(errno, 'ENOTSUP', errno.ENOSYS)}:
+            vm = Interpreter(self.ir)
+            with patch.object(vm, 'random_bytes', side_effect=OSError(cause, 'unsupported')) as provider:
+                self.assertEqual(probe_interpreter(vm, 1), -2)
+                provider.assert_called_once_with(1)
+
     def test_real_provider(self):
         vm = Interpreter(self.ir)
         self.assertEqual(vm.run(), None)

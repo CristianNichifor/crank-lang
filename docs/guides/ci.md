@@ -361,9 +361,10 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
   now record published object paths in Mach-O debug maps, so a first build
   and a rebuild in the same folder can use the same debug information.
 - Both Wasm backends use the Node host, whose descriptor-relative directory
-  operations require Linux's `/proc/self/fd`. Direct file reads remain available
-  on macOS. Opening or creating a file beneath a directory capability is
-  unavailable because Node has no `openat`.
+  operations require Linux's `/proc/self/fd`. On macOS the Node adapter can
+  open, create and delete single file names under `Host.files`, as in the
+  embedded KV tests. Nested paths and operations on held directory handles
+  remain unavailable because Node has no `openat`.
 - Some tests require Linux interfaces such as `linux/perf_event.h` and
   `os.sched_getaffinity`. Others need GNU GCC (the macOS `gcc` command runs
   Apple Clang), Go or Zig.

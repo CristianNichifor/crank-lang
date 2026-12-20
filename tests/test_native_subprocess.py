@@ -71,5 +71,5 @@ class NativeSubprocessTests(unittest.TestCase):
             _, manifest = build(ir, out, target="native", native_artifact="shared")
             cases = run_tests.cases(ir.tests, source)
             results = list(run_tests._run_native_subprocess(str(out / "module.so"), manifest, cases, 2))
-            self.assertEqual(results[0][1].ended, "no result after 2 s")
+            self.assertEqual(results[0][1].ended, "timed out waiting for a test result (--compiled-timeout-ms 2000)")
             self.assertEqual(results[1][1], run_tests.Outcome(output="after\n", leaked=0))

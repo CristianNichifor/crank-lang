@@ -1,0 +1,8 @@
+// expect: E229
+import "core:sort"
+type Pair(comptime A: Type, comptime B: Type) { first: A, second: B }
+impl(comptime X: Type, comptime Y: Type) Equal for Pair(Y, X) where Y: Equal {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime L: Type, comptime R: Type) sort.Ordered for Pair(L, R) where L: sort.Ordered, R: sort.Ordered + Equal from fields
+fn main() {}

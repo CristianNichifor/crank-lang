@@ -30,6 +30,12 @@ fn show(host: ref core_host.Host) -> Error!void using IO {
     print("")
     let key = [3]u8 {85, 78, 73}
     if os.env(host, mut system, key) == unset() { print("missing") }
+    // A name cannot extend through the separator into a value containing '='.
+    assert(os.env(host, mut system, "UNI_OS_PAIR=p") == unset())
+    let bom = [6]u8 {239, 187, 191, 65, 66, 67}
+    let invalid = [4]u8 {255, 85, 78, 73}
+    assert(os.env(host, mut system, bom) == unset())
+    assert(os.env(host, mut system, invalid) == unset())
     print("typed", try typed(host, "UNI_OS_TEST"))
     let length = typed(host, key) catch |e| {
         print(error_name(e))
@@ -64,7 +70,7 @@ fn main(host: core_host.Host) -> Error!void {
 """
 ARGS = ("a", "b c", "")
 VALUE = b"h\xc3\xa9llo".decode()
-ENV = (("UNI_OS_TEST", VALUE),)
+ENV = (("UNI_OS_TEST", VALUE), ("UNI_OS_PAIR", "p=q"))
 EXPECTED = b"args 7\na\x00b c\x00\x00env 6\nh\xc3\xa9llo\nmissing\ntyped 6\nFailure.VariableNotSet\n"
 # The env-import runner collects text and byte output in program order.
 ENV_RUNNER = """
@@ -142,7 +148,7 @@ class OsHost(unittest.TestCase):
         cls.scratch.cleanup()
 
     def test_interpreter(self):
-        env = {**os.environ, "UNI_OS_TEST": VALUE}
+        env = {**os.environ, **dict(ENV)}
         result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(self.source)],
                                 capture_output=True, env=env, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -174,7 +180,7 @@ class OsHost(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 runner = ENV_RUNNER % json.dumps((ROOT / "runtime/js/wasm-runtime.mjs").as_uri())
                 run = subprocess.run(["node", "--input-type=module", "-e", runner, str(out / "module.wasm"),
-                                      json.dumps(dict(ENV)), *ARGS], capture_output=True)
+                                      json.dumps({**dict(ENV), "ABC": "wrong", "\ufffdUNI": "wrong"}), *ARGS], capture_output=True)
                 self.assertEqual((run.returncode, run.stdout), (0, EXPECTED), run.stderr)
 
     def test_wasm_host_answer_change_is_resized(self):

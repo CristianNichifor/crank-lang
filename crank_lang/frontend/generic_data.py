@@ -48,6 +48,7 @@ class GenericData(ViewTypes):
         self.sites = {}
         self.checked_arguments = []
         self.invalid_cells = {}
+        self.bounded = False
         # Whether some constructor leaves out its type arguments (open_constructor).
         self.has_open = False
         for node in program.children:
@@ -200,6 +201,12 @@ class GenericData(ViewTypes):
                 if parameter.value in parameters or parameter.value in reserved_names or shadows:
                     self.fail("E104", f"Duplicate or reserved type parameter {parameter.value}", parameter)
                 parameters.add(parameter.value)
+            if declaration.attrs.get("bounds"):
+                self.bounded = True
+                for traits in declaration.attrs["bounds"].values():
+                    for trait in traits:
+                        if trait not in self.trait_supers:
+                            self.fail("E220", f"Unknown trait {trait}", declaration)
             if declaration.kind == "enum" and not declaration.children:
                 self.fail("E190", "An enum must declare at least one variant", declaration)
             names = set()
@@ -550,6 +557,45 @@ class GenericData(ViewTypes):
                 ty = self.resolve(type_operand(argument), argument, {}, symbolic)
                 node.children[position] = Node("name", argument.token, ty.name,
                                         attrs={"comptime_type": ty} if ty.args else {})
+
+    def _with_closed_fields(self):
+        """Check concrete uses inside unused templates without emitting their layouts."""
+        probe = self
+        for declaration in self.templates.values():
+            symbolic = {param.value for param in self.parameters(declaration)}
+            for field in declaration.children:
+                pending = [field.attrs["type"]]
+                while pending:
+                    ty = pending.pop()
+                    if ty.name in self.templates and not self.depends(ty, symbolic):
+                        # Resolving the outer application also checks the types
+                        # introduced through substitution into nested fields.
+                        if probe is self: probe = self.fork()
+                        probe.resolve(ty, field, {}, symbolic)
+                    else:
+                        pending.extend(reversed(ty.args))
+                        if ty.elem is not None: pending.append(ty.elem)
+        return probe
+
+    def check_bounds(self, checker):
+        """Check each closed application, including those created during lowering.
+
+        Use the source impl table with this fork's concrete records. A nested
+        argument can itself have a generic impl or a structural task property.
+        The final IR checker no longer has the source trait declarations.
+        """
+        from crank_lang.frontend.traits import check_bound
+        # Only the source checker needs to inspect unused declarations.
+        data = self._with_closed_fields() if checker.data is self else self
+        context = copy.copy(checker)
+        context.data = data
+        context.generics = set()
+        context.records = {**checker.records, **data.concrete}
+        for instance, (name, arguments) in data.applications.items():
+            declaration = self.templates[name]
+            if declaration.attrs.get("bounds"):
+                for parameter, ty in zip(self.parameters(declaration), arguments):
+                    check_bound(context, declaration, parameter, ty, data.sites[instance])
 
     def fork(self):
         result = copy.copy(self)

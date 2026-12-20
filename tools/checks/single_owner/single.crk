@@ -1,0 +1,23 @@
+import "base:mem"
+
+// One initialized element throughout the lifetime of a published owner.
+pub type Single(comptime T: Type) { private slot: Buffer(T) }
+
+pub fn make(comptime T: Type, allocator: mut Allocator, value: T) -> mem.Error!Single(T) {
+    mut slot = try buffer.reserve(T, mut allocator, 1)
+    try buffer.push(mut slot, move value)
+    return Single(T) { slot: move slot }
+}
+
+pub fn read(comptime T: Type, owner: ref Single(T)) -> ref T {
+    return ref owner.slot[0]
+}
+
+pub fn replace(comptime T: Type, owner: mut Single(T), value: T) -> T {
+    return buffer.replace(mut owner.slot, 0, move value)
+}
+
+pub fn take(comptime T: Type, owner: Single(T)) -> mem.PopError!T {
+    mut held = move owner
+    return try buffer.pop(mut held.slot)
+}

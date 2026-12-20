@@ -1777,7 +1777,9 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     features = output / "module.features.json"
     uses_simd = emitter.module.uses_simd128
-    if (profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output)
+    # Replace each output before digesting it. Writing through old links could
+    # make two artifacts share bytes and certify the overwritten module for reuse.
+    if (build_facts or profile == "freestanding" or wasm_memory_pages is not None or has_wasm_evidence(output)
             or uses_simd or features.exists()):
         with TemporaryDirectory(dir=output, prefix=".wasm-build-") as staging:
             staging = Path(staging)

@@ -1,7 +1,7 @@
 """Lend a pair of file streams to HeldFilter using a trusted host's WASI 0.2 preopens."""
 from contextlib import ExitStack, contextmanager
 
-from crank_lang.tooling.wasm_held_streams import _call
+from crank_lang.tooling import wasm_held_streams as held
 
 
 # This adapter lives in its own component. Only the host sees the directory
@@ -35,6 +35,15 @@ _FILES = """(component
       "no-tty" "no-such-device" "overflow" "not-permitted" "pipe" "read-only"
       "invalid-seek" "text-file-busy" "cross-device"))
     (export "error-code" (type $err (eq $code)))
+    (type $date (record (field "seconds" u64) (field "nanoseconds" u32)))
+    (export "datetime" (type $datetime (eq $date)))
+    (type $stat (record (field "type" $file-type) (field "link-count" u64) (field "size" u64)
+      (field "data-access-timestamp" (option $datetime))
+      (field "data-modification-timestamp" (option $datetime))
+      (field "status-change-timestamp" (option $datetime))))
+    (export "descriptor-stat" (type $metadata (eq $stat)))
+    (export "[method]descriptor.stat-at" (func (param "self" (borrow $fd))
+      (param "path-flags" $paths) (param "path" string) (result (result $metadata (error $err)))))
     (export "[method]descriptor.get-type" (func (param "self" (borrow $fd))
       (result (result $file-type (error $err)))))
     (export "[method]descriptor.open-at" (func (param "self" (borrow $fd))
@@ -45,18 +54,20 @@ _FILES = """(component
     (export "[method]descriptor.write-via-stream" (func (param "self" (borrow $fd))
       (param "offset" u64) (result (result (own $out) (error $err)))))))
   (alias export $fs "descriptor" (type $descriptor))
+  (alias export $fs "descriptor-stat" (type $metadata))
   (alias export $fs "descriptor-type" (type $kind))
   (alias export $fs "error-code" (type $error))
   (import "wasi:filesystem/preopens@0.2.3" (instance $preopens
     (export "descriptor" (type $dir (eq $descriptor)))
     (export "get-directories" (func (result (list (tuple (own $dir) string)))))))
   (alias export $preopens "get-directories" (func $directories))
+  (alias export $fs "[method]descriptor.stat-at" (func $stat))
   (alias export $fs "[method]descriptor.get-type" (func $type))
   (alias export $fs "[method]descriptor.open-at" (func $open))
   (alias export $fs "[method]descriptor.read-via-stream" (func $read))
   (alias export $fs "[method]descriptor.write-via-stream" (func $write))
 
-  ;; Bytes 0..7 hold one indirect result. The preopen list and its UTF-8
+  ;; An indirect result starts at offset 0. The preopen list and its UTF-8
   ;; names, or one incoming filename, occupy the rest of a single page.
   (core module $scratch
     (memory (export "memory") 1 1)
@@ -74,6 +85,7 @@ _FILES = """(component
   (alias core export $mem "alloc" (core func $alloc))
   (alias core export $mem "reset" (core func $reset))
   (core func $dirs (canon lower (func $directories) (memory $memory) (realloc $alloc)))
+  (core func $stat-at (canon lower (func $stat) (memory $memory)))
   (core func $get-type (canon lower (func $type) (memory $memory)))
   (core func $open-at (canon lower (func $open) (memory $memory)))
   (core func $input-stream (canon lower (func $read) (memory $memory)))
@@ -81,6 +93,7 @@ _FILES = """(component
   (core func $end (canon resource.drop $descriptor))
   (core module $bridge
     (import "host" "dirs" (func $dirs (param i32)))
+    (import "host" "stat" (func $stat (param i32 i32 i32 i32 i32)))
     (import "host" "type" (func $type (param i32 i32)))
     (import "host" "open" (func $open (param i32 i32 i32 i32 i32 i32 i32)))
     (import "host" "read" (func $read (param i32 i64 i32)))
@@ -95,6 +108,11 @@ _FILES = """(component
       i32.const 5 i32.const 0 local.get 3 select
       i32.const 2 i32.const 1 local.get 3 select
       i32.const 0 call $open local.get 0 call $end i32.const 0)
+    ;; stat-at consumes the name before writing the indirect result over
+    ;; the same scratch space.
+    (func (export "lookup") (param i32 i32 i32) (result i32)
+      local.get 0 i32.const 0 local.get 1 local.get 2 i32.const 0 call $stat
+      local.get 0 call $end i32.const 0)
     (func (export "kind") (param i32) (result i32)
       local.get 0 i32.const 0 call $type local.get 0 call $end i32.const 0)
     (func (export "input") (param i32) (result i32)
@@ -102,7 +120,7 @@ _FILES = """(component
     (func (export "output") (param i32) (result i32)
       local.get 0 i64.const 0 i32.const 0 call $write local.get 0 call $end i32.const 0))
   (core instance $host
-    (export "type" (func $get-type))
+    (export "stat" (func $stat-at)) (export "type" (func $get-type))
     (export "dirs" (func $dirs)) (export "open" (func $open-at))
     (export "read" (func $input-stream)) (export "write" (func $output-stream))
     (export "end" (func $end)))
@@ -112,6 +130,9 @@ _FILES = """(component
   (func (export "open") (param "directory" (borrow $descriptor)) (param "name" string)
     (param "create" bool) (result (result (own $descriptor) (error $error)))
     (canon lift (core func $app "open") (memory $memory) (realloc $alloc) (post-return $reset)))
+  (func (export "lookup") (param "directory" (borrow $descriptor)) (param "name" string)
+    (result (result $metadata (error $error)))
+    (canon lift (core func $app "lookup") (memory $memory) (realloc $alloc) (post-return $reset)))
   (func (export "kind") (param "file" (borrow $descriptor))
     (result (result $kind (error $error)))
     (canon lift (core func $app "kind") (memory $memory)))
@@ -142,14 +163,30 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
     leaves any created file in place, possibly empty or partially written.
     The host must dispose of the store after a trap.
     """
+    _check_names(input_name, output_name)
+    files = _instantiate(engine, linker, store, _FILES)
+    with _streams(store, files, input_dir, input_name, output_dir, output_name) as pair:
+        yield pair
+
+
+def _instantiate(engine, linker, store, wat):
     import wasmtime
     from wasmtime import component
 
+    return linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(wat)))
+
+
+def _check_names(input_name, output_name):
     for name in (input_name, output_name):
         if (not isinstance(name, str) or name in ('', '.', '..') or any(c in name for c in '/\\:\0')
-                or len(name.encode('utf-8')) > 65528):
+                or len(name) > 65528 or len(name.encode('utf-8')) > 65528):
             raise ValueError('expected a single filename within the preopen')
-    files = linker.instantiate(store, component.Component(engine, wasmtime.wat2wasm(_FILES)))
+
+
+@contextmanager
+def _streams(store, files, input_dir, input_name, output_dir, output_name, checkpoint=lambda: None):
+    import wasmtime
+
     with ExitStack() as owners:
         def remember(resource):
             def release(exc_type, exc, traceback):
@@ -158,12 +195,13 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
                 except wasmtime.WasmtimeError:
                     # A trapped component can retain a borrow. Keep the
                     # original failure and let Store teardown reclaim it.
-                    if exc is None:
+                    if exc is None or isinstance(exc, _SetupStopped):
                         raise
             owners.push(release)
             return resource
 
-        directories = _call(store, files, 'directories')
+        checkpoint()
+        directories = held._call(store, files, 'directories')
         for directory, _ in directories:
             remember(directory)
 
@@ -174,16 +212,27 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
             return matches[0]
 
         def acquire(method, *args):
-            result = _call(store, files, method, *args)
+            checkpoint()
+            result = held._call(store, files, method, *args)
             if isinstance(result, str):
                 raise FileStreamError(method, result)
             return remember(result)
 
         source_dir = select(input_dir)
         destination_dir = select(output_dir)
+        # Even a read-only open of a FIFO can wait indefinitely for a writer.
+        checkpoint()
+        entry = held._call(store, files, 'lookup', source_dir, input_name)
+        if isinstance(entry, str):
+            raise FileStreamError('lookup', entry)
+        if entry.type == 'symbolic-link':
+            raise FileStreamError('lookup', 'loop')
+        if entry.type != 'regular-file':
+            raise ValueError(f'expected a regular input file, got {entry.type}')
         source = acquire('open', source_dir, input_name, False)
         # Inspect the opened descriptor so a rename cannot race the check.
-        kind = _call(store, files, 'kind', source)
+        checkpoint()
+        kind = held._call(store, files, 'kind', source)
         if kind.tag == 'err':
             raise FileStreamError('kind', kind.payload)
         if kind.payload != 'regular-file':
@@ -191,4 +240,82 @@ def preopened_streams(engine, linker, store, *, input_dir, input_name, output_di
         reader = acquire('input', source)
         destination = acquire('open', destination_dir, output_name, True)
         writer = acquire('output', destination)
+        checkpoint()
         yield reader, writer
+
+
+# Setup must check the caller's pollable before creating any file. Keep
+# this import out of sessions built without cancellation.
+_READY = """(component
+  (import "wasi:io/poll@0.2.3" (instance $poll
+    (export "pollable" (type $item (sub resource)))
+    (export "[method]pollable.ready" (func (param "self" (borrow $item)) (result bool)))))
+  (alias export $poll "pollable" (type $item))
+  (alias export $poll "[method]pollable.ready" (func $ready))
+  (core func $check (canon lower (func $ready)))
+  (core func $end (canon resource.drop $item))
+  (core module $bridge
+    (import "host" "check" (func $check (param i32) (result i32)))
+    (import "host" "end" (func $end (param i32)))
+    (func (export "ready") (param i32) (result i32)
+      local.get 0 call $check local.get 0 call $end))
+  (core instance $host (export "check" (func $check)) (export "end" (func $end)))
+  (core instance $app (instantiate $bridge (with "host" (instance $host))))
+  (func (export "ready") (param "item" (borrow $item)) (result bool)
+    (canon lift (core func $app "ready"))))"""
+
+
+class _SetupStopped(Exception):
+    pass
+
+
+class PreopenedFilter:
+    """Reuse a fixed set of components for sequential requests in one store."""
+
+    def __init__(self, engine, linker, store, binary):
+        self._filter = held.HeldFilter(engine, linker, store, binary)
+        self._files = _instantiate(engine, linker, store, _FILES)
+        if self._filter.cancellable:
+            self._poll = _instantiate(engine, linker, store, _READY)
+
+    def transfer(self, *, input_dir, input_name, output_dir, output_name,
+                 limit, timeout_ms, frames=1, cancel=None):
+        """Use one deadline from preopen lookup through the last flush."""
+        _check_names(input_name, output_name)
+        adapter = self._filter
+        deadline = adapter._deadline(limit, timeout_ms, frames, cancel)
+
+        def checkpoint():
+            if held.monotonic_ns() >= deadline:
+                raise _SetupStopped('deadline')
+            if cancel is not None:
+                if held._call(adapter.store, self._poll, 'ready', cancel):
+                    raise _SetupStopped('cancelled')
+                if held.monotonic_ns() >= deadline:
+                    raise _SetupStopped('deadline')
+
+        try:
+            with _streams(adapter.store, self._files, input_dir, input_name,
+                          output_dir, output_name, checkpoint) as (source, destination):
+                return adapter._transfer_until(source, destination, limit, deadline, frames, cancel)
+        except _SetupStopped as stopped:
+            return held.Progress(0, 0, str(stopped))
+
+
+def transfer_files(engine, linker, store, config, binary, args):
+    """Use a fresh WASI context with no inherited streams or environment."""
+    src, name, dst, output = args.preopen_files
+    try:
+        # Older bindings took permission enums. Never let a positional
+        # boolean silently select unrelated rights on such a host.
+        config.preopen_dir(src, 'source', fs_mutable=False)
+        config.preopen_dir(dst, 'target', fs_mutable=True)
+    except (AttributeError, TypeError) as error:
+        raise ValueError('--preopen-files requires Wasmtime directory permissions (tested with wasmtime==51.0.0)') from error
+    store.set_wasi(config)
+    adapter = PreopenedFilter(engine, linker, store, binary)
+    try:
+        return adapter.transfer(input_dir='source', input_name=name, output_dir='target', output_name=output,
+                                limit=args.limit, timeout_ms=args.timeout_ms, frames=args.frames)
+    except FileStreamError as error:
+        raise ValueError(f'WASI filter filesystem: {error}') from error
