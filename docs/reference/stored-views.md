@@ -12,8 +12,8 @@ text code-point iterators and integer formatting into `out[at..]`.
 
 **A stored view borrows from a named slice or array binding that outlives the
 record, and that storage is not written except through the record while the
-record is live. A record leaves its function only as a call argument, or as
-the result when all its views borrow read-only slice parameters.**
+record is live. A returned record may borrow caller storage or static bytes.
+A record with writable views can borrow several exclusive slice parameters.**
 
 No lifetime annotations: the binding is the lifetime. A parameter is kept
 alive and untouched by the caller for the whole call (existing `mut`
@@ -80,11 +80,17 @@ pinned by `crank_lang/semantics/origins.py` (slice 2, below).
   record whose views all borrow read-only slice parameters; the result's
   origins are those arguments at the call site, as for ref- and
   slice-returning functions. A record built over a local is E713 when
-  returned. A record type with a `mut []T` field is a return type only of a
-  function with exactly one `mut` parameter, a `mut []T` (slice 3): the
-  caller's exclusive argument becomes the record's writable source, pinned
-  (E715) and aliased (E112) at the call site like a local source. Read-only
-  view fields may still borrow read-only slice parameters.
+  returned. For a result with a `mut []T` field, the function must have at
+  least one mutable parameter and each mutable parameter must be a slice.
+  Read-only fields may still borrow read-only slice parameters.
+- **Several writable sources.** A call such as `pair(mut a, mut b)` checks
+  exclusivity for both inputs (E112), even if the result borrows just one.
+  The caller pins every possible source of the result until its last use
+  (E715). If one branch returns a writer over `a` and another over `b`, both
+  stay pinned. If the function uses `b` only for scratch, the caller can
+  write `b` again in the next statement. Assigning a slice parameter in
+  the callee changes which storage it lends. Two fields that could then
+  overlap are E172. See the [writer and pair examples](../../tests/pass/stored-view-multiple-inputs.crk).
 
 ## Slice 3: disjoint subslices
 
@@ -230,9 +236,7 @@ pencilled E713-E714 for run-time traps; that design must renumber.
 
 ## Later slices
 
-Disjointness beyond equal or ordered bounds (affine facts such as
-`a[0..k]`, `a[k + 1..]`), returning mut view records from functions with
-several mutable parameters, and views of views. A `mut []T` field in an error
+Views of views. A `mut []T` field in an error
 union or an enum, a `mut` local whose origins grow (`mut found = None`, then
 `Some(view)`), an enum with both views and owners, view-carrying elements of
 arrays and buffers, and a view from a joined task

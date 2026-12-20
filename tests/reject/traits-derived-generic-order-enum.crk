@@ -1,0 +1,5 @@
+// expect: E220
+import "core:sort"
+enum Maybe(comptime T: Type) { Empty, Value(T) }
+impl(comptime K: Type) sort.Ordered for Maybe(K) where K: sort.Ordered from fields
+fn main() {}

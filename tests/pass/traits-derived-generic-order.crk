@@ -1,0 +1,40 @@
+import "core:sort"
+import support.derived_generic_order.{Row, Pair}
+
+type Rank { priority: i32 }
+impl Equal for Rank from fields
+impl sort.Ordered for Rank {
+    fn less(self: ref Self, other: ref Self) -> bool { return self.priority > other.priority }
+}
+
+fn before(comptime T: Type, a: ref T, b: ref T) -> bool where T: sort.Ordered {
+    return sort.Ordered.less(a, b)
+}
+
+fn main() {
+    let a = Row(i32) { key: -1, slot: 1 }
+    let b = Row(i32) { key: 0, slot: 0 }
+    let c = Row(u8) { key: 5, slot: 1 }
+    let d = Row(u8) { key: 5, slot: 0 }
+    print(sort.Ordered.less(a, b), before(c, d), before(d, c))
+}
+
+test "derived ordering breaks ties and specializes each field comparison" {
+    let a = Row(i32) { key: -1, slot: 1 }
+    let b = Row(i32) { key: 0, slot: 0 }
+    assert(before(a, b))
+    let c = Row(u8) { key: 5, slot: 0 }
+    let d = Row(u8) { key: 5, slot: 1 }
+    assert(sort.Ordered.less(c, d))
+    assert(before(d, c) == false)
+    assert(before(d, d) == false)
+}
+
+test "renamed and permuted bounds preserve custom order in nested records" {
+    let a = Pair(Rank, Row(i32)) { first: Rank { priority: 2 }, second: Row(i32) { key: 8, slot: 0 } }
+    let b = Pair(Rank, Row(i32)) { first: Rank { priority: 1 }, second: Row(i32) { key: 0, slot: 4 } }
+    let c = Pair(Rank, Row(i32)) { first: Rank { priority: 1 }, second: Row(i32) { key: 0, slot: 5 } }
+    mut values = [3]Pair(Rank, Row(i32)) { c, b, a }
+    sort.unstable(Pair(Rank, Row(i32)), mut values)
+    assert(values[0] == a and values[1] == b and values[2] == c)
+}

@@ -1,0 +1,85 @@
+type Delta { value: i32, enabled: bool, scale: i64 }
+type Count { value: i64 }
+error Change { Disabled }
+
+trait Preview {
+    fn preview(self: ref Self, d: Delta, offset: i64) -> i64
+}
+
+trait Apply: Preview {
+    fn apply(self: mut Self, d: Delta) -> Change!void
+}
+
+impl Preview for Count {
+    fn preview(self: ref Self, d: Delta, offset: i64) -> i64 {
+        return self.value + (d.value as i64) * d.scale + offset
+    }
+}
+
+impl Apply for Count {
+    fn apply(self: mut Self, d: Delta) -> Change!void {
+        if !d.enabled { fail Change.Disabled }
+        self.value = Preview.preview(self, d, 0)
+    }
+}
+
+fn read(s: ref dyn Preview, d: Delta) -> i64 {
+    return Preview.preview(s, d, 2)
+}
+
+fn update(s: mut dyn Apply, enabled: bool) -> Change!i64 {
+    let d = Delta { value: 2, enabled: enabled, scale: 5 }
+    try Apply.apply(mut s, d)
+    return Preview.preview(s, d, 1)
+}
+
+fn main() {
+    mut c = Count { value: 3 }
+    let d = Delta { value: 2, enabled: true, scale: 5 }
+    print(read(dyn(Preview, ref c), d))
+    print(update(dyn(Apply, mut c), true) catch -1)
+    print(c.value, live_allocations())
+}
+
+test "flat record arguments cross direct and inherited slots" {
+    mut c = Count { value: 3 }
+    let d = Delta { value: 2, enabled: true, scale: 5 }
+    assert_equal(read(dyn(Preview, ref c), d), 15)
+    assert_equal(try update(dyn(Apply, mut c), true), 24)
+    assert_equal(update(dyn(Apply, mut c), false) catch -1, -1)
+    assert_equal(c.value, 13)
+}
+
+fn next(n: mut i32) -> Delta {
+    n += 1
+    return Delta { value: n, enabled: true, scale: 3 }
+}
+
+test "a record expression is evaluated once before field projection" {
+    let c = Count { value: 2 }
+    let s: ref dyn Preview = dyn(Preview, ref c)
+    mut n: i32 = 0
+    assert_equal(Preview.preview(s, next(mut n), 4), 9)
+    assert_equal(n, 1)
+}
+
+trait Combine {
+    fn combine(self: ref Self, before: Delta, middle: i32, after: Delta) -> i32
+}
+impl Combine for Count {
+    fn combine(self: ref Self, before: Delta, middle: i32, after: Delta) -> i32 {
+        return before.value * 100 + middle * 10 + after.value
+    }
+}
+
+fn edit(d: mut Delta) -> i32 {
+    d.value = 3
+    return 2
+}
+
+test "record arguments keep their values at each evaluation point" {
+    let c = Count { value: 0 }
+    let item: ref dyn Combine = dyn(Combine, ref c)
+    mut d = Delta { value: 1, enabled: true, scale: 1 }
+    assert_equal(Combine.combine(item, d, edit(mut d), d), 123)
+}

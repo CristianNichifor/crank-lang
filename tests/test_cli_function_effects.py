@@ -79,6 +79,26 @@ fn main(host: Host) { work(ref host) catch |e| print(error_message(e)) }
             'h': 'the scope has the executor task.sequential()'})
         self.assertEqual({tasks[name]['runs'] for name in 'cdefgh'}, {'caller'})
 
+    def test_deadline_groups_only_describe_complete_eligible_scopes(self):
+        text = (ROOT / 'tests/fixtures/task-file-deadline-group.crk').read_text()
+        for source, eligible in ((text, True), (text.replace('let third', 'print(1) let third'), False)):
+            with self.subTest(eligible=eligible):
+                result = self.run_cli(source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entries = json.loads(result.stdout)['tasks']
+                self.assertEqual([entry['task'] for entry in entries], ['first', 'second', 'third'])
+                for entry in entries:
+                    self.assertEqual(entry['runs'], 'caller')
+                    self.assertEqual('conditional' in entry, eligible)
+                    if eligible:
+                        condition = entry['conditional']
+                        self.assertTrue(condition['deadline'])
+                        self.assertIn('--file-read-deadlines', condition['condition'])
+                        self.assertEqual(condition['fallback'], 'caller in spawn order')
+                        self.assertEqual(condition['companions'],
+                                         [dict(task=peer['task'], line=peer['line'])
+                                          for peer in entries if peer is not entry])
+
     def test_read_candidates_identify_scoped_peers_and_keep_caller_scheduling(self):
         # The program opens real files when run. Effects must only inspect it.
         source = (ROOT / 'tests/fixtures/task-file-read-branches.crk').read_text()

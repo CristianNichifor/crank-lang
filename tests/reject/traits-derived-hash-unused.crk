@@ -1,0 +1,8 @@
+// expect: E223
+trait Hash { fn hash(self: ref Self) -> u64 }
+type Key(comptime T: Type) { value: T }
+impl(comptime U: Type) Equal for Key(U) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) Hash for Key(K) from fields
+fn main() {}

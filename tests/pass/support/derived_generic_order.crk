@@ -1,0 +1,16 @@
+module support.derived_generic_order
+import "core:sort" as ordering
+
+pub type Row(comptime T: Type) { key: T, slot: u32 }
+impl(comptime U: Type) Equal for Row(U) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) ordering.Ordered for Row(K) where K: ordering.Ordered from fields
+
+pub type Pair(comptime A: Type, comptime B: Type) { first: A, second: B }
+impl(comptime X: Type, comptime Y: Type) Equal for Pair(Y, X) where Y: Equal {
+    fn equal(self: ref Self, other: ref Self) -> bool {
+        return Equal.equal(self.first, other.first) and self.second == other.second
+    }
+}
+impl(comptime L: Type, comptime R: Type) ordering.Ordered for Pair(L, R) where L: ordering.Ordered + Equal, R: ordering.Ordered from fields

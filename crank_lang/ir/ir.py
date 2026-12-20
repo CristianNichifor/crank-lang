@@ -584,6 +584,7 @@ class Lowerer:
         if errors:
             d = errors[0]
             raise Fault(d.code, d.message, d.token, d.hint)
+        if self.data.bounded: self.data.check_bounds(self.checker)
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node, allow_slice=True)
         endless = None

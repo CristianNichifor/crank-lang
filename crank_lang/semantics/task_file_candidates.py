@@ -50,16 +50,19 @@ def file_read_pair(scope, ir):
     return group if group and len(group) == 3 else None
 
 
+def _file_scope(scope):
+    return (scope.kind == "if" and scope.attrs.get("match_scope") and not scope.attrs.get("else")
+            and not scope.attrs.get("task_wait") and len(scope.children) == 1
+            and scope.children[0].kind == "literal" and scope.children[0].value is True)
+
+
 def file_read_group(scope, ir):
     """(executor binding, *read spawns), or None, from checked IR.
 
     Only the entire scope qualifies. Explicit joins, cancellation, deadlines
     and fail_fast probes all change the required sequence of statements.
     """
-    if (scope.kind != "if" or not scope.attrs.get("match_scope") or scope.attrs.get("else")
-            or scope.attrs.get("task_wait") or len(scope.children) != 1
-            or scope.children[0].kind != "literal" or scope.children[0].value is not True):
-        return None
+    if not _file_scope(scope): return None
     body = scope.attrs.get("body", ())
     if file_group_body_exclusion(body, ir) is not None: return None
     return tuple(body[:1 + len(body) // 2])
@@ -96,12 +99,13 @@ def file_group_body_exclusion(body, ir):
     return None
 
 
-def native_file_read_groups(body, ir):
+def native_file_read_groups(body, ir, *, deadline_group=None):
     """Index complete guarded scopes without crossing an enclosing task scope.
 
     Each branch emits its own frames inside the selected arm, after evaluating
     the condition. By-value collection loops and checked ranges create fresh
-    frames and finish all joins before advancing to the next item.
+    frames and finish all joins before advancing to the next item. The optional
+    private deadline query shares these placement checks, never the public report.
     """
     groups = {}
     def visit(statements):
@@ -115,6 +119,8 @@ def native_file_read_groups(body, ir):
                 visit(_range_iteration(node))
             elif node.attrs.get("match_scope"):
                 group = _native_file_read_group(node, ir)
+                if group is None and deadline_group is not None and _file_scope(node):
+                    group = deadline_group(node.attrs.get("body", ()), ir)
                 if group is not None: groups[id(node)] = group
             else:
                 visit(node.attrs.get("body", ()))
@@ -164,12 +170,15 @@ def _native_file_read_group(scope, ir):
     # descriptor. The query already verifies the record's bundled identity.
     for spawn in group[1:]:
         target, _ = ir.call_parts(spawn.children[0])
-        record = ir.records[ir.functions[target].attrs["params"][0].attrs["type"].name]
-        if (not record.attrs.get("capability") or record.kind != "type"
-                or [(field.value, field.attrs.get("type"), field.attrs.get("private")) for field in record.children]
-                != [("handle", Ty("i32"), True), ("rights", Ty("u32"), True)]):
-            return None
+        if not native_file_parameter(ir.functions[target].attrs["params"][0], ir): return None
     return group
+
+
+def native_file_parameter(parameter, ir):
+    record = ir.records.get(parameter.attrs["type"].name)
+    return (record is not None and record.attrs.get("capability") and record.kind == "type"
+            and [(field.value, field.attrs.get("type"), field.attrs.get("private")) for field in record.children]
+            == [("handle", Ty("i32"), True), ("rights", Ty("u32"), True)])
 
 
 def _parallel_executor(node, ir):
@@ -216,6 +225,14 @@ def _read_spawn(node, ir):
     if (file is None or into is None or file == into or not {file, into} <= held
             or not held <= ir.binding_info.keys() or handle.get("origins") != held):
         return None
+    position = read_position(args, ir)
+    if position is None: return None
+    return spawn[1], held, position
+
+
+def read_position(args, ir):
+    """Roots read when capturing a simple offset, or None for an unsafe capture."""
+    if len(args) not in (2, 3): return None
     position = set()
     if len(args) == 3:
         argument = args[2]
@@ -231,7 +248,7 @@ def _read_spawn(node, ir):
             if not roots <= ir.binding_info.keys(): return None
             position = {binding} | roots
         elif argument.kind != "literal" or type(argument.value) is not int: return None
-    return spawn[1], held, position
+    return position
 
 
 def _implicit_join(node, binding):

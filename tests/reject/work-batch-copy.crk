@@ -1,0 +1,8 @@
+// expect: E761
+import "core:work"
+
+fn main() -> i32 {
+    let jobs = work.batch(3, 1) catch return 1
+    let duplicate = jobs
+    return 0
+}

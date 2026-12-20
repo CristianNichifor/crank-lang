@@ -25,7 +25,7 @@ static __attribute__((unused)) int uni_net_take(void) {
     uni_net_output = UNI_NET_OUTPUT;
 #endif
 #ifdef UNI_NET_REQUEST
-    return 1;
+    return UNI_NET_REQUEST;
 #else
     return 0;
 #endif

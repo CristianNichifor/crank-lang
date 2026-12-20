@@ -64,7 +64,8 @@ def modified_ns(handle):
             return UNAVAILABLE, None
         return (DENIED if status(error) == DENIED else FAILED), None
     except OverflowError:
-        return FAILED, None
+        # The descriptor already fits. The provider overflowed reading metadata.
+        return UNAVAILABLE, None
     nanos = getattr(info, "st_mtime_ns", None)
     if not stat.S_ISREG(info.st_mode) or type(nanos) is not int or not -(1 << 63) <= nanos < 1 << 63:
         return UNAVAILABLE, None

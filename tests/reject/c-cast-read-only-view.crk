@@ -1,0 +1,12 @@
+// expect: E103
+import "base:c"
+
+fn fill(bytes: mut []u8) { bytes[0] = 0 }
+
+fn overwrite(p: Ptr(u32)) {
+    unsafe {
+        fill(mut c.mut_slice_from(c.cast(p, u8), 4))
+    }
+}
+
+fn main() {}

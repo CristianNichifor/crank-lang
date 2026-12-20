@@ -184,6 +184,18 @@ A Wasm instance is for one thread. Any number of threads may call a native libra
 at once; memory that one call can write must not be passed to another call that runs
 at the same time.
 
+### Scoped native worker teams
+
+A POSIX C11 host may opt into [crank_team.h](runtime/c/crank_team.h) for
+pure, terminating Crank exports of shape `fn(i32) -> E!i64`. Define
+`CRANK_TEAM_IMPLEMENTATION` in one host translation unit. The owner calls
+`crank_team_scope` with one to eight participants, submits up to 64 copied
+inputs per batch and receives ordered values, errors or cancellations.
+Only unclaimed jobs can be cancelled. A normal return drains outstanding
+work and releases every worker. [The owner contract and example](tools/checks/native_team/README.md)
+cover explicit joins, early shutdown and serial fallback. Existing native
+libraries require no changes and retain the same no-reentry rule.
+
 ## Component exports
 
 `crank build --target wasm --component` is a build mode of the same
@@ -244,6 +256,9 @@ optional `io.read(view)` / `io.write(view)` / `io.error(view)` /
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
 `rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
 descriptor-relative directory calls and listings need Linux's `/proc/self/fd` because Node has no `openat`).
+On macOS this adapter accepts one file name under handle -1 for file opens,
+creation and unlink. It uses a no-follow open or acts on the name itself.
+No other directory handle falls back to the working directory.
 `list(handle)` returns the listing bytes, null for a generic failure, or a negative status (-2 when unavailable).
 Without `io.files`,
 as in the browser worker (`runtime/js/wasm-worker.mjs`), `path_open` returns -2 and every
@@ -353,11 +368,18 @@ For a `ref` or `mut` record parameter the debugger reads the caller's
 storage. A by-value parameter can expose its snapshot when the callee
 reads it directly at the incoming address. Both follow the same ABI slot
 lifetime rule. Nonempty records can nest other records, numeric and boolean
-fields, nonempty fixed arrays and supported view descriptors. The debugger
+fields, nonempty fixed arrays, tagged enums and supported view descriptors. The debugger
 uses each field's wasm32 offset and byte size, including padding from `align(N)`. A view
 descriptor exposes a typed wasm32 `data` pointer and a `usize` length
 (`len`). If any field lacks a complete type, the parameter retains its raw
 Wasm location.
+
+For ordinary tagged enums, the debugger can read the four-byte `tag`
+as a variant name. DWARF variant entries describe each positional payload
+at its wasm32 offset only for the matching tag. Empty variants and tag
+zero have no payload entry. The same location rules apply as for records,
+including the restrictions on views in locals. Niche enums, error enums
+and enums with any unsupported payload keep the fallback behavior.
 
 A scalar declared inside a nested `if`, `else` or `while` becomes visible
 after initialization and leaves scope at the arm or loop boundary. The
@@ -370,7 +392,8 @@ and before the step writes the next index. A `continue` leaves the body
 before the step. Match arms expose scalar locals and positional payloads
 when the emitted branch bounds their lifetime.
 
-For an address-taken numeric or boolean local or an eligible record local,
+For an address-taken numeric or boolean local, an eligible record or a
+nonempty fixed array of supported elements without views,
 the debugger reads linear memory at the Wasm frame pointer plus the slot's
 byte offset. This includes updates through a mutable borrow. The location
 starts after the entire initializer matches uniquely in the declaring scope
@@ -382,7 +405,10 @@ initializes it.
 
 A scoped mutable alias of a stable place or an immutable record bound to
 a shared element can expose the captured address after its single verified
-pointer assignment. Writes through the alias update the displayed value.
+pointer assignment. This includes mutable element aliases of a slice
+parameter used only for indexing and length queries. Rebinding the
+descriptor disqualifies those aliases because the new backing storage
+may expire earlier. Writes through the alias update the displayed value.
 The location ends at the enclosing scope boundary or first possible stack
 restore. Local records and aliases containing views, aliases into resizable
 buffers, ambiguous initializers and declarations without a surviving scope

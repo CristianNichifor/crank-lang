@@ -37,6 +37,65 @@ class DynamicViews(unittest.TestCase):
             self.compile(source)
         self.assertEqual(raised.exception.diagnostic.code, code, raised.exception.diagnostic)
 
+    def test_distinct_receiver_is_not_a_record_even_when_its_base_is(self):
+        for base, init in (("i32", "1"), ("Cell", "Cell { n: 1 }")):
+            with self.subTest(base=base):
+                self.rejected(f"""type Cell {{ n: i32 }}
+distinct type Ticket = {base}
+trait Read {{ fn get(self: ref Self, arg: Cell) -> i32 }}
+impl Read for Ticket {{ fn get(self: ref Self, arg: Cell) -> i32 {{ return arg.n }} }}
+fn main() {{
+    let t = Ticket.wrap({init})
+    let s: ref dyn Read = dyn(Read, ref t)
+    print(Read.get(s, Cell {{ n: 2 }}))
+}}""", "E228")
+
+    def test_flat_record_slots_require_plain_public_by_value_fields(self):
+        for fields, mode in (("x: []u8", ""), ("x: Buffer(u8)", ""), ("x: Inner", ""),
+                             ("private x: i32", ""), ("x: i32", "ref "), ("x: i32", "mut ")):
+            with self.subTest(fields=fields, mode=mode):
+                self.rejected("type Inner { v: i32 } type Arg { " + fields + " } "
+                              "trait Use { fn read(self: ref Self, a: " + mode + "Arg) } "
+                              "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
+
+    def test_cleanup_and_excessive_record_expansion_are_rejected(self):
+        self.rejected("""import "base:cleanup"
+type Ticket { id: i32 }
+impl cleanup.Cleanup for Ticket { fn cleanup(self: mut Self) { print(self.id) } }
+trait Use { fn read(self: ref Self, t: Ticket) }
+fn consume(s: ref dyn Use) {} fn main() {}""", "E228")
+        fields = ", ".join(f"x{i}: i32" for i in range(500))
+        self.rejected("type Batch { " + fields + " } "
+                      "trait Use { fn read(self: ref Self, a: Batch, b: Batch) } "
+                      "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
+
+    def test_record_siblings_of_exclusive_borrows_are_still_forbidden(self):
+        self.rejected("""type Cell { x: i32 }
+trait Set { fn write(self: mut Self, n: Cell) }
+impl Set for Cell { fn write(self: mut Self, n: Cell) { self = n } }
+fn set(s: mut dyn Set, n: Cell) { Set.write(mut s, n) }
+fn main() { mut x = Cell { x: 1 } set(dyn(Set, mut x), x) }""", "E171")
+
+    def test_imported_record_slot_preserves_field_order_and_scalar_abi(self):
+        library = """pub type Pair { z: i32, a: i32 }
+pub trait Shift { fn shift(self: ref Self, p: Pair) -> i32 }
+pub type Point { x: i32 }
+impl Shift for Point {
+    fn shift(self: ref Self, p: Pair) -> i32 { return self.x + p.z - p.a }
+}"""
+        ir = self.compile("""import lib.{Pair, Point, Shift}
+fn call(s: ref dyn Shift, p: Pair) -> i32 { return Shift.shift(s, p) }
+fn main() {
+    let v = Point { x: 11 }
+    let p = Pair { a: 2, z: 7 }
+    print(call(dyn(Shift, ref v), p))
+}""", library)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["16"])
+        view = next(record for key, record in ir.records.items() if key.startswith("dyn$"))
+        self.assertEqual([ty.name for ty in view.children[1].attrs["type"].args], ["EnvPtr", "i32", "i32"])
+
     def test_ineligible_trait_rejected_even_without_a_call(self):
         for signature in (
                 "fn area(self: Self) -> i32", "fn area(self: mut Self) -> i32",
@@ -60,7 +119,47 @@ trait Shape: Reset { fn area(self: ref Self) -> i32 }
 type Circle { a: i32 }
 impl Shape for Circle { fn area(self: ref Self) -> i32 { return self.a } }
 """ + CONSUME + "fn main() { let c = Circle { a: 10 } print(consume(dyn(Shape, ref c))) }"
-        self.rejected(source, "E228")  # no concrete override for the second slot
+        lines = []
+        Interpreter(self.compile(source), lines.append).run()
+        self.assertEqual(lines, ["10"])
+
+    def test_imported_default_and_override_keep_declaring_trait_and_error(self):
+        library = """pub error Missing { Empty }
+pub trait Value { fn value(self: ref Self) -> Missing!i32 { return 12 } }
+pub type Plain { n: i32 }
+pub type Custom { n: i32 }
+impl Value for Plain {}
+impl Value for Custom {
+    fn value(self: ref Self) -> Missing!i32 { fail Missing.Empty }
+}
+"""
+        ir = self.compile("""import lib.{Missing, Value, Plain, Custom}
+fn read(v: ref dyn Value) -> Missing!i32 { return Value.value(v) }
+fn main() {
+    let a = Plain { n: 1 }
+    let b = Custom { n: 2 }
+    print(read(dyn(Value, ref a)) catch -1, read(dyn(Value, ref b)) catch -1)
+}
+""", library)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["12 -1"])
+
+    def test_error_slots_preserve_source_checks(self):
+        prefix = """error Missing { Empty }
+type Item { n: i32 }
+trait Value { fn value(self: ref Self) -> Missing!i32 { return 7 } }
+"""
+        self.rejected(prefix + "fn read(v: ref dyn Value) { Value.value(v) } fn main() {}", "E151")
+        self.rejected(prefix + "fn read(v: ref dyn Value) {} fn main() { let x = Item { n: 1 } "
+                      "read(dyn(Value, ref x)) }", "E223")
+        self.rejected(prefix + "fn bad(f: fn(i32) -> Missing!i32) {} fn main() {}", "E711")
+        self.rejected("""error Missing { Empty }
+type Item { n: i32 }
+trait Value { fn value(self: ref Self) -> Missing!Missing!Item }
+fn read(v: ref dyn Value) {}
+fn main() {}
+""", "E228")
 
     def test_method_qualification_and_table_privacy(self):
         base = "trait Shape { fn area(self: ref Self) -> i32 fn radius(self: ref Self) -> i32 }\n"

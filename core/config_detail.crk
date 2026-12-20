@@ -1,0 +1,73 @@
+module core.config_detail
+
+import "base:mem"
+import "core:config"
+import "core:owned_list"
+import "core:utf8"
+import "core:utf8_stream"
+
+pub error Error {
+    include mem.Error,
+    include utf8.Error,
+    Syntax = "invalid configuration syntax",
+    InvalidEscape = "invalid escape",
+    DuplicateKey = "duplicate key",
+}
+
+// A byte offset from zero, a line and byte column from one.
+pub type Location { offset: usize, line: u64, column: u64 }
+
+export fn location() -> Location {
+    return Location { offset: 0, line: 0, column: 0 }
+}
+
+fn locate(input: []u8, offset: usize) -> Location {
+    mut line: u64 = 1
+    mut start: usize = 0
+    for i in 0..offset {
+        if input[i] == 10 {
+            line += 1
+            start = i + 1
+        }
+    }
+    return Location { offset, line, column: (offset - start) as u64 + 1 }
+}
+
+// config.parse gives a whole-document span for invalid UTF-8. Recover
+// the first ill-formed sequence, including an incomplete final scalar.
+fn invalid_offset(input: []u8) -> usize {
+    mut state = utf8_stream.new()
+    utf8_stream.feed(mut state, input) catch |why| {
+        return utf8_stream.valid_bytes(state) as usize
+    }
+    return utf8_stream.valid_bytes(state) as usize
+}
+
+/// Return owned entries in source order. Only format errors write place.
+/// On success or allocation failure its previous value survives unchanged.
+export fn parse(allocator: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(config.Entry) {
+    let result = try config.parse(mut allocator, input)
+    match move result {
+        config.ParseResult.Parsed(entries) { return move entries }
+        config.ParseResult.Invalid(problem) {
+            match problem.kind {
+                config.DiagnosticKind.InvalidUtf8 {
+                    place = locate(input, invalid_offset(input))
+                    fail Error.InvalidUtf8
+                }
+                config.DiagnosticKind.Syntax {
+                    place = locate(input, problem.start)
+                    fail Error.Syntax
+                }
+                config.DiagnosticKind.InvalidEscape {
+                    place = locate(input, problem.start)
+                    fail Error.InvalidEscape
+                }
+                config.DiagnosticKind.DuplicateKey {
+                    place = locate(input, problem.start)
+                    fail Error.DuplicateKey
+                }
+            }
+        }
+    }
+}

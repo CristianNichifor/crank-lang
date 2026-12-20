@@ -41,3 +41,39 @@ For direct Wasm, run the same input through the byte I/O host:
 ./crank build examples/utf8-echo.crk --target wasm --wasm-backend direct -o outputs/utf8-echo
 node runtime/js/wasm-call.mjs outputs/utf8-echo < /tmp/utf8-example.bin | od -An -v -tx1
 ```
+
+## Validate a stream and count scalar values
+
+[The counting example](../../examples/utf8-count.crk) reads stdin in blocks
+of at most 512 bytes. It prints a count only after the last block passes
+validation. Each Unicode scalar counts once, including a BOM or a NUL.
+A combining character counts separately from the character before it.
+
+`core:utf8_stream` visits each byte once, allocates nothing and retains
+no input. A chunk can be empty or end anywhere in a scalar. After the last
+read, call `finish` to detect a truncated final sequence.
+
+```crk test
+import "core:utf8_stream"
+
+test "count a scalar split across reads" {
+    mut state = utf8_stream.new()
+    try utf8_stream.feed(mut state, [2]u8 {65, 226})
+    assert_equal(utf8_stream.valid_bytes(state), 1)
+    try utf8_stream.feed(mut state, [2]u8 {130, 172})
+    assert_equal(utf8_stream.valid_bytes(state), 4)
+    assert_equal(try utf8_stream.finish(state), 2)
+}
+```
+
+- `valid_bytes` gives the length in bytes of the complete valid prefix.
+  On error this is the zero-based byte offset where the malformed sequence
+  began, even if its lead byte was in a previous chunk.
+- `feed` returns `utf8_stream.Error.InvalidUtf8` on malformed input.
+  Further calls to `feed` or `finish` keep failing until you start a new
+  validator. If the total byte count including an unfinished scalar would
+  exceed the maximum `u64`, `feed` returns `StreamTooLong` before consuming
+  any part of that chunk.
+- `finish` returns `utf8.Error!u64`. It reads the current state without
+  changing it. If the only issue is truncation, you can still feed the
+  missing bytes and call `finish` again.

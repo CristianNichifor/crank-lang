@@ -1,10 +1,10 @@
 // expect: E713
-type Writer {
-    out: mut []u8,
-    at: usize,
-}
-fn make(out: mut []u8, other: mut []u8) -> Writer {
+// Mutable parameters of a function returning a writer must all be slices.
+type Writer { out: mut []u8 }
+
+fn make(out: mut []u8, other: mut [1]u8) -> Writer {
     other[0] = 1
-    return Writer {out: out, at: 0}
+    return Writer { out }
 }
-fn main() -> i32 { return 0 }
+
+fn main() {}

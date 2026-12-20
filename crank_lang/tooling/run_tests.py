@@ -128,16 +128,22 @@ def _subprocess_outcome(status, timeout, output, errors, receipt):
     return replace(outcome, **_leaks(json.loads(receipt)))
 
 
-def _run_native_subprocess(library, manifest, selected, timeout):
+def _run_native_subprocess(library, manifest, selected, timeout, lines=None):
     """No fork or inherited descriptors. Reap each child before reusing its DLL."""
     runner = Path(__file__).with_name("native_test_child.py").resolve()
     for case in selected:
         symbol = manifest[f"__test_{case.index}"]["symbol"]
         with tempfile.TemporaryDirectory() as folder:
             receipt = Path(folder) / "counts.json"
+            extra = []
+            if lines is not None:
+                # The shared bitmap survives a trap or timeout. Never parse guest output as hits.
+                bitmap = Path(folder) / "hits"
+                bitmap.write_bytes(bytes(max(1, len(lines.slots))))
+                extra.append(bitmap)
             with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
                 try:
-                    status = subprocess.run([sys.executable, "-I", "-S", runner, library, symbol, receipt],
+                    status = subprocess.run([sys.executable, "-I", "-S", runner, library, symbol, receipt, *extra],
                                             stdin=subprocess.DEVNULL, stdout=output, stderr=errors,
                                             timeout=timeout).returncode
                 except subprocess.TimeoutExpired:
@@ -149,6 +155,7 @@ def _run_native_subprocess(library, manifest, selected, timeout):
                 # DLL entry points bypass the executable's binary stdio setup.
                 stdout = stdout.replace(b"\r\n", b"\n")
                 stderr = stderr.replace(b"\r\n", b"\n")
+            if lines is not None: lines.collect(bitmap.read_bytes())
             counts = receipt.read_text(encoding="ascii") if receipt.exists() else ""
         yield case, _subprocess_outcome(status, timeout, stdout.decode(errors="replace"),
                                         stderr.decode(errors="replace"), counts)
@@ -192,8 +199,12 @@ def _leaks(counted):
     return {"leaked": counted[0], "leaked_bytes": counted[1]}
 
 
+def _timeout_reason(timeout):
+    return f"timed out waiting for a test result (--compiled-timeout-ms {round(timeout * 1000)})"
+
+
 def _native_outcome(status, timeout, output, errors):
-    if status is None: return Outcome(f"no result after {timeout} s", None, output, errors)
+    if status is None: return Outcome(_timeout_reason(timeout), None, output, errors)
     if status == 0: return Outcome(None, None, output, errors)
     if status > 0: return Outcome(f"exit status {status}", None, output, errors)
     trap = _reported_trap(output, errors)
@@ -231,7 +242,7 @@ def run_wasm(folder, manifest, selected, timeout=TIMEOUT):
                 node.stdout.close()
             if remaining:
                 errors.seek(0)
-                ended = f"no result after {timeout} s" if line is None else "the Wasm host stopped"
+                ended = _timeout_reason(timeout) if line is None else "the Wasm host stopped"
                 yield remaining.pop(0), Outcome(ended, errors=errors.read().decode(errors="replace"))
 
 
@@ -281,10 +292,16 @@ def _lines_by_thread(stream, timeout):
 RUNNERS = {"native": run_native, "wasm": run_wasm, "direct-wasm": run_wasm}
 
 
-def run_compiled(backend, folder, manifest, selected, show, show_error):
+def run_compiled(backend, folder, manifest, selected, show, show_error, *, timeout_ms=None, native_lines=None):
     """Run the selected tests of one compiled backend; return its failure lines."""
     failed = []
-    for case, outcome in RUNNERS[backend](folder, manifest, selected):
+    timeout = TIMEOUT if timeout_ms is None else timeout_ms / 1000
+    if native_lines is not None:
+        assert backend == "native"
+        outcomes = _run_native_subprocess(Path(folder).resolve() / "module.so", manifest, selected, timeout, native_lines)
+    else:
+        outcomes = RUNNERS[backend](folder, manifest, selected, timeout)
+    for case, outcome in outcomes:
         outcome = settle(case, outcome)
         reason = failure(case, outcome)
         if outcome.output: show(outcome.output, end="")

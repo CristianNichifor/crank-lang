@@ -3,23 +3,24 @@
 ## Feature coverage on 2026-12-20
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
-`038f953a`. The nightly changes below are pending integration and target
-validation. All four [self-hosting prerequisites](completeness.md) F22–F25
+`038f953a`. [#259](https://github.com/CristianNichifor/crank-lang/pull/259)
+merged as `af514bef` after 34 checks passed. The [nightly changes](#nightly) have separate
+tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
-| Capability | Merged through #258 | Nightly | Limit |
+| Capability | Merged through #258 | Added in #259 | Limit at #259 |
 | --- | --- | --- | --- |
 | [File tasks](../reference/function-effects.md) | Guarded pairs and separate single-read deadlines | Groups of two to eight independent reads | Opt-in on hosted Linux and macOS native builds. Writes stay sequential. |
 | [Channels](../reference/sync.md) | Integer and boolean messages | Four-field `sync.Record` messages | One sender and one receiver. Each field must be an integer or boolean. |
 | [TCP](../reference/net.md) | A preconnected stream and exact transfers with progress counters | POSIX guest requests for one dial or accept | Exact launcher grants on the interpreter and native only. No DNS or reusable listener. |
-| [Process capture](../reference/process.md) | Per-stream retention limits | Direct-child wait budget with `run_timeout` | Descendants may survive. Temporary disk space, setup and cleanup remain unbounded. |
+| [Process capture](../reference/process.md) | Per-stream retention limits | Direct-child wait budget with `run_timeout` | Descendants may survive. The wait budget excludes setup and cleanup. Temporary files can grow without bound in #259. |
 | [Traits](../reference/borrowed-dispatch.md) | Shared and exclusive borrowed dispatch, scalar argument expressions | [Field-derived ordering](../../tests/pass/traits-derived-order.crk) for concrete records and enums | `Ordered` requires `Equal`. Exclusive trait views still last one call. |
 | [Borrowing](../reference/stored-views.md) | Checked disjoint subslices | More disjoint ranges using checked arithmetic on immutable bounds | Every conflicting pair needs a proof. Runtime arithmetic and slice checks remain. |
-| [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Private Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Neither runner schedules I/O. |
+| [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) (private in #259) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Neither runner schedules I/O. |
 | [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) | Scalar parameters and fields of shared flat records | Nested record layouts, frame records and selected stable aliases | Local views and aliases into resizable buffers can be omitted. |
 | [SIMD](../reference/simd-int.md) | Opt-in native vectors and experimental Wasm lowering | Native arithmetic checks and a [51-opcode price audit](../../tools/profiling/simd_pricing_probe/pricing.md) | Scalar defaults remain. The production profiler still rejects unpriced SIMD. |
 
-## Other nightly changes
+## Other changes in #259
 
 - [JSON Lines](../reference/json-children.md#reading-json-lines-in-bounded-space)
   uses caller-provided storage for one line. [Decimal parsing](../reference/error-context.md)
@@ -35,8 +36,126 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
   and the lock bytes consulted during a build.
 - [Filesystem tests](../../tests/test_fs_failures.py) exercise failed opens,
   interrupted metadata queries and short writes across host adapters.
-- Changes to macOS and Windows test coverage still need runs on those hosts.
-  A Linux run, including cross-compilation, cannot establish platform parity.
+- The [Linux x64 and arm64](https://github.com/CristianNichifor/crank-lang/actions/runs/50596091459)
+  and [Windows](https://github.com/CristianNichifor/crank-lang/actions/runs/50596091432)
+  workflows passed at `bbb8c6fe`. macOS needs a host run at the same revision.
+  Cross-compilation cannot establish platform parity.
+
+## Nightly
+
+These changes follow the snapshot verified by CI for #259. Check the target host before relying on
+an option that depends on its runtime.
+
+### Language and libraries
+
+- [Generic records and enums](../reference/generic-data-contract.md) can
+  require traits on their type parameters. [Generic records](../../tests/pass/traits-derived-generic-order.crk)
+  can derive `Ordered`. [Field-derived hashing](../reference/derived-hash.md)
+  covers records and concrete enums. Each derivation requires `Equal`
+  and suitable field implementations. Generic enums still need handwritten ordering and
+  hashing. Generic equality derivation remains open.
+- [Derived descriptions](../reference/derived-describe.md) write records,
+  generic records and concrete enums to caller scratch. A named nongeneric
+  record or enum can refer to an [associated type](../reference/iteration.md)
+  when exactly one visible trait supplies a direct binding.
+- [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
+  defaults, nested typed error results and flat record arguments with public
+  scalar fields. Exclusive views remain call-scoped. The separate
+  `--borrowed-dispatch` build option still requires scalar arguments.
+- [Returned records](../reference/stored-views.md) can borrow from multiple
+  mutable slice parameters when the checker proves disjointness.
+- [Block channels](../reference/sync.md#fixed-width-blocks) copy a fixed
+  number of integers or booleans per message. The one-sender, one-receiver
+  rule still applies. [Ordered map removal](../reference/map.md#removal) preserves
+  iteration order. [UTF-8 validation](../reference/utf8.md#validate-a-stream-and-count-scalar-values) tracks byte
+  offsets across chunk boundaries.
+- [Configuration diagnostics](../../examples/config-location.crk) report
+  a zero-based byte offset and one-based line and byte column in caller
+  storage. [Regex replacement](../reference/regex.md) can limit substitutions
+  to the number of match slots supplied. A search can still scan the full input.
+
+### Execution and host access
+
+- [Runtime-sized work batches](../reference/work.md) divide a range among
+  structured tasks on all four engines. An atomic cursor hands each chunk
+  to one worker. Cancellation closes admission, and joining waits for
+  previously claimed work.
+- [Scoped worker teams](../../tools/checks/native_team/README.md) let a POSIX C11
+  host submit bounded batches to a pure Crank export. Cancellation stops new
+  claims. Jobs already running finish before the team releases their storage.
+- [Guarded writes](../design/threads-and-task-io.md#guarded-writes) require
+  separate storage and failure budgets. Read deadlines also support
+  `fs.read_at` on regular files.
+- [Explicit name records](../../tools/connected_stream/names.md) select a
+  numeric destination already allowed by the host. No DNS lookup occurs.
+
+- [Wasm workers](../reference/wasm-workers.md) accept
+  `crank run-wasm-workers FILE --wasm-backend direct`. Clang remains the
+  default. Both runners require trusted compute-only programs and Node.
+  Both accept floating-point scalars and fields of flat records. The
+  [mixed-precision example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
+  checks both widths. Atomics remain integer-only. Ordinary Wasm builds stay sequential.
+- [Grouped read deadlines](../design/threads-and-task-io.md#file-read-deadlines)
+  combine `--parallel-file-reads --threads 2 --file-read-deadlines` on
+  hosted Linux and macOS native builds. An alias or FIFO keeps the whole
+  group on the caller. A blocking system call can outlast the deadline.
+- [Ordered TCP batches](../reference/net.md#ordered-batches) allow an
+  interpreter or hosted native guest on POSIX to keep application state
+  across two to eight granted connections. One socket is active at a time.
+- The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
+  can accept up to eight explicitly granted peers in order on an inherited
+  listener. Each client gets a fresh guest. With `--parallel-peers`, all
+  sessions start after the entire grant list has been admitted. The first
+  failure in grant order determines the result after all sessions finish.
+- On Linux with `/proc/self/fd`, `--scratch-files` gives each guest a fresh
+  directory. The [TCP example](../../tools/connected_stream/reverse.crk)
+  stages records and sends them in reverse order using sequential tasks
+  on all four backends. The launcher removes the directory after the
+  session. The caller must bound disk use.
+- [Host waits](../../tests/test_host_sleep.py) check clock failures and early
+  wakes. Environment lookup matches the full name before the first `=`.
+- On Linux, [process capture](../reference/process.md) with `run_limited`
+  or `run_timeout` and a limit below the maximum `usize` stores at most
+  `limit + 1` bytes per temporary file. `run_group_timeout` can stop the
+  original process group. Only the direct child is reaped.
+- [WASI filters](../guides/wasi-held-streams.md) can read a regular file
+  and create a new output file under trusted preopened directories. The
+  transform receives only bytes. Keep the directories stable during setup.
+
+### Compiler and tools
+
+- The [SIMD lane test](../../tests/test_simd_lane_parity.py) checks mixed
+  integer and floating-point operations against scalar expectations, including
+  signed zero and last-lane failures. The 51 proposed weights still need
+  review. Emulation cannot establish performance on AArch64 hardware.
+- [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) adds eligible tagged
+  enums, fixed arrays and stable aliases of mutable slice elements.
+  [C binding checks](../../tests/test_c_module_alignment.py) verify imported
+  record alignment. The [language server](../../tests/test_lsp_dependencies.py)
+  refreshes open importers after dependency edits.
+- `crank test` applies `--steps` to each interpreted test and
+  `--compiled-timeout-ms` to each compiled test result. The wait can
+  include host startup and excludes compilation. Documentation tests
+  inherit the budgets. The compiled wait does not cover an example's `main`.
+  [Native coverage](../../tests/test_native_coverage.py) counts emitted
+  statement lines with `--backend native --native-coverage`. Use the
+  interpreter for branch coverage.
+  [Fuzz replay](../guides/fuzz-inputs.md) can minimize interpreter step
+  exhaustion while preserving the original source location.
+- [Repeat builds](../../tests/test_reproduce_check.py) with
+  `--reproduce-check` compare fresh artifacts within one process and checkout.
+  [Direct Wasm release reuse](../guides/compiler-guide.md) with `--reuse-direct`
+  checks inputs and outputs in a trusted, single-writer directory before
+  skipping lowering and emission.
+
+### Private experiments
+
+[Windows read groups](../../tests/test_task_file_windows_identity.py) and
+[Mach-O object and archive imports](../../tests/test_macho_objects.py)
+have cross-build checks. Both need native host execution before public use.
+
+The [single owner](../../tools/checks/single_owner/README.md) remains a test
+implementation. The allocator tests do not permit transferring an arena.
 
 ## Running the checks
 
@@ -54,7 +173,8 @@ Reads run on the caller by default. Hosted Linux and macOS
 builds with `--parallel-file-reads --threads 2 --target native` can schedule
 eligible groups. If the first and last reads alias the same file, the entire
 group must run on the caller in spawn order. Check that each read runs
-once. Writes stay sequential. For Clang Wasm, check eight workers on groups
+once. Check independent writes and alias fallback separately with
+`--parallel-file-writes`. For both Wasm runners, check eight workers on groups
 of nine and the single worker used for pairs. For [channels](../reference/sync.md),
 verify ordered delivery after sender cleanup and checked failures on
 closed, full and empty channels.
@@ -62,7 +182,10 @@ closed, full and empty channels.
 ```sh
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
+PYTHONPATH=tests python3 -m unittest test_task_file_writes test_parallel_peers test_stream_names
 python3 -m pytest -rs tests/test_direct_wasm_worker_pool.py tests/test_direct_wasm_worker_stack.py
+python3 -m pytest -rs tests/test_threaded_hosts.py tests/test_native_task_execution.py
+./crank test tests/pass/sync-channel-blocks.crk --backend all
 ./crank test tests/pass/sync-channel-records.crk --backend all
 python3 -m unittest discover -s tests -p 'test_task_scope.py' -k private_record_channel
 ./crank test tests/pass/sync-channel.crk --backend all
@@ -77,7 +200,9 @@ Exercise the JSON reader with a line split across chunks and a final line
 without a newline.
 
 ```sh
-python3 -m pytest -rs tests/test_affine_subslices.py tests/test_derived_order.py tests/test_owner_transfer_model.py tests/test_parse.py tests/test_json_differential.py
+python3 -m pytest -rs tests/test_affine_subslices.py tests/test_derived_order.py tests/test_derived_generic_order.py tests/test_stored_views.py tests/test_owner_transfer_model.py tests/test_parse.py tests/test_json_differential.py
+python3 -m pytest -rs tests/test_generic_data_bounds.py tests/test_derived_hash.py tests/test_single_owner.py tests/test_map.py tests/test_utf8.py
+python3 -m pytest -rs tests/test_derived_describe.py tests/test_concrete_associated.py tests/test_config_detail.py tests/test_regex_differential.py
 ./crank test tests/pass/json-lines.crk --backend all
 ./crank test tests/pass/parse-detail.crk --backend all
 ```
@@ -102,6 +227,8 @@ python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py test
 ./crank test tests/pass/dyn-methods.crk --backend all
 ./crank test tests/pass/dyn-mutable.crk --backend all
 ./crank test tests/pass/dyn-local.crk --backend all
+./crank test tests/pass/dyn-record.crk --backend all
+./crank test tests/pass/dyn-fallible.crk --backend all
 ```
 
 ## Networking
@@ -116,7 +243,7 @@ a grant mismatch prevents socket creation and that a wrong first client
 ends the attempt.
 
 ```sh
-python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py
+python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py tests/test_stream_peers.py tests/test_stream_names.py
 ```
 
 ## SIMD
@@ -141,7 +268,7 @@ during input, output and flush. Test `run-wasi-filter` on both Wasm backends wit
 grants. Track host-specific exclusions in the [CI guide](../guides/ci.md).
 
 ```sh
-python3 -m pytest -rs tests/test_native_lto.py tests/test_process_windows_*.py tests/test_process_timeout.py tests/test_wasi_held_streams.py tests/test_wasi_preopen_streams.py tests/test_fs_failures.py
+python3 -m pytest -rs tests/test_macho_objects.py tests/test_stream_scratch.py tests/test_host_sleep.py tests/test_native_lto.py tests/test_process_windows_*.py tests/test_process_timeout.py tests/test_process_capture.py tests/test_wasi_held_streams.py tests/test_wasi_preopen_streams.py tests/test_wasi_preopen_cli.py tests/test_fs_failures.py
 ```
 
 ## Tooling
@@ -151,5 +278,6 @@ mutations of outer locals from inside nested blocks with Node. Check that lock d
 identify stale compiler, root and file digests without rewriting the lock.
 
 ```sh
-python3 -m pytest -rs tests/test_direct_wasm_dwarf.py tests/test_crank_lock.py tests/test_build_facts.py tests/test_fuzz_cli.py tests/test_fuzz_differential.py
+python3 -m pytest -rs tests/test_direct_wasm_dwarf.py tests/test_crank_lock.py tests/test_build_facts.py tests/test_reproduce_check.py tests/test_fuzz_cli.py tests/test_fuzz_differential.py
+python3 -m pytest -rs tests/test_test_runner.py tests/test_doc_tests.py tests/test_native_coverage.py tests/test_direct_artifact_reuse.py tests/test_c_module_alignment.py tests/test_lsp_dependencies.py
 ```

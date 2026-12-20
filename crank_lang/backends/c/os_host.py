@@ -35,7 +35,7 @@ static int uni_host_args(uni_u8 *out, uni_u32 capacity) {
 static int uni_host_env(const uni_u8 *name, uni_u32 count, uni_u8 *out, uni_u32 capacity) {
     for (char **entry = environ; entry && *entry; ++entry) {
         const char *text = *entry; uni_u32 i = 0;
-        while (i < count && text[i] && (uni_u8)text[i] == name[i]) ++i;
+        while (i < count && text[i] && text[i] != '=' && (uni_u8)text[i] == name[i]) ++i;
         if (i != count || text[i] != '=') continue;
         const char *value = text + count + 1; uni_u64 length = 0;
         while (value[length]) { if (length < capacity) out[length] = (uni_u8)value[length]; ++length; }
@@ -108,7 +108,7 @@ static int uni_host_env(const uni_u8 *name, uni_u32 count, uni_u8 *out, uni_u32 
     if (uni_wasi_strings(1, &items, &entries)) return -2;
     for (uni_u32 e = 0; e < entries && found == -1; ++e) {
         const uni_u8 *text = items[e]; uni_u32 i = 0;
-        while (i < count && text[i] && text[i] == name[i]) ++i;
+        while (i < count && text[i] && text[i] != '=' && text[i] == name[i]) ++i;
         if (i != count || text[i] != '=') continue;
         const uni_u8 *value = text + count + 1; uni_u64 length = 0;
         while (value[length]) { if (length < capacity) out[length] = value[length]; ++length; }

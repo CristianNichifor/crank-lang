@@ -122,7 +122,12 @@ def _open_locked_empty(directory, rights, path):
         return status, None
     try:
         # Keep the locked description even if the name is replaced.
-        os.ftruncate(handle, 0)
+        while True:
+            try:
+                os.ftruncate(handle, 0)
+                break
+            except InterruptedError:
+                continue
         owned, handle = handle, None
         return ACQUIRED, owned
     except OSError as error:

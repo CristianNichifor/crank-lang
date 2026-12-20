@@ -4,12 +4,21 @@ import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import threads from 'node:worker_threads';
-import {execute} from './direct-pool.mjs';
+import {execute} from '../../../runtime/js/wasm-direct-tasks.mjs';
 
 const page = 65536;
 const load = name => new WebAssembly.Module(readFileSync(join(process.argv[2], name + '.wasm')));
 const wide = load('wide');
 const forbidden = () => assert.fail('unexpected reentry');
+
+test('the compiled module requires its exact number of shared memory pages', () => {
+    for (const [pages, shared] of [[9, false], [8, true], [10, true]]) {
+        const memory = new WebAssembly.Memory({initial: pages, maximum: pages, shared});
+        assert.throws(() => new WebAssembly.Instance(wide, {env: {
+            memory, begin_group: forbidden, join_group: forbidden,
+        }}), WebAssembly.LinkError);
+    }
+});
 
 test('only the claimed caller can enter main and each peer must match the published ticket', () => {
     const memory = new WebAssembly.Memory({initial: 9, maximum: 9, shared: true});
@@ -49,6 +58,8 @@ test('only the claimed caller can enter main and each peer must match the publis
     assert.equal(owner.claim_stack(0), 1);
     assert.equal(words[1], 8);
     words[1] = 123;
+    assert.equal(owner.claim_stack(0), 0);
+    assert.equal(make().claim_stack(0), 0);
     for (const [i, peer] of peers.entries()) {
         assert.equal(peer.claim_stack(i + 1), 1);
         assert.throws(peer.uni_run, WebAssembly.RuntimeError);
@@ -76,9 +87,10 @@ async function withHeldPeers(mode, check) {
                     memory, begin_group() {}, join_group() {},
                 }}).exports;
                 if (guest.claim_stack(slot) !== 1) throw new Error('claim failed');
-                parentPort.postMessage({slot, threadId});
                 const words = new Int32Array(memory.buffer);
                 const word = slot * 16384 + 1;
+                Atomics.store(words, word + 1, mode === 'wrong-id' && slot === 8 ? threadId + 1 : threadId);
+                Atomics.notify(words, word + 1);
                 if (mode === 'stale' && slot === 1) {
                     Atomics.wait(words, word, 0, 5000);
                     const ticket = Atomics.load(words, word);
@@ -86,7 +98,7 @@ async function withHeldPeers(mode, check) {
                     Atomics.add(words, 2, 1);
                     Atomics.notify(words, 2);
                 }
-                Atomics.wait(words, word + 1, 0, 10000);
+                Atomics.wait(words, word + 2, 0, 10000);
             `, {eval: true, workerData: {...workerData, mode}});
             peers.push(this);
             memory = workerData.memory;
@@ -102,6 +114,13 @@ async function withHeldPeers(mode, check) {
         syncBuiltinESMExports();
     }
 }
+
+test('a late startup mismatch leaves every ticket unpublished', () =>
+    withHeldPeers('wrong-id', async snapshot => {
+        await assert.rejects(execute(wide, 8), /worker startup mismatch/);
+        const words = snapshot();
+        for (let slot = 1; slot <= 8; ++slot) assert.equal(words[slot * page / 4 + 1], 0);
+    }));
 
 test('caller trap cancels every pending ticket, then joins actual thread exits', () =>
     withHeldPeers('hold', async snapshot => {
@@ -172,3 +191,33 @@ test('a join timeout cancels all still-pending tickets without a retry', () =>
             assert.equal(ticket & 7, 3);
         }
     }));
+
+test('a completed invocation requires exactly one terminal report per worker', async () => {
+    const original = threads.Worker;
+    for (const copies of [0, 2]) {
+        const peers = [];
+        threads.Worker = class extends original {
+            constructor(file, options) {
+                super(file, options);
+                this.slot = options.workerData.slot;
+                peers.push(this);
+            }
+            emit(event, ...args) {
+                if (event === 'message' && this.slot === 1) {
+                    for (let i = 0; i < copies; ++i) super.emit(event, ...args);
+                    return true;
+                }
+                return super.emit(event, ...args);
+            }
+        };
+        syncBuiltinESMExports();
+        try {
+            await assert.rejects(execute(wide, 8), /completion report mismatch/);
+            assert.equal(peers.length, 8);
+            assert(peers.every(worker => worker.threadId === -1));
+        } finally {
+            threads.Worker = original;
+            syncBuiltinESMExports();
+        }
+    }
+});

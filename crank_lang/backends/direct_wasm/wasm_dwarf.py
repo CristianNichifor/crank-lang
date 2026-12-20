@@ -11,11 +11,13 @@ import struct
 
 from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_set, local_tee, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, RETURN,
+    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, MEMORY_FILL, RETURN,
     Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
+from crank_lang.frontend.frontend import VOID
 from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.ir.bounds_facts import descriptor_untouched
 
 
 def _name_map(reader, names, kind):
@@ -92,7 +94,16 @@ class BorrowedArray:
     has_view: bool
 
 
-_AGGREGATES = (BorrowedRecord, BorrowedArray)
+@dataclass(frozen=True, eq=False)
+class BorrowedEnum:
+    name: bytes
+    size: int
+    variants: tuple
+    payload_offset: int
+    has_view: bool
+
+
+_AGGREGATES = (BorrowedRecord, BorrowedArray, BorrowedEnum)
 
 
 def _matches_layout(ty, layout):
@@ -157,8 +168,11 @@ class _MemoryTypes:
                 (b'data', WasmPointer(element), data.offset),
                 (b'len', _source_type('usize', 0x7e), length.offset)), has_view=True)
         record = self.backend.ir.records.get(ty.name)
-        if (not record or record.kind != 'type' or not record.children
-                or ty.name.startswith('@') or record.attrs.get('variant_record')):
+        if not record or not record.children or ty.name.startswith('@'):
+            return None
+        if record.kind == 'enum':
+            return self._enum(ty, record)
+        if record.kind != 'type' or record.attrs.get('variant_record'):
             return None
         layout = self.backend.layouts.layout(ty, 'wasm32')
         if layout.kind != 'struct' or len(layout.fields) != len(record.children):
@@ -173,6 +187,34 @@ class _MemoryTypes:
             members.append((field.value.encode(), member, stored.offset))
         has_view = any(isinstance(t, _AGGREGATES) and t.has_view for _, t, _ in members)
         return BorrowedRecord(ty.name.encode(), layout.size, tuple(members), has_view)
+
+    def _enum(self, ty, record):
+        # A caught error may be just a code word in a result. Niche enums
+        # have no independent tag. Neither has this tag-and-union layout.
+        if record.attrs.get('error_enum'):
+            return None
+        layout = self.backend.layouts.layout(ty, 'wasm32')
+        if layout.kind != 'struct' or len(layout.fields) != 2:
+            return None
+        tag, payload = layout.fields
+        if (tag.name != 'tag' or tag.offset != 0 or tag.layout.kind != 'scalar'
+                or tag.layout.size != 4 or payload.name != 'payload' or payload.layout.kind != 'union'):
+            return None
+        fields = iter(payload.layout.fields)
+        variants = []
+        has_view = False
+        for number, variant in enumerate(record.children, 1):
+            target = variant.attrs['type']
+            member = None
+            if target != VOID:
+                stored = next(fields, None)
+                member = self.describe(target, views=True)
+                if (member is None or stored is None or stored.name != f'v_{number}'
+                        or stored.offset != 0 or not _matches_layout(member, stored.layout)):
+                    return None
+                has_view |= isinstance(member, _AGGREGATES) and member.has_view
+            variants.append((variant.value.encode(), member))
+        return BorrowedEnum(ty.name.encode(), layout.size, tuple(variants), payload.offset, has_view)
 
 
 def source_bindings(backend):
@@ -206,7 +248,9 @@ def _scope_bindings(fn, allocated, memory, memory_types):
     # A branch may skip an assignment, but every path reaching a visible
     # local must first execute its initializer in the declaring scope.
     declarations, paths = {}, {}
-    stable = {p.attrs['binding'] for p in fn.attrs['params'] if 'binding' in p.attrs}
+    parameters = {p.attrs['binding'] for p in fn.attrs['params'] if 'binding' in p.attrs}
+    stable = parameters.copy()
+    slice_stability = {}
 
     def stable_place(place):
         # A field or fixed array element shares its root's storage. A buffer
@@ -214,7 +258,16 @@ def _scope_bindings(fn, allocated, memory, memory_types):
         while place.kind in ('member', 'index'):
             parent = place.children[0]
             if place.kind == 'index' and parent.attrs['resolved'].name != 'array':
-                return False
+                # A slice parameter borrows caller storage for the call, but
+                # rebinding its descriptor can redirect it to a local buffer.
+                if parent.kind != 'name' or parent.attrs['resolved'].name != 'slice':
+                    return False
+                binding = parent.attrs.get('binding')
+                if binding not in parameters:
+                    return False
+                if binding not in slice_stability:
+                    slice_stability[binding] = descriptor_untouched(fn, binding)
+                return slice_stability[binding]
             place = parent
         return place.kind == 'name' and place.attrs.get('binding') in stable
 
@@ -315,7 +368,7 @@ class _FrameTrace:
     def record(self, pc, op, index, length, blocks):
         if op == LOCAL_GET and index == self.base:
             self.starts[pc] = tuple(blocks)
-        elif 0x36 <= op <= 0x3e or op == MEMORY_COPY:
+        elif 0x36 <= op <= 0x3e or op in (MEMORY_COPY, MEMORY_FILL):
             self.ends[pc + length] = tuple(blocks)
         elif op in (LOCAL_SET, LOCAL_TEE) and index == self.base:
             # Only the prologue may write the frame pointer.
@@ -661,6 +714,31 @@ def _scope_boundary(index, span, size):
     return span[1]
 
 
+def _emit_enum(info, references, record):
+    tag = len(info) + 4
+    info += b'\x11' + record.name + b'.tag\0\x07\x04'
+    for number, (label, _) in enumerate(record.variants, 1):
+        info += b'\x12' + label + b'\0' + uleb(number)
+    info += b'\0'
+    references[record] = len(info) + 4
+    info += b'\x0c' + record.name + b'\0' + uleb(record.size)
+    # DW_AT_discr points to the immediately following tag member.
+    # No default arm: zero and empty variants expose no payload.
+    has_payload = any(member is not None for _, member in record.variants)
+    if has_payload:
+        info += b'\x13'
+        info += struct.pack('<I', len(info) + 4 + 4)  # CU length and ref4
+    info += b'\x0dtag\0' + struct.pack('<I', tag) + b'\0'
+    if has_payload:
+        for number, (label, member) in enumerate(record.variants, 1):
+            if member is not None:
+                info += b'\x14' + uleb(number)
+                info += b'\x0d' + label + b'\0' + struct.pack('<I', references[member])
+                info += uleb(record.payload_offset) + b'\0'
+        info += b'\0'
+    info += b'\0'
+
+
 def _debug_info(subprograms):
     # DWARF 4, DWARF32, wasm32. Inline names avoid a separate string table.
     # Both low_pc and high_pc use DW_FORM_addr, with exclusive high_pc.
@@ -693,6 +771,9 @@ def _debug_info(subprograms):
                 collect(ty.target)
             elif isinstance(ty, BorrowedArray):
                 collect(ty.element)
+            elif isinstance(ty, BorrowedEnum):
+                for _, member in ty.variants:
+                    collect(member)
             else:
                 for _, member, _ in ty.members:
                     collect(member)
@@ -707,7 +788,7 @@ def _debug_info(subprograms):
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
             for _, ty, _ in variables.values():
                 collect(ty)
-    if used_types:
+    if used_types or aggregates:
         abbrev += bytes([
             10, 0x05, 0,  # Typed parameter with a whole-body location
             0x03, 0x08, 0x49, 0x13, 0x02, 0x18, 0, 0,
@@ -744,6 +825,17 @@ def _debug_info(subprograms):
             0x38, 0x0f,  # DW_AT_data_member_location, DW_FORM_udata
             0, 0,
         ])
+    if any(isinstance(ty, BorrowedEnum) for ty in aggregates):
+        abbrev += bytes([
+            17, 0x04, 1,  # DW_TAG_enumeration_type for the unsigned tag
+            0x03, 0x08, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0,
+            18, 0x28, 0,  # DW_TAG_enumerator, name and DW_AT_const_value
+            0x03, 0x08, 0x1c, 0x0f, 0, 0,
+            19, 0x33, 1,  # DW_TAG_variant_part, DW_AT_discr (ref4)
+            0x15, 0x13, 0, 0,
+            20, 0x19, 1,  # DW_TAG_variant, DW_AT_discr_value
+            0x16, 0x0f, 0, 0,
+        ])
     if any(_scope_boundary(slot, span, end - start) < end - start
            for _, start, end, _, _, variables in subprograms for slot, (_, _, span) in variables.items()):
         abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
@@ -759,6 +851,9 @@ def _debug_info(subprograms):
         info += b'\x07' + label + b'\0' + bytes([encoding, size])
 
     for record in aggregates:
+        if isinstance(record, BorrowedEnum):
+            _emit_enum(info, references, record)
+            continue
         references[record] = len(info) + 4
         if isinstance(record, BorrowedArray):
             info += b'\x0f' + struct.pack('<I', references[record.element]) + uleb(record.size)

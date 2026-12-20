@@ -2,7 +2,23 @@
 
 A data declaration takes one or more explicit type parameters. For example, `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }` declare templates. Applications outside match arms spell all arguments in declaration order. Record construction uses `Box(i32) {value: 7}`. Enum construction uses `Choice(i32).Value(7)` or `Choice(i32).Empty`. Each match arm names the same enum, as `Choice.Value(v)` or in full as `Choice(i32).Value(v)`; the matched value fixes omitted arguments. Field and variant order follow the declaration.
 
-Arguments can be numeric types, bool, str, ordinary nominal record or enum types, nested concrete applications, or supported Buffer types with named or applied element arguments. Fixed arrays and error unions can appear in fields and payloads. Raw arrays, errors, slices, void, Type, and contexts are excluded as arguments. A template can refer to its parameters within nested applications. Generic functions may use their Type parameters in applications within signatures and bodies; concrete specialization rechecks storage and operations. Other uses require concrete arguments. This slice has no argument inference, default arguments, integer data parameters or data constraints. See the [generic function contract](generic-functions.md).
+Arguments can be numeric types, bool, str, ordinary nominal record or enum types, nested concrete applications, or supported Buffer types with named or applied element arguments. Fixed arrays and error unions can appear in fields and payloads. A read-only view such as `[]u8` is also allowed wherever the resulting storage is legal. Raw arrays, errors, void, Type, and contexts are excluded as arguments. A template can refer to its parameters within nested applications. Generic functions may use their Type parameters in applications within signatures and bodies; concrete specialization rechecks storage and operations. Other uses require concrete arguments. Default arguments and integer data parameters remain unsupported. See the [generic function contract](generic-functions.md).
+
+## Trait bounds
+
+A record or enum can constrain its parameters with `where` before the body.
+For example, after `import "core:sort"`, a declaration
+`type Key(comptime T: Type) where T: sort.Ordered { value: T }`
+admits `Key(i32)`. A missing trait implementation rejects `Key(str)` with E223.
+Combine traits with `+` and separate parameter bounds with commas.
+
+Each bound belongs to a declared parameter and names a trait in the declaring
+module's scope (E220). The compiler checks each concrete application, including
+nested fields and types first formed when specializing a generic function.
+An unused generic function can defer that check until specialization. A data
+bound grants no additional methods inside a function. Write the function's own
+`where` clause to call the trait's methods on a symbolic parameter.
+See [bounded records and enums](../../tests/pass/generic-data-bounds.crk).
 
 ## Identity and validity
 

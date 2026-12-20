@@ -402,16 +402,16 @@ intrinsic there is judged for each instance (E172). The order counts: a `mut`
 argument after a read of its root (`take(r.end, mut r)`) still overlaps. For
 every refused argument, bind the value with `let` before the call.
 
-Mutable parameter exclusivity: for the duration of a call, the storage of a
-`mut` argument is reachable only through that parameter. No other argument of
-the call shares its root, except at a field path that diverges from the `mut`
-argument's (disjoint field borrows above) or as a settled read, which is over
-before the callee starts (E112, `Checker.call` in `crank_lang/frontend/frontend.py`, including roots
-nested in argument expressions and the `using` context), no read-only view of the
-root is live (E172), views cannot be stored in mutable bindings (E170) or
-in records except as view fields borrowed from named slice or array bindings,
-pinned while the record is live and returned, also through an error union, only when they borrow read-only
-slice parameters or the function's single `mut []T` parameter (E120, E245, E713, E714, E715; docs/reference/stored-views.md), and there are no mutable globals. Backends rely on this: Direct Wasm
+During a call, the storage of a `mut` argument is reachable only through
+that parameter. No other argument may share its root except through disjoint
+field paths, provably disjoint subslices or a settled read that finishes
+before the call (E112). This includes roots nested in argument expressions
+and the `using` context. No read-only view of the root may remain live
+(E172). Bare slice views cannot be stored in mutable bindings (E170).
+View fields in records pin their backing storage while the record is live.
+Returned fields follow the origin rules below (E120, E245, E713, E714,
+E715, [stored views](docs/reference/stored-views.md)). There are no mutable
+globals. Backends rely on this exclusivity. Direct Wasm
 keeps a scalar `mut` parameter in a local and writes it back only around calls
 that lend it and before returning; emitted C declares scalar `mut` parameters
 `restrict`. A trap aborts the program, so a value not yet written back is never
@@ -751,7 +751,8 @@ each local one must still be live at the assignment (E172).
 No partial moves, implicit owner duplication, replacement of owning bindings,
 slices stored in arrays, buffers or contexts, or owning contexts.
 Owning-element iteration is limited to the scoped read-only buffer aliases described
-below. Mutable returned views are not supported. A function result may be a
+below. A bare slice result is read-only. Writable slices can be returned
+as fields of a record under the origin rules below. A function result may be a
 fallible view `E![]T` (as `E!ref T`), or `E!Record` or `E!Enum` whose views are all
 read-only: the success value follows the origin rules of the bare `[]T` or
 record, and `try` and every form of `catch` keep those origins, a fallback
@@ -1227,19 +1228,32 @@ stays E110.
 Read-only `for` iteration over a borrowed collection of plain elements copies
 each element out.
 
-Views into locals, value/owning parameters, mutable parameters, temporaries, or
-contexts cannot escape through a return. Local views of temporaries or contexts
+Views into locals, value/owning parameters, temporaries or contexts cannot
+escape through a return. A mutable parameter may back a returned view only
+in a record with writable slice fields, as described below. Local views of temporaries or contexts
 are also rejected, and so is a view of an owned or inline field of a temporary record,
-whatever the record's own views borrow. A view is stored in a record only as a view field borrowed from a named
+whatever the record's own views borrow. A view field may borrow static bytes or a named
 slice or array binding, pinned while the record is live, including view fields of generic
 records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic body has the rules of an
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, a field, an
 enum payload and the value of an error union; it is stored in no array, buffer or view (E713).
+
+A function returning a record with a writable slice field must have at least
+one `mut` parameter and every `mut` parameter must be a slice (E713). Such
+a record cannot be the success value of an error union. Read-only fields
+may still borrow read-only slice parameters. The caller must prove exclusive
+access for every mutable argument (E112), even one used only for scratch.
+Disjoint subslices of one root can satisfy this check. At construction, each
+writable field must be disjoint from every other view field (E172), taking
+any reassignment of the slice parameters into account. The caller pins all
+possible result origins across all return paths until the record's last use
+(E715). An argument used only for scratch contributes no result origin.
+
 A view value passed to a call, the left operand of any operator, or a view field of a literal keeps
 its storage borrowed while the later arguments, the right operand or the later fields run (E172). A `mut []T` parameter may be
 assigned other storage (`out = out[1..]`). It stays writable only when that storage is reached
 through a mutable place: a view field without `mut` is read-only whatever holds it (E172), and a
-record or enum that was ever assigned a literal may hold static bytes (E171). Views are still rejected in mutable bindings
+record or enum that was ever assigned a literal may hold static bytes (E171). Bare slice views are still rejected in mutable bindings
 (E170), buffer and array elements and error payloads. Analysis
 is conservative at whole-binding granularity, including disjoint fields/indices;
 it does not prove that a runtime condition selects only one of several origins.
@@ -1404,7 +1418,11 @@ interpreter keeps it. All three compiled backends ask the same analysis.
   return }` or `if c { ...; break }` with call-free conditions, and one of
   them is `if m == K`, `m >= K` or `m > K` (`K + 1`) for a literal `K`,
   where `m` is a counter local `i` or `i - b`; that comparison may also
-  be one disjunct of the guard's `or`. The body's only write of
+  be one disjunct of the guard's `or`. Before the counter guard, the body
+  may also bind an immutable integer from a local or from `v[i]` where
+  `v` is a slice or fixed array local and `i` is a local. The read still
+  runs with its ordinary index rules. It cannot change an earlier binding.
+  A comparison on the copy constrains only that copy. The body's only write of
   `i` is a top-level `i += 1` after the guard, the loop condition does not
   write `i` or `b`, and the body holds no `continue`. The entry value of
   `m` is `i`'s literal initializer, or `0` when `b` is an immutable
@@ -1715,9 +1733,29 @@ launch. Zero requests an immediate completion check. At expiry the host
 terminates and reaps the direct child and discards both captures.
 `WaitError.TimedOut` leaves the output builders unchanged. Termination and
 reaping may extend past the budget. The host never relaunches automatically.
-The budget does not bound descendants or temporary storage.
+The time budget does not bound descendants or temporary storage.
 
-`core:net` supports one explicitly granted connection on hosted native builds
+On Linux, `process.run_group_timeout` takes the same arguments and uses the
+same wait budget as `run_timeout`. It starts the child in a new session.
+On expiry or a capture failure while the child is running, the host sends
+`SIGKILL` to the initial process group before reaping the direct child.
+Only the direct child is waited for. Helpers that leave the group or change
+credentials may survive. A normal direct-child exit ends the wait without a
+group signal. Embedders must leave the default `SIGCHLD` disposition in place
+and reserve reaping this child to the runtime. Native execution requires
+`POSIX_SPAWN_SETSID`. Unsupported hosts return `Failed` before launch.
+
+For `process.run_limited` and both timed operations, `limit` bounds the
+bytes appended from each stream separately. On Linux, with a limit below
+the maximum `usize`, the interpreter and hosted native runtime drain both
+streams through nonseekable pipes. Each temporary file holds at most
+`limit + 1` bytes to detect truncation. After the direct child exits, the
+host samples the bytes pending on each pipe and finishes capture without
+waiting for descendants to close their ends. Later writes may fail with a
+broken pipe. Other hosts, `process.run` and the maximum limit use seekable
+temporary files with no bound on the size of the full output.
+
+`core:net` supports explicitly granted connections on hosted native builds
 and the interpreter. Reachable operations require the `network` permission
 when a permissions table is present. Neither that permission, standard
 streams nor numeric addresses supply the grant. Importing `core:net` on
@@ -1725,7 +1763,11 @@ Wasm is **E209**, including WASI. Reachable network calls under the
 freestanding profile are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the
-  [launcher](tools/connected_stream/README.md).
+  [launcher](tools/connected_stream/README.md). On POSIX a launcher with an
+  inherited listener can serve up to eight distinct numeric peers in a
+  specified order. Each accepted source address and port must match the next
+  grant. Each connection gets a fresh guest. A setup, relay or guest failure
+  ends the sequence. No guest receives the listener.
 - On POSIX, the launcher can authorize one [guest endpoint request](tools/connected_stream/guest-endpoints.md).
   `net.dial(move system, peer)` requests a connection to the exact numeric
   peer granted by `--network --guest-dial --peer PEER`.
@@ -1761,6 +1803,24 @@ freestanding profile are **P001**.
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
+
+On POSIX, [ordered batches](docs/reference/net.md#ordered-batches) allow
+two to eight connections in the same guest. `net.batch(move system)`
+consumes the Host and returns `net.Error!net.Batch`. This affine
+`MustConsume` token requires a distinct launch grant. Single-connection
+claims cannot consume batch slots and batch claims cannot use a single
+stream. A mismatch consumes the launch grant and fails with `NotGranted`.
+
+`net.dial_next` and `net.accept_next` borrow the batch mutably and request
+only its next exact endpoint. All slots share one direction. For accepts
+the launcher owns one fixed listener and checks each peer's source address
+and port. No second socket may be active before `net.disconnect` succeeds.
+`net.send` and `net.receive` borrow the batch mutably and transfer at most
+65,535 bytes per call. The count reports a single TCP operation. Zero on
+a nonempty receive means EOF. Empty slices return zero locally. A denied
+request or failed socket operation ends the batch without replay.
+`net.discard_batch(move group)` consumes the token. The launcher closes
+remaining sockets on release, failure or expiry of the one session budget.
 
 `Host.anywhere` is an `AnywhereAccess`: the right to open what any path of the host
 names, such as an argument `/etc/hosts` or `../other/file`. It is the only way to
@@ -1983,8 +2043,12 @@ name while the call runs cannot lead it outside.
 
 Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
 The interpreter makes the same calls. Both Wasm backends import the `env.dir_*`
-calls (HOST-ABI.md), which the Node host supplies on Linux; any
-other host fails with `Unavailable`. The `host_dir_*` intrinsics and
+calls (HOST-ABI.md). The Node host supplies directory operations on Linux
+with `/proc/self/fd`. On macOS, Node can open a file for reading or writing,
+create it or delete its name directly under `Host.files` when the path is
+one name. It refuses nested paths, other directory handles and all other
+directory operations with `Unavailable`. Node on other systems returns
+`Unavailable`. The `host_dir_*` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
 (E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`, `tests/test_dir_changes.py`.
@@ -2256,7 +2320,8 @@ The bundled modules that allocate or write into given space fail with few enums:
 | --- | --- | --- |
 | `mem.Error` | `OutOfMemory` | `core:owned_list`, `core:byte_builder`, `core:text_builder`, `core:config`, `format.drain_to_byte_builder`, `path.join`, `pool.new` |
 | `mem.PopError` | `BufferEmpty` | `owned_list.pop` |
-| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `text.from_bytes`, `text_builder.finish` |
+| `utf8.Error` | `InvalidUtf8` | `utf8.validate`, `utf8_stream.finish`, `text.from_bytes`, `text_builder.finish` |
+| `utf8_stream.Error` | `utf8.Error`, `StreamTooLong` | `utf8_stream.feed` |
 | `text.Error` | `mem.Error`, `utf8.Error`, `IndexOutOfRange` | the rest of `core:text` |
 | `key_map.Error` | `mem.Error`, `KeyNotFound`, `DuplicateKey`, `MapTooLarge` | `core:key_map`, `core:key_set` |
 | `map.Error` | those of `key_map.Error`, `utf8.Error` | `core:map`, `core:set`, the `parse` of `core:config_arena` and `core:config_hashed` |
@@ -2391,6 +2456,28 @@ a declaration importable; `export` is accepted for functions and allocator
 descriptors only (E002). `pub(package)` limits importers to the declaring file's directory, for a
 constant, type alias or trait too (E204). See [collections](docs/reference/collections.md) for the design,
 the migration from selective imports and the slices not yet implemented.
+
+A command-line collection overrides the manifest entry of the same name.
+Each effective root must name a local directory. Empty paths, embedded NUL
+and URLs are rejected. Crank never downloads a collection or resolves a
+missing root from notes in `crank.lock`. Lock entries use root-relative
+source paths with forward slashes and lowercase SHA-256 digests of the exact
+file bytes. Paths cannot contain empty or hidden components, colons,
+backslashes, NUL, tabs or line breaks. A recorded tree digest must agree
+with the file list. A build verifies source bytes only for dependencies
+it reads. When checking a locked import,
+a file digest mismatch identifies the collection and relative path (E802).
+`crank lock --check` leaves the lock unchanged and returns status 1 for a
+stale lock or 2 for malformed input.
+
+`crank build --reproduce-check` writes `build.json` and repeats the source
+check and build in a fresh temporary directory. The two copies of
+`build.json` must match byte for byte, including the compiler and source
+digests, lock identity, recorded tool versions, flags and output digests.
+Each build's output digests must match its actual artifacts. The check
+excludes the machine-specific make rule `module.d` and never runs commands
+from `build.json`. A mismatch fails the command with E817. Only the first
+build's output remains.
 
 Source files end in `.crk`, and an import of `name` resolves `name.crk`, or the file
 of the module for the target.
@@ -2632,10 +2719,31 @@ An operator at column C has `and@C right` (the right operand was evaluated) and
 have `try@C error` (the error left the function, or the fallback or handler ran) and
 `try@C value`, and likewise `catch@C`.
 
+With `--backend native`, `--native-coverage` counts user lines at entry to
+emitted statement sites. Each line counts once across the selected tests,
+including hits before a trap. The total includes emitted statements in
+unselected tests. Bundled modules do not count. The native report omits
+separate match-arm and defer sites and branch outcomes. Lowering may change
+which lines appear. Under `--json`, `native_coverage` lists covered and total
+lines and each file's missed lines. This mode requires one instrumented C
+unit, an isolated process per test and a host bitmap outside the guest
+memory limit (one byte per instrumented line, at least one byte). It cannot
+be combined with `--docs`.
+
 Tests are isolated, so a trap, a hang or a crash fails only its own test: the
 interpreter gives each test a fresh state, step budget and output limit, native
-runs each in a forked process, and Wasm gives each a fresh instance. A compiled
-test has 15 seconds. Standard input is empty on compiled backends. The run ends
+runs each in a forked process, and Wasm gives each a fresh instance.
+`--steps N` sets the interpreter budget per test (default 200000 steps).
+Exhaustion fails that test with R001. For `--backend native`, `wasm`,
+`direct-wasm` or `all`, `--compiled-timeout-ms MS` sets the wall-clock wait
+for each compiled test result (1–2147483647 ms, default 15000). The wait
+can include host startup and excludes compilation. A timeout fails even a
+test expecting a trap. Later tests still run. The two budgets apply
+independently with `all`. An interpreter-only run rejects the compiled
+timeout. Documentation tests inherit these budgets. The compiled timeout
+does not apply to a documentation example's `main`.
+
+Standard input is empty on compiled backends. The run ends
 with the number passed per backend and one line per failed test with its
 position, name, backend and reason; the status is nonzero if any test failed.
 
@@ -2701,7 +2809,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`, `run_limited` and `run_timeout` start another program of the host (`core:process`) |
+| `process` | `process.run`, `run_limited`, `run_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
@@ -2894,6 +3002,13 @@ compared as a trap outcome, not by runtime-specific diagnostic text. Current exe
 uses Node, with additional host/capability checks through SpiderMonkey when GJS is
 available. The [WASI stream filter](docs/guides/wasi-held-streams.md)
 runs byte transforms under Wasmtime with explicit stream grants.
+With `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT`, the host opens a regular
+input file and creates a new output file exclusively. Each name must be a
+single filename in its granted directory. This mode inherits no standard
+streams. The transform receives bytes only. A failure can leave partial
+output in the new file. The host checks the input type before opening it
+and checks the held descriptor again. A concurrent replacement can still
+block the open beyond the deadline.
 
 ## Native scalar C imports
 
@@ -3150,6 +3265,29 @@ pointer operation below is **E212** on every other target, with or without an
 - Casting between a pointer and a function or `CFn` is **E377**.
 - `core:` modules declare no `extern "C"` item (**E374**).
 
+The author of unsafe code must uphold these [pointer lifetime
+rules](docs/reference/c-interop.md#pointer-and-callback-lifetimes).
+
+- A copy, offset or cast preserves the original allocation and cannot
+  extend the accessible range or confer write access. Every intermediate
+  offset must stay in range or one past the end without wrapping. A pointer
+  one past the end can step back but cannot be dereferenced.
+- Raw pointers may alias. Access must respect active checked loans, even
+  during callbacks. Access an exclusive loan only through that loan or a
+  pointer derived from it. The typed-view rule above still applies.
+- The whole object must fit in the authorized range. Meet the target's
+  alignment requirements for conversions, typed views and accesses. Read
+  only initialized values. Struct padding is not initialized data.
+- Keep the backing storage alive and stationary through the last access.
+  Relocation, release or reset invalidates existing pointers. Reusing the
+  address does not revive them. A slice argument to C expires on return.
+  Retaining a callback does not retain its data. A separately retained raw
+  pointer needs an explicit lifetime agreement with C. Revoke access before
+  cleanup on both ordinary and error exits. A trap promises no cleanup.
+- Foreign code and native providers must respect the original storage
+  permissions and release protocol. A raw alias grants no right to access
+  runtime metadata or free guest storage.
+
 ### Declarations from a C header: `crank bindgen`
 
 `./crank bindgen HEADER [--match PATTERN] [-o FILE.crk]` reads a C header with
@@ -3336,6 +3474,18 @@ or `own fn`; other programs are checked once and compile unchanged.
 
 Records and enums can declare explicit type parameters: `type Box(comptime T: Type) { value: T }` and `enum Choice(comptime T: Type) { Empty, Value(T) }`. Construct them with `Box(i32) {value: 7}` and `Choice(i32).Value(7)`; match arms name the enum, and may leave its type arguments out because the matched value fixes them: `Choice.Value(v)` is `Choice(i32).Value(v)` when a `Choice(i32)` is matched, also in nested patterns, in `match borrow` and inside generic functions. An arm naming another generic enum is E190. Templates elaborate to distinct concrete nominal types before ordinary ownership, origin and layout checks. Type names resolve in their lexical module, not a caller’s merged namespace.
 
+A generic record or enum may put trait bounds after its parameter list, as in
+`type Key(comptime T: Type) where T: sort.Ordered { value: T }` after
+`import "core:sort"`. Separate parameter bounds with commas and combine
+traits with `+`. Each bound names a declared type parameter and a trait
+visible in the declaring module (E220). Every concrete application must
+satisfy all its bounds (E223), including nested applications and those first
+formed during function specialization. A concrete application in a field
+of a generic data declaration is checked even when that declaration is
+unused. A use that depends on a type parameter can defer the check
+until specialization. A function's own bounds determine the methods it may
+use on its type parameters.
+
 Arguments admit numeric types, bool, str, ordinary records/enums, nested concrete applications and supported Buffer types. A read-only view `[]T` is an argument too, of generic data and of generic functions, as in `Option([]u8)` and `unwrap_or([]u8, found, "none")`: each concrete copy is checked like ordinary code, so one that would store the view in an array, a buffer or a `mut` local is rejected (E120, E122, E170), and a nested `[][]T` is E120. Arrays and error unions may appear in fields, but raw arrays, errors, void, Type and contexts are not generic arguments in this slice. Defaults and integer data parameters are deferred.
 
 A constructor may leave its type arguments out where its place already has a
@@ -3450,6 +3600,17 @@ including truncation, overlong forms, surrogate encodings and values above U+10F
 Empty input, ASCII NUL, BOM bytes and Unicode noncharacters are valid. Validation
 performs no normalization or BOM removal and reports no byte offset. It does not
 introduce a Text type or guarantee validity after later mutation of the backing.
+
+For chunked input, `utf8_stream.new()` in `core:utf8_stream` creates a
+`Validator`. Each `feed(mut state, chunk)` continues the previous chunk
+without allocating or retaining the input. `valid_bytes(state)` returns
+the `u64` byte length of the complete valid prefix. It excludes any pending
+or malformed sequence. Malformed input causes `InvalidUtf8` on this and
+all subsequent calls to `feed` or `finish`. If the total byte count including
+pending bytes would exceed the `u64` limit, `feed` fails with `StreamTooLong`
+before consuming the chunk. The read-only `finish(state)` returns the
+`u64` count of Unicode scalars or `InvalidUtf8` for malformed or incomplete
+input. An incomplete sequence can still be completed by a later chunk.
 See the [library and echo protocol](docs/reference/utf8.md).
 
 ## Format writer library
@@ -3512,6 +3673,17 @@ points to the first non-digit after the optional sign, or the end for a lone
 sign. OutOfRange points to the minus sign for negative values or the first
 digit that puts the prefix above limit. No input borrow survives in the
 record. See [error context](docs/reference/error-context.md).
+
+`parse.signed_decimal(text: []u8, lower: i64, upper: i64, detail: mut
+parse.DecimalDetail) -> parse.Error!i64` accepts signed decimal integers
+in the inclusive interval from `lower` through `upper`. Success leaves the
+record unchanged. Failure copies the same fields as `unsigned_decimal`.
+Syntax errors take precedence, with the same Empty and BadCharacter
+locations. For well-formed input, an empty interval gives OutOfRange at
+the end. Otherwise OutOfRange points to byte zero if the sign (including
+an implicit plus) excludes the interval, to the first digit that puts the
+magnitude above the allowed maximum for that sign, or to the end if the
+magnitude falls short.
 
 ## JSON library
 
@@ -3761,6 +3933,16 @@ space fails with `NoRoom` and leaves the entire output unchanged. Replacement
 uses fixed working storage and takes at most two cursor passes plus time
 linear in the bytes written.
 
+The bounded form
+`regex.replace_limit(ref pattern, input, replacement, mut scratch, mut out) -> regex.Error!usize`
+replaces at most `scratch.len` matches, counting empty matches. It stores
+offsets in the caller's mutable slice of `regex.Match` during one cursor
+pass, then copies the remaining suffix unchanged after the substitutions.
+Zero slots copy the input without searching. The byte rules and output
+guarantees of `replace_all` apply, including no output writes on `NoRoom`.
+Scratch contents are unspecified on success or error. The operation
+allocates nothing. A single search can examine the full remaining input.
+
 The grammar allows alternatives separated by `|`. Each concatenates literals,
 dot (any byte except LF), byte
 classes (inclusive ranges and leading-`^` negation), and escaped punctuation
@@ -3826,6 +4008,15 @@ the outer error union. Results retain no borrow of the input. The [format and
 report protocol](docs/reports/config-format.md) define syntax, precedence and output;
 this is not a TOML implementation or a persistent validated Text abstraction.
 
+`core:config_detail` offers the same parser with a caller-owned location.
+Its `parse(allocator: mut Allocator, input: []u8, place: mut Location) -> Error!owned_list.List(config.Entry)`
+returns owned entries. Success and `OutOfMemory` leave `place` unchanged.
+`Syntax`, `InvalidEscape` and `DuplicateKey` set it to the diagnostic start.
+`InvalidUtf8` sets it to the first byte of the first invalid or incomplete
+sequence. The copied fields are zero-based `offset: usize` and one-based
+`line: u64` and `column: u64`. Each LF begins a line and columns count
+bytes. `location()` returns all zeroes. See
+[error context](docs/reference/error-context.md).
 
 ## Allocation domains
 
@@ -3911,6 +4102,17 @@ Freestanding programs must prove all reachable allocations fixed-region-only,
 and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
 See docs/reference/allocator-authority.md for the closed-provider boundary.
 
+## String map removal
+
+In [`core:map`](docs/reference/map.md), `map.take_ordered(V, mut m, key)`
+removes an entry and transfers its value to the caller, preserving the
+relative iteration order of all surviving entries. Like `take`, it compares
+key bytes without validation. A missing or malformed key returns
+`KeyNotFound` and leaves the map unchanged. Ordered removal needs no extra
+allocation. It can shift the remaining suffix and scan the full index.
+Ordinary `take` and `remove` fill the gap with the last entry. Reinserting
+an absent key appends it.
+
 ## Nominal copyable-key policies
 
 `keypolicy P(K) { hash: h, equal: eq }` registers canonical checked functions
@@ -3939,13 +4141,32 @@ computations keep their results across executors. The order of competing
 atomic operations can vary, including which task wins a compare-exchange.
 
 The experimental [Wasm worker command](docs/reference/wasm-workers.md)
-runs eligible compute-only groups on Clang Wasm with the caller and one to
-eight Node workers. It uses shared memory and Wasm atomic instructions for
+runs eligible compute-only groups with the caller and one to eight Node
+workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
+Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
-are integers or booleans. The command rejects allocation, nested groups
-and host I/O. It grants no parallel
-execution to ordinary Wasm builds.
+are integers, floats or booleans. The command rejects allocation, nested groups
+and host I/O. Ordinary Wasm builds remain sequential.
+
+Clang excludes recursion. Direct supports guarded recursion on a separate
+64,512-byte stack per participant. The caller initializes fresh fixed shared
+memory once. Workers start on demand and cannot receive host capabilities.
+Cancellation tokens carry their value at spawn. Published work is never
+retried. After 65,535 submissions, later groups run on the caller. A worker
+trap, timeout or invalid completion fails the invocation. Its shared memory
+is discarded after teardown.
+
+[Runtime-sized batches](docs/reference/work.md) use a fixed number of
+structured tasks. `work.batch(count, grain)` creates a caller-owned range
+of `u32` indices, rejecting zero grain. Each successful `work.claim`
+reserves a disjoint half-open chunk of up to `grain` indices. An empty
+chunk ends admission. Only the first `work.cancel` before exhaustion
+succeeds. It atomically closes admission and preserves the claimed prefix.
+Workers retain their existing chunks. Only joining establishes completion.
+The batch and other values containing inline atomic cells may be moved
+or borrowed. Copying an inline cell, including through private fields
+or bulk buffer operations, is forbidden.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
@@ -3971,7 +4192,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   pending ones. A task can run beside others when the compiler can account for
   its computation, storage and shared atomic accesses. Printing, opening an
   arena or using the host keeps it on the caller at its spawn, with the
-  guarded read exception below. A native task may open scopes of its own,
+  guarded file operations below. A native task may open scopes of its own,
   and their tasks use the same threads. `crank effects FILE` lists
   every spawn under `tasks`, with the tasks it runs beside or the reason that the caller
   runs it. That
@@ -3991,14 +4212,34 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `--memory-limit` and `--emit c`. It grants no permissions. The entire
   `join_all` scope must use `task.parallel(host)` and consist of two to eight
   adjacent direct spawns of bundled `fs.read` or `fs.read_at` followed by
-  implicit joins. The compiler must prove independent loans and safe capture
+  implicit joins. Adding `--file-read-deadlines` admits a second form
+  described under [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
+  The compiler must prove independent loans and safe capture
   for every spawn. Each held file must be readable, regular and distinct
   from every other file by device and inode. Refusal before dispatch keeps
   the whole group on the caller in spawn order. All reads finish before
-  the first error propagates in spawn order. Writes remain sequential.
+  the first error propagates in spawn order. This read option keeps writes sequential.
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
+- With `crank build --target native --threads N --parallel-file-writes`,
+  hosted Linux and macOS builds may run two to eight independent literal
+  writes together. Use this option only with exclusive, stable ordinary
+  files, independent storage and failure budgets, and no observation of
+  inter-file order, including timestamps. In particular a shared quota
+  or low disk space can make the order of writes observable. The option
+  grants no rights. It requires N of at least two and excludes memory
+  limits, C-only emission and the two read scheduling options.
+  The build requires at least one complete function-level `join_all`
+  scope with `task.parallel(host)`, adjacent direct spawns of bundled
+  `fs.write` on distinct mutable file bindings and string literals,
+  then implicit joins in spawn order. Every other scope retains its
+  ordinary scheduling. A missing write right or failure to prove the
+  held files regular and distinct by device and inode keeps the entire
+  group on the caller in spawn order. All writes finish before the
+  first error propagates in spawn order. Failed writes can leave a
+  prefix on disk. No call is replayed. A blocking call can hold up the
+  group indefinitely. See [guarded writes](docs/design/threads-and-task-io.md#guarded-writes).
 - `task.Policy.fail_fast`: after a task fails, a later `spawn` of the
   scope does not call its function and its handle holds `task cancelled`.
   `task.Policy.join_all` runs every task.
@@ -4129,6 +4370,22 @@ using the padded slot stride. Zero or slot-count overflow fails with
 `InvalidCapacity`. Byte-limit or allocation failure returns `OutOfMemory`.
 Operations after construction do not allocate.
 
+`sync.block_channel(T, width, capacity, mut allocator)` constructs a
+`sync.BlockChannel(T)` for the same scalar types as `channel_of`. Each
+message occupies `width` consecutive atomic cells. Zero width, zero
+capacity or overflow of `(capacity + 1) * width` fails with
+`InvalidCapacity`. The usual allocation byte limit applies.
+`sync.block_sender` and `sync.block_receiver` grant one `sync.BlockSender(T)`
+and one `sync.BlockReceiver(T)` with the scalar lifetime and closure rules.
+Close explicitly with `sync.close_block_sender` or `sync.close_block_receiver`.
+Both `sync.send_block(tx, input)` and `sync.receive_block(rx, mut output)`
+return `sync.BlockError!void`. `BlockError` includes `sync.Error` and adds
+`WrongWidth` for slices of any length other than `width`, checked before
+endpoint admission. Neither operation allocates or retains a borrow.
+A failed receive leaves the output untouched. The sender publishes one
+complete block at a time. The receiver advances the head only after
+copying the entire block.
+
 ## Cancellation tokens (slice C2)
 
 - `task.Cancel` is a copyable token. `let cancel = task.cancel_token(scope)`
@@ -4214,13 +4471,33 @@ descends from the `Host` token like `stdio`.
   input on an exclusively read FIFO. The caller must exclude competing
   readers, including through other handles. The eligible scope sets
   `time.cancel_after` and spawns one implicitly joined task whose entire
-  body forwards `fs.read` with `return try`. Both file and destination
-  are simple mutable loans. The read runs on the caller. Expiry before
+  body forwards `fs.read` or `fs.read_at` with `return try`. Both file and
+  destination are simple mutable loans. For a positioned read, pass a
+  `u64` literal or simple name as the third argument and forward it unchanged
+  by value. A positioned read preserves the cursor and requires a regular
+  file. A positioned FIFO read fails with `ReadFailed` without waiting for
+  data. The read runs on the caller. Expiry before
   reading propagates `task.Error.DeadlineExceeded` at the join and leaves
   the destination untouched. The flag cannot interrupt a syscall already
   in progress or bound an open. Other reads keep their usual behavior.
-  The build requires an eligible scope and rejects combinations with
-  `--parallel-file-reads`, `--memory-limit` or `--emit c`.
+  The build requires an eligible scope and rejects `--memory-limit` or
+  `--emit c`.
+- Combining `--file-read-deadlines` with `--parallel-file-reads --threads N`
+  requires at least one eligible deadline group. Such a group uses
+  `task.parallel(host)`, `join_all`, one `time.cancel_after` and two to eight
+  implicitly joined spawns of the forwarding form above. A group can mix
+  cursor and positioned reads. Each captured position must be independent
+  of all the group's mutable loans. Each forwarding
+  function returns an error union including both `task.Error` and `fs.Error`.
+  The usual independent loan, stability and held-file checks apply. Every
+  spawn captures its expiry gate before dispatch. The reads share one
+  absolute deadline, including on caller fallback for FIFOs or aliases.
+  Expiry observed before or during identity checks stops the group before
+  dispatch. A previously expired gate keeps its deadline error and a read
+  denied by its capability keeps its permission error. After dispatch each
+  read checks independently. Completed bytes and cursor movements survive
+  expiry. Every result is ready before implicit joins in spawn order.
+  Eligible single reads and ordinary guarded groups remain enabled.
   See [file read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines).
 - The native clock is `CLOCK_MONOTONIC` on Linux, macOS, FreeBSD,
   OpenBSD and NetBSD and `QueryPerformanceCounter` on Windows; Wasm
@@ -4270,7 +4547,10 @@ module declares or selects, or one through its module's namespace:
 `where T: parse.Parse`, `impl shapes.Area for Square` (E220 for an unknown
 trait, E204 for one that is not exported). An impl is checked against that
 trait's resolved signature. A method is callable where its trait is in scope:
-declared, imported or named through its namespace by the calling module. Impls themselves are global and are never imported.
+declared, imported or named through its namespace by the calling module.
+For example, `sort.Ordered.less(a, b)` needs only the namespace import and
+an applicable impl. The caller need not also declare an impl or bound on the
+trait. Impls themselves are global and are never imported.
 
 Coherence: a program has at most one impl per `(trait, type)`, both resolved to
 their declarations (E226). Orphan rule: an impl lives in the module that
@@ -4330,6 +4610,15 @@ A function bounded by `where T: Iterable` may name the trait's associated types 
 `T.Item`; each instance binds them from the impl for its `T`. A name the bounds
 do not declare is E392. See docs/reference/iteration.md.
 
+A named non-generic record or enum can also name an associated type as
+`Source.Item` in annotations and explicit type arguments of generic
+functions. Exactly one trait in scope must fix this name for `Source`
+through a written impl method without method-level compile-time parameters.
+Both declarations can be selected imports. Missing or ambiguous bindings
+are E392 even if two traits give the same type. A binding that requires
+another unresolved projection is also E392. Storage and ownership checks
+apply to the resolved type.
+
 One equality: `a == b` on a record or enum calls its `Equal` impl and `a != b`
 is the negation; a type without one is E223 (`impl Equal for T from fields`
 fixes it). A derived impl compiles to the built-in structural comparison, so
@@ -4356,18 +4645,55 @@ and positional payload must satisfy `Ordered`, including generic bounds
 which `less` succeeds in either direction decides the order. Ties advance
 to the next field. An empty record or a complete tie returns false.
 Enums compare variants in declaration order and then the active payload,
-comparing named fields as for records. E226 and E227 apply. Only `Equal`
-and `Ordered` support `from fields` (E220 for another trait).
+comparing named fields as for records. E226 and E227 apply. Only `Equal`,
+`Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait).
 
-Trait parameters, associated types of a concrete type, field derivation
-for `Hash` and `Describe`, and bounds on data declarations remain open.
+A generic record declared in this module can also derive `Ordered`, as in
+`impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields`.
+The usual generic impl head and coherence rules apply. Bounds precede
+`from fields` and must establish `Ordered` for every field even when the impl
+is unused (E223). The record must implement the standard `Equal` trait for
+every type argument covered by the ordering. After matching the two impl
+heads, the ordering bounds must imply the equality bounds (E229). Calls
+specialize the generated method like any other generic impl. Deriving
+`Ordered` for generic enums or `Equal` for generic types remains E220.
+
+For a declared or imported trait named `Hash` with
+`fn hash(self: ref Self) -> u64`, `impl Hash for T from fields` generates
+a shared method for a record or non-generic enum declared in this module.
+T must implement `Equal` (E229). Each field and positional payload must
+implement `Hash` (E223). Generic records follow the same bound and
+coherence rules as derived ordering. Generic enums require a handwritten
+implementation (E220).
+
+The [derived hash](docs/reference/derived-hash.md) starts at
+`14695981039346656037`. Each word updates the accumulator with
+`int.wrapping_mul(accumulator ^ word, 1099511628211)`. Records contribute
+one hash per field in declaration order. Enums contribute the zero-based
+variant index, followed by the active positional payload hash or one hash
+per named payload field in declaration order. This mix is unkeyed. Authors
+of custom implementations must ensure that equal values have equal hashes.
+
+After importing `core:format`, `impl format.Describe for T from fields`
+generates `describe(self: ref Self, out: mut format.Writer) -> format.Error!void`
+for a local record or non-generic enum. A generic record may use a bounded
+generic impl. Each field or positional payload must implement
+`format.Describe` (E223). No `Equal` impl is required. The method borrows
+each field in declaration order, including private fields, or only the
+active enum payload. It writes the type name and labeled fields or the
+qualified variant, propagating each error immediately. Earlier writes remain
+in the caller's scratch. See [derived descriptions](docs/reference/derived-describe.md)
+for the forms and string escapes.
+
+Trait parameters and projections from generic applications, primitive types
+and module-qualified owners remain open.
 
 ## Borrowed trait parameters
 
 A non-generic ordinary function may take a shared `ref dyn Shape` or
 exclusive `mut dyn Shape` parameter. Pass `dyn(Shape, ref c)` or
 `dyn(Shape, mut c)` directly at the call site. The name `c` must denote a
-plain record with concrete implementations of all methods (E223 for a
+plain record implementing the trait and its supertraits (E223 for a
 missing implementation). A mutable view needs a writable place (E110) and
 the usual exclusive loan of that place (E172). The view cannot change
 receiver mode.
@@ -4383,18 +4709,28 @@ Other arguments in a call creating a shared view must be names or literals.
 For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
 A mutable capture is rejected (E171). These restrictions apply in either
 argument order, before implicit conversions and constant folding.
-When creating or forwarding an exclusive view or calling a method through
-one, other arguments must be by-value scalars. They may use names, literals,
+When creating or forwarding an exclusive view, other arguments must be
+by-value scalars. A method call through an exclusive view may also take
+records by name. In both cases scalar arguments may use names, literals,
 unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
 Ordinary typing and loan rules still apply. In particular a scalar name
 cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
-`mut Self` and any additional arguments are by-value integers, floats or
-booleans. The result is one of those scalars or `void`. A capability
-requirement, another occurrence of `Self`, an associated type in the
-signature or a compile-time argument rules out the method (E228).
-A concrete override is required for a default method.
+`mut Self`. Additional arguments are by-value integers, floats, booleans
+or nonempty plain records containing only public fields of those scalar
+types. The caller evaluates each record argument once and passes its
+fields in declaration order. A method taking records may have at most 998
+scalar arguments after expansion, excluding the receiver (E228). This
+reserves two Wasm parameters for the receiver and a possible result address.
+The result is one of those scalars or `void`, optionally wrapped
+in one or more typed error results. Each layer retains its declared error
+type. A capability requirement, another occurrence of `Self`, an associated
+type in the signature or a compile-time argument rules out the method
+(E228). Each slot selects the same implementation as a direct call on the
+concrete receiver. A matching override takes precedence over a default
+body, including for inherited methods. A generic implementation is
+specialized for the concrete receiver.
 
 An immutable local may borrow a named record in a non-generic function
 with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct

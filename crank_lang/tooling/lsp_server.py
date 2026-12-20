@@ -2,7 +2,7 @@
 
 Run: python3 crank lsp
 
-Each request re-resolves and re-checks the document as an entry module with
+Each edit rechecks the document and its open importers as entry modules with
 the real ModuleLoader and Checker. Open buffers overlay the files on disk, and
 one process-local ParseCache reuses parse trees of modules whose text did not
 change, so an edit re-parses only the edited module.
@@ -685,8 +685,8 @@ class Server:
         importers' analyses hold the uses outside it.
         """
         text = analysis.sources.get(declaring_file)
-        others = [other for other in self.last_good.values()
-                  if other is not analysis and other.sources.get(declaring_file) == text]
+        others = [other for other in self.analyses.values()
+                  if other.program is not None and other is not analysis and other.sources.get(declaring_file) == text]
         return [analysis, *others]
 
     def _workspace_root(self, file):
@@ -705,27 +705,39 @@ class Server:
 
         Every .crk file under the workspace root whose text spells name and
         that no open entry already analysed is checked as an entry through the
-        module loader; the result is kept while the file and the declaring
-        file keep their text. Hidden directories (.git, .worktrees) are skipped.
+        module loader. Reuse requires unchanged text throughout its import
+        graph, including open buffers. Hidden directories (.git, .worktrees) are skipped.
         """
         if not name:
             return []
         root = self._workspace_root(declaring_file)
         text = analysis.sources.get(declaring_file)
+        # Share dependency reads across candidates for this scan. Some clients
+        # never send disk notifications. A failed discovery may omit a missing
+        # module from sources entirely, so retry it on the next scan.
+        texts = {}
+
+        def current(path):
+            if path not in texts:
+                try:
+                    texts[path] = self.text_of(path)
+                except (OSError, UnicodeDecodeError):
+                    texts[path] = None
+            return texts[path]
+
         found = []
         for file in _project_files(root):
             path = str(file.resolve())
             if path in self.last_good or path in self.documents:
                 continue
-            try:
-                source = file.read_text()
-            except (OSError, UnicodeDecodeError):
-                continue
-            if name not in source:
+            source = current(path)
+            if source is None or name not in source:
+                # Do not keep every unrelated source in a large workspace.
+                texts.pop(path, None)
                 continue
             cached = self.scanned.get(path)
-            if cached is None or cached.sources.get(path) != source or (
-                    declaring_file in cached.sources and cached.sources[declaring_file] != text):
+            if cached is None or cached.program is None or any(
+                    current(dep) != old for dep, old in cached.sources.items()):
                 cached = self.scanned[path] = self.analyse(path, remember=False)
             if cached.program is not None and cached.sources.get(declaring_file) == text:
                 found.append((path, cached))
@@ -760,8 +772,8 @@ class Server:
             return None
         target = found[3]
         declaring_text = analysis.sources.get(target[0])
-        entries = [(path, analysis)] + [(entry, other) for entry, other in self.last_good.items()
-                                        if other is not analysis
+        entries = [(path, analysis)] + [(entry, other) for entry, other in self.analyses.items()
+                                        if other.program is not None and other is not analysis
                                         and other.sources.get(target[0]) == declaring_text]
         name = (declaring_text or "")[target[1]:target[2]]
         entries += self._workspace_analyses(analysis, target[0], name)
@@ -1185,6 +1197,24 @@ class Server:
             capabilities["documentFormattingProvider"] = True
         return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
 
+    def _refresh_entries(self, changed, *, exclude=None, rediscover=False):
+        """Refresh each affected open entry once, including transitive users."""
+        # A newly created target variant or a changed manifest can change
+        # resolution without modifying any previously loaded source.
+        if rediscover:
+            self.scanned.clear()
+        for entry in self.documents:
+            if entry == exclude:
+                continue
+            analysis = self.analyses.get(entry)
+            good = self.last_good.get(entry)
+            if (rediscover or analysis is None or not changed.isdisjoint(analysis.sources)
+                    or (good is not None and good is not analysis and not changed.isdisjoint(good.sources))):
+                # Completion may retain a broken document's previous index,
+                # but it must never retain a superseded imported interface.
+                self.last_good.pop(entry, None)
+                self.publish(entry)
+
     def handle(self, message):
         method = message.get("method")
         params = message.get("params") or {}
@@ -1224,14 +1254,23 @@ class Server:
                 for target in self.published.pop(path, ()):
                     self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                                "params": {"uri": uri_from_path(target), "diagnostics": []}})
-                return None
-            self.publish(path)
+            if method != "textDocument/didClose":
+                self.publish(path)
+            self._refresh_entries({path}, exclude=path)
         elif method == "workspace/didChangeWatchedFiles":
-            # An edited crank.toml changes what every open file may import and use.
-            if any(path_from_uri(change["uri"]).lower().endswith("crank.toml") for change in params["changes"]):
-                self.analyses.clear()
-                self.scanned.clear()
-                for path in list(self.documents): self.publish(path)
+            changed = set()
+            rediscover = False
+            for change in params["changes"]:
+                file = path_from_uri(change["uri"])
+                if Path(file).name.lower() in {"crank.toml", "crank.lock"}:
+                    rediscover = True
+                elif file.lower().endswith(SOURCE_SUFFIX):
+                    if change.get("type") != 2:
+                        rediscover = True
+                    elif file not in self.documents:
+                        changed.add(file)
+            if rediscover or changed:
+                self._refresh_entries(changed, rediscover=rediscover)
         return None
 
 

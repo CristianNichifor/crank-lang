@@ -73,6 +73,44 @@ fn main() {
     def test_two_layouts_same_binary(self):
         self.check_binary(SOURCE, "dyn$Scale", 1, ((b"p", b"21 0\n"), (b"x", b"25 0\n")))
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_typed_slots_dispatch_defaults_and_generic_overrides(self):
+        generic = """error Read { Empty }
+trait Inspect { fn get(self: ref Self) -> Read!i32 { return 100 } }
+type Box(comptime U: Type) { value: U, n: i32 }
+impl(comptime T: Type) Inspect for Box(T) {
+    fn get(self: ref Self) -> Read!i32 {
+        if self.n == 0 { fail Read.Empty }
+        return self.n
+    }
+}
+type Default { n: i32 }
+impl Inspect for Default {}
+fn probe(s: ref dyn Inspect) -> Read!i32 { return Inspect.get(s) }
+fn main() {
+    let c = Box(i64) { value: 55, n: 12 }
+    let b = Box(i32) { value: 2, n: 0 }
+    let d = Default { n: 1 }
+    print(probe(dyn(Inspect, ref c)) catch -2)
+    print(probe(dyn(Inspect, ref b)) catch -2)
+    print(probe(dyn(Inspect, ref d)) catch -2)
+}
+"""
+        _, _, checker, diagnostics = compile_source(generic)
+        self.assertEqual(diagnostics, [])
+        cases = [(lower(checker), b"12\n-2\n100\n"),
+                 (self.checked(SOURCE.with_name("dyn-fallible.crk")), b"5\n25\n-2\n-3\n-3\n-7 0\n")]
+        for ir, expected in cases:
+            entries = [fn for name, fn in ir.functions.items() if "$entry" in name]
+            self.assertTrue(entries)
+            self.assertTrue(all(fn.attrs.get("indirect_target") for fn in entries))
+            for release in (False, True):
+                with self.subTest(release=release, expected=expected), tempfile.TemporaryDirectory() as work:
+                    results = execute_checked(ir, Path(work), release)
+                    self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+                    for backend, result in results.items():
+                        self.assertEqual(result, {"status": "exit:0", "output": expected}, backend)
+
     def check_binary(self, source, view_name, methods, cases):
         for release in (False, True):
             with self.subTest(release=release), tempfile.TemporaryDirectory() as work:

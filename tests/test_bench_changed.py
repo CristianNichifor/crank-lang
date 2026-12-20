@@ -51,8 +51,44 @@ class MainWorkloadTests(unittest.TestCase):
             tree, work = Path(directory) / 'tree', Path(directory) / 'work'
             tree.mkdir(), work.mkdir()
             found = bench_changed._main_instructions(tree, work, 'direct',
-                                                     (('missing', 'examples/missing.crk', b'input'),))
+                                                     (('missing', 'examples/missing.crk', b'input', b'output'),))
         self.assertEqual(found, {})
+
+    def test_replacement_paths_select_both_wasm_suites(self):
+        for name in ('regex-replace', 'regex-replace-limit'):
+            path = f'benchmarks/{name}/main.crk'
+            self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
+
+    def test_worker_programs_select_both_wasm_suites(self):
+        for name in ('spawn_batch', 'spawn_float'):
+            path = f'tools/checks/wasm_thread_probe/{name}.crk'
+            with self.subTest(path=path):
+                self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
+
+    def test_channel_and_dispatch_paths_select_both_wasm_suites(self):
+        for path in ('sync-channel-tasks', 'sync-channel-records', 'sync-channel-blocks',
+                     'dyn-mutable', 'dyn-fallible', 'generic-data-bounds',
+                     'traits-derived-describe', 'traits-derived-generic-order', 'support/derived_generic_order'):
+            with self.subTest(path=path):
+                self.assertEqual(bench_changed.select([f'tests/pass/{path}.crk']), ['direct-wasm', 'clang-wasm'])
+
+    def test_main_checks_full_output_exit_and_consumption_before_counting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / 'main.crk').touch()
+            (tree / 'wasm-runtime.mjs').touch()
+            built = tree / 'main-example-direct'
+            built.mkdir()
+            (built / 'module.wasm').touch()
+            profiler = tree / 'profiler.py'
+            profiler.write_text("""def run_main(binary, data, runtime):
+    return dict(status=1 if data == b'exit' else 0, stdout=b'a' * 25, consumed=4)
+""")
+            with mock.patch.object(bench_changed, 'PROFILER', profiler):
+                for data, expected in ((b'exit', b'a' * 25), (b'partial', b'a' * 25), (b'full', b'a' * 24 + b'b')):
+                    with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, 'unexpected main result'):
+                        bench_changed._main_instructions(tree, tree, 'direct',
+                                                         (('example', 'main.crk', data, expected),))
 
     def test_counts_use_the_gated_cost_keys(self):
         namespace = {'BYTES_PER_INSTRUCTION': bench_changed.BYTES_PER_INSTRUCTION}

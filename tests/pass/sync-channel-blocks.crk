@@ -1,0 +1,229 @@
+// expect: 18336
+import "base:mem"
+import "core:sync"
+
+error Error { include sync.BlockError, include task.Error }
+
+fn produce(tx: ref sync.BlockSender(u32), start: u32, stop: u32) -> Error!void {
+    for index in start..stop {
+        let words = [5]u32 { index, ~index, 0, index + 10, index * 2 }
+        try sync.send_block(tx, view(words))
+    }
+}
+
+fn consume(rx: ref sync.BlockReceiver(u32), start: u32, stop: u32) -> Error!u32 {
+    mut total: u32 = 0
+    mut words = [5]u32 { repeat 0 }
+    for index in start..stop {
+        try sync.receive_block(rx, mut words)
+        assert_equal(words[0], index)
+        assert_equal(words[1], ~index)
+        assert_equal(words[2], 0)
+        assert_equal(words[3], index + 10)
+        assert_equal(words[4], index * 2)
+        total += words[0]
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.block_channel(u32, 5, 64, mut heap)
+    let tx = try sync.block_sender(ch)
+    let rx = try sync.block_receiver(ch)
+    try produce(tx, 0, 32)
+    mut total: u32 = 0
+    // Each batch may run in either order. Both cursors wrap repeatedly.
+    for batch in 0..5 {
+        let start = batch as u32 * 32
+        try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+            let writer = try spawn tasks, produce(tx, start + 32, start + 64)
+            let reader = try spawn tasks, consume(rx, start, start + 32)
+            try task.join(move writer)
+            total += try task.join(move reader)
+        }
+    }
+    try sync.close_block_sender(tx)
+    total += try consume(rx, 160, 192)
+    try sync.close_block_receiver(rx)
+    print(total)
+}
+
+fn invalid(width: usize, capacity: usize, expected: sync.Error) -> bool {
+    mut heap = system_allocator()
+    let ch = sync.block_channel(u64, width, capacity, mut heap) catch |why| { return why == expected }
+    return false
+}
+
+test "cell count overflow precedes allocation and byte limits are checked separately" {
+    assert(invalid(0, 1, sync.Error.InvalidCapacity))
+    assert(invalid(1, 0, sync.Error.InvalidCapacity))
+    assert(invalid(1, 18446744073709551615, sync.Error.InvalidCapacity))
+    assert(invalid(9223372036854775808, 1, sync.Error.InvalidCapacity))
+    assert(invalid(9223372036854775807, 1, sync.Error.OutOfMemory))
+}
+
+fn refused_send(tx: ref sync.BlockSender(i8), input: []i8, expected: sync.BlockError) -> bool {
+    sync.send_block(tx, input) catch |why| { return why == expected }
+    return false
+}
+
+fn refused_receive(rx: ref sync.BlockReceiver(i8), output: mut []i8, expected: sync.BlockError) -> bool {
+    sync.receive_block(rx, mut output) catch |why| { return why == expected }
+    return false
+}
+
+fn duplicate_sender(ch: ref sync.BlockChannel(i8)) -> bool {
+    let tx = sync.block_sender(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_block_sender(tx) catch |why| { return false }
+    return false
+}
+
+fn duplicate_receiver(ch: ref sync.BlockChannel(i8)) -> bool {
+    let rx = sync.block_receiver(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_block_receiver(rx) catch |why| { return false }
+    return false
+}
+
+test "failed operations leave both queue and destination untouched" {
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try sync.block_channel(i8, 3, 1, mut space)
+    let live = live_allocations()
+    let remaining = arena_remaining(mut space)
+    let tx = try sync.block_sender(ch)
+    let rx = try sync.block_receiver(ch)
+    assert(duplicate_sender(ch))
+    assert(duplicate_receiver(ch))
+    mut input = [3]i8 { -128, 0, 127 }
+    mut short = [2]i8 { 1, 2 }
+    mut long = [4]i8 { repeat 3 }
+    mut output = [3]i8 { repeat 4 }
+    assert(refused_send(tx, view(short), sync.BlockError.WrongWidth))
+    assert(refused_receive(rx, mut output, sync.BlockError.Empty))
+    assert_equal(output[0], 4)
+    try sync.send_block(tx, view(input))
+    input[0] = 100
+    assert(refused_send(tx, view(input), sync.BlockError.Full))
+    assert(refused_receive(rx, mut long, sync.BlockError.WrongWidth))
+    assert(refused_receive(rx, mut short, sync.BlockError.WrongWidth))
+    assert_equal(long[0], 3)
+    assert_equal(short[0], 1)
+    try sync.close_block_sender(tx)
+    try sync.receive_block(rx, mut output)
+    assert(refused_receive(rx, mut output, sync.BlockError.Closed))
+    assert_equal(output[0], -128)
+    assert_equal(output[1], 0)
+    assert_equal(output[2], 127)
+    try sync.close_block_receiver(rx)
+    assert_equal(live_allocations(), live)
+    assert_equal(arena_remaining(mut space), remaining)
+    assert(duplicate_sender(ch))
+    assert(duplicate_receiver(ch))
+}
+
+test "block offsets wrap as a unit and a dropped receiver stops sends" {
+    mut heap = system_allocator()
+    let ch = try sync.block_channel(u32, 5, 3, mut heap)
+    let tx = try sync.block_sender(ch)
+    if true {
+        let rx = try sync.block_receiver(ch)
+        try produce(tx, 0, 2)
+        for i in 0..16 {
+            let index = i as u32
+            try produce(tx, index + 2, index + 3)
+            assert_equal(try consume(rx, index, index + 1), index)
+        }
+    }
+    produce(tx, 18, 19) catch |why| {
+        assert(why == Error.Closed)
+        return
+    }
+    assert(false)
+}
+
+fn cancelled(tx: ref sync.BlockSender(u32)) -> Error!void {
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        task.request_cancel(tasks)
+        let writer = try spawn tasks, produce(tx, 1, 2)
+        try task.join(move writer)
+    }
+}
+
+fn was_cancelled(tx: ref sync.BlockSender(u32)) -> bool {
+    cancelled(tx) catch |why| { return why == Error.Cancelled }
+    return false
+}
+
+test "cancelling a pending producer preserves committed blocks and releases its loan" {
+    mut heap = system_allocator()
+    let ch = try sync.block_channel(u32, 5, 2, mut heap)
+    let rx = try sync.block_receiver(ch)
+    if true {
+        let tx = try sync.block_sender(ch)
+        try produce(tx, 0, 1)
+        assert(was_cancelled(tx))
+        try produce(tx, 2, 3)
+    }
+    assert_equal(try consume(rx, 0, 1), 0)
+    assert_equal(try consume(rx, 2, 3), 2)
+    consume(rx, 3, 4) catch |why| {
+        assert(why == Error.Closed)
+        return
+    }
+    assert(false)
+}
+
+type Halves(comptime T: Type) { a: mut []T, b: mut []T }
+
+fn halves(comptime T: Type, a: mut []T, b: mut []T) -> Halves(T) {
+    return Halves(T) { a, b }
+}
+
+fn transfer(comptime T: Type, ch: ref sync.BlockChannel(T), lo: T, hi: T) -> sync.BlockError!void {
+    let tx = try sync.block_sender(ch)
+    let rx = try sync.block_receiver(ch)
+    mut data = [4]T { lo, hi, hi, lo }
+    mut both = halves(T, mut data[0..2], mut data[2..])
+    // The sender copies before the source changes. The receiver writes only the other half.
+    for i in 0..5 {
+        try sync.send_block(tx, both.a)
+        both.a[0] = hi
+        both.a[1] = lo
+        try sync.receive_block(rx, mut both.b)
+        assert_equal(both.a[0], hi)
+        assert_equal(both.a[1], lo)
+        assert_equal(both.b[0], lo)
+        assert_equal(both.b[1], hi)
+        both.a[0] = both.b[0]
+        both.a[1] = both.b[1]
+    }
+    data[0] = hi
+    data[3] = lo
+    assert_equal(data[1], hi)
+    assert_equal(data[2], lo)
+}
+
+test "each scalar block copies between returned disjoint views and releases both loans" {
+    mut heap = system_allocator()
+    let ring_bool = try sync.block_channel(bool, 2, 1, mut heap)
+    try transfer(ring_bool, false, true)
+    let ring_u8 = try sync.block_channel(u8, 2, 1, mut heap)
+    try transfer(ring_u8, 0, 255)
+    let ring_i8 = try sync.block_channel(i8, 2, 1, mut heap)
+    try transfer(ring_i8, -128, 127)
+    let ring_u16 = try sync.block_channel(u16, 2, 1, mut heap)
+    try transfer(ring_u16, 0, 65535)
+    let ring_i16 = try sync.block_channel(i16, 2, 1, mut heap)
+    try transfer(ring_i16, -32768, 32767)
+    let ring_u32 = try sync.block_channel(u32, 2, 1, mut heap)
+    try transfer(ring_u32, 0, 4294967295)
+    let ring_i32 = try sync.block_channel(i32, 2, 1, mut heap)
+    try transfer(ring_i32, -2147483648, 2147483647)
+    let ring_u64 = try sync.block_channel(u64, 2, 1, mut heap)
+    try transfer(ring_u64, 0, 18446744073709551615)
+    let ring_i64 = try sync.block_channel(i64, 2, 1, mut heap)
+    try transfer(ring_i64, -9223372036854775808, 9223372036854775807)
+    let ring_usize = try sync.block_channel(usize, 2, 1, mut heap)
+    try transfer(ring_usize, 0, 18446744073709551615)
+}

@@ -106,6 +106,51 @@ break and continue retain normal cleanup behavior. A foreign call registered by
 Arguments evaluate once, from left to right, before entering C. An early try
 failure prevents later argument evaluation and the foreign invocation.
 
+## Pointer and callback lifetimes
+
+Before exposing a safe wrapper, document the following for each import,
+including pointers nested in records. Header checks establish ABI agreement.
+The wrapper and the linked C implementation must establish the memory contract.
+
+1. **Identify the backing.** Record who owns it, how many elements are
+   accessible and which are writable. A successful `c.non_null` checks only
+   for null. A cast preserves mutability and extent. For a typed view with
+   element size `size`, check `count <= available_bytes / size` from the
+   current position and the address alignment against `c.align_of(T)`.
+   Keep offsets within one live array, including its one-past position.
+   Never access that last position. Handle empty slices before taking the
+   address of a first element.
+2. **Check the initialized length.** For a foreign output buffer, establish
+   that C respects the supplied capacity even on failure. Validate the status
+   and returned count before reading or exposing the written prefix. For
+   example, if C fills three of eight slots, pass three to `c.slice_from`.
+   Its index checks use the count you gave it. They cannot detect an inflated
+   count or undo a foreign overrun. Views stay inside their `unsafe` block
+   (E371) and expire earlier if the producer invalidates the storage.
+3. **Account for aliases.** Preserve any shared or exclusive loans across
+   C and callbacks. Do not write through a pointer derived from read-only
+   input. Raw byte loads and stores may alias as described in SPEC. While a
+   C view lives, do not modify it through a differently typed slice.
+4. **Bound retention.** Never save a slice argument's pointer beyond the
+   call. If C retains a separate raw pointer, keep its storage stable and
+   prevent conflicting access until C has stopped using it. Arrange
+   unregistration before releasing the backing on every normal and error
+   exit. A retained `CFn` can run during a later foreign call on the same
+   thread. The callback guard checks foreign call depth and cannot check
+   the lifetime of saved data. Background access and foreign unwinding
+   across Crank frames are unsupported.
+5. **Pair each acquisition with its release.** For C-owned results distinguish
+   borrowed storage (possibly invalidated by the next call) from ownership
+   transferred under a specified C destructor. Release the latter exactly
+   once after all views and registrations end. Use the producer's protocol
+   for partial failure. For [native allocator providers](native-provider-runtime.md),
+   `allocate` supplies disjoint, 16-byte-aligned physical blocks. The
+   provider leaves them to the runtime until `release`. Typed children
+   are destroyed before their block is released. Successful open requires
+   one close after the last block on ordinary cleanup. Failed open cleans
+   its own partial state. Provider callbacks cannot reenter the instance.
+   Traps have no cleanup guarantee.
+
 ## Calling Crank from C and other languages
 
 `export extern "C" fn` with a body is the opposite direction. No shim is needed:

@@ -24,6 +24,7 @@ PACKAGE = "package"
 PACKAGE_KEYS = ("name", "allow-unsafe")
 HEADER = '# crank.lock: written by "crank lock"; do not edit'
 _NAME = re.compile(r"[A-Za-z_][\w-]*")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _UNSAFE_WORD = re.compile(r"\b(?:unsafe|extern)\b")
 # --unlocked: skip the lock for this one command. There is no manifest key for it.
 _unlocked = False
@@ -79,6 +80,15 @@ def pinned_owner(path, pinned, project):
     return None
 
 
+def _check_file_path(relative, where):
+    # File keys are shared across hosts. A drive or backslash in a POSIX
+    # name could redirect a Windows join. Tabs and newlines frame tree rows.
+    from crank_lang.frontend.modules import SOURCE_SUFFIX
+    if (not relative.lower().endswith(SOURCE_SUFFIX) or any(c in relative for c in "\\:\x00\t\r\n")
+            or any(not part or part.startswith(".") for part in relative.split("/"))):
+        raise LockError(f"{where}: invalid root-relative file path {relative!r}")
+
+
 def root_files(root, project=None):
     """{path below root: digest} of every source file under root, hidden folders left out."""
     from crank_lang.frontend.modules import SOURCE_SUFFIX
@@ -99,7 +109,9 @@ def root_files(root, project=None):
             path = folder / name
             try:
                 if S_ISREG(path.stat().st_mode):
-                    files[path.relative_to(root).as_posix()] = bytes_digest(path.read_bytes())
+                    relative = path.relative_to(root).as_posix()
+                    if project is not None: _check_file_path(relative, root)
+                    files[relative] = bytes_digest(path.read_bytes())
             except OSError as error: raise LockError(f"{path} cannot be read: {error}") from None
     return files
 
@@ -162,12 +174,25 @@ def _lock_snapshot(path):
         text = raw.decode("utf-8")
     except OSError as error: raise LockError(f"{path} cannot be read: {error.strerror}") from None
     except UnicodeDecodeError as error: raise LockError(f"{path}: {error}") from None
-    return _parse_lock(path, text)[1], raw
+    return _validated_roots(path, text), raw
 
 
 def read_lock_text(text):
     """Parse named roots from an in-memory lock."""
-    return _parse_lock(LOCK_FILE, text)[1]
+    return _validated_roots(LOCK_FILE, text)
+
+
+def _validated_roots(path, text):
+    # lock --check parses separately so it can report all stale trees
+    # alongside changes on disk. Readers require internally consistent pins.
+    roots = _parse_lock(path, text)[1]
+    for name, root in roots.items():
+        if root["tree"] is None: continue
+        expected = tree_digest(root["files"])
+        if root["tree"] != expected:
+            raise LockError(f"{path}: root {name} tree differs from its file list: "
+                            f"lock has {root['tree']}, file list has {expected}")
+    return roots
 
 
 def _parse_lock(path, text):
@@ -197,6 +222,10 @@ def _parse_lock(path, text):
             if relative in digests:
                 raise LockError(f"{path}: root {entry['name']} lists {relative} twice")
             digests[relative] = digest
+        for relative, digest in digests.items():
+            _check_file_path(relative, f"{path}: root {entry['name']}")
+            if not _DIGEST.fullmatch(digest):
+                raise LockError(f"{path}: {entry['name']}:{relative} needs a lowercase SHA-256 digest, got {digest!r}")
         roots[entry["name"]] = {"path": entry.get("path"), "tree": entry.get("tree"), "origin": entry.get("origin"),
                                 "files": digests}
     return document.get("compiler"), roots
@@ -380,7 +409,7 @@ def check_pinned(entry, imports, roots, sources, digests=None, *, interfaces=Non
             if name not in lock: raise Fault("E802", f"root {name} is not in {lock_path}; {path} is read from it", token, hint)
             wanted, found = lock[name]["files"].get(relative), (digests or {}).get(str(path)) or _digest_again(path, source)
             if wanted is None: raise Fault("E802", f"{path} is not in {lock_path}: root {name} has no entry {relative}; it has {found}", token, hint)
-            if wanted != found: raise Fault("E802", f"{path} differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
+            if wanted != found: raise Fault("E802", f"{name}:{relative} ({path}) differs from {lock_path}: the lock has {wanted}, the file has {found}", token, hint)
         lock_sha256 = hashlib.sha256(raw).hexdigest()
     if config is None: return lock_sha256
     allowed = package.allow_unsafe if package is not None else ()

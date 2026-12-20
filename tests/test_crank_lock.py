@@ -314,6 +314,66 @@ files = [["text/wrap.crk", "sha256:wrong"], ["text/wrap.crk", "{digest}"]]
                 self.assertEqual(self.lock.read_text(), original)
                 self.assertEqual(self.run_lock(check=True)[0], 0)
 
+    def test_file_keys_are_portable_relative_source_paths(self):
+        import json
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        for key in ("", "x", "/wrap.crk", "../other/idle.crk", "C:/wrap.crk", "text/C:wrap.crk",
+                    r"text\wrap.crk", r"\\server\share\wrap.crk", "text//wrap.crk", "./wrap.crk",
+                    "a/../wrap.crk", "a/.hidden/x.crk", "a\x00.crk", "a\n.crk", "a\t.crk"):
+            with self.subTest(key=key):
+                malformed = original.replace(b'"text/wrap.crk"', json.dumps(key).encode())
+                self.lock.write_bytes(malformed)
+                status, output = self.run_lock(check=True)
+                self.assertEqual(status, 2)
+                self.assertIn("root shared: invalid root-relative file path", output)
+                found = self.fault()
+                self.assertEqual(found.code, "E802")
+                self.assertIn(repr(key), found.message)
+                self.assertEqual(self.lock.read_bytes(), malformed)
+
+    def test_writer_refuses_a_nonportable_key_before_replacing_a_lock(self):
+        from unittest.mock import patch
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        with patch.object(Path, "as_posix", return_value="text/bad:wrap.crk"):
+            status, message = self.run_lock()
+        self.assertEqual(status, 2)
+        self.assertIn("invalid root-relative file path", message)
+        self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_file_digest_syntax_is_checked_even_for_an_unreached_file(self):
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        digest = lockfile.read_lock(self.lock)["other"]["files"]["idle.crk"].encode()
+        for bad in (digest.upper(), digest[:-1], digest + b"0", b"sha256:" + b"g" * 64):
+            with self.subTest(bad=bad):
+                self.lock.write_bytes(original.replace(digest, bad))
+                found = self.fault()
+                self.assertEqual(found.code, "E802")
+                self.assertIn("other:idle.crk needs a lowercase SHA-256 digest", found.message)
+                self.assertEqual(self.run_lock(check=True)[0], 2)
+
+    def test_tree_must_match_the_locked_inventory_before_reuse(self):
+        self.assertEqual(self.run_lock()[0], 0)
+        entry = self.app / "main.crk"
+        before = lockfile.config_identity(entry)
+        tree = lockfile.read_lock(self.lock)["shared"]["tree"]
+        wrong = "sha256:" + "0" * 64
+        stale = self.lock.read_bytes().replace(tree.encode(), wrong.encode())
+        self.lock.write_bytes(stale)
+        self.assertNotEqual(lockfile.config_identity(entry), before)
+        with self.assertRaisesRegex(lockfile.LockError, "root shared tree differs"):
+            lockfile.read_lock_text(stale.decode())
+        found = self.fault()
+        self.assertEqual(found.code, "E802")
+        for part in ("root shared tree differs", wrong, tree):
+            self.assertIn(part, found.message)
+        self.assertEqual(self.run_lock(check=True)[0], 1)
+        self.assertEqual(self.lock.read_bytes(), stale)
+        lockfile.set_unlocked(True)
+        compile_path(entry)
+
     def test_origin_is_copied_from_the_previous_lock(self):
         self.run_lock()
         self.lock.write_text(self.lock.read_text().replace('path = "../shared"', 'path = "../shared"\norigin = "https://git.example/shared#3ddf8b8"'))
@@ -350,6 +410,58 @@ class VerifyOnReadTests(LockCase):
         self.assertEqual(diagnostic.code, "E802")
         self.assertIn(str(wrap), diagnostic.message)
         self.assertEqual(lock.read_bytes(), original)
+
+    def test_cli_mirror_must_match_its_own_root_even_with_an_identical_file_key(self):
+        from shutil import copytree
+        from unittest.mock import patch
+        from crank_lang.frontend.modules import set_cli_collections
+
+        self.addCleanup(set_cli_collections, [])
+        other = self.write("other/text/wrap.crk", WRAP.replace("return 3", "return 4"))
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes().replace(
+            b'path = "../shared"', b'path = "../shared"\norigin = "https://example.invalid/shared#rev"')
+        self.lock.write_bytes(original)
+        mirror = copytree(self.top / "shared", self.top / "mirror")
+        set_cli_collections([f"shared={mirror}"])
+        with patch("socket.socket", side_effect=AssertionError("network access")):
+            compile_path(self.app / "main.crk")
+            # The old location still matches, and the replacement file is pinned under other.
+            (mirror / "text/wrap.crk").write_bytes(other.read_bytes())
+            found = self.fault()
+            self.assertEqual(found.code, "E802")
+            self.assertIn("shared:text/wrap.crk", found.message)
+            self.assertIn(str(mirror), found.message)
+            self.assertEqual(self.lock.read_bytes(), original)
+
+            set_cli_collections([])
+            self.write("app/crank.toml", ROOTS.replace("../shared", "../missing"))
+            found = self.fault()
+            self.assertEqual(found.code, "E296")
+            self.assertIn("Collection shared root is not a directory", found.message)
+            self.assertEqual(self.run_lock(check=True)[0], 2)
+            self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_only_effective_local_collection_directories_are_resolved(self):
+        import json
+        from crank_lang.frontend.modules import set_cli_collections
+
+        self.addCleanup(set_cli_collections, [])
+        self.assertEqual(self.run_lock()[0], 0)
+        original = self.lock.read_bytes()
+        for folder in ("", "bad\x00directory", "https://example.invalid/shared", "git+ssh://host/lib"):
+            with self.subTest(folder=folder):
+                self.write("app/crank.toml", '[collections]\nshared = ' + json.dumps(folder) + '\n')
+                found = self.fault()
+                self.assertEqual(found.code, "E296")
+                self.assertIn("Collection shared needs a local directory", found.message)
+                self.assertEqual(self.run_lock()[0], 2)
+                self.assertEqual(self.lock.read_bytes(), original)
+                with self.assertRaises(ValueError):
+                    set_cli_collections([f"shared={folder}"])
+                set_cli_collections([f"shared={self.top / 'shared'}"])
+                compile_path(self.app / "main.crk")
+                set_cli_collections([])
 
     def test_missing_lock_is_e802(self):
         found = self.fault()

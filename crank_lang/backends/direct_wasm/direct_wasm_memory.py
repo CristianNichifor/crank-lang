@@ -1600,8 +1600,23 @@ class MemoryEmitter(FunctionEmitter):
             code += part
         return code
 
+    def can_fill_array(self, n, ty):
+        """Small repeat initializers arrive expanded, just like explicit lists.
+        Only coalesce exact integer literals with a uniform byte pattern.
+        Expressions (including traps) still run once per written element."""
+        if n.attrs.get("filled"):
+            return True
+        # At three stores even eight-byte elements save work after charging fill bytes.
+        if len(n.children) < 3 or ty.elem.name not in INTEGER_TYPES:
+            return False
+        first = n.children[0]
+        if first.kind != "literal" or (first.value != 0 and self.layout(ty.elem).size != 1):
+            return False
+        return all(item.kind == "literal" and item.attrs["resolved"] == ty.elem and item.value == first.value
+                   for item in n.children)
+
     def fill_array(self, destination, n, ty):
-        """Code storing the one value of a large { repeat value } in every element at `destination`."""
+        """Store the common value in every element at `destination`."""
         value, size, done = n.children[0], self.layout(ty).size, self.layout(ty.elem).size
         source = value.attrs["resolved"]
         if source != ty.elem:
@@ -1629,7 +1644,7 @@ class MemoryEmitter(FunctionEmitter):
         k = n.kind
         if k not in {"array", "record", "variant"} or n.attrs["resolved"] != ty or self.owns(ty):
             return None
-        if n.attrs.get("filled"): return self.fill_array(destination, n, ty)
+        if k == "array" and self.can_fill_array(n, ty): return self.fill_array(destination, n, ty)
         layout = self.layout(ty)
         written = []
         if k == "variant":
@@ -1955,7 +1970,7 @@ class MemoryEmitter(FunctionEmitter):
                 # already is a valid snapshot; consumers only read or copy it.
                 return storage
             return self.read(storage, ty)
-        if k == "array" and n.attrs.get("filled"):
+        if k == "array" and self.can_fill_array(n, ty):
             destination = self.slot(ty)
             return self.fill_array(destination, n, ty) + destination
         if k in {"array", "record", "variant"}:
@@ -2652,6 +2667,36 @@ class MemoryEmitter(FunctionEmitter):
                           for cache in lent)
         return self.flush_params(lent) + code + reload
 
+    def unused_variant(self, fn, index, value):
+        """May a payloadless constructor pass a dummy address to this direct call?
+
+        A by-value nonowner enum whose parameter never appears in the body
+        stays in the caller's slot (see parameter setup). It has no cleanup,
+        and a bare variant without operands has no evaluation effects. Keep
+        the ABI word, and keep real storage in debugger-visible builds.
+        """
+        if (value.children or not fn.children or self.backend.trap_reports
+                or self.backend.line_table or self.backend.dwarf_slots is not None):
+            return False
+        param = fn.attrs["params"][index]
+        ty = param.attrs["type"]
+        if ty != value.attrs["resolved"] or not is_aggregate(ty) or self.owns(ty):
+            return False
+        binding = param.attrs["binding"]
+        if binding in fn.children[0].attrs.get("live_before", ()):
+            return False
+        # Even unreachable address-taking can cause parameter setup to copy
+        # the value. Require no reference anywhere, as in address_taken_bindings.
+        pending = list(fn.children)
+        while pending:
+            node = pending.pop()
+            if node.kind == "name" and node.attrs.get("binding") == binding:
+                return False
+            pending.extend(expression_children(node))
+            pending.extend(node.attrs.get("body", ()))
+            pending.extend(node.attrs.get("else", ()))
+        return True
+
     def invoke_call(self, n, into=None):
         """Code calling `n`; an aggregate result lands in a fresh slot whose
         address is left on the stack, or, given `into`, at that address with
@@ -2844,6 +2889,9 @@ class MemoryEmitter(FunctionEmitter):
                 i = step.index
                 if step.kind == StepKind.READONLY_BORROW:
                     parts[i] = self.readonly_address(actuals[i], step.target_type)
+                elif (step.kind == StepKind.EVALUATE and actuals[i].kind == "variant"
+                      and self.unused_variant(fn, i, actuals[i])):
+                    parts[i] = const(0, "i32")
                 elif step.kind in {StepKind.EVALUATE, StepKind.BORROW, StepKind.MUTABLE_PLACE}:
                     parts[i] = self.argument(n, actuals[i], step)
                 elif step.kind == StepKind.ADAPT:
@@ -3282,7 +3330,7 @@ class MemoryEmitter(FunctionEmitter):
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
             debug_slot = self.backend.dwarf_slots is not None and (
-                ty.name in SCALARS or (ty.name in self.backend.ir.records and not self.owns(ty)))
+                ty.name in SCALARS or ((ty.name == "array" or ty.name in self.backend.ir.records) and not self.owns(ty)))
             if debug_slot:
                 # The initializer can reserve more storage. Capture this slot now.
                 frame_offset = self.frame_size - self.layout(ty).size

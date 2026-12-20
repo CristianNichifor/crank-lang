@@ -396,6 +396,28 @@ export fn take(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
     return move taken
 }
 
+// Like take, preserving the relative order of all other entries. After delete
+// the former last entry sits at gone. Rotate it back to the end and repair
+// the one-based positions in one scan, even when every key shares a bucket.
+export fn take_ordered(comptime V: Type, map: mut Map(V), key: []u8) -> Error!V {
+    let hole = probe(map, tag_of(key), key)
+    let slot = map.slots[hole]
+    if slot == 0 { fail Error.KeyNotFound }
+    let gone = position(slot)
+    let Entry(V) { start: _start, len: _len, tag: _tag, value: taken } = delete(mut map, hole, gone)
+    let count = map.entries.len
+    if gone + 1 < count {
+        for next in gone + 1..count { buffer.swap(mut map.entries, next - 1, next) }
+        let first = gone as u64 + 1
+        for mut item in map.slots {
+            let at = item & 4294967295
+            if at == first { item = item - first + count as u64 }
+            else if at > first { item -= 1 }
+        }
+    }
+    return move taken
+}
+
 // Replace only an existing value. Validation and missing-key errors both drop
 // the offered value and leave the map unchanged.
 export fn update(comptime V: Type, map: mut Map(V), key: []u8, value: V) -> Error!V {

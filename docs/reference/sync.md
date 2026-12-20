@@ -90,13 +90,49 @@ or stop it at a cancellation check. It cannot undo a published message.
 See the [producer and consumer](../../tests/pass/sync-channel-records.crk)
 for a complete example.
 
+## Fixed-width blocks
+
+Use `sync.block_channel(T, width, capacity, mut allocator)` to send a
+fixed number of scalar values together. The width counts elements of
+`T` and the capacity counts messages. Both must be positive. The channel
+copies the elements, so you can reuse the input as soon as the send
+returns. No slice is stored in the queue.
+
+```crk test
+import "core:sync"
+
+test "send a whole frame" {
+    mut heap = system_allocator()
+    let ch = try sync.block_channel(u8, 5, 2, mut heap)
+    let tx = try sync.block_sender(ch)
+    let rx = try sync.block_receiver(ch)
+    try sync.send_block(tx, view("hello"))
+    try sync.close_block_sender(tx)
+    mut frame = [5]u8 { repeat 0 }
+    try sync.receive_block(rx, mut frame)
+    assert_equal(frame[4], 'o')
+    try sync.close_block_receiver(rx)
+}
+```
+
+The `sync.BlockChannel(T)` grants one `sync.BlockSender(T)` and one
+`sync.BlockReceiver(T)`. Construction, claiming and closing use `sync.Error`.
+Sending and receiving use `sync.BlockError`, which includes `sync.Error`.
+Both operations check for an exact slice length first and report
+`WrongWidth` on mismatch. Failed receives leave the destination untouched.
+The sender publishes the tail once after copying all elements. The receiver
+advances the head once after copying them out. See the [parallel block
+example](../../tests/pass/sync-channel-blocks.crk).
+
 ## Capacity and lifetime
 
 The constructor allocates the backing storage.
 Zero capacity and overflow of the slot count fail with `InvalidCapacity`.
 An allocation failure returns `OutOfMemory`. The channel stores four atomic
 `u64` control words inline. Its buffer holds one spare slot and one slot
-per message. A scalar slot is one atomic cell. A record slot holds four
+per message. A scalar slot is one atomic cell. A block slot contains
+`width` consecutive cells of that type. Overflow of `(capacity + 1) * width`
+or zero width fails with `InvalidCapacity`. A record slot holds four
 naturally aligned atomic cells in field order. The slot stride includes all
 padding required by the most aligned cell. The allocator checks the count
 against the allocation limit divided by this stride before multiplying.

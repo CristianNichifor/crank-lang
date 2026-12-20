@@ -1,0 +1,4 @@
+// expect: E768
+import "core:work"
+extern "C" fn take(value: work.Batch) -> i32;
+fn main() {}

@@ -66,11 +66,21 @@ export fn run(access: ref host.ProcessAccess, program: ref Command, output: mut 
     return result.status
 }
 
-// Append at most limit bytes from each stream. The host still captures the
-// complete streams in temporary files while the child runs.
+// The last eight bytes tell the host how much of each stream to retain.
+// The first two words receive descriptors. Only the timed form has a budget.
+fn store_limit(handles: mut []u8, limit: usize) {
+    mut value = limit
+    for i in 0..8 {
+        handles[handles.len - 8 + (i as usize)] = (value & 255) as u8
+        value = value >> 8
+    }
+}
+
+// Append at most limit bytes from each stream.
 export fn run_limited(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize) -> Error!Capture {
     if !host.process_can_run(access) { fail Error.PermissionDenied }
-    mut handles = [8]u8 { repeat 0 }
+    mut handles = [16]u8 { repeat 0 }
+    store_limit(mut handles, limit)
     let status = host_process_run(program.words, mut handles)
     return try collect(status, handles, mut output, mut errors, limit)
 }
@@ -83,10 +93,23 @@ pub error WaitError {
 // Like run_limited, with a wait budget starting after launch. On timeout the
 // host stops and reaps the direct child without handing back either capture.
 export fn run_timeout(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32) -> WaitError!Capture {
+    mut handles = [20]u8 { repeat 0 }
+    return try timed(access, program, mut output, mut errors, limit, timeout_ms, mut handles)
+}
+
+// Request an isolated Linux session. On expiry signal the original process
+// group before reaping the direct child. Other hosts fail before launch.
+export fn run_group_timeout(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32) -> WaitError!Capture {
+    mut handles = [24]u8 { repeat 0 }
+    handles[12] = 1
+    return try timed(access, program, mut output, mut errors, limit, timeout_ms, mut handles)
+}
+
+fn timed(access: ref host.ProcessAccess, program: ref Command, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32, handles: mut []u8) -> WaitError!Capture {
     if !host.process_can_run(access) { fail WaitError.PermissionDenied }
     if timeout_ms < 0 { fail WaitError.Failed }
-    // The optional third little-endian word is the wait budget in milliseconds.
-    mut handles = [12]u8 { repeat 0 }
+    // A group request adds a fourth word before the capture limit.
+    store_limit(mut handles, limit)
     let budget = timeout_ms as u32
     handles[8] = (budget & 255) as u8
     handles[9] = ((budget >> 8) & 255) as u8

@@ -114,16 +114,25 @@ class ParseTests(unittest.TestCase):
 
     def test_decimal_detail_needs_no_allocator_or_message_table(self):
         program = """
-export fn read(limit: u64) -> u64 {
+export extern "C" fn parse_unsigned(text: []u8, limit: u64) -> u64 {
     mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: false }
-    return parse.unsigned_decimal("256", limit, mut detail) catch |why| {
+    return parse.unsigned_decimal(text, limit, mut detail) catch |why| {
         return detail.offset as u64
+    }
+}
+
+export extern "C" fn parse_signed(text: []u8, lower: i64, upper: i64) -> i64 {
+    mut detail = parse.DecimalDetail { offset: 0, found: 0, at_end: false }
+    return parse.signed_decimal(text, lower, upper, mut detail) catch |why| {
+        return detail.offset as i64
     }
 }
 """
         for backend in ("clang", "direct"):
             with self.subTest(backend=backend):
                 module = self.module(program, "--profile", "freestanding", "--wasm-backend", backend)
+                self.assertIn(b"parse_signed", module)
+                self.assertIn(b"parse_unsigned", module)
                 self.assertNotIn(b"bad character", module)
                 self.assertNotIn(b"value out of range", module)
 

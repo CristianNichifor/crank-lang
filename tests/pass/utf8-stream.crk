@@ -1,0 +1,74 @@
+import "core:utf8_stream"
+
+// A negative result encodes the first bad sequence's start as -1 - offset.
+fn outcome(bytes: []u8, cut: usize) -> i32 {
+    mut state = utf8_stream.new()
+    utf8_stream.feed(mut state, bytes[0..cut]) catch |why| {
+        return -1 - (utf8_stream.valid_bytes(state) as i32)
+    }
+    utf8_stream.feed(mut state, "") catch |why| { return -99 }
+    utf8_stream.feed(mut state, bytes[cut..]) catch |why| {
+        return -1 - (utf8_stream.valid_bytes(state) as i32)
+    }
+    let count = utf8_stream.finish(state) catch |why| {
+        return -1 - (utf8_stream.valid_bytes(state) as i32)
+    }
+    if utf8_stream.valid_bytes(state) != bytes.len as u64 { return -99 }
+    return count as i32
+}
+
+// Exercise every split of the strict decoder oracle's short byte vectors.
+export extern "C" fn probe(word: u32, length: usize) -> i32 {
+    if length > 4 { return -99 }
+    let bytes = [4]u8 {
+        (word & 255) as u8, ((word >> 8) & 255) as u8,
+        ((word >> 16) & 255) as u8, (word >> 24) as u8
+    }
+    let expected = outcome(bytes[0..length], 0)
+    for cut in 1..length + 1 {
+        if outcome(bytes[0..length], cut) != expected { return -99 }
+    }
+    return expected
+}
+
+fn check(bytes: []u8, expected: i32) {
+    for cut in 0..bytes.len + 1 {
+        assert_equal(outcome(bytes, cut), expected)
+    }
+}
+
+fn main() {
+    check("", 0)
+    check([13]u8 {0, 194, 128, 237, 159, 191, 238, 128, 128, 244, 143, 191, 191}, 5)
+    check([6]u8 {194, 128, 65, 237, 160, 128}, -4)
+}
+
+test "all splits preserve scalar counts and error positions" {
+    main()
+    check([6]u8 {239, 187, 191, 239, 191, 191}, 2)
+    check([4]u8 {127, 224, 159, 191}, -2)
+    check([5]u8 {65, 240, 143, 191, 191}, -2)
+    check([5]u8 {65, 244, 144, 128, 128}, -2)
+    check([4]u8 {65, 240, 144, 128}, -2)
+    check([5]u8 {65, 240, 144, 128, 127}, -2)
+    check([4]u8 {194, 128, 192, 128}, -3)
+    check([4]u8 {194, 128, 128, 128}, -3)
+}
+
+test "malformed input stays invalid through empty and valid chunks" {
+    mut state = utf8_stream.new()
+    utf8_stream.feed(mut state, [2]u8 {65, 237}) catch |unexpected| { assert(false) }
+    utf8_stream.feed(mut state, [1]u8 {160}) catch |why| {
+        assert(why == utf8_stream.Error.InvalidUtf8)
+        utf8_stream.feed(mut state, "") catch |again| {
+            assert(again == why)
+            utf8_stream.feed(mut state, "ok") catch |last| {
+                assert(last == why)
+                assert_equal(utf8_stream.valid_bytes(state), 1)
+                assert_equal(utf8_stream.finish(state) catch 99, 99)
+                return
+            }
+        }
+    }
+    assert(false)
+}

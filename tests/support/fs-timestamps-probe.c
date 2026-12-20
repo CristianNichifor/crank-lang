@@ -48,6 +48,7 @@ void _start(void) {
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <fcntl.h>
 
 static void conversions(void) {
@@ -108,6 +109,18 @@ static void held_file(int64_t expected) {
     assert(uni_file_modified_ns(-1,&nanos)==UNI_FILE_TIME_FAILED && nanos==42);
 }
 #elif !defined(_WIN32)
+static void held_overflow(void) {
+    int rd=open("held",O_RDONLY), wr=open("held",O_WRONLY);
+    int64_t nanos=42;
+    char byte;
+    assert(rd>=0 && wr>=0);
+    assert(read(rd,&byte,1)==1 && byte=='a');
+    assert(uni_file_modified_ns(rd,&nanos)==UNI_FILE_TIME_UNAVAILABLE && nanos==42);
+    assert(uni_file_modified_ns(wr,&nanos)==UNI_FILE_TIME_UNAVAILABLE && nanos==42);
+    assert(read(rd,&byte,1)==1 && byte=='b');
+    assert(close(rd)==0 && close(wr)==0);
+}
+
 static void held_file(int64_t expected) {
     int rd=open("held",O_RDONLY), wr=open("held",O_WRONLY), dir=open(".",O_RDONLY);
     int64_t nanos=42;
@@ -137,7 +150,10 @@ static void held_file(int64_t expected) {
 
 int main(int argc, char **argv) {
     conversions();
-#if !defined(_WIN32) || defined(_MSC_VER)
+#if !defined(_WIN32)
+    if (argc>1 && !strcmp(argv[1],"overflow")) held_overflow();
+    else if (argc>1) held_file(strtoll(argv[1],0,10));
+#elif defined(_MSC_VER)
     if (argc>1) held_file(strtoll(argv[1],0,10));
 #else
     (void)argv;

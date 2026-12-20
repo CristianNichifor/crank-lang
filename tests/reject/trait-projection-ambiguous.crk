@@ -1,0 +1,18 @@
+// expect: E392
+trait First {
+    type Item
+    fn get(self: ref Self) -> Item
+}
+trait Second {
+    type Item
+    fn get(self: ref Self) -> Item
+}
+type Source { number: i32 }
+impl First for Source {
+    fn get(self: ref Source) -> i32 { return self.number }
+}
+impl Second for Source {
+    fn get(self: ref Source) -> i32 { return self.number }
+}
+fn value() -> Source.Item { return 1 }
+fn main() { print(value()) }

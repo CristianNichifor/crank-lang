@@ -2,8 +2,8 @@
 
 This standalone host can connect once to an explicitly granted numeric
 TCP endpoint on Windows and POSIX. It can also use an inherited
-connection or accept one peer on an inherited listener. The host checks
-the actual peer before reading or starting the guest. By default the guest
+connection or accept explicitly granted peers on an inherited listener. The host checks
+the actual peer before handing it to the guest. By default the guest
 uses `core:io` streams. With `--network` it claims a typed `core:net`
 connection. It never inherits a TCP descriptor or selects a destination.
 
@@ -19,9 +19,12 @@ Choose one mode and replace the example source with your Crank entry file.
 
 | Mode | Required options |
 | --- | --- |
+| [Ordered guest batch (POSIX)](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
 | Connect once | `--connect DESTINATION --peer GRANT` |
+| [Connect by pinned name](names.md) | `--connect-name NAME:PORT --name-record NAME=ENDPOINT --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
+| [Accept in order (POSIX)](#accept-in-order-on-posix) | `--fd FD --accept-local LOCAL --peer FIRST --next-peer SECOND` |
 | Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
 | Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
 
@@ -55,6 +58,57 @@ connection. Ordinary execution without a grant returns `NotGranted` from
 `net.take`. The launcher rejects network programs without `--network`,
 rejects `--network` for programs without a network effect and rejects
 typed connections on the two Wasm backends.
+
+## Several connections in one guest
+
+On POSIX, the interpreter and native backends can keep one program running
+across two to eight explicitly authorized connections. For example, an
+aggregator can keep a running total while it reads one response from each
+service. Give each service a separate slot, in order, even when two slots
+use the same address.
+
+```sh
+./crank-stream aggregate.crk --backend native --network --guest-dial \
+  --peer 127.0.0.1:8080 --also-peer 127.0.0.1:8081 --timeout 15
+```
+
+The example reads one byte from each service. Only the launcher holds sockets.
+
+```crk
+import "core:host"
+import "core:net"
+import "core:net_address"
+
+fn main(system: host.Host) -> i32 {
+    let a = net_address.parse_endpoint("127.0.0.1:8080") catch return 1
+    let b = net_address.parse_endpoint("127.0.0.1:8081") catch return 1
+    mut group = net.batch(move system) catch return 2
+    defer net.discard_batch(move group)
+    mut total: u32 = 0
+    mut byte = [1]u8 { 0 }
+    for peer in [2]net_address.Endpoint { a, b } {
+        net.dial_next(mut group, peer) catch return 3
+        let n = net.receive(mut group, mut byte) catch return 4
+        if n == 0 { return 5 }
+        total += byte[0] as u32
+        net.disconnect(mut group) catch return 6
+    }
+    print(total)
+    return 0
+}
+```
+
+For a server, replace `--guest-dial` with `--guest-listen LOCAL` and
+`net.dial_next(mut group, peer)` with `net.accept_next(mut group, local, peer)`.
+Pass the same parsed local endpoint each time. Each peer must connect from
+the granted source IP and port. The launcher binds and starts listening
+only after the first matching request. It reuses that listener and closes
+it after the last accept. A wrong source closes the entire batch.
+
+A single `--timeout` covers the session after launch, including all requests
+and transfers. Batch mode rejects `--idle-timeout` and `--request-bytes`.
+A timeout may terminate the guest before it receives a typed error.
+See [batch transfer semantics](../../docs/reference/net.md#ordered-batches).
 
 ## Connect once
 
@@ -185,6 +239,71 @@ host restores the original mode on success, refusal or timeout and closes
 its inherited copy before launching the guest. The caller retains its
 own listener.
 
+## Accept in order on POSIX
+
+For a known sequence of clients, add one `--next-peer` per additional
+source address and port. The supervisor must provide an inherited listener
+and reserve each client's exact source port. This example serves two
+clients using the [four-byte echo program](../../tests/fixtures/stream-net-exact.crk).
+The supervisor passes its listening socket as descriptor 3.
+
+```sh
+./crank-stream tests/fixtures/stream-net-exact.crk --network --backend native \
+  --fd 3 --accept-local 127.0.0.1:8080 \
+  --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
+```
+
+The host validates the entire list before accepting. Up to eight distinct
+peers of the listener's family are allowed, including the first. Each
+connection must match the next grant exactly. A later grant never authorizes
+an earlier arrival. The host keeps its private listener copy for the batch
+and restores the shared blocking mode after each accept. Give it exclusive
+use of the listener until it exits.
+
+Each peer gets fresh pipes, a fresh build directory and one new guest
+process. Keep the source and build inputs stable throughout the batch.
+With `--network`, each guest uses `net.take` once. Standard stream guests
+also work on both Wasm backends. Setup, session, idle and request byte
+limits apply separately to each peer. No guest gets the listener.
+
+By default the host finishes and reaps each guest before attempting another accept.
+A denied connection, timeout, build or relay error, or nonzero guest exit
+ends the batch immediately with the usual single-session status. No
+request is retried and completed sends stand. After the last grant the
+host closes its listener copy without accepting any extra connection.
+Any queued connections remain with the supervisor.
+
+### Parallel peer sessions
+
+Add `--parallel-peers` to an inherited listener with two to eight explicitly
+listed peers. The launcher prepares one isolated guest per grant, then
+accepts the entire list in order. **All clients must connect before any
+guest starts.** An admission failure closes already accepted sockets and
+starts no guest. The listener remains with the supervisor.
+
+After admission, the host runs one relay thread and one guest process per
+peer. Each session closes its own socket on completion, even if a sibling
+has yet to receive input. The host waits for all sessions and reports the
+first failure in grant order. A guest failure leaves siblings running under
+their own timeouts. SIGINT or SIGTERM to the launcher cancels active relays,
+terminates unfinished guests and waits for cleanup. OS operations may delay
+shutdown. Bytes already sent stay delivered. There is no replay.
+
+On Linux, this example uses two independent scratch directories. Each
+client can stage the first record while the other waits for further bytes.
+
+```sh
+./crank-stream tools/connected_stream/reverse.crk --backend direct-wasm \
+  --fd 3 --accept-local 127.0.0.1:8080 --parallel-peers --scratch-files \
+  --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
+```
+
+All four backends support the standard stream protocol. The interpreter and
+native backend also support `--network`. Local diagnostics from simultaneous
+guests can interleave. Budget memory, disk and descriptors per guest.
+The flag changes scheduling across connections only. Within a guest, task
+execution follows its usual backend rules.
+
 ## Share a connection or listener on Windows
 
 Run the following launcher with CPython on Windows from the checkout root.
@@ -277,6 +396,38 @@ including copies retained by the launcher. In listener mode only the
 accepted connection is affected. Without this option, output remains
 open for normal duplex use until the session ends.
 
+## File tasks on a TCP stream
+
+On Linux with `/proc/self/fd`, `--scratch-files` supplies a new empty
+working directory for each guest. This adds the `files` effect for
+directory-relative operations. The launcher continues to reject `anywhere`,
+including `fs.open_path`. Project permissions still apply. The guest sees
+neither the source directory nor build artifacts through its directory
+token. The launcher removes the temporary tree after the guest exits,
+including on an error or session timeout. This is scratch storage with no
+disk quota. Use trusted code and bound its writes.
+
+[reverse.crk](reverse.crk) receives a one-byte unsigned count followed by
+that many four-byte records. The answer contains just the records in
+reverse order, preserving byte order within each record. For example,
+the input `\x02abcd1234` yields `1234abcd`. An early EOF returns status 3
+with no response. A file or other I/O error returns 4. A send failure
+can leave a partial response.
+
+With a connected descriptor 3 and the peer below, run
+
+```sh
+./crank-stream tools/connected_stream/reverse.crk --scratch-files \
+  --backend direct-wasm --fd 3 --peer 127.0.0.1:9000
+```
+
+The example works with all four backends through the standard stream
+relay. Each sequential task scope writes a record to disk before reading
+the next from TCP. The guest checks the final close before reopening the
+file. It joins each positioned read before sending that record. This
+uses at most 1,020 bytes of file contents. The host can read ahead on
+the connection. It does not schedule guest I/O on worker threads.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -286,7 +437,7 @@ open for normal duplex use until the session ends.
   nonzero decimal port without leading zeroes. Unspecified addresses,
   IPv4-mapped IPv6 addresses and zone identifiers are refused.
 - Supply trusted Crank source. The tool checks reachable host effects and
-  permits input, output and the explicit network grant when requested.
+  permits input, output and the explicit network and scratch grants when requested.
   It also rejects native-only features. This check does not sandbox
   arbitrary code.
 - In the default relay mode, use `io.read` and `io.write_stream`.

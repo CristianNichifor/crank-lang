@@ -1,0 +1,8 @@
+// expect: E160
+import "core:work"
+
+fn duplicate(jobs: ref work.Batch) -> work.Batch {
+    return jobs
+}
+
+fn main() {}

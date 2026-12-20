@@ -1,0 +1,7 @@
+// expect: E223
+import "core:sort"
+type Key(comptime T: Type) where T: sort.Ordered { value: T }
+fn wrap(comptime T: Type, value: T) {
+    print(Key(T) { value: value })
+}
+fn main() { wrap(str, "x") }

@@ -1,7 +1,7 @@
 """Shared trait loans for calls and immutable locals, exclusive loans for calls only."""
 from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
-from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target
+from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_argument
 
 
 def declare(checker):
@@ -36,11 +36,21 @@ def _declare_view(checker, p):
         _, receiver, *params = method.attrs["params"]
         if receiver.attrs["mutable"] and not exclusive:
             checker.fail("E228", "A mut Self method requires a mut dyn parameter", p)
+        payload = method.attrs["return"]
+        while payload.name == "error":
+            payload = payload.elem
         if (method.attrs["using"] or method.attrs.get("mut_return")
-                or method.attrs["return"] != VOID and method.attrs["return"].name not in _PLAIN_SCALARS
-                or any(a.attrs.get("readonly") or a.attrs["mutable"] or a.attrs["type"].name not in _PLAIN_SCALARS
+                or payload != VOID and payload.name not in _PLAIN_SCALARS
+                or any(a.attrs.get("readonly") or a.attrs["mutable"] or not _view_argument(checker, a.attrs["type"])
                        for a in params)):
-            checker.fail("E228", "A borrowed trait view requires a method with scalar arguments and scalar or void result", p)
+            checker.fail("E228", "A borrowed trait view requires a method with scalar or flat record arguments and a scalar or void result payload", p)
+        # The Wasm runner accepts at most 1000 parameters, including the
+        # environment and a possible hidden typed-result address.
+        if any(a.attrs["type"].name not in _PLAIN_SCALARS for a in params):
+            width = sum(1 if a.attrs["type"].name in _PLAIN_SCALARS
+                        else len(checker.records[a.attrs["type"].name].children) for a in params)
+            if width > 998:
+                checker.fail("E228", "Borrowed trait record arguments expand beyond 998 scalar parameters", p)
     checker.dyn_views[view.name] = _ordered_methods(checker, trait, slots)
     if view.name not in checker.records:
         dyn_lowering.declare(checker, view, exclusive)
@@ -138,16 +148,16 @@ def argument(checker, param, arg, args, params):
     place = loan.children[0]
     concrete = checker.lookup(place.value, place).ty
     record = checker.records.get(concrete.name)
-    if not record or record.kind != "type" or not checker.plain_value(concrete):
+    # Distinct types are represented as hidden records until erasure. Their
+    # bases need not be records and cannot determine receiver eligibility.
+    if not record or record.kind != "type" or record.attrs.get("distinct") or not checker.plain_value(concrete):
         checker.fail("E228", "A borrowed trait argument requires a plain record", place)
     try:
         table = checker.dyn_layouts.table(trait, concrete)
         for slot in table.slots:
-            _validate_target(table, slot)
+            _validate_target(table, slot, source_view=True)
     except ValueError as exc:
         checker.fail("E223", f"Cannot borrow {concrete} as {source_name(trait)}: {exc}", arg)
-    if any(slot.bindings for slot in table.slots):
-        checker.fail("E228", "A borrowed trait view needs a concrete method implementation", arg)
     maker = dyn_lowering.maker(checker, view, table, arg.token)
     arg.children = [Node("name", arg.token, maker), loan if exclusive else place]
     arg.attrs["dyn_made"] = True

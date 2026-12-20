@@ -1,0 +1,15 @@
+// expect: E172
+type Pair { left: mut []u8, right: mut []u8 }
+
+fn pair(left: mut []u8, right: mut []u8) -> Pair {
+    return Pair { left, right }
+}
+
+fn change(a: mut []u8, b: mut []u8) {
+    mut both = pair(mut a, mut b)
+    b = a
+    both.left[0] = 1
+    print(b)
+}
+
+fn main() {}

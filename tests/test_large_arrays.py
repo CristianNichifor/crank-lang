@@ -55,6 +55,24 @@ class LargeArrayTests(unittest.TestCase):
         for backend in ('clang', 'direct'):
             self.assertLess(sizes[backend, 8192] - sizes[backend, 128], 500, sizes)
 
+    def test_direct_fills_uniform_integer_literals(self):
+        from tools.profiling import wasm_instruction_profile as profile
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'fills.crk'
+            source.write_text("""
+fn make() -> [64]u8 { return [64]u8 { repeat 255 } }
+fn main() {
+    let a = make()
+    let b = [3]u32 { 0, 0, 0 }
+    let mixed = [4]u8 { 9, 9, 9, 7 }
+    let wide = [4]u16 { repeat 1 }
+    print(a[0], a[63], b[2], mixed[3], wide[3])
+}
+""")
+            result = profile.count(source)
+            self.assertEqual((result['status'], result['stdout']), (0, b'255 255 0 7 1\n'))
+            self.assertEqual(result['fill_bytes'], 64 + 3 * 4)
+
     def test_small_arrays_are_written_out(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / 'small.crk'

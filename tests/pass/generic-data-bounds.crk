@@ -1,0 +1,21 @@
+import "core:sort"
+import "base:task"
+
+type Key(comptime T: Type) where T: sort.Ordered { value: T }
+enum Slot(comptime T: Type) where T: sort.Ordered + task.Givable { Empty, Some(T) }
+
+fn pick(comptime T: Type, a: Key(T), b: Key(T)) -> Slot(T) where T: sort.Ordered + task.Givable {
+    if sort.Ordered.less(a.value, b.value) { return Slot(T).Some(a.value) }
+    return Slot(T).Some(b.value)
+}
+
+fn main() {
+    print(pick(Key(i32) { value: 42 }, Key(i32) { value: 7 }))
+}
+
+test "data bounds support inferred and explicit specialization" {
+    let a = Key(i32) { value: 42 }
+    let b = Key(i32) { value: 7 }
+    assert_equal(pick(a, b), Slot(i32).Some(7))
+    assert_equal(pick(i32, b, a), Slot(i32).Some(7))
+}

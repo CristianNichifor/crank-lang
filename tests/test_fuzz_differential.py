@@ -240,6 +240,53 @@ class InputReductionTests(unittest.TestCase):
         self.assertNotIn('minimized_input_base64', report)
 
 
+class StepLimitTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.case = Path(folder.name) / 'finding.json'
+        self.seed = self.case.with_name('seed.bin')
+        self.seed.write_bytes(bytes(range(256)) * 4)
+
+    def test_real_budget_exhaustion_shrinks_and_replays_without_a_build(self):
+        with patch('crank_lang.backends.c.backend.build') as build:
+            report = fuzz.replay(STREAM_PROGRAM, self.seed, True, steps=500, mutations=3,
+                                 reduce_failure=True, trials=12)
+            self.assertEqual(report['outcome'], 'inconclusive')
+            self.assertEqual(report['case'], 0)
+            self.assertLessEqual(report['reduction_trials'], 12)
+            self.assertLess(report['minimized_input_bytes'], report['input_bytes'])
+            self.assertGreater(report['minimized_input_bytes'], 0)
+            self.assertEqual(base64.b64decode(report['input_base64']), self.seed.read_bytes())
+            self.case.write_text(json.dumps(report))
+            for reduced in (True, False):
+                entry = fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, reduced=reduced)
+                self.assertTrue(entry['reproduced'])
+                self.assertTrue(entry['release'])
+                self.assertEqual(entry['steps'], 500)
+                self.assertNotIn('exact_match', entry)
+            report['step_limit_site']['line'] += 1
+            self.case.write_text(json.dumps(report))
+            changed = fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case)
+            self.assertFalse(changed['reproduced'])
+            build.assert_not_called()
+
+    def test_rejects_malformed_sites_and_does_not_reduce_recursion_failures(self):
+        report = fuzz.replay(STREAM_PROGRAM, self.seed, False, steps=1)
+        with patch.object(fuzz, 'execute_checked', side_effect=fuzz.Inconclusive('host recursion limit')) as run:
+            site = report['step_limit_site']
+            for bad in (None, {}, dict(site, line=True), dict(site, column=0), dict(site, file=3)):
+                self.case.write_text(json.dumps(dict(report, step_limit_site=bad)))
+                with self.assertRaisesRegex(ValueError, 'step limit site'):
+                    fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case)
+            run.assert_not_called()
+            self.case.write_text(json.dumps(report))
+            entry = fuzz.replay(STREAM_PROGRAM, None, False, case_path=self.case, reduce_failure=True)
+            self.assertFalse(entry['reproduced'])
+            self.assertNotIn('minimized_input_base64', entry)
+            self.assertNotIn('step_limit_site', entry)
+
+
 class SavedCaseTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

@@ -107,9 +107,14 @@ fs.closeSync(update.handle);
 // Fail after actual acquisition. The next open must be able to acquire.
 const truncate = fs.ftruncateSync;
 try {
-  fs.ftruncateSync = () => { throw Object.assign(new Error(), {code: 'EACCES'}); };
+  const attempts = [];
+  fs.ftruncateSync = (fd, size) => {
+    attempts.push([fd, size]);
+    throw Object.assign(new Error(), {code: attempts.length === 1 ? 'EINTR' : 'EACCES'});
+  };
   syncBuiltinESMExports();
   assert.deepEqual(openLockedEmpty(dir, 3, path, remember), {status: -5});
+  assert.deepEqual(attempts, [[candidate, 0], [candidate, 0]]);
   assert.throws(() => fs.fstatSync(candidate), {code: 'EBADF'});
   assert.equal(bytes(path), 'aXc');
 } finally {

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tools.checks.conformance import checked
 from crank_lang.frontend.frontend import Fault
+from crank_lang.incremental.module_store import ModuleStore
 from tools.checks import fuzz_differential as fuzz
 import test_arena_domains as helpers
 
@@ -28,7 +29,7 @@ FIXTURES = ('stored-view-return', 'stored-view-nested', 'stored-view-temporary-s
 
 # Every way a view inside E![]T, E!Record (slice 4), an enum (slice 5), a type argument (slice 6) or a nested value (slice 7) could outlive its storage,
 # then the statements and operators that could release the storage of a view still in use.
-RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk',
+RESULT_FIXTURES = tuple(sorted(path.stem for pattern in ('stored-view-multiple-*.crk', 'view-result-*.crk', 'view-payload-*.crk', 'view-option-*.crk', 'view-generic-*.crk',
                                                          'view-operand-*.crk', 'view-temporary-*.crk', 'view-catch-*.crk', 'view-defer-*.crk', 'view-jump-*.crk',
                                                          'view-assign-*.crk', 'view-redirect-*.crk', 'nested-view-*.crk', 'view-drop-*.crk')
                                for path in REJECTS.glob(pattern)))
@@ -272,6 +273,78 @@ class StoredViewTests(unittest.TestCase):
 
     def test_returned_mut_view_record(self):
         self.compare(RETURNED_MUT_VIEW, 2001112)
+
+    def test_multiple_mutable_origins(self):
+        ir = checked(REJECTS.parent / 'pass' / 'stored-view-multiple-inputs.crk')
+        for name, origins in [('writer', [0]), ('choose', [0, 1]), ('pair', [0, 1, 2])]:
+            self.assertEqual(ir.functions[name].attrs['return_origins'], origins)
+
+    def test_reaching_redirects_invalidate_lenders(self):
+        write = ' both.left[0] = 9 print(b[0])'
+        for path in (
+                "if swap { b = a }" + write,
+                "if swap {} else { b = a }" + write,
+                "if swap { b = a } else { return }" + write,
+                "for i in 0..2 { if i == 1 { b = a break } }" + write,
+                "for i in 0..2 { if i == 0 { b = a continue } }" + write,
+                "for i in 0..2 { if i == 0 { b = a continue }" + write + " }",
+                "outer: for i in 0..2 { while swap { b = a break outer } }" + write,
+                "outer: for i in 0..2 { while swap { b = a continue outer } }" + write):
+            with self.subTest(path=path):
+                with self.assertRaises(Fault) as caught:
+                    self.compile("""
+type Pair { left: mut []u8, right: mut []u8 }
+fn pair(left: mut []u8, right: mut []u8) -> Pair { return Pair { left, right } }
+fn change(a: mut []u8, b: mut []u8, swap: bool) {
+    mut both = pair(mut a, mut b)
+    %s
+}
+fn main() {}
+""" % path)
+                self.assertEqual(caught.exception.diagnostic.code, 'E172')
+
+    def test_recursive_mutable_origins(self):
+        ir = self.compile("""
+type Writer { out: mut []u8 }
+fn pick(a: mut []u8, b: mut []u8, n: usize) -> Writer {
+    if n > 0 { return pick(mut b, mut a, n - 1) }
+    return Writer { out: a }
+}
+fn second(a: mut []u8, b: mut []u8) -> Writer {
+    a = b
+    return Writer { out: a }
+}
+fn main() {}
+""")
+        self.assertEqual(ir.functions['pick'].attrs['return_origins'], [0, 1])
+        self.assertEqual(ir.functions['second'].attrs['return_origins'], [1])
+
+    def test_imported_writer_origin_edit_rechecks_caller(self):
+        with tempfile.TemporaryDirectory() as folder:
+            entry, helper = Path(folder) / 'main.crk', Path(folder) / 'helper.crk'
+            entry.write_text("""import helper.{writer}
+fn main() {
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    mut w = writer(mut a[0..], mut b[0..])
+    b[0] = 1
+    w.out[0] = 2
+}
+""")
+            store = ModuleStore(entry)
+            for source, expected in [('a', None), ('b', 'E715'), ('a', None)]:
+                helper.write_text("""pub type Writer { out: mut []u8 }
+pub fn writer(a: mut []u8, b: mut []u8) -> Writer { return Writer { out: %s } }
+""" % source)
+                with self.subTest(source=source):
+                    result = store.check()
+                    self.assertEqual(result.whole, expected)
+                    self.assertEqual([d.code for d in result.diagnostics], [expected] if expected else [])
+                    if expected:
+                        with self.assertRaises(Fault) as caught: checked(entry)
+                        self.assertEqual(caught.exception.diagnostic.code, expected)
+                    else:
+                        checked(entry)
 
     def test_generic_view_records_per_instance(self):
         self.compare(GENERIC_VIEW_RECORDS, 8300)

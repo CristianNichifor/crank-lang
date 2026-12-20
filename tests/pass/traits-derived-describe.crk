@@ -1,0 +1,70 @@
+import "core:format" as fmt
+
+type Pair { first: i32, second: bool }
+enum Event { Stop, Data(Pair), Point { x: u64, y: i32 } }
+type Key(comptime T: Type) { value: T }
+impl(comptime K: Type) fmt.Describe for Key(K) where K: fmt.Describe from fields
+impl fmt.Describe for Event from fields
+impl fmt.Describe for Pair from fields
+
+fn write(comptime T: Type, value: ref T, scratch: mut []u8) -> fmt.Error!usize where T: fmt.Describe {
+    mut writer = fmt.Writer { out: scratch, used: 0 }
+    try fmt.Describe.describe(value, mut writer)
+    return writer.used
+}
+
+fn main() -> fmt.Error!void {
+    mut scratch = [128]u8 { repeat 0 }
+    let used = try write(Event.Data(Pair { first: -42, second: true }), mut scratch)
+    print(used)
+}
+
+type Empty {}
+impl fmt.Describe for Empty from fields
+
+type Custom {}
+impl fmt.Describe for Custom {
+    fn describe(self: ref Self, out: mut fmt.Writer) -> fmt.Error!void {
+        try fmt.text(mut out, "leaf")
+    }
+}
+
+fn expect(comptime T: Type, value: ref T, expected: str) -> fmt.Error!void where T: fmt.Describe {
+    mut scratch = [128]u8 { repeat 255 }
+    let bytes = view(expected)
+    let used = try write(value, mut scratch[0..bytes.len])
+    assert_equal(used, bytes.len)
+    for i in 0..used { assert_equal(scratch[i], bytes[i]) }
+    assert_equal(scratch[used], 255)
+}
+
+test "active enum payloads, nested records and manual leaves" {
+    try expect(Event.Data(Pair { first: -42, second: true }), "Event.Data(Pair { first: -42, second: true })")
+    try expect(Event.Stop, "Event.Stop")
+    try expect(Event.Point { x: 18446744073709551615, y: 7 }, "Event.Point { x: 18446744073709551615, y: 7 }")
+    try expect(Empty {}, "Empty { }")
+    try expect(Key(Custom) { value: Custom {} }, "Key { value: leaf }")
+}
+
+test "structural strings stay quoted" {
+    try expect(Key(str) { value: "hé\"\\\n\t\r\0\x01\x7f" }, "Key { value: \"hé\\\"\\\\\\n\\t\\r\\0\\x01\\x7F\" }")
+}
+
+fn short(scratch: mut []u8) -> usize {
+    mut writer = fmt.Writer { out: scratch, used: 0 }
+    let item = Pair { first: 7, second: false }
+    fmt.Describe.describe(item, mut writer) catch |why| {
+        assert_equal(why, fmt.Error.NoRoom)
+        return writer.used
+    }
+    return 0
+}
+
+test "short scratch propagates NoRoom and preserves the accepted prefix" {
+    mut scratch = [10]u8 { repeat 255 }
+    let used = short(mut scratch)
+    let expected = view("Pair {")
+    assert_equal(used, expected.len)
+    for i in 0..used { assert_equal(scratch[i], expected[i]) }
+    for i in used..scratch.len { assert_equal(scratch[i], 255) }
+}

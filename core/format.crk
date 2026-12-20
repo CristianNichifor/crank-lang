@@ -27,6 +27,76 @@ pub type Writer {
     used: usize,
 }
 
+// Structural descriptions write into caller scratch, propagating each failed write.
+pub trait Describe { fn describe(self: ref Self, out: mut Writer) -> Error!void }
+
+impl Describe for bool {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try boolean(mut out, self) }
+}
+
+impl Describe for u8 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_u64(mut out, self as u64) }
+}
+
+impl Describe for u16 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_u64(mut out, self as u64) }
+}
+
+impl Describe for u32 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_u64(mut out, self as u64) }
+}
+
+impl Describe for u64 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_u64(mut out, self) }
+}
+
+impl Describe for usize {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_u64(mut out, self as u64) }
+}
+
+impl Describe for i8 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_i64(mut out, self as i64) }
+}
+
+impl Describe for i16 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_i64(mut out, self as i64) }
+}
+
+impl Describe for i32 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_i64(mut out, self as i64) }
+}
+
+impl Describe for i64 {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void { try decimal_i64(mut out, self) }
+}
+
+impl Describe for str {
+    fn describe(self: ref Self, out: mut Writer) -> Error!void {
+        let data = view(self)
+        let digits = view("0123456789ABCDEF")
+        mut start: usize = 0
+        try byte(mut out, 34)
+        for i in 0..data.len {
+            let b = data[i]
+            if b >= 32 and b != 34 and b != 92 and b != 127 { continue }
+            try bytes(mut out, data[start..i])
+            start = i + 1
+            if b == 34 { try text(mut out, "\\\"") }
+            else if b == 92 { try text(mut out, "\\\\") }
+            else if b == 10 { try text(mut out, "\\n") }
+            else if b == 13 { try text(mut out, "\\r") }
+            else if b == 9 { try text(mut out, "\\t") }
+            else if b == 0 { try text(mut out, "\\0") }
+            else {
+                let escape = [4]u8 { 92, 120, digits[(b / 16) as usize], digits[(b % 16) as usize] }
+                try bytes(mut out, view(escape))
+            }
+        }
+        try bytes(mut out, data[start..])
+        try byte(mut out, 34)
+    }
+}
+
 pub enum Align { Left, Right, Center }
 
 // width counts Unicode scalar values; fill is one ASCII byte.

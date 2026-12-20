@@ -1,0 +1,31 @@
+module main
+
+trait Read {
+    type Item
+    fn read(self: ref Self) -> Item
+}
+
+type Source { number: i32 }
+type Result { item: Source.Item }
+fn keep(comptime T: Type, value: T) -> T { return value }
+
+fn extract(source: ref Source) -> Source.Item {
+    let v: Source.Item = Read.read(source)
+    return keep(Source.Item, v)
+}
+
+impl Read for Source {
+    fn read(self: ref Source) -> i32 { return self.number }
+}
+
+fn main() {
+    let source = Source { number: 42 }
+    let result = Result { item: extract(ref source) }
+    print(result.item)
+}
+
+test "concrete projection is a type in signatures, fields and locals" {
+    let source = Source { number: 42 }
+    let value: Source.Item = extract(ref source)
+    assert_equal(value, 42)
+}

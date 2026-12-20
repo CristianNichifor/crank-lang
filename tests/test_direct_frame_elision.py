@@ -140,6 +140,41 @@ class FrameElisionTests(unittest.TestCase):
                 (Path(temp) / 'module.json').write_text(json.dumps(manifest))
                 self.assertEqual(self.execute(Path(temp), cases), wanted)
 
+    def test_only_ignored_bare_variants_lose_their_slot(self):
+        ir = lower(self.checked("""
+enum Choice { First, Last, Data(i32) }
+enum Owned { Empty, Bytes(Buffer(u8)) }
+fn discard(packet: Owned) -> i32 { return 9 }
+export extern "C" fn owner() -> i32 { return discard(Owned.Empty) }
+fn ignore(choice: Choice) -> i32 { return 7 }
+fn inspect(choice: Choice, check: bool) -> i32 {
+    if check {
+        match choice {
+            Choice.First { return 1 }
+            Choice.Last { return 2 }
+            Choice.Data(x) { return x }
+        }
+    }
+    return 0
+}
+export extern "C" fn bare() -> i32 { return ignore(Choice.Last) }
+export extern "C" fn observed() -> i32 { return inspect(Choice.Last, true) }
+export extern "C" fn payload(x: i32) -> i32 { return ignore(Choice.Data(100 / x)) }
+"""))
+        for inline in (False, True):
+            with self.subTest(inline=inline), tempfile.TemporaryDirectory() as temp:
+                backend = DirectWasmBackend(ir, inline_calls=inline)
+                binary, manifest = backend.generate()
+                self.assertIn('bare', backend.frameless)
+                self.assertNotIn('observed', backend.frameless)
+                self.assertNotIn('payload', backend.frameless)
+                self.assertNotIn('owner', backend.frameless)
+                (Path(temp) / 'module.wasm').write_bytes(binary)
+                (Path(temp) / 'module.json').write_text(json.dumps(manifest))
+                cases = [('bare', []), ('observed', []), ('payload', ['0']), ('payload', ['1']), ('owner', [])]
+                self.assertEqual(self.execute(Path(temp), cases),
+                                 [{'value': '7'}, {'value': '2'}, {'trap': True}, {'value': '7'}, {'value': '9'}])
+
     def test_unbounded_recursion_still_traps_on_the_shadow_stack(self):
         with tempfile.TemporaryDirectory() as temp:
             binary, manifest = DirectWasmBackend(self.ir).generate()

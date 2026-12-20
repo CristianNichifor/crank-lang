@@ -1,7 +1,7 @@
 # Running a Crank byte filter on borrowed WASI streams
 
 Use `crank run-wasi-filter` to compile a Crank byte transform and run it
-over explicitly granted standard streams. The command builds temporary
+over explicitly granted standard streams or files. The command builds temporary
 WebAssembly artifacts and runs them as WASI 0.2 components with Wasmtime.
 Install the optional Python bindings in the environment that runs Crank.
 The tested version is 51.0.0.
@@ -17,7 +17,7 @@ Crank library exporting `export extern "C" fn transform(byte: u8) -> u8`.
 The default backend is Direct Wasm. Select Clang Wasm with
 `--wasm-backend clang`. The two backends use the same stream protocol.
 
-Both `--allow-stdin` and `--allow-stdout` are required. Omitting either
+Standard streams require both `--allow-stdin` and `--allow-stdout`. Omitting either
 stops the command before compilation or input consumption. Supply a
 trusted local source file. The compiler runs with its ordinary project
 access and receives no stream input.
@@ -32,7 +32,7 @@ The transform runs in a separate call after the read drops its subscriptions
 and returns its stream and cancellation borrows. No handle or guest pointer
 crosses that boundary.
 
-The CLI inherits stdin and stdout. A parent can attach an already connected
+In this mode the CLI inherits stdin and stdout. A parent can attach an already connected
 TCP descriptor to both, as in the [Linux test](../../tests/test_wasi_held_streams.py).
 The CLI cannot bind, resolve, accept or connect. Use `--frames N` to process
 up to N frames on the same connection. For example, `--frames 3 --limit 5`
@@ -48,6 +48,37 @@ when a peer sends one byte and waits for each reply. The limit caps the
 requested bytes per read. The provider can split or combine the sender's
 writes. An empty read that signals backpressure does not use up a frame.
 Use the default fixed-size mode when the protocol requires exact framing.
+
+## Filtering files from the command line
+
+Use `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT` with two trusted directory
+paths and a single filename in each. For example, from the repository root
+in a POSIX shell, run
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/in" "$work/out"
+printf 'Hello' > "$work/in/message"
+./crank run-wasi-filter tests/fixtures/wasi-stream-filter.crk --limit 3 --frames 2 \
+  --preopen-files "$work/in" message "$work/out" reply
+cat "$work/out/reply"
+```
+
+The output is `HELLO`. The host grants its WASI adapter read-only access to
+the input directory and mutable access to the output directory. The adapter
+opens a regular input without following a final symlink and creates a new
+output exclusively. Reusing an existing output name fails. The adapter checks
+the input with WASI `stat-at` before opening it, so a FIFO cannot stall setup
+waiting for a writer. It checks the opened descriptor again before creating
+the output. Keep the directory stable during setup. A racing replacement
+with a special file can still block the open past the deadline.
+
+This mode excludes both standard stream flags. The WASI context inherits
+neither stream. The transform still receives only bytes. Missing preopens
+or unsupported interfaces fail without fallback. The deadline runs from
+directory lookup through flush. A failure can leave an empty or partial
+output. A successful transfer can stop at the byte budget before EOF.
+Check the progress report on stderr for the terminal status.
 
 ## Embedding
 
@@ -70,6 +101,63 @@ existing flush without replaying the write. Keep both stream owners alive
 and exclusive until the iterator terminates or is closed. Closing the
 iterator discards pending data. The synchronous `transfer` method backs
 off for one millisecond between stalls.
+
+## Filtering files in a host with explicit preopens
+
+The internal [file adapter](../../crank_lang/tooling/wasm_preopen_streams.py)
+accepts exact WASI 0.2 guest directory labels. Run this Python example from
+the repository root with Wasmtime 51.0.0. It grants two temporary directories
+and inherits no standard streams.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import wasmtime
+from wasmtime import component
+from crank_lang.tooling.wasm_held_streams import build_filter, Progress
+from crank_lang.tooling.wasm_preopen_streams import PreopenedFilter
+
+binary = build_filter("tests/fixtures/wasi-stream-filter.crk")
+options = wasmtime.Config()
+options.consume_fuel = True
+engine = wasmtime.Engine(options)
+linker = component.Linker(engine)
+linker.add_wasip2()
+with TemporaryDirectory() as src, TemporaryDirectory() as dst, wasmtime.Store(engine) as store:
+    Path(src, "message").write_bytes(b"hello")
+    config = wasmtime.WasiConfig()
+    config.preopen_dir(src, "source", False)
+    config.preopen_dir(dst, "target", True)
+    store.set_wasi(config)
+    store.set_fuel(20_000_000)
+    adapter = PreopenedFilter(engine, linker, store, binary)
+    progress = adapter.transfer(input_dir="source", input_name="message",
+                                output_dir="target", output_name="reply",
+                                limit=4096, timeout_ms=5000)
+    assert progress == Progress(5, 5, "eof")
+    assert Path(dst, "reply").read_bytes() == b"HELLO"
+```
+
+Reuse one adapter for sequential calls in a store. Each call looks up both
+labels anew and requires exactly one match for each. Supply trusted directories
+and a single filename per side. The adapter opens an existing regular input
+without following a final symlink and creates a new output exclusively.
+The transform still sees only bytes. Missing WASI interfaces fail at linking.
+There is no fallback to host paths or standard streams.
+
+The preopen list including strings and padding must fit in 65528 bytes.
+The adapter releases stream, file and directory owners in reverse order
+on return or failure. Dispose of the store after a trap, which can retain
+a borrow. The store's fuel budget is shared across calls. A setup failure
+from the filesystem raises `FileStreamError` with the WASI error code.
+
+For a cancellable binary, pass a live `cancel` pollable as described below.
+The adapter checks the deadline and cancellation before each filesystem
+operation and before transfer. One timeout spans directory lookup through
+the final flush. Compilation, instantiation and cleanup are outside this
+budget. A stop before output creation leaves the destination untouched.
+Once created, the file remains even after failure and may be empty or
+partial. A stop during setup reports zero consumed and accepted bytes.
 
 ## Cancelling a transfer
 
@@ -112,7 +200,7 @@ transfer with `deadline`.
 
 ## Exit status and diagnostics
 
-The command writes only transformed bytes to stdout. On a completed
+Only standard stream mode writes transformed bytes to stdout. On a completed
 transfer it reports progress on stderr, for example
 `{"consumed": 5, "accepted": 5, "status": "complete"}`.
 

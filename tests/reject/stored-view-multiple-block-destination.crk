@@ -1,0 +1,22 @@
+// expect: E715
+import "core:sync"
+
+type Either { out: mut []u8 }
+
+fn choose(first: mut []u8, second: mut []u8, pick: bool) -> Either {
+    if pick { return Either { out: first } }
+    return Either { out: second }
+}
+
+fn main() -> sync.BlockError!void {
+    mut heap = system_allocator()
+    let ch = try sync.block_channel(u8, 2, 1, mut heap)
+    let rx = try sync.block_receiver(ch)
+    let tx = try sync.block_sender(ch)
+    try sync.send_block(tx, view("hi"))
+    mut a = [2]u8 { 1, 2 }
+    mut b = [2]u8 { 3, 4 }
+    mut held = choose(mut a[0..], mut b[0..], false)
+    try sync.receive_block(rx, mut b)
+    held.out[0] = 9
+}

@@ -107,9 +107,10 @@ static int uni_process_capture(uni_process_workspace *work, unsigned stream) {
 
 static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *handles, uni_u64 room) {
     if (room<8 || !length || length>3*UNI_PROCESS_LINE_UNITS || words[length-1]) return -1;
+    if (room==24) return -1; /* Isolated Linux session requested. */
     if (!words[0]) return -4;
     DWORD timeout_ms=INFINITE;
-    if (room==12) {
+    if (room==12 || room==20) {
         if (handles[11]&128) return -1;
         timeout_ms=handles[8]|(handles[9]<<8)|(handles[10]<<16)|(handles[11]<<24);
     }

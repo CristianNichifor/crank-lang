@@ -169,10 +169,13 @@ class TaskScopeTest(unittest.TestCase):
         tasks = 0
         for path in sorted((native / ".native-cache").glob("*.c")):
             text = re.sub(r"\n#line [^\n]*", "", path.read_text())
-            while group := re.search(r"uni_task_group\((u_task_group_\d+), 1, u_\w+\);\n\s*(u_\w+) = (u_task_frame_\d+)\.result;\n\s*#endif", text):
-                read = re.compile(rf"\n[^\n]*\b{group[2]}\b").search(text, group.end())
-                text = (f"{text[:group.start()]}pthread_t beside_{tasks}; pthread_create(&beside_{tasks}, 0, (void *(*)(void *)){group[1]}[0]->run, {group[1]}[0]);"
-                        f"\n#endif{text[group.end():read.start()]}\npthread_join(beside_{tasks}, 0); {group[2]} = {group[3]}.result;{text[read.start():]}")
+            while group := re.search(r"if \((u_\w+)\) uni_task_group\((u_task_group_\d+), 1, \1\);\n\s*(u_\w+) = (u_task_frame_\d+)\.result;\n\s*#endif", text):
+                executor, batch, local, frame = group.groups()
+                read = re.compile(rf"\n[^\n]*\b{local}\b").search(text, group.end())
+                text = (f"{text[:group.start()]}pthread_t beside_{tasks}; "
+                        f"if ({executor}) pthread_create(&beside_{tasks}, 0, (void *(*)(void *)){batch}[0]->run, {batch}[0]);"
+                        f"\n#endif{text[group.end():read.start()]}\nif ({executor}) pthread_join(beside_{tasks}, 0); "
+                        f"{local} = {frame}.result;{text[read.start():]}")
                 tasks += 1
             path.write_text(text)
         done = self.sanitized(native)
@@ -480,7 +483,7 @@ fn main(host: Host) {
             self.assertEqual(run(native / "program").stdout, "fan 862\n")
 
     def test_bounded_channel_ends_run_as_one_pool_batch(self):
-        for name in ("sync-channel-tasks.crk", "sync-channel-typed.crk"):
+        for name in ("sync-channel-tasks.crk", "sync-channel-typed.crk", "sync-channel-blocks.crk"):
             with self.subTest(name):
                 fixture = ROOT / "tests" / "pass" / name
                 self.assertEqual(self.batches(fixture), [2])
