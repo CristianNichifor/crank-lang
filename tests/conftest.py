@@ -44,10 +44,6 @@ PLATFORM_GAPS = {
         # Remaining native build gaps
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
         "tests/test_build_facts.py": WINDOWS_NATIVE,
-        "tests/test_builtin_registry.py::BuiltinRegistryTests::test_a_program_that_reaches_every_pass_runs":
-            WINDOWS_NATIVE,
-        "tests/test_byte_builder.py::ByteBuilderTests::test_finish_writes_exact_bytes_on_repeated_calls":
-            WINDOWS_NATIVE,
         "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
         "tests/test_c_export_errors.py::BorderTests": WINDOWS_NATIVE,
         "tests/test_c_export_errors.py::NativeErrorTests": WINDOWS_NATIVE,
@@ -58,17 +54,7 @@ PLATFORM_GAPS = {
         "tests/test_c_exports.py::BorderTests": WINDOWS_NATIVE,
         "tests/test_c_exports.py::VisibilityTests": WINDOWS_NATIVE,
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_collection_imports.py::CollectionImportTests::test_four_backends_agree_on_the_fixture":
-            WINDOWS_NATIVE,
-        "tests/test_collection_imports.py::CollectionImportTests::test_base_directory_modules_agree_on_four_backends":
-            WINDOWS_NATIVE,
-        "tests/test_collection_roots.py::CollectionRootTests::test_four_backends_agree_with_a_cli_root":
-            WINDOWS_NATIVE,
-        "tests/test_collection_roots.py::CollectionRootTests::test_semantic_session_hits_after_a_named_root_moves":
-            "embeds native paths in Crank and compares them inside JSON text",
         "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts":
-            WINDOWS_NATIVE,
-        "tests/test_compiler_profile.py::CompilerProfileTests::test_native_cache_counters_and_cli_success":
             WINDOWS_NATIVE,
         "tests/test_compiler_workload.py": WINDOWS_NATIVE,
         "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
@@ -112,10 +98,6 @@ PLATFORM_GAPS = {
         # The Windows runner may lack permission to create symlinks.
         "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
             "requires creating file symlinks",
-        "tests/test_semantic_session.py::SemanticSessionTests::test_lazy_import_ignores_timestamp_valid_stale_bytecode":
-            "the copied compiler fixture creates directory symlinks",
-        "tests/test_semantic_session.py::SemanticSessionTests::test_compiler_drift_permanently_invalidates_even_after_restore":
-            "the copied compiler fixture creates directory symlinks",
         "tests/test_session_eviction.py::SemanticSessionEvictionTests::test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate":
             "requires creating file symlinks",
         # not yet traced
@@ -135,14 +117,10 @@ PLATFORM_GAPS = {
         "tests/test_optimization_harness.py::OptimizationHarnessTests::test_baseline_archive_records_full_commit_and_rejects_workload_changes":
             WINDOWS_OTHER,
         "tests/test_permissions.py": WINDOWS_OTHER + "; also the native build, Linux-only os calls",
-        "tests/test_resolver_freshness.py::ResolverFreshnessTests::test_deterministic_source_edit_between_discoveries_publishes_no_record":
-            WINDOWS_OTHER,
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # backslash paths
-        "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
-        "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
         # bindgen: 1 entries, 9 failing tests

@@ -139,6 +139,16 @@ class CollectionRootTests(unittest.TestCase):
         entry = self.write('app/src/scope.crk', 'pub(core) fn f() {}\nfn main() {}\n')
         self.assertEqual(self.code(entry), ('E002', 'The only pub scope is pub(package)'))
 
+    def test_named_root_pin_recognizes_native_and_escaped_paths(self):
+        from crank_lang.incremental.semantic_session import _source_mentions_path
+        located = [(r'C:\packages\shapes.crk', 'geo', 'shapes.crk')]
+        for source in (r'// C:\packages\shapes.crk',
+                       r'let path = "C:\\packages\\shapes.crk"',
+                       r'let path = "C:\x5cpackages\u005cshapes.crk"'):
+            with self.subTest(source=source):
+                self.assertTrue(_source_mentions_path([source], located))
+        self.assertFalse(_source_mentions_path([r'let path = "C:\\other\\shapes.crk"'], located))
+
     def test_semantic_session_hits_after_a_named_root_moves(self):
         self.write('app/crank.toml', '[collections]\ngeo = "../packages"\n')
         self.write('moved/shapes.crk', SHAPES)
@@ -147,7 +157,7 @@ class CollectionRootTests(unittest.TestCase):
             from pathlib import Path
             from crank_lang.incremental.semantic_session import SemanticSession
             from tools.bench.benchmark_semantic_session import canonical_ir_sha256
-            folder = Path(__file__).parent
+            folder = Path(__file__).resolve().parent
             entry = folder / 'app/src/main.crk'
             session = SemanticSession(max_entries=4)
             # Named roots are read only under a crank.lock (E802); the session key holds its digests, not its paths.
@@ -164,7 +174,10 @@ class CollectionRootTests(unittest.TestCase):
             lock()
             moved = session.compile(entry)
             assert (session.hits, session.misses) == (2, 1), (session.hits, session.misses)
-            assert str(folder / 'moved') in spelled(moved) and str(folder / 'packages') not in spelled(moved)
+            def encoded_path(name):
+                return json.dumps(str(folder / name))[1:-1]
+            assert encoded_path('moved') in spelled(moved)
+            assert encoded_path('packages') not in spelled(moved)
             assert spelled(moved) == spelled(checked(entry))
             assert spelled(session.compile(entry)) == spelled(moved)
             assert (session.hits, session.misses) == (3, 1), (session.hits, session.misses)
@@ -176,14 +189,16 @@ class CollectionRootTests(unittest.TestCase):
             import shutil
             shutil.copytree(folder / 'moved', folder / 'third')
             pinned = folder / 'app/src/pinned.crk'
-            pinned.write_text('import "geo:shapes"\\nfn main() -> i32 {\\n    let spelled_path = "'
-                              + str(folder / 'moved/shapes.crk') + '"\\n    return shapes.via_helper()\\n}\\n')
+            # Force an escape on POSIX too, where separators are normally literal.
+            literal = json.dumps(str(folder / 'moved/shapes.crk')).replace('/', r'\\/')
+            pinned.write_text('import "geo:shapes"\\nfn main() -> i32 {\\n    let spelled_path = '
+                              + literal + '\\n    return shapes.via_helper()\\n}\\n')
             session.compile(pinned)
             session.compile(pinned)
             assert (session.hits, session.misses) == (4, 3), (session.hits, session.misses)
             (folder / 'app/crank.toml').write_text('[collections]\\ngeo = "../third"\\n')
             lock()
-            session.compile(pinned)
+            assert spelled(session.compile(pinned)) == spelled(checked(pinned))
             assert (session.hits, session.misses) == (4, 4), (session.hits, session.misses)
             session.compile(entry)
             assert (session.hits, session.misses) == (5, 4), (session.hits, session.misses)
