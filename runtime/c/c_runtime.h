@@ -735,7 +735,7 @@ static __attribute__((noinline, unused)) void uni_integer(uni_i64 x, int is_unsi
 static __attribute__((unused)) void uni_trap(void) { __builtin_trap(); }
 #else
 /* Output printed before a trap stays observable, as in Wasm and the interpreter. */
-static __attribute__((unused)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
+static __attribute__((unused, noreturn)) void uni_trap(void) { fflush(stdout); __builtin_trap(); }
 #endif
 /* Runtime identity namespace; tokens never recycle. A threaded build counts
    atomically; a wrap to 0 is the exhaustion its caller traps on (R009). */

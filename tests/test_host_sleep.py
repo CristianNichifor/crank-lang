@@ -166,6 +166,16 @@ for (const name of ['monotonic_ns', 'wall_ns']) {
 await new Promise(resolve => setImmediate(resolve));
 """, out / 'module.wasm', ROOT / 'runtime/js/wasm-runtime.mjs'], timeout=15, check=True)
 
+    @unittest.skipUnless(shutil.which('zig'), 'needs Zig for Windows headers and Clang')
+    def test_windows_clock_compiles_with_strict_warnings(self):
+        # If QueryPerformanceCounter fails, the trap must end the path before
+        # the conversion reads the frequency skipped by short-circuiting.
+        probe = self.root / 'clock.c'
+        probe.write_text('#include "c_runtime.h"\nuni_i64 now(void) { return uni_monotonic_ns(); }\n')
+        subprocess.run(['zig', 'cc', '-target', 'x86_64-windows-gnu', '-std=c11',
+                        '-Wall', '-Wextra', '-Werror', '-I', ROOT / 'runtime/c', '-c', probe,
+                        '-o', self.root / 'clock.obj'], check=True, timeout=60)
+
     @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('clang'), 'Linux Clang provider probe')
     def test_native(self):
         import os
