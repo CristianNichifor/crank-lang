@@ -91,6 +91,27 @@ class GuardValidationTests(unittest.TestCase):
         field.value = "len"
         self.assertFalse(valid_offset(chain, (0, "len"), 2))
 
+    def test_offset_counts_additions_and_bindings_across_both_branches(self):
+        def add(a, b):
+            return expression("binary", "+", a, b)
+
+        one = expression("literal", 1)
+        pair = add(one, one)
+        four = add(pair, pair)
+        eight = add(add(self.i, four), four)
+        self.assertTrue(valid_offset(eight, 1, 8))
+        # Neither branch alone exceeds eight operations. Count shared nodes
+        # at every occurrence, just as evaluating the original tree does.
+        nine = add(add(self.i, four), add(one, four))
+        self.assertFalse(valid_offset(nine, 1, 9))
+        self.assertFalse(valid_offset(four, 1, 4))
+        for extra in (self.i, self.j, expression("literal", -1), expression("call", "next")):
+            self.assertFalse(valid_offset(add(add(self.i, one), add(one, extra)), 1, 2))
+        field = expression("member", "pos", expression("name", "cursor", ty=Ty("Cursor"), binding=0))
+        self.assertTrue(valid_offset(add(pair, add(field, four)), (0, "pos"), 6))
+        pair.attrs["resolved"] = Ty("i64")
+        self.assertFalse(valid_offset(eight, 1, 8))
+
     def test_offset_depth_and_usize_overflow(self):
         chain = self.i
         for _ in range(8):
@@ -152,9 +173,15 @@ export extern "C" fn probe_at(i: usize) -> u8 {{ return probe("1234", i) }}
             self.assert_checked(ir, True)
             self.assertTrue(injected.called)
 
+    def test_parenthesized_literal_subtrees_on_either_side(self):
+        for guard in ("i + (0 + 1) < s.len", "(0 + 1) + i < s.len", "(0 + i) + (0 + 1) < s.len"):
+            with self.subTest(guard=guard):
+                self.assert_checked(self.program(guard, "i + 1"), False)
+                self.assert_checked(self.program(guard, "i + 2"), True)
+
     def test_wrong_offset_restores_checks_even_for_a_valid_guard(self):
-        ir = self.program("!(i + 1 + 1 >= s.len)", "i + 2")
-        too_far = self.program("!(i + 1 + 1 >= s.len)", "i + 3")
+        ir = self.program("!(i + (1 + 1) >= s.len)", "i + 2")
+        too_far = self.program("!(i + (1 + 1) >= s.len)", "i + 3")
         self.assert_checked(ir, False)
         normalizer = bounds_facts.normalized_guards
         offset_index = normalizer.offset_index

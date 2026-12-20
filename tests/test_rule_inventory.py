@@ -30,7 +30,7 @@ class RuleInventoryTests(unittest.TestCase):
                 if name in required:
                     self.assertEqual(row.get("error"), required[name])
                 elif "error" in row:
-                    self.assertIn(name, {"dispatch/nested", "split/nonlinear"})
+                    self.assertEqual(name, "split/nonlinear")
                     self.assertEqual(row, self.baseline[name])
                 else:
                     self.assertEqual(row["output"], [expected[name.split("/")[0]]])
@@ -41,5 +41,5 @@ class RuleInventoryTests(unittest.TestCase):
         self.assertEqual((weak["emitted"], weak["proven"]), (1, 0))
         self.assertEqual(weak["kept"][0]["kind"], "slice read")
         self.assertTrue(weak["kept"][0]["missing"])
-        for name in ("loop/direct", "offset/direct"):
+        for name in ("loop/direct", "loop/negated", "offset/direct", "offset/left_nested", "offset/right_nested"):
             self.assertEqual((self.rows[name]["emitted"], self.rows[name]["proven"]), (0, 1))

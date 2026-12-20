@@ -85,31 +85,44 @@ def _binding(item, key):
             and item.attrs["binding"] == key)
 
 
+def _matches_index(item, key):
+    if item.kind == "name":
+        return _binding(item, key)
+    if (item.kind != "member" or type(key) is not tuple or len(key) != 2 or len(item.children) != 1
+            or type(key[1]) is not str or not key[1] or key[1] in ("len", "cap", "capacity")
+            or type(item.value) is not str or item.value != key[1] or not _binding(item.children[0], key[0])):
+        return False
+    record = item.children[0].attrs.get("resolved")
+    return (type(record) is Ty and type(record.name) is str and record.name not in INTEGER_TYPES
+            and record.name not in ("slice", "array", "str", "buffer", "bool", "f32", "f64"))
+
+
 def valid_offset(item, key, amount):
-    """Subtract the literal addends from the claim until one matching index remains."""
+    """Match one binding and subtract every literal leaf from the claim.
+
+    The guard evaluated each checked addition before reaching this point.
+    The budget counts additions across both branches, regardless of depth.
+    """
     if type(amount) is not int or not 0 <= amount <= _MAX:
         return False
-    for depth in range(9):
-        if not _typed(item, _USIZE):
+    pending = [item]
+    remaining = 8
+    found = False
+    while pending:
+        node = pending.pop()
+        if not _typed(node, _USIZE):
             return False
-        if item.kind == "name":
-            return amount == 0 and _binding(item, key)
-        if item.kind == "member":
-            if (amount or type(key) is not tuple or len(key) != 2 or len(item.children) != 1
-                    or type(key[1]) is not str or not key[1] or key[1] in ("len", "cap", "capacity")
-                    or type(item.value) is not str or item.value != key[1] or not _binding(item.children[0], key[0])):
+        if node.kind == "binary":
+            if not remaining or node.value != "+" or len(node.children) != 2:
                 return False
-            record = item.children[0].attrs.get("resolved")
-            return (type(record) is Ty and type(record.name) is str and record.name not in INTEGER_TYPES
-                    and record.name not in ("slice", "array", "str", "buffer", "bool", "f32", "f64"))
-        if depth == 8 or item.kind != "binary" or item.value != "+" or len(item.children) != 2:
+            remaining -= 1
+            pending.extend(node.children)
+        elif node.kind == "literal":
+            if node.children or type(node.value) is not int or not 0 <= node.value <= amount:
+                return False
+            amount -= node.value
+        elif found or not _matches_index(node, key):
             return False
-        left, right = item.children
-        if not _typed(left, _USIZE) or not _typed(right, _USIZE):
-            return False
-        literal, item = (left, right) if left.kind == "literal" else (right, left)
-        if (literal.kind != "literal" or literal.children or type(literal.value) is not int
-                or not 0 <= literal.value <= amount):
-            return False
-        amount -= literal.value
-    return False
+        else:
+            found = True
+    return found and amount == 0

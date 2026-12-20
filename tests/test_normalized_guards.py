@@ -1,6 +1,6 @@
 """A true range guard can discharge a check without changing its own execution."""
-from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +18,21 @@ PROVEN = ('swapped', 'negated', 'nested')
 CHECKED = ('boundary', 'different', 'either', 'changed')
 
 
+def direct_checks(ir, names):
+    generate = MemoryEmitter.generate
+    checks = {}
+
+    def counted(emitter):
+        code = generate(emitter)
+        if emitter.fn.value in names:
+            checks[emitter.fn.value] = sum(op == OP['i64.ge_u'][0] for op, _, _ in decode(code))
+        return code
+
+    with patch.object(MemoryEmitter, 'generate', counted):
+        DirectWasmBackend(ir).generate()
+    return checks
+
+
 class NormalizedGuardsTests(unittest.TestCase):
     def test_native_reads_are_checked_only_without_a_sufficient_guard(self):
         emitted, _ = CBackend(checked(FIXTURE)).generate()
@@ -27,20 +42,36 @@ class NormalizedGuardsTests(unittest.TestCase):
                 self.assertEqual(bodies[name].count('uni_index('), int(name in CHECKED))
 
     def test_direct_reads_keep_the_expected_number_of_checks(self):
-        generate = MemoryEmitter.generate
-        checks = {}
-
-        def counted(emitter):
-            code = generate(emitter)
-            if emitter.fn.value in PROVEN + CHECKED:
-                ops = Counter(op for op, _, _ in decode(code))
-                checks[emitter.fn.value] = ops[OP['i64.ge_u'][0]]
-            return code
-
-        with patch.object(MemoryEmitter, 'generate', counted):
-            DirectWasmBackend(checked(FIXTURE)).generate()
+        checks = direct_checks(checked(FIXTURE), PROVEN + CHECKED)
         # The comparison in the original guard remains, even if the
         # element check (another unsigned >= comparison) disappears.
         guards = {'negated', 'either', 'changed'}
         self.assertEqual(checks, {name: int(name in guards) + int(name in CHECKED)
                                   for name in PROVEN + CHECKED})
+
+    def test_literal_subtrees_and_total_addition_budget(self):
+        cases = {
+            'right_nested': ('i + (0 + 1)', False),
+            'balanced': ('(0 + 1) + (i + 0)', False),
+            'eight': ('((0 + 0) + (0 + 1)) + ((0 + i) + (0 + (0 + 0)))', False),
+            'nine': ('((0 + 0) + (0 + 1)) + ((0 + i) + (0 + (0 + (0 + 0))))', True),
+            'two_indexes': ('(i + 1) + (0 + i)', True),
+            'too_weak': ('i + (0 + 0)', True),
+        }
+        source = ''.join(f"""fn {name}(data: []u8, i: usize) -> u8 {{
+    while {expr} < data.len {{ return data[i + 1] }}
+    return 0
+}}
+
+""" for name, (expr, _) in cases.items())
+        calls = ', '.join(f'{name}(view("AB"), 0)' for name in cases)
+        with TemporaryDirectory() as folder:
+            path = Path(folder, 'offset.crk')
+            path.write_text(source + f'fn main() {{ print({calls}) }}\n')
+            ir = checked(path)
+        bodies = function_bodies(CBackend(ir).generate()[0], cases)
+        checks = direct_checks(ir, cases)
+        for name, (_, retained) in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(bodies[name].count('uni_index('), int(retained))
+                self.assertEqual(checks[name], int(retained))

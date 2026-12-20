@@ -33,17 +33,22 @@ def comparisons(root, holds):
 
 
 def offset_index(item, index_key):
-    """Collect up to eight literal addends around a single usize binding."""
-    amount = 0
-    for _ in range(8):
-        if item.kind != "binary" or item.value != "+":
-            break
-        left, right = item.children
-        if left.kind == "literal":
-            left, right = right, left
-        if right.kind != "literal" or type(right.value) is not int or right.value < 0:
+    """Collect a single index and literal leaves of a checked addition tree."""
+    if item.kind != "binary":
+        key = index_key(item)
+        return (key, 0) if key is not None else None
+    pending = [item]
+    key = None
+    amount = additions = 0
+    while pending:
+        node = pending.pop()
+        if node.kind == "binary" and node.value == "+":
+            additions += 1
+            if additions > 8 or len(node.children) != 2:
+                return None
+            pending.extend(node.children)
+        elif node.kind == "literal" and type(node.value) is int and node.value >= 0:
+            amount += node.value
+        elif key is not None or (key := index_key(node)) is None:
             return None
-        amount += right.value
-        item = left
-    key = index_key(item)
     return (key, amount) if key is not None else None
