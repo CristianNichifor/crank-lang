@@ -47,6 +47,10 @@ come from `core:net_address`. The two launcher modes cannot be mixed.
 | `net.disconnect(mut group)` | Close the current socket. The next grant is then available. |
 | `net.discard_batch(move group)` | Consume the batch and release its channel. Unused grants expire. |
 
+The launcher requires a first request. Releasing a batch without requesting
+any endpoint closes the channel and exits the launcher with status 1. Once
+the first request succeeds, the guest may leave later slots unused.
+
 Opening and disconnecting return `Error!void`. Transfers return `Error!usize`
 and can be short. Loop on the unprocessed suffix. An empty slice returns
 zero locally. One socket can be active at a time. Every request must match

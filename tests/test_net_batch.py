@@ -212,6 +212,27 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(BlockingIOError):
             b.accept()
 
+    def test_release_before_first_request_contacts_no_peer(self):
+        server, peer = bind(self.resources)
+        server.listen(1)
+        server.setblocking(False)
+        self.path.write_text('''import "core:host"
+import "core:net"
+
+fn main(system: host.Host) -> i32 {
+    let group = net.batch(move system) catch return 8
+    net.discard_batch(move group)
+    return 0
+}
+''')
+        for backend in ('native', 'interpreter'):
+            with self.subTest(backend=backend):
+                result = self.launch(self.args(backend, [peer, peer]))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(b'missing batch request', result.stderr)
+                with self.assertRaises(BlockingIOError):
+                    server.accept()
+
     def test_batch_and_single_grants_cannot_be_substituted(self):
         a, peer = bind(self.resources)
         a.listen(1)
