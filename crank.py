@@ -259,13 +259,13 @@ def evaluate_example(path, action):
     return evaluate(path.read_text(), action, str(path), input_reader=data.read)
 
 def check_target_imports(checker, diagnostics, target):
-    """Report the same native-only import failures as a build for this target."""
-    if diagnostics or target != "wasm" or not checker.native_only_imports:
+    """Report the same import failures as a build for this target."""
+    if diagnostics or target != "wasm" or not checker.target_restricted_imports:
         return diagnostics
     from crank_lang.frontend.frontend import Fault
-    from crank_lang.frontend.target_files import require_native_modules
+    from crank_lang.frontend.target_files import require_target_modules
     try:
-        require_native_modules(checker, target)
+        require_target_modules(checker, target)
     except Fault as fault:
         return [fault.diagnostic]
     return diagnostics
@@ -882,7 +882,7 @@ def run_command(folders):
                 if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
                 args.target = "native"
             if args.native_artifact == "static": args.target = "native"
-            require_target(checker, args.target)
+            require_target(checker, args.target, wasi=args.wasi, profile=args.profile, component=args.component)
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))

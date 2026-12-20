@@ -2515,6 +2515,7 @@ class Checker(ViewTypes):
         # For names that do not depend on the order of modules (ir/stable_names.py).
         self.module_names = program.attrs.get("module_names", ())
         self.made_names = dict(program.attrs.get("made_names", ()))
+        self.target_restricted_imports = {}  # import tokens for E209
         self.target_files = None  # the loader's (target_files.py)
         self.native_only = False  # crank check for the native target
         self.source_folder, self.source_collections = None, ()  # the loader's: trap reports of a release library start there
