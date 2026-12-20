@@ -335,9 +335,8 @@ class Interpreter:
         self.resource_scopes = []
         self.drop_owners = []
         self.drop_temporaries = []
-        # One count over Cleanup temporaries and unbound buffers and arenas: a try that propagates ends them newest first.
+        # Cleanup values and unbound buffers and arenas share one creation order.
         self.registered = 0
-        self.temporary_sequence = {}
         # Only programs with a Cleanup impl pay for tracking Cleanup owners.
         from crank_lang.backends.shared.backend_cleanup import DestructionPlans
         self.drop_plans = (DestructionPlans(self.checker.records)
@@ -478,15 +477,19 @@ class Interpreter:
     def add_temporary(self, value):
         if id(value) not in self.temporaries:
             self.registered += 1
-            self.temporary_sequence[id(value)] = self.registered
-        self.temporaries[id(value)] = value
+            self.temporaries[id(value)] = (self.registered, value)
 
     def release_pending(self, mark, resources):
-        """SPEC "Destruction order" rule 7: what a propagating try leaves pending in this block, in reverse registration order."""
-        pending = [(sequence, value, ty) for value, ty, sequence in self.drop_temporaries[mark:]]
-        del self.drop_temporaries[mark:]
-        pending += [(self.temporary_sequence[id(value)], value, None) for value in self.temporaries.values()
-                    if value.owner is resources and not value.bound]
+        """End this scope's temporaries since mark, newest first (destruction rules 1 and 7)."""
+        if mark == self.registered or not (self.temporaries or self.drop_temporaries):
+            return
+        pending = []
+        while self.drop_temporaries and self.drop_temporaries[-1][2] > mark:
+            value, ty, sequence = self.drop_temporaries.pop()
+            pending.append((sequence, value, ty))
+        pending.extend((sequence, value, None) for sequence, value in self.temporaries.values()
+                       if sequence > mark and value.owner is resources and not value.bound)
+        # Releasing an aggregate also releases its backing buffers.
         for _, value, ty in sorted(pending, key=lambda held: -held[0]):
             if ty is not None or not value.released: self.release(value, ty)
 
@@ -496,11 +499,6 @@ class Interpreter:
             if self.drop_temporaries[index][0] is value:
                 del self.drop_temporaries[index]
                 return
-
-    def release_drop_temporaries(self, mark):
-        while len(self.drop_temporaries) > mark:
-            value, ty, _ = self.drop_temporaries.pop()
-            self.release(value, ty)
 
     def calls_drop(self, ty):
         if self.drop_plans is None: return False
@@ -513,7 +511,7 @@ class Interpreter:
         resources = ResourceScope()
         self.resource_scopes.append(resources)
         cleanup = False
-        exit_mark = len(self.drop_temporaries)
+        exit_mark = self.registered
         try:
             for value in owned_values:
                 self.transfer(value,resources)
@@ -542,13 +540,13 @@ class Interpreter:
                         previous_scopes, previous_capabilities = self.scopes, self.capabilities
                         self.scopes, self.capabilities = scopes, capabilities
                         try:
-                            mark = len(self.drop_temporaries)
+                            mark = self.registered
                             self.expr(expr)
-                            self.release_drop_temporaries(mark)
+                            self.release_pending(mark, resources)
                         finally:
                             self.scopes, self.capabilities = previous_scopes, previous_capabilities
                     # Temporaries of a return that left from this block end after its defers (a try ended them before).
-                    self.release_drop_temporaries(exit_mark)
+                    self.release_pending(exit_mark, resources)
                     # Cleanup owners still live here (not moved, not dropped at last use) end now.
                     for cell, ty in reversed(self.drop_owners[-1]):
                         if cell.get() is not None:
@@ -712,30 +710,15 @@ class Interpreter:
             for child in value: self.release(child, ty.elem if ty is not None else None)
 
     def stmt(self, n):
-        scope = self.resource_scopes[-1]
-        if self.drop_plans is None: self.execute_statement(n)
-        else:
-            mark = len(self.drop_temporaries)
-            # Any exit leaves its temporaries to the enclosing block, which ends
-            # them before its defers for a try and after them for a return, as on the compiled backends.
-            self.execute_statement(n)
-            self.release_drop_temporaries(mark)
-        # Control-flow exits unwind through block(), whose defers must execute
-        # before automatic destruction of pending owning temporaries.
-        for value in list(self.temporaries.values()):
-            if value.owner is scope and not value.bound: self.release(value)
+        mark = self.registered
+        self.execute_statement(n)
+        # Exits skip this boundary. block() orders pending owners relative to defers.
+        self.release_pending(mark, self.resource_scopes[-1])
 
     def loop_condition(self, n):
-        scope = self.resource_scopes[-1]
-        pending = set(self.temporaries)
-        mark = len(self.drop_temporaries)
+        mark = self.registered
         result = self.expr(n)
-        self.release_drop_temporaries(mark)
-        # Propagation skips this boundary and leaves cleanup to block(), which ends
-        # the pending owners before its defers. Normal false evaluations clean here too.
-        for identity, value in list(self.temporaries.items()):
-            if identity not in pending and value.owner is scope and not value.bound:
-                self.release(value)
+        self.release_pending(mark, self.resource_scopes[-1])
         return result
 
     def execute_statement(self, n):
@@ -962,17 +945,21 @@ class Interpreter:
                 right = n.children[1]
                 self.consume(a)
                 if a.error is None: return a.value
-                mark = len(self.drop_temporaries)
+                mark = self.registered
                 value = self.expr(right)
                 self.consume(value)
-                self.release_drop_temporaries(mark)
+                # The fallback's result escapes the operand, unlike its other temporaries.
+                owning = owns(self.resolve(n.attrs["resolved"]), self.checker.records)
+                if owning: self.mark_bound(value, True)
+                self.release_pending(mark, self.resource_scopes[-1])
+                if owning: self.mark_bound(value, False)
                 return self.adapt(value, right.attrs["resolved"], n.attrs["resolved"], n)
             if n.value in {"and", "or"}:
                 if a == (n.value == "or"): return a
                 # Temporaries of an operand that may not run end with it.
-                mark = len(self.drop_temporaries)
+                mark = self.registered
                 value = self.expr(n.children[1])
-                self.release_drop_temporaries(mark)
+                self.release_pending(mark, self.resource_scopes[-1])
                 return value
             if not owns(self.resolve(n.children[0].attrs["resolved"]), self.checker.records):
                 a = copy.deepcopy(a)
@@ -2055,11 +2042,9 @@ class Interpreter:
             result = None
             owned_values=[self.scopes[0][p.value].get() for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.checker.records)]
             drop_cells=[(self.scopes[0][p.value], p.attrs["type"]) for p in fn.attrs.get("params",[]) if not p.attrs["mutable"] and not p.attrs.get("readonly") and self.calls_drop(p.attrs["type"])]
-            exit_mark = len(self.drop_temporaries)
             try: self.block(fn.children,owned_values=owned_values,drop_cells=drop_cells)
             except Return as r: result = r.value
             except Propagate as p: result = p.result
-            self.release_drop_temporaries(exit_mark)
             return self.coerce(copy.deepcopy(result), fn.attrs.get("return", VOID), fn)
         finally:
             # The argument scope lives outside block(). Only by-value
