@@ -39,7 +39,10 @@ test "one function, two receivers" {
 determines which record reaches the same function body. A view can be
 forwarded to another parameter of the same type. The receiver must be a
 named plain record. Bind other argument expressions first so each sibling
-of a `dyn(...)` argument is a literal or name.
+of a shared `dyn(...)` argument is a literal or name. A callback literal
+for a `ref fn` parameter may use `copy` and `ref` captures. The same rules
+apply when forwarding the callback through another function. An exclusive
+view permits only scalar arguments beside it.
 
 Use an immutable local with an explicit `ref dyn` type to reuse a shared
 view. Initialize it directly from the named record. The record stays

@@ -4304,6 +4304,9 @@ receiver. Only a mutable view permits the latter (E228). A shared view
 requires that all methods, including inherited ones, use `ref Self`.
 
 Other arguments in a call creating a shared view must be names or literals.
+For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
+A mutable capture is rejected (E171). These restrictions apply in either
+argument order, before implicit conversions and constant folding.
 When creating or forwarding an exclusive view or calling a method through
 one, other arguments must be by-value scalars. They may use names, literals,
 unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
