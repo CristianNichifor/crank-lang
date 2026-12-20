@@ -16,9 +16,12 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
 from crank_lang.frontend.frontend import TASK_EXECUTOR, Ty, core_module_path, expression_children
-from crank_lang.integer_types import LANGUAGE_INTEGERS
+from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
+
+
+WORKER_ATOMICS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits in (32, 64))
 
 
 def i32(n):
@@ -193,9 +196,10 @@ class TaskEmitter(MemoryEmitter):
         operation = match[1]
         target = params[0].attrs['type']
         cell = self.backend.ir.records[target.name]
+        if len(cell.children) != 1:
+            raise ValueError(f'unsupported worker atomic layout {target}')
         ty = cell.children[0].attrs['type']
-        if (ty.name not in {'i32', 'u32', 'i64', 'u64'} or len(cell.children) != 1
-                or self.layout(target).offset('f_value') != 0):
+        if ty.name not in WORKER_ATOMICS or self.layout(target).offset('f_value') != 0:
             raise ValueError(f'unsupported worker atomic cell {ty}')
         width = value_type(ty)
         wide = int(width == 'i64')
