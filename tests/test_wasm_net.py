@@ -133,10 +133,13 @@ class WasmNetworkTests(unittest.TestCase):
     def test_refused_first_dial_stops_batch(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), ExitStack() as stack:
-                _, refused = bound(stack)  # Bound without listen.
+                reserve, refused = bound(stack)
                 server, second = bound(stack)
                 server.listen(1)
                 self.path.write_text(program([refused, second]))
+                # A bound, non-listening port can time out on macOS. Dial a
+                # closed port so the guest receives an actual refusal.
+                reserve.close()
                 result = launch(command(self.path, backend, refused, '--network', '--guest-dial',
                                         '--also-peer', second))
                 self.assertNotEqual(result.returncode, 0)
