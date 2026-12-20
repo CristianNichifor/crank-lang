@@ -23,7 +23,20 @@ def _literal_bytes(data, ir):
             and data.attrs.get("resolved") == Ty("slice", Ty("u8")))
 
 
-def _write_spawn(node, ir):
+def _write_input(data, ir):
+    """Storage read by a captured slice descriptor, including its backing loans."""
+    if data.kind != "name" or data.attrs.get("borrowed_projection"): return None
+    binding = data.attrs.get("binding")
+    info = ir.binding_info.get(binding)
+    if (info is None or info.get("type") != Ty("slice", Ty("u8"))
+            or data.attrs.get("resolved") != info["type"]): return None
+    from crank_lang.semantics.origins import STATIC
+    roots = set(info.get("origins") or ())
+    if not roots or not (roots - {STATIC}) <= ir.binding_info.keys(): return None
+    return roots - {STATIC}
+
+
+def _write_spawn(node, ir, *, extended=False):
     if (node.kind != "bind" or len(node.children) != 1 or node.attrs.get("task_wait")
             or "task_parallel" in node.attrs): return None
     call = node.children[0]
@@ -32,26 +45,39 @@ def _write_spawn(node, ir):
     if len(spawn) != 2 or spawn[0] != node.value or type(spawn[1]) is not int: return None
     target, args = ir.call_parts(call)
     fn = ir.functions.get(target)
-    if (fn is None or core_module_path(fn.token) != "fs" or source_name(fn.value) != "write"
-            or len(args) != 2 or fn.attrs.get("using") or not _literal_bytes(args[1], ir)):
-        return None
+    if fn is None or core_module_path(fn.token) != "fs" or fn.attrs.get("using"): return None
+    operation = source_name(fn.value)
     params = fn.attrs.get("params", ())
-    if len(params) != 2: return None
-    file, data = params
+    if len(params) != len(args): return None
+    shared = set()
+    if operation == "write" and len(args) == 2:
+        data = params[1]
+        if (data.attrs.get("type") != Ty("slice", Ty("u8")) or data.attrs.get("mutable")
+                or data.attrs.get("readonly")): return None
+        if not _literal_bytes(args[1], ir):
+            if not extended: return None
+            shared = _write_input(args[1], ir)
+            if shared is None: return None
+    elif not (extended and operation == "sync" and len(args) == 1):
+        return None
+    file = params[0]
     record = ir.records.get(file.attrs["type"].name)
     if (record is None or core_module_path(record.token) != "host" or source_name(record.value) != "FileAccess"
-            or not native_file_parameter(file, ir) or not file.attrs.get("mutable")
-            or data.attrs.get("type") != Ty("slice", Ty("u8")) or data.attrs.get("mutable")
-            or data.attrs.get("readonly")): return None
+            or not native_file_parameter(file, ir) or not file.attrs.get("mutable")): return None
     result = fn.attrs.get("return")
     if (result is None or result.name != "error" or result.elem != Ty("void")
             or result != node.attrs.get("resolved") or result != call.attrs.get("resolved")):
         return None
+    error = ir.records.get(result.size.name) if isinstance(result.size, Ty) else None
+    if error is None or core_module_path(error.token) != "fs" or source_name(error.value) != "Error": return None
     binding = mut_name_binding(args[0])
     handle = ir.binding_info.get(node.attrs.get("binding"), {})
-    if (binding not in ir.binding_info or set(call.attrs.get("task_holds") or ()) != {binding}
-            or handle.get("origins") != {binding}): return None
-    return spawn[1], binding
+    held = {binding} | shared
+    if (binding not in ir.binding_info or binding in shared or set(call.attrs.get("task_holds") or ()) != held
+            or handle.get("origins") != held): return None
+    if operation == "write" and args[1].kind == "name":
+        shared.add(args[1].attrs["binding"])
+    return spawn[1], {binding}, shared
 
 
 def write_group(scope, ir):
@@ -67,10 +93,10 @@ def write_group(scope, ir):
         if not _implicit_join(join, spawn.attrs.get("binding")): return None
         write = _write_spawn(spawn, ir)
         if write is None: return None
-        number, binding = write
-        if binding in seen or (previous is not None and number != previous + 1): return None
+        number, loans, _ = write
+        if loans & seen or (previous is not None and number != previous + 1): return None
         previous = number
-        seen.add(binding)
+        seen.update(loans)
     return group
 
 
