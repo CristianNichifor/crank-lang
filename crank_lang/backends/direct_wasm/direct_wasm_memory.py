@@ -2707,9 +2707,11 @@ class MemoryEmitter(FunctionEmitter):
             result = into if into is not None else self.slot(ty) if is_aggregate(ty) else b""
             # call_indirect consumes the table index last. Capture it first,
             # before an argument can replace the callable through a mut borrow.
-            # eager evaluates record operands into separate caller frame slots.
+            # Only cached mut parameters can change a Wasm local during an
+            # expression. eager puts record operands in separate caller slots.
             signature = callee.attrs["resolved"]
-            code, target = self.capture(self.expr(callee), signature)
+            save = self.capture if self.param_caches else self.reuse
+            code, target = save(self.expr(callee), signature)
             code += result + self.eager(args) + local_get(target) + self.backend.indirect_call(signature)
             return code if into is not None else code + result
         name, args = self.backend.ir.call_parts(n)
