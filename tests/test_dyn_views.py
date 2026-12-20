@@ -37,6 +37,52 @@ class DynamicViews(unittest.TestCase):
             self.compile(source)
         self.assertEqual(raised.exception.diagnostic.code, code, raised.exception.diagnostic)
 
+    def test_flat_record_slots_require_plain_public_by_value_fields(self):
+        for fields, mode in (("x: []u8", ""), ("x: Buffer(u8)", ""), ("x: Inner", ""),
+                             ("private x: i32", ""), ("x: i32", "ref "), ("x: i32", "mut ")):
+            with self.subTest(fields=fields, mode=mode):
+                self.rejected("type Inner { v: i32 } type Arg { " + fields + " } "
+                              "trait Use { fn read(self: ref Self, a: " + mode + "Arg) } "
+                              "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
+
+    def test_cleanup_and_excessive_record_expansion_are_rejected(self):
+        self.rejected("""import "base:cleanup"
+type Ticket { id: i32 }
+impl cleanup.Cleanup for Ticket { fn cleanup(self: mut Self) { print(self.id) } }
+trait Use { fn read(self: ref Self, t: Ticket) }
+fn consume(s: ref dyn Use) {} fn main() {}""", "E228")
+        fields = ", ".join(f"x{i}: i32" for i in range(500))
+        self.rejected("type Batch { " + fields + " } "
+                      "trait Use { fn read(self: ref Self, a: Batch, b: Batch) } "
+                      "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
+
+    def test_record_siblings_of_exclusive_borrows_are_still_forbidden(self):
+        self.rejected("""type Cell { x: i32 }
+trait Set { fn write(self: mut Self, n: Cell) }
+impl Set for Cell { fn write(self: mut Self, n: Cell) { self = n } }
+fn set(s: mut dyn Set, n: Cell) { Set.write(mut s, n) }
+fn main() { mut x = Cell { x: 1 } set(dyn(Set, mut x), x) }""", "E171")
+
+    def test_imported_record_slot_preserves_field_order_and_scalar_abi(self):
+        library = """pub type Pair { z: i32, a: i32 }
+pub trait Shift { fn shift(self: ref Self, p: Pair) -> i32 }
+pub type Point { x: i32 }
+impl Shift for Point {
+    fn shift(self: ref Self, p: Pair) -> i32 { return self.x + p.z - p.a }
+}"""
+        ir = self.compile("""import lib.{Pair, Point, Shift}
+fn call(s: ref dyn Shift, p: Pair) -> i32 { return Shift.shift(s, p) }
+fn main() {
+    let v = Point { x: 11 }
+    let p = Pair { a: 2, z: 7 }
+    print(call(dyn(Shift, ref v), p))
+}""", library)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["16"])
+        view = next(record for key, record in ir.records.items() if key.startswith("dyn$"))
+        self.assertEqual([ty.name for ty in view.children[1].attrs["type"].args], ["EnvPtr", "i32", "i32"])
+
     def test_ineligible_trait_rejected_even_without_a_call(self):
         for signature in (
                 "fn area(self: Self) -> i32", "fn area(self: mut Self) -> i32",

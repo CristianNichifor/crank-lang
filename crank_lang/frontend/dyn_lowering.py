@@ -20,14 +20,28 @@ def _record(checker, token, name, fields, **attrs):
     checker.program.children.append(record)
 
 
+def _argument_types(checker, tag):
+    return [p.attrs["type"] for p in checker.trait_dispatch[tag].attrs["params"][2:]]
+
+
+def _fields(checker, ty):
+    # The source checker has already restricted records to plain scalar fields.
+    return checker.records[ty.name].children if ty.name in checker.records else ()
+
+
 def declare(checker, view, exclusive):
     """Create the private view and, for multiple methods, its table type."""
     tags = checker.dyn_views[view.name]
     slots = []
     for i, tag in enumerate(tags):
         method = checker.trait_dispatch[tag]
-        params = method.attrs["params"][2:]  # skip comptime Self and receiver
-        signature = function_type((_ENV, *(p.attrs["type"] for p in params)), method.attrs["return"])
+        # Keep the indirect ABI scalar. The generated caller takes source values
+        # once, then projects their fields. Only the matching adapter rebuilds them.
+        words = [_ENV]
+        for ty in _argument_types(checker, tag):
+            fields = _fields(checker, ty)
+            words.extend([f.attrs["type"] for f in fields] if fields else [ty])
+        signature = function_type(tuple(words), method.attrs["return"])
         slots.append(_field(method.token, "code" if len(tags) == 1 else f"code{i}", signature))
     token = slots[0].token
     if len(tags) > 1:
@@ -50,13 +64,22 @@ def _function(checker, token, name, params, result, value, *, before=()):
     return name
 
 
-def _operands(token, signature):
-    params = [_param(token, f"$arg{i}", ty) for i, ty in enumerate(signature.args[1:])]
+def _operands(token, types):
+    params = [_param(token, f"$arg{i}", ty) for i, ty in enumerate(types)]
     return params, [Node("name", token, p.value) for p in params]
 
 
 def _entry(checker, token, name, concrete, slot, signature):
-    params, args = _operands(token, signature)
+    params, values = _operands(token, signature.args[1:])
+    words = iter(values)
+    args = []
+    for ty in _argument_types(checker, slot.method):
+        fields = _fields(checker, ty)
+        if fields:
+            literal = {f.value: next(words) for f in fields}
+            args.append(Node("record", token, ty.name, attrs={"fields": literal}))
+        else:
+            args.append(next(words))
     # The adapter's environment came from a borrowed parameter of exactly this type.
     receiver = Node("call", token, children=[Node("name", token, "closure_env_read"),
                                             Node("name", token, "$address"), Node("name", token, concrete.name)])
@@ -128,7 +151,14 @@ def caller(checker, view, tag, token):
         table = Node("call", token, children=[Node("name", token, "closure_env_read"), read("table"),
                                                Node("name", token, layout.value)])
         code = Node("member", token, field.value, [table])
-    params, args = _operands(token, signature)
+    params, values = _operands(token, _argument_types(checker, tag))
+    args = []
+    for param, value in zip(params, values):
+        fields = _fields(checker, param.attrs["type"])
+        if fields:
+            args.extend(Node("member", token, f.value, [Node("name", token, value.value)]) for f in fields)
+        else:
+            args.append(value)
     bind = Node("bind", token, "$code", [code], dict(mutable=False, type=None))
     call = Node("call", token, children=[Node("name", token, "$code"), env, *args])
     return _function(checker, token, name, [_param(token, "$view", view), *params], signature.elem,
