@@ -402,8 +402,9 @@ fn block_refused(result: BlockError!void, expected: BlockError) -> bool {
 }
 
 test "partial blocks stay invisible until publication and an occupied end refuses entry" {
-    mut heap = system_allocator()
-    let ch = try block_channel(u8, 2, 1, mut heap)
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try block_channel(u8, 2, 1, mut space)
     let tx = try block_sender(ch)
     let rx = try block_receiver(ch)
     let cells = view(ch.ring.control)
