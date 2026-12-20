@@ -1,7 +1,8 @@
 # Experimental Wasm workers
 
 Use `crank run-wasm-workers` to run a trusted, compute-only Crank program
-once on Clang Wasm with up to eight Node workers. Ordinary `crank run` and
+once with up to eight Node workers. Clang Wasm is the default. Select
+Direct Wasm with `--wasm-backend direct`. Ordinary `crank run` and
 `crank build` keep their existing defaults. Wasm I/O stays sequential.
 
 Save this example as `sum.crk`. It computes the sums of two consecutive
@@ -33,11 +34,13 @@ fn main(host: Host) -> i32 {
 test "sum of consecutive ranges" { assert_equal(try compute(task.sequential(), 17), 289) }
 ```
 
-With Clang targeting wasm32, `wasm-ld` and Node with shared Wasm memory
-and worker threads on your PATH, run the following command.
+Both backends need Node with shared Wasm memory and worker threads.
+The first command also needs Clang targeting wasm32 and `wasm-ld` on
+your PATH. Each command runs the program once.
 
 ```sh
 ./crank run-wasm-workers sum.crk
+./crank run-wasm-workers sum.crk --wasm-backend direct
 ```
 
 A successful invocation prints one JSON object, for example
@@ -104,23 +107,53 @@ checks each reply and assigns 48 distinct tickets across 16 groups.
 ## Which programs can run
 
 - Use `main(host: Host) -> i32` and `task.parallel(host)`. At least one
-  parallel group must execute. Each group needs two or more adjacent
+  parallel group must execute. When the project sets `[permissions]`,
+  the library using `task.parallel` needs `threads`. Each group needs two or more adjacent
   pool-eligible spawns. Check the task report with `crank effects sum.crk --target wasm`.
-- Use direct, nonrecursive calls with integers, booleans, fixed arrays,
-  slices, plain records as above and `base:atomic` cells. The runner rejects allocation, foreign code, exports, nested task
-  groups and host effects other than thread selection, including output.
-  It accepts a limited set of lowered instructions and checks task counts
-  against the generated C.
+- Use direct calls with integers, booleans, fixed arrays, slices,
+  plain records as above and `base:atomic` cells. Both backends reject
+  allocation, foreign code, exports, nested task groups and host effects
+  other than thread selection, including output. Each checks its supported
+  instructions and compares generated groups with the compiler's task report.
+  A refusal ends the command before worker startup.
 - Workers take tasks from the end of the group, starting with the last
   task. The caller runs the remaining tasks in source order. The group
   joins before the next submission. After
   65,535 submissions, remaining tasks run on the caller so an old ticket
   can never claim a new frame.
-- Shared memory is fixed at four Wasm pages (256 KiB). The last two pages
-  contain eight separate 16 KiB worker stacks. The compiler checks static
-  stack usage against a 16 KiB budget per participant. Each atomic
-  wait and worker shutdown has a five-second timeout. Each external tool,
-  including the Node process, has a 30-second timeout.
+- Clang excludes recursive calls. Shared memory is fixed at four Wasm
+  pages (256 KiB). The last two pages contain eight separate 16 KiB worker
+  stacks. The compiler checks static stack usage against a 16 KiB budget per
+  participant. The join and shutdown waits have five-second limits.
+  Each external tool has a 30-second default timeout.
+
+## Direct Wasm stack and task limits
+
+Direct Wasm supports guarded recursion. Try the
+[recursive example](../../tools/checks/wasm_thread_probe/spawn_recursive.crk)
+with two workers. It passes records by value, handles a typed error and
+checks a cancellation token captured at spawn. The expected result is
+zero over 32 submissions. A cancellation token does not interrupt an
+already running task.
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_recursive.crk --wasm-backend direct --workers 2
+```
+
+The runner imports fresh, fixed shared memory. It reserves one 64 KiB
+page for the caller and one per possible worker, limited by the widest
+eligible group and `--workers`. The caller initializes the module once.
+Workers start on demand and claim separate pages. Each stack has 64,512
+bytes after the reserved header. The compiler rejects oversized or
+over-aligned frames. Exhausting the stack at run time traps the invocation.
+
+Direct rejects host capability arguments to tasks and programs requiring
+shared static data or a heap. Worker startup, each group join and shutdown
+have five-second limits within the Node deadline. The runner checks each
+worker's final report and waits for all worker exits before returning a
+result. A failed invocation never retries on another backend. The
+[pool protocol](../../tools/checks/wasm_thread_probe/direct-pool.md) describes
+frame lifetime, ticket ownership and failure tests.
 
 This command is for trusted inputs. It provides no sandbox and does not
 expose a browser or WASI worker interface.

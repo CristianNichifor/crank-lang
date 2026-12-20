@@ -111,6 +111,7 @@ will start at a particular time.
 ## Try a local Crank program
 
 For a single execution, use [`crank run-wasm-workers`](../../../docs/reference/wasm-workers.md).
+Select `--wasm-backend direct` to run the [Direct pool](direct-pool.md).
 The [differential test runner](program.py) accepts a trusted local entry
 file. From the repository root, substitute your program for the example
 path. Use `--run` for one execution. It compiles only the threaded module
@@ -479,6 +480,7 @@ profiler still decline them.
 - Decide which hosts can support production worker startup given the
   legacy WASI interface's limited availability.
 - W2 still needs browser verification in hosted CI and validation on other engines.
-- W3 still needs general Direct Wasm task and atomic lowering, shared
-  static storage, over-aligned frames and a synchronized allocator.
-  The private pair has no public runner and leaves ordinary builds unchanged.
+- The Direct pool covers bounded compute groups and integer atomics.
+  Shared static storage, over-aligned frames and a synchronized allocator
+  remain open. The private pair below the compiler interface is separate
+  from the worker command.

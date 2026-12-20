@@ -487,11 +487,13 @@ def run_command(folders):
     s.add_argument("--read-some", action="store_true", help="Flush after each nonempty read")
     s.add_argument("--timeout-ms", type=int, default=5000, help="Polling deadline for all frames (1 to 60000 ms, default 5000)")
     s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
-                       description="Run once with Clang Wasm and up to eight Node workers. Requires task.parallel(host), groups of "
-                                   "at least two adjacent spawns and no I/O, allocation, recursion or nested groups. "
+                       description="Run once with Clang or Direct Wasm and up to eight Node workers. Requires task.parallel(host), groups of "
+                                   "at least two adjacent spawns and no I/O, allocation or nested groups. Clang also excludes recursion. "
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
+    s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
+                   help="Compile worker groups through Clang (default) or directly to Wasm (experimental)")
     s.add_argument("--workers", type=int, choices=range(1, 9), default=1,
                    help="Maximum Node workers besides the caller (default 1). Each group keeps at least one task on the caller")
     s.add_argument("--timeout-ms", type=int, default=30000,
@@ -790,7 +792,10 @@ def run_command(folders):
             return sbom_command(args.path, args.format, args.target, linked)
         source = Path(args.file).read_text()
         if args.command == "run-wasm-workers":
-            from crank_lang.backends.c.wasm_tasks import run as run_wasm_workers
+            if args.wasm_backend == "direct":
+                from crank_lang.backends.direct_wasm.wasm_worker_pool import run as run_wasm_workers
+            else:
+                from crank_lang.backends.c.wasm_tasks import run as run_wasm_workers
             _, checker, diagnostics, _ = compile_path(args.file, target="wasm")
             report_warnings(checker, source, args.file)
             if diagnostics:

@@ -1,5 +1,5 @@
-// Private synchronous task-group host. One caller, a fixed number of
-// workers, one ticket per worker, one terminal report per invocation.
+// Synchronous Direct Wasm task groups. One caller, at most eight
+// persistent workers, one ticket and one terminal report per worker.
 import {once} from 'node:events';
 import {performance} from 'node:perf_hooks';
 import {isMainThread, parentPort, threadId, Worker, workerData} from 'node:worker_threads';
@@ -15,7 +15,10 @@ function workerLoop({module, memory, slot}) {
         memory, begin_group: forbidden, join_group: forbidden,
     }}).exports;
     if (guest.claim_stack(slot) !== 1) throw new Error('worker stack claim failed');
-    parentPort.postMessage({threadId, slot});
+    // The caller can be inside synchronous Wasm during startup, so it
+    // cannot service message events until all groups have returned.
+    Atomics.store(words, word + 1, threadId);
+    Atomics.notify(words, word + 1);
     let last = 0, count = 0;
     for (;;) {
         const ticket = Atomics.load(words, word);
@@ -50,24 +53,27 @@ function workerLoop({module, memory, slot}) {
 
 if (!isMainThread) workerLoop(workerData);
 
-async function start(peer, module, memory) {
+function start(peer, module, memory) {
     const {slot} = peer;
     const worker = peer.worker = new Worker(new URL(import.meta.url), {workerData: {module, memory, slot}});
     peer.threadId = worker.threadId;
     worker.on('error', error => { peer.error = error; });
-    const [ready] = await once(worker, 'message', {signal: AbortSignal.timeout(limit)});
-    if (ready.threadId !== peer.threadId || ready.slot !== slot) throw new Error('worker startup mismatch');
+    worker.on('message', report => {
+        ++peer.reports;
+        peer.report = report;
+    });
 }
 
 async function shutdown(peer, words) {
     const {worker, word, last, count, threadId} = peer;
-    const signal = AbortSignal.timeout(limit);
-    const report = once(worker, 'message', {signal});
-    const exit = once(worker, 'exit', {signal});
-    Atomics.store(words, word, stop);
+    if (Atomics.compareExchange(words, word, last | done, stop) !== (last | done))
+        throw new Error('stale task completion at shutdown');
+    const exit = once(worker, 'exit', {signal: AbortSignal.timeout(limit)});
     Atomics.notify(words, word);
-    const [[r], [code]] = await Promise.all([report, exit]);
-    if (code !== 0 || r.threadId !== threadId || r.count !== count || r.last !== last)
+    // Node delivers every message before exit, including a duplicate.
+    const [code] = await exit;
+    const r = peer.report;
+    if (code !== 0 || peer.reports !== 1 || r?.threadId !== threadId || r.count !== count || r.last !== last)
         throw new Error('worker shutdown or completion report mismatch');
 }
 
@@ -77,10 +83,27 @@ export async function execute(module, workers) {
     const pages = workers + 1;
     const memory = new WebAssembly.Memory({initial: pages, maximum: pages, shared: true});
     const words = new Int32Array(memory.buffer);
-    const peers = Array.from({length: workers}, (_, i) => ({
-        slot: i + 1, word: (i + 1) * (page / 4) + 1, count: 0, last: 0,
-    }));
+    const peers = [];
     let submissions = 0, active = 0;
+
+    function ensureWorkers(count) {
+        const first = peers.length;
+        const deadline = performance.now() + limit;
+        for (let slot = first + 1; slot <= count; ++slot) {
+            const peer = {slot, word: slot * (page / 4) + 1, count: 0, last: 0, reports: 0};
+            peers.push(peer);
+            start(peer, module, memory);
+        }
+        // No ticket can be claimed until every new stack is ready.
+        for (let i = first; i < count; ++i) {
+            const {word, threadId} = peers[i];
+            const left = deadline - performance.now();
+            if (left <= 0 || Atomics.wait(words, word + 1, 0, left) === 'timed-out')
+                throw new Error('Direct Wasm worker startup timed out');
+            if (Atomics.load(words, word + 1) !== threadId || Atomics.load(words, word - 1) !== 1)
+                throw new Error('worker startup mismatch');
+        }
+    }
 
     function begin_group(count, stack, frames) {
         if (active || count < 1 || count > workers || stack < 1024 || (stack & 15) ||
@@ -91,6 +114,7 @@ export async function execute(module, workers) {
         if (new Set(addresses).size !== count ||
             addresses.some(frame => frame < stack || (frame & 7) || frame > page - 16))
             throw new Error('invalid Direct Wasm task address');
+        if (count > peers.length) ensureWorkers(count);
         ++submissions;
         active = count;
         for (let i = 0; i < count; ++i) {
@@ -135,11 +159,10 @@ export async function execute(module, workers) {
     if (guest.claim_stack(0) !== 1 || Atomics.load(words, 1) !== workers)
         throw new Error('caller stack or worker count mismatch');
     try {
-        await Promise.all(peers.map(peer => start(peer, module, memory)));
         const result = guest.uni_run();
         if (!submissions || active) throw new Error('no completed parallel invocation');
         await Promise.all(peers.map(peer => shutdown(peer, words)));
-        const threadIds = peers.filter(peer => peer.count).map(peer => peer.threadId);
+        const threadIds = peers.map(peer => peer.threadId);
         return {result, submissions, threadIds};
     } catch (error) {
         // Pending work loses its claim. A running peer can still write:

@@ -1,11 +1,14 @@
-"""Private Direct Wasm lowering for bounded, compute-only task_scope groups.
+"""Opt-in Direct Wasm lowering for bounded, compute-only task_scope groups.
 
 The host owns scheduling and waits. The guest owns the call ABI, frame
-allocation, ticket claims and result publication. Only the private probe
-selects this backend. Ordinary Wasm modules stay single-threaded.
+allocation, ticket claims and result publication. Only the experimental
+worker runner selects this backend. Ordinary Wasm modules stay single-threaded.
 """
 from collections import Counter
+from pathlib import Path
 import re
+import subprocess
+import tempfile
 
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter, load
@@ -47,7 +50,8 @@ def validate_groups(ir, graph):
     tasks = [entry for entry in report(ir) if entry['function'] in live]
     if not tasks or len(tasks) != len(spawned):
         raise ValueError('expected groups of direct task calls reachable from main')
-    if graph.reachable(spawned) & {entry['function'] for entry in tasks}:
+    worker_functions = graph.reachable(spawned)
+    if worker_functions & {entry['function'] for entry in tasks}:
         raise ValueError('nested task groups are unsupported')
     widths = Counter()
     for task in tasks:
@@ -55,15 +59,20 @@ def validate_groups(ir, graph):
             raise ValueError('expected at least two adjacent pool-eligible spawns')
         widths[len(task['beside']) + 1] += 1
 
-    def check_type(ty):
+    def check_type(ty, worker):
         if ty is None or ty.name in LANGUAGE_INTEGERS or ty.name in {'bool', 'void'}:
             return
         if ty.name in {'error', 'array', 'slice', 'ref'}:
-            return check_type(ty.elem)
+            return check_type(ty.elem, worker)
         record = ir.records.get(ty.name)
         if record is not None:
-            if (record.attrs.get('base_atomic') or record.attrs.get('error_enum')
-                    or core_module_path(record.token) == 'host'):
+            if record.attrs.get('base_atomic') or record.attrs.get('error_enum'):
+                return
+            if core_module_path(record.token) == 'host':
+                # The caller mints Host to select an executor. Even a
+                # borrowed, unused capability must stay out of task frames.
+                if worker:
+                    raise ValueError(f'unsupported worker host capability {ty}')
                 return
             if (record.kind == 'type' and not affine(ty, ir.records)
                     and all(f.attrs['type'].name in LANGUAGE_INTEGERS | {'bool'} for f in record.children)):
@@ -72,9 +81,10 @@ def validate_groups(ir, graph):
 
     for name in sorted(live):
         fn = ir.functions[name]
-        check_type(fn.attrs['return'])
+        worker = name in worker_functions
+        check_type(fn.attrs['return'], worker)
         for param in fn.attrs['params']:
-            check_type(param.attrs['type'])
+            check_type(param.attrs['type'], worker)
         pending = list(fn.children)
         while pending:
             node = pending.pop()
@@ -86,7 +96,7 @@ def validate_groups(ir, graph):
                                  'literal', 'name', 'binary', 'prefix', 'index', 'array', 'slice', 'member',
                                  'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
-            check_type(node.attrs.get('resolved'))
+            check_type(node.attrs.get('resolved'), worker)
             pending.extend(expression_children(node))
             for key in ('body', 'else'):
                 pending.extend(node.attrs.get(key, ()))
@@ -227,10 +237,14 @@ class DirectTaskBackend(DirectWasmBackend):
         self.workers = workers
 
     def validate(self):
-        super().validate()
         if self.left_out is not None:
-            return  # Keep the ordinary, unshared diagnostic module.
+            return super().validate()  # Keep the ordinary, unshared diagnostic module.
+        # Report disallowed effects even when the scalar backend cannot
+        # lower the corresponding host intrinsic.
         self.worker_targets, self.expected = validate_groups(self.program, self.graph)
+        super().validate()
+        # Do not reserve pages for workers no checked group can ever use.
+        self.workers = min(self.workers, max(self.expected) - 1)
         if (not self.memory or self.needs_allocator or self.arena_enabled or self.region_enabled
                 or self.strings or self.tables or self.dyn_tables or self.identity_global is not None
                 or self.io_calls):
@@ -297,3 +311,34 @@ class DirectTaskBackend(DirectWasmBackend):
         code += sp + top + OP['i32.ne'] + trap
         code += transition(1, 2) + reject + i32(0) + global_set(busy) + i32(1)
         self.module.define_function(peer, ('i32', 'i32'), code)
+
+
+def build(checker, *, workers=1):
+    """Return one admitted module and its fixed number of peer pages."""
+    checker.include_tests = False
+    backend = DirectTaskBackend(checker, workers)
+    binary, _ = backend.generate()
+    return binary, backend.workers
+
+
+def run(checker, *, workers=1, timeout_ms=30000):
+    """Run once. Only the guest can choose a pre-publication caller path."""
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 30000:
+        raise ValueError('--timeout-ms must be between 1 and 30000')
+    binary, slots = build(checker, workers=workers)
+    host = Path(__file__).resolve().parents[3] / 'runtime/js/wasm-direct-task-run.mjs'
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'direct.wasm'
+        path.write_bytes(binary)
+        try:
+            # Synchronous Wasm may never yield to a Node timer. Bound the
+            # whole process, including startup and all worker exits.
+            result = subprocess.run(['node', host, path, str(slots), str(workers)],
+                                    capture_output=True, text=True, timeout=timeout_ms / 1000)
+        except subprocess.TimeoutExpired as error:
+            raise ValueError(f'Direct Wasm worker invocation exceeded {timeout_ms} ms') from error
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or f'node exited with {result.returncode}')
+        if not result.stdout.strip():
+            raise ValueError('missing Direct Wasm worker report')
+        return result.stdout

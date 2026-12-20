@@ -1,17 +1,20 @@
-# Private Direct Wasm compute pool
+# Experimental Direct Wasm compute pool
 
 Use Node with worker threads and shared Wasm memory. From the repository root
 run one trusted Crank program with one to eight workers in addition to the
-caller. This tool is a private experiment. The public worker launcher still
-uses Clang and ordinary Direct Wasm builds stay single-threaded.
+caller. Select Direct explicitly on the
+[worker command](../../../docs/reference/wasm-workers.md). Clang remains
+the default. Ordinary Direct Wasm builds stay single-threaded. The
+`direct_pool.py` test helper uses the same compiler and Node runtime.
 
 ```sh
-python3 tools/checks/wasm_thread_probe/direct_pool.py tools/checks/wasm_thread_probe/spawn_nine.crk --workers 8
-python3 tools/checks/wasm_thread_probe/direct_pool.py tools/checks/wasm_thread_probe/spawn_recursive.crk --workers 2
+./crank run-wasm-workers --wasm-backend direct tools/checks/wasm_thread_probe/spawn_nine.crk --workers 8
+./crank run-wasm-workers --wasm-backend direct tools/checks/wasm_thread_probe/spawn_recursive.crk --workers 2
 ```
 
 A successful run prints the signed i32 result, parallel group count and
-IDs of workers that executed tasks. Each invocation compiles and executes
+the first worker's thread ID. Limits above one also include the IDs of all
+workers that executed tasks. Each invocation compiles and executes
 one module once. The default 30-second deadline covers the entire Node
 process, including synchronous guest calls and worker startup and shutdown.
 Use `--timeout-ms` to set a shorter deadline. Compilation is outside it.
@@ -21,9 +24,10 @@ Use `--timeout-ms` to set a shorter deadline. Compilation is outside it.
 Use `main(host: Host) -> i32` and `task.parallel(host)`. The compiler checks
 the lowered call graph and task report. Each batch needs at least two
 adjacent pool-eligible spawns. Nested worker submissions, external calls,
-host effects beyond executor selection, allocation and active data are
-rejected before dispatch. The pool supports direct integer and boolean
-computation, plain records of those fields, arrays, slices, typed returns
+host effects beyond executor selection, host capabilities passed to workers,
+allocation and active data are rejected before dispatch. The pool supports
+direct integer and boolean computation, plain records of those fields,
+arrays, slices, typed returns
 and calls through recursive functions. The compiler checks every generated
 group width against the task report.
 
@@ -42,11 +46,13 @@ taken at spawn. This example does not asynchronously stop a running worker.
 ## Memory and entry points
 
 Each invocation imports a fresh, zeroed, fixed-size shared `env.memory`.
-It has one 64 KiB page per participant. The caller claims page zero,
-initializes its worker count from a passive segment and atomically publishes
-the page before workers claim their own pages. The first word of each page
-holds its claim. Page zero also contains a completion event counter. The
-first 1,024 bytes of each page are outside the stack. Each instance has its
+It has one 64 KiB page for the caller and one per worker slot, up to the
+smaller of the worker limit and the widest checked group minus one.
+The caller claims page zero, initializes its slot count from a passive
+segment and atomically publishes the page before workers claim their own
+pages. The first word of each page holds its claim. Byte eight holds a
+completion event counter on page zero and the thread ID on each peer page.
+The first 1,024 bytes of each page are outside the stack. Each instance has its
 own downward-growing, 16-byte-aligned stack with a 64,512-byte budget.
 A frame too large or requiring stronger alignment fails compilation. Every
 frame reservation checks the page boundary before subtraction. Every
@@ -65,7 +71,9 @@ result, leave the block or reuse this storage.
 1. A dynamically selected sequential executor runs at each spawn. A
    parallel group calls `env.begin_group(count, stack, frames)` with the
    active peer count, stack pointer and address of the frame-pointer list.
-   The host validates these pointers and publishes one ticket per peer.
+   The host validates these pointers and starts any additional peers.
+   Each new worker claims its stack and publishes its thread ID atomically.
+   The host checks all new claims before publishing one ticket per peer.
    Worker one takes the last task, worker two the next-to-last, and so on.
    At least one task runs on the caller in source order. The import returns
    one after publication. After 65,535 groups it returns zero without
@@ -86,12 +94,13 @@ result, leave the block or reuse this storage.
    can continue until worker termination. No result or frame is reused,
    no invocation is retried and partial writes can remain. On normal
    shutdown each peer reports its thread ID, completion count and final
-   ticket. The host checks these values and waits for all worker exits
-   before returning a result. Startup and shutdown each have a five-second
-   limit. On failure the host terminates the workers and discards memory.
+   ticket. The host checks these values, rejects missing or duplicate
+   reports and waits for all worker exits before returning a result.
+   Startup and shutdown each have a five-second limit. On failure the host
+   terminates the workers and discards memory.
 
 Run `python3 -m pytest -q tests/test_direct_wasm_worker_pool.py` for
 differential checks and controlled lifecycle failures. Clang's experimental
 runner refuses recursion. Ordinary scalar backends supply the recursive
 reference. Shared static data, general allocation, over-aligned frames,
-browser support and a public Direct worker ABI remain outside this probe.
+browser support and a public Direct worker ABI remain outside this runner.
