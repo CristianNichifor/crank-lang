@@ -1504,7 +1504,9 @@ class Interpreter:
             import os
             handle = self.expr(args[0])
             try:
-                if name == "host_file_size": return os.fstat(handle).st_size
+                if name == "host_file_size":
+                    from crank_lang.interpreter import os_dirs
+                    return os_dirs.file_stat(handle).st_size
                 size = self.expr(args[1])
                 if size >= 1 << 63: return -1
                 os.ftruncate(handle, size)
@@ -1581,12 +1583,8 @@ class Interpreter:
             for index, byte in enumerate(raw): into[index] = byte
             return len(raw)
         if name == "host_file_write":
-            import os
-            handle = self.expr(args[0]); data = memoryview(bytes(self.expr(args[1])))
-            try:
-                while data: data = data[os.write(handle, data):]
-            except OSError: return -1
-            return 0
+            from crank_lang.interpreter import os_dirs
+            return os_dirs.write(self.expr(args[0]), bytes(self.expr(args[1])))
         if name == "host_file_close":
             import os
             try: os.close(self.expr(args[0]))
