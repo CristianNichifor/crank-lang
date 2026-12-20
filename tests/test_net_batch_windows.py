@@ -1,5 +1,6 @@
 """Exercise Windows batch pipe semantics even on builders without Windows."""
 from contextlib import contextmanager
+import errno
 import io
 import threading
 import unittest
@@ -47,6 +48,24 @@ class WindowsBatchTests(unittest.TestCase):
                 return self.batch.serve(self.child, timeout)
             finally:
                 platform.set_blocking.assert_not_called()
+
+    def test_released_guest_needs_no_error_reply(self):
+        closed = Mock(side_effect=OSError(errno.EINVAL, 'Invalid argument'))
+        with self.assertRaisesRegex(PermissionError, 'missing batch request'):
+            self.serve(b'', closed)
+        closed.assert_not_called()
+        self.connect.assert_not_called()
+        self.child.stdin.close.assert_called_once()
+        self.child.wait.assert_called_once()
+
+    def test_closed_reply_pipe_preserves_the_original_denial(self):
+        closed = Mock(side_effect=OSError(errno.EINVAL, 'Invalid argument'))
+        with self.assertRaisesRegex(PermissionError, 'differs from next grant'):
+            self.serve(self.batch.grants[1].frame(), closed)
+        closed.assert_called_once_with(b'\x01')
+        self.connect.assert_not_called()
+        self.child.stdin.close.assert_called_once()
+        self.child.wait.assert_called_once()
 
     def test_fragmented_pipe_and_short_replies_retain_order(self):
         first, second = [g.frame() for g in self.batch.grants]

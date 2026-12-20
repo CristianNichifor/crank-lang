@@ -260,7 +260,7 @@ class EndpointBatch:
     def _serve(self, child, remaining, writable):
         read = _request_reader(child.stdout)
 
-        replying = False
+        requested = replying = False
 
         def reply(data):
             nonlocal replying
@@ -313,6 +313,7 @@ class EndpointBatch:
             return server, stream
 
         def run(scope, active):
+            nonlocal requested
             server = stream = None
             index = 0
             while True:
@@ -323,6 +324,7 @@ class EndpointBatch:
                     if not index:
                         raise PermissionError('missing batch request')
                     return
+                requested = True
                 if opcode in (b'\1', b'\2'):
                     if stream is not None or index >= len(self.grants):
                         raise PermissionError('batch already connected or grants exhausted')
@@ -378,11 +380,14 @@ class EndpointBatch:
             # command after an uncertain transfer. Give the guest time to clean up.
             code = 1 if isinstance(exc, PermissionError) else 2 if isinstance(exc, TimeoutError) else 3
             try:
-                # Never append a status byte to an incomplete reply.
-                if not replying:
+                # No reply is due on initial EOF. Never append a status
+                # byte to an incomplete reply either.
+                if requested and not replying:
                     remaining()
                     child.stdin.write(bytes([code]))
-            except (TimeoutError, BrokenPipeError):
+            except OSError:
+                # The guest can close both ends before this best-effort
+                # notification (Windows may report EINVAL). Keep the cause.
                 pass
             child.stdin.close()
             try:
