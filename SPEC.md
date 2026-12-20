@@ -692,6 +692,29 @@ stream, obtain the separate host grant required by `core:net`.
   cannot be written while the value is live (E715). Elements that own storage
   are not accepted: a view of them cannot be stored in the record (E120).
 
+- `split_mut(T, mut items, middle)` returns a `Split(T)` with two disjoint
+  mutable slices. The left part ends just before `middle` and the right
+  part starts there. Either part may be empty. A midpoint greater than
+  `items.len` traps with R004. The two slices borrow the original storage.
+
+```crk test
+import "core:views"
+
+test "splitting at the end" {
+    mut values = [2]i64 { 1, 2 }
+    mut parts = views.split_mut(i64, mut values[0..], 2)
+    assert_equal(parts.right.len, 0)
+    parts.left[1] = 9
+    assert_equal(values[1], 9)
+}
+
+test "splitting past the end" traps index_out_of_bounds {
+    mut values = [2]i64 { 1, 2 }
+    mut parts = views.split_mut(i64, mut values[0..], 3)
+    print(parts.left.len)
+}
+```
+
 ### Field alignment
 
 `align(N) name: T` in a record (`type` or `extern "C" type`) starts the field
