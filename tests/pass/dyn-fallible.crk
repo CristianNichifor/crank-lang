@@ -1,0 +1,64 @@
+error Read { Empty }
+error Write { Full }
+
+trait Inspect {
+    fn get(self: ref Self) -> Read!i32
+    fn peek(self: ref Self, offset: i32) -> Write!Read!i32 {
+        if offset < 0 { fail Write.Full }
+        return Inspect.get(self)
+    }
+}
+
+trait Store: Inspect {
+    fn put(self: mut Self, n: i32) -> Write!void
+    fn clear(self: mut Self) -> Write!void { try Store.put(mut self, 0) }
+}
+
+type Cell { value: i32 }
+impl Inspect for Cell {
+    fn get(self: ref Self) -> Read!i32 {
+        if self.value == 0 { fail Read.Empty }
+        return self.value
+    }
+}
+impl Store for Cell {
+    fn put(self: mut Self, n: i32) -> Write!void {
+        self.value = n
+        if n < 0 { fail Write.Full }
+    }
+}
+
+fn probe(s: ref dyn Inspect, offset: i32) -> Write!i32 {
+    let v = try Inspect.peek(s, offset)
+    return v catch -2
+}
+
+fn update(s: mut dyn Store, n: i32) -> Write!i32 {
+    try Store.put(mut s, n)
+    let v = try Inspect.peek(s, 1)
+    try Store.clear(mut s)
+    return v catch -2
+}
+
+fn main() {
+    mut c = Cell { value: 5 }
+    print(probe(dyn(Inspect, ref c), 1) catch -3)
+    print(update(dyn(Store, mut c), 25) catch -3)
+    print(probe(dyn(Inspect, ref c), 1) catch -3)
+    let invalid: i32 = -1
+    print(probe(dyn(Inspect, ref c), invalid) catch -3)
+    print(update(dyn(Store, mut c), -7) catch -3)
+    print(c.value, live_allocations())
+}
+
+test "inherited defaults distinguish nested errors and keep writes on failure" {
+    mut c = Cell { value: 5 }
+    assert_equal(try probe(dyn(Inspect, ref c), 1), 5)
+    assert_equal(try update(dyn(Store, mut c), 25), 25)
+    assert_equal(c.value, 0)
+    assert_equal(try probe(dyn(Inspect, ref c), 1), -2)
+    let invalid: i32 = -1
+    assert_equal(probe(dyn(Inspect, ref c), invalid) catch -3, -3)
+    assert_equal(update(dyn(Store, mut c), -7) catch -3, -3)
+    assert_equal(c.value, -7)
+}

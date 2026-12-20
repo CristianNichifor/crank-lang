@@ -60,7 +60,47 @@ trait Shape: Reset { fn area(self: ref Self) -> i32 }
 type Circle { a: i32 }
 impl Shape for Circle { fn area(self: ref Self) -> i32 { return self.a } }
 """ + CONSUME + "fn main() { let c = Circle { a: 10 } print(consume(dyn(Shape, ref c))) }"
-        self.rejected(source, "E228")  # no concrete override for the second slot
+        lines = []
+        Interpreter(self.compile(source), lines.append).run()
+        self.assertEqual(lines, ["10"])
+
+    def test_imported_default_and_override_keep_declaring_trait_and_error(self):
+        library = """pub error Missing { Empty }
+pub trait Value { fn value(self: ref Self) -> Missing!i32 { return 12 } }
+pub type Plain { n: i32 }
+pub type Custom { n: i32 }
+impl Value for Plain {}
+impl Value for Custom {
+    fn value(self: ref Self) -> Missing!i32 { fail Missing.Empty }
+}
+"""
+        ir = self.compile("""import lib.{Missing, Value, Plain, Custom}
+fn read(v: ref dyn Value) -> Missing!i32 { return Value.value(v) }
+fn main() {
+    let a = Plain { n: 1 }
+    let b = Custom { n: 2 }
+    print(read(dyn(Value, ref a)) catch -1, read(dyn(Value, ref b)) catch -1)
+}
+""", library)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["12 -1"])
+
+    def test_error_slots_preserve_source_checks(self):
+        prefix = """error Missing { Empty }
+type Item { n: i32 }
+trait Value { fn value(self: ref Self) -> Missing!i32 { return 7 } }
+"""
+        self.rejected(prefix + "fn read(v: ref dyn Value) { Value.value(v) } fn main() {}", "E151")
+        self.rejected(prefix + "fn read(v: ref dyn Value) {} fn main() { let x = Item { n: 1 } "
+                      "read(dyn(Value, ref x)) }", "E223")
+        self.rejected(prefix + "fn bad(f: fn(i32) -> Missing!i32) {} fn main() {}", "E711")
+        self.rejected("""error Missing { Empty }
+type Item { n: i32 }
+trait Value { fn value(self: ref Self) -> Missing!Missing!Item }
+fn read(v: ref dyn Value) {}
+fn main() {}
+""", "E228")
 
     def test_method_qualification_and_table_privacy(self):
         base = "trait Shape { fn area(self: ref Self) -> i32 fn radius(self: ref Self) -> i32 }\n"

@@ -68,6 +68,8 @@ def _entry(checker, token, name, concrete, slot, signature):
     call = Node("call", token, children=[Node("name", token, slot.function), receiver, *args])
     adapter = _function(checker, token, name, [_param(token, "$address", _ENV), *params],
                         signature.elem, call)
+    # Typed slots use their full result ABI even when direct calls can specialize.
+    checker.functions[adapter].attrs["indirect_target"] = True
     return Node("function_ref", token, adapter)
 
 

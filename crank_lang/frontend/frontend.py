@@ -2859,8 +2859,14 @@ class Checker(ViewTypes):
                 self.valid_type(ty.elem, node)
             return
         if is_function_type(ty):
+            result = ty.elem
+            if ty.args and ty.args[0].name == ENV_POINTER:
+                # Compiler-generated dispatch slots retain typed error boundaries.
+                # Source function values cannot name the erased environment type.
+                while result.name == "error":
+                    result = result.elem
             if (any(p.name not in FUNCTION_VALUE_SCALARS or p.elem is not None for p in ty.args)
-                    or not (ty.elem == VOID or (ty.elem.name in FUNCTION_VALUE_SCALARS and ty.elem.elem is None))):
+                    or not (result == VOID or (result.name in FUNCTION_VALUE_SCALARS and result.elem is None))):
                 self.fail("E711", f"Function type {ty} may only take and return scalar values", node,
                           "Function values pass numbers and bool; wrap other data in a direct call.")
             return

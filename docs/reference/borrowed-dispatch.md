@@ -86,9 +86,17 @@ first, followed by local methods in declaration order. Calling through the
 view needs no allocation or type test.
 
 Every method must be object-safe, take by-value scalar arguments after its
-receiver, return a scalar or void and require no capability. Each needs a
-concrete implementation, including overrides of defaults. The function
-receiving the view must be ordinary and non-generic. Exclusive views are call-scoped.
+receiver and require no capability. The result can be a scalar or void,
+including either wrapped in one or more typed error results. Handle each
+layer with the usual `try` or `catch`. In the [fallible store example](../../tests/pass/dyn-fallible.crk),
+`try Inspect.peek(s, offset)` propagates a `Write` error and leaves a
+`Read!i32` for the caller to handle.
+
+A slot selects the same implementation as a direct call on the concrete
+record. A matching override takes precedence over a default body, including
+for inherited methods. A generic implementation is specialized for the
+concrete receiver. The function receiving the view must be ordinary and
+non-generic. Exclusive views are call-scoped.
 Neither kind can be copied into another binding, stored in a container,
 returned, captured or sent to a task.
 

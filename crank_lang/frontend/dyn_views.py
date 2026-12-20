@@ -36,11 +36,14 @@ def _declare_view(checker, p):
         _, receiver, *params = method.attrs["params"]
         if receiver.attrs["mutable"] and not exclusive:
             checker.fail("E228", "A mut Self method requires a mut dyn parameter", p)
+        payload = method.attrs["return"]
+        while payload.name == "error":
+            payload = payload.elem
         if (method.attrs["using"] or method.attrs.get("mut_return")
-                or method.attrs["return"] != VOID and method.attrs["return"].name not in _PLAIN_SCALARS
+                or payload != VOID and payload.name not in _PLAIN_SCALARS
                 or any(a.attrs.get("readonly") or a.attrs["mutable"] or a.attrs["type"].name not in _PLAIN_SCALARS
                        for a in params)):
-            checker.fail("E228", "A borrowed trait view requires a method with scalar arguments and scalar or void result", p)
+            checker.fail("E228", "A borrowed trait view requires a method with scalar arguments and a scalar or void result payload", p)
     checker.dyn_views[view.name] = _ordered_methods(checker, trait, slots)
     if view.name not in checker.records:
         dyn_lowering.declare(checker, view, exclusive)
@@ -146,8 +149,6 @@ def argument(checker, param, arg, args, params):
             _validate_target(table, slot)
     except ValueError as exc:
         checker.fail("E223", f"Cannot borrow {concrete} as {source_name(trait)}: {exc}", arg)
-    if any(slot.bindings for slot in table.slots):
-        checker.fail("E228", "A borrowed trait view needs a concrete method implementation", arg)
     maker = dyn_lowering.maker(checker, view, table, arg.token)
     arg.children = [Node("name", arg.token, maker), loan if exclusive else place]
     arg.attrs["dyn_made"] = True
