@@ -2,6 +2,7 @@ module core.net
 
 import "base:cleanup"
 import "core:host"
+import "core:net_address"
 
 pub error Error {
     NotGranted = "no connected stream granted",
@@ -9,6 +10,8 @@ pub error Error {
     WriteFailed = "connection write failed",
     CloseFailed = "connection close failed",
     UnexpectedEof = "connection ended before the requested bytes arrived",
+    OpenFailed = "connection setup failed",
+    TimedOut = "connection setup timed out",
 }
 
 pub type Connection { private access: host.NetworkAccess }
@@ -16,8 +19,59 @@ impl cleanup.MustConsume for Connection {}
 
 /// Consume the host and claim its single preconnected stream.
 export fn take(system: host.Host) -> Error!Connection {
-    if host_net_take() != 0 { fail Error.NotGranted }
-    return Connection { access: host.take_network(move system) }
+    return claim(move system, host_net_take(), 0)
+}
+
+// Never write a setup request on a preconnected stream, or let a plain
+// take expose the control channel. A mismatched claim consumes the grant.
+fn claim(system: host.Host, kind: i32, expected: i32) -> Error!Connection {
+    if kind < 0 { fail Error.NotGranted }
+    if kind != expected {
+        let access = host.take_network(move system)
+        let ignored = host_net_close(host.network_handle(ref access))
+        fail Error.NotGranted
+    } else {
+        return Connection { access: host.take_network(move system) }
+    }
+}
+
+/// Request one TCP connection to the exact numeric peer granted at launch.
+export fn dial(system: host.Host, peer: net_address.Endpoint) -> Error!Connection {
+    return request(move system, 1, peer, peer)
+}
+
+/// Bind and listen once. Only the first peer may satisfy the exact grant.
+export fn accept_once(system: host.Host, local: net_address.Endpoint, peer: net_address.Endpoint) -> Error!Connection {
+    return request(move system, 2, local, peer)
+}
+
+fn request(system: host.Host, operation: u8, local: net_address.Endpoint, peer: net_address.Endpoint) -> Error!Connection {
+    mut connection = try claim(move system, host_net_take(), 1)
+    negotiate(mut connection, operation, local, peer) catch |why| {
+        discard(move connection)
+        fail why
+    }
+    return move connection
+}
+
+// Fixed-size frame on dedicated pipes. Each endpoint has a length byte,
+// network-order octets and zero padding. Dial leaves the local slot empty.
+fn negotiate(connection: mut Connection, operation: u8, local: net_address.Endpoint, peer: net_address.Endpoint) -> Error!void {
+    mut frame = [39]u8 { repeat 0 }
+    frame[0] = operation
+    let size = net_address.encode_endpoint(peer, mut frame[2..20]) catch 0
+    frame[1] = size as u8
+    if operation == 2 {
+        let local_size = net_address.encode_endpoint(local, mut frame[21..39]) catch 0
+        frame[20] = local_size as u8
+    }
+    mut count: usize = 0
+    try write_all(mut connection, frame, mut count)
+    mut status = [1]u8 { 0 }
+    try read_exact(mut connection, mut status, mut count)
+    if status[0] == 1 { fail Error.NotGranted }
+    if status[0] == 2 { fail Error.TimedOut }
+    if status[0] != 0 { fail Error.OpenFailed }
 }
 
 /// Read at most into.len bytes. A zero result on nonempty input means EOF.

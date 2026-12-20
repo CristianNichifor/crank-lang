@@ -317,6 +317,7 @@ class Interpreter:
         self.stream_reader = None
         self.byte_writer = byte_writer
         self.network_grant = self.network_connection = None
+        self.network_request = False
         import os as host_os
         # Host data for os.args / os.env; embedders may replace both before run().
         self.program_args = ()
@@ -1555,7 +1556,7 @@ class Interpreter:
         if name == "host_net_take":
             if self.network_grant is None or self.network_connection is not None: return -1
             self.network_connection, self.network_grant = self.network_grant, None
-            return 0
+            return int(self.network_request)
         if name in {"host_net_close", "host_net_read", "host_net_write"}:
             if self.network_connection is None: return -1
             reader, writer = self.network_connection

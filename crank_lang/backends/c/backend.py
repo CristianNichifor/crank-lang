@@ -3959,6 +3959,8 @@ class CBackend(NativeBoundsFacts):
             if getattr(self, "_network_pipes", None) is not None:
                 source, sink = self._network_pipes
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
+                if self._network_request:
+                    header += "#define UNI_NET_REQUEST 1\n"
             header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
@@ -4242,7 +4244,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          _network_pipes=None,
+          _network_pipes=None, _network_request=False,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4406,6 +4408,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                 or _network_pipes[0] == _network_pipes[1]):
             raise ValueError("network grant requires two distinct private native pipe ends")
         emitter._network_pipes = _network_pipes
+        emitter._network_request = _network_request
     emitter.input_roots = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.no_trap = no_trap
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
