@@ -1,0 +1,100 @@
+"""Exercise Windows batch pipe semantics even on builders without Windows."""
+from contextlib import contextmanager
+import io
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+from tools.connected_stream import run
+
+
+class WindowsBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.batch = run.EndpointBatch(['127.0.0.1:8000', '127.0.0.1:8001'], None)
+        self.child = Mock()
+        self.child.wait.return_value = 0
+        self.stream = Mock()
+        self.stream.recv.return_value = b'abc'
+        self.replies = bytearray()
+
+    def serve(self, data, write=None, timeout=5):
+        source = io.BytesIO(data)
+        self.child.stdout.read.side_effect = source.read
+
+        def available():
+            if source.tell() == len(data):
+                raise BrokenPipeError()
+            return 2
+
+        def short_write(chunk):
+            self.replies.extend(chunk[:1])
+            return 1
+
+        @contextmanager
+        def connect(peer, policy, budget):
+            try:
+                yield self.stream
+            finally:
+                self.stream.close()
+
+        self.child.stdin.write.side_effect = write or short_write
+        with (patch.object(run, 'os') as platform,
+              patch.object(run, '_pipe_available', return_value=available),
+              patch.object(run, 'select', spec=[]),
+              patch.object(run, 'outbound_stream', side_effect=connect) as self.connect):
+            platform.name = 'nt'
+            try:
+                return self.batch.serve(self.child, timeout)
+            finally:
+                platform.set_blocking.assert_not_called()
+
+    def test_fragmented_pipe_and_short_replies_retain_order(self):
+        first, second = [g.frame() for g in self.batch.grants]
+        self.assertEqual(self.serve(first + b'\x03\0\x03\x05' + second + b'\x05'), 0)
+        self.assertEqual(self.replies, b'\0\0\0\x03abc' + bytes(7))
+        self.assertEqual(self.stream.close.call_count, 2)
+        self.assertEqual([call.args[0] for call in self.connect.call_args_list],
+                         [g.peer for g in self.batch.grants])
+        self.child.kill.assert_not_called()
+
+    def test_partial_reply_ends_the_batch_without_status_or_retry(self):
+        def stalled(chunk):
+            if len(self.replies) >= 2:
+                return 0
+            self.replies.extend(chunk[:1])
+            return 1
+
+        first, second = [g.frame() for g in self.batch.grants]
+        with self.assertRaisesRegex(BrokenPipeError, 'no progress'):
+            self.serve(first + b'\x03\0\x03\x05' + second, stalled)
+        self.assertEqual(self.replies, bytes(2))
+        self.assertEqual(self.child.stdin.write.call_count, 3)
+        self.child.stdin.close.assert_called_once()
+        self.stream.close.assert_called_once()
+        self.connect.assert_called_once()
+        self.child.kill.assert_not_called()
+
+    def test_blocked_pipe_released_by_expiry_and_watchdog_joined(self):
+        stopped = threading.Event()
+        workers = []
+
+        def blocked(chunk):
+            if not stopped.wait(5):
+                self.fail('blocking write outlived session watchdog')
+            raise BrokenPipeError()
+
+        def kill():
+            workers.append(threading.current_thread())
+            stopped.set()
+
+        self.child.kill.side_effect = kill
+        with self.assertRaisesRegex(TimeoutError, 'deadline expired'):
+            self.serve(self.batch.grants[0].frame(), blocked, timeout=0.25)
+        self.child.kill.assert_called_once()
+        self.assertFalse(workers[0].is_alive())
+        self.stream.close.assert_called_once()
+        self.child.stdin.write.assert_called_once()
+        self.child.stdin.close.assert_called_once()
+        self.connect.assert_called_once()
+        with self.assertRaisesRegex(PermissionError, 'consumed'):
+            self.batch.serve(self.child, 5)

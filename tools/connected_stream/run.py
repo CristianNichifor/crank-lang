@@ -213,7 +213,7 @@ class EndpointGrant:
 
 
 class EndpointBatch:
-    """One bounded POSIX guest session, one live TCP stream, a fixed grant order."""
+    """One bounded guest session, one live TCP stream, a fixed grant order."""
 
     def __init__(self, peers, local):
         self.grants = tuple(EndpointGrant(peer, local) for peer in peers)
@@ -233,20 +233,49 @@ class EndpointBatch:
                 raise TimeoutError('batch deadline expired')
             return budget
 
+        with ExitStack() as cleanup:
+            writable = None
+            if os.name == 'nt':
+                # Windows poll cannot watch pipe writes. The guest is the
+                # only reader and cannot start children. Terminating it at
+                # the session deadline releases a full synchronous pipe.
+                from threading import Timer
+                expiry = Timer(remaining(), child.kill)
+                expiry.start()
+                cleanup.callback(expiry.join)
+                cleanup.callback(expiry.cancel)
+            else:
+                writable = select.poll()
+                writable.register(child.stdin, select.POLLOUT)
+                os.set_blocking(child.stdin.fileno(), False)
+            try:
+                status = self._serve(child, remaining, writable)
+            except OSError:
+                # A blocked write can wake with BrokenPipeError on expiry.
+                remaining()
+                raise
+            remaining()
+            return status
+
+    def _serve(self, child, remaining, writable):
         read = _request_reader(child.stdout)
-        writable = select.poll()
-        writable.register(child.stdin, select.POLLOUT)
-        os.set_blocking(child.stdin.fileno(), False)
+
+        replying = False
 
         def reply(data):
+            nonlocal replying
+            replying = True
             view = memoryview(data)
             while view:
-                if not writable.poll(math.ceil(1000 * remaining())):
+                if writable is not None and not writable.poll(math.ceil(1000 * remaining())):
                     continue
                 remaining()
                 count = child.stdin.write(view)
                 if count:
                     view = view[count:]
+                elif writable is None:
+                    raise BrokenPipeError('no progress writing a batch reply')
+            replying = False
 
         def receive(size):
             frame = bytearray()
@@ -267,6 +296,8 @@ class EndpointBatch:
                 server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
                 if family == socket.AF_INET6:
                     server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                    server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
                 policy.listener(local, wire(server, server.getsockname()))
                 server.listen(1)
@@ -347,16 +378,16 @@ class EndpointBatch:
             # command after an uncertain transfer. Give the guest time to clean up.
             code = 1 if isinstance(exc, PermissionError) else 2 if isinstance(exc, TimeoutError) else 3
             try:
-                # A deadline can expire partway through a reply. Never append
-                # an error byte that the guest could mistake for TCP payload.
-                if time.monotonic() < deadline:
+                # Never append a status byte to an incomplete reply.
+                if not replying:
+                    remaining()
                     child.stdin.write(bytes([code]))
-            except BrokenPipeError:
+            except (TimeoutError, BrokenPipeError):
                 pass
             child.stdin.close()
             try:
-                child.wait(timeout=min(1, max(0, deadline - time.monotonic())))
-            except subprocess.TimeoutExpired:
+                child.wait(timeout=min(1, remaining()))
+            except (TimeoutError, subprocess.TimeoutExpired):
                 pass
             raise
         return child.wait(timeout=remaining())
@@ -943,7 +974,7 @@ def main():
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (requires --network)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
-                        help='authorize another exact peer in this guest batch (POSIX, up to 7 times)')
+                        help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
                         help='grant a fresh temporary working directory per session (Linux)')
     parser.add_argument('--network', action='store_true',
@@ -1010,8 +1041,8 @@ def main():
     if args.request_bytes is not None and not 0 <= args.request_bytes < 1 << 64:
         parser.error('use a request size between 0 and 18446744073709551615 bytes')
     if args.also_peer:
-        if os.name != 'posix' or not request:
-            parser.error('--also-peer requires POSIX and --guest-dial or --guest-listen')
+        if not request:
+            parser.error('--also-peer requires --guest-dial or --guest-listen')
         if args.request_bytes is not None or args.idle_timeout is not None:
             parser.error('batch requests use --timeout only')
     if not 0 < args.timeout <= 86400:

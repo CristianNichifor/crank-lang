@@ -84,7 +84,8 @@ class BatchOwnershipTests(unittest.TestCase):
                 self.assertEqual(caught.exception.diagnostic.code, code)
 
 
-@unittest.skipUnless(os.name == 'posix' and hasattr(socket, 'MSG_DONTWAIT'), 'POSIX guest endpoint requests')
+@unittest.skipUnless(os.name == 'nt' or (os.name == 'posix' and hasattr(socket, 'MSG_DONTWAIT')),
+                     'Windows or POSIX guest endpoint requests')
 class BatchTests(unittest.TestCase):
     def setUp(self):
         self.resources = ExitStack()
