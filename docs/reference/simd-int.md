@@ -55,9 +55,10 @@ outputs/simd-int/program
 ```
 
 The option covers the three wrapping operations above, whole-vector
-`==` and `!=`, and the [mask comparisons](simd-mask.md) `equal`, `less` and
-`less_equal` on all eight 128-bit integer shapes. Mask comparisons use
-the signedness of the lane type and pack lane zero into the low bit.
+`==` and `!=`, and the [mask operations](simd-mask.md) `equal`, `less`,
+`less_equal` and `select` on all eight 128-bit integer shapes. Mask
+comparisons use the signedness of the lane type and pack lane zero into
+the low bit.
 The option preserves the aggregate ABI, lane order and overflow rules.
 Clang can scalarize operations. Whole-vector comparisons use scalar
 code when Clang lacks vector reduction support.

@@ -1,4 +1,5 @@
 """Cross-check native mask packing against scalar Crank and Python lane comparisons."""
+import json
 import operator
 from pathlib import Path
 import platform
@@ -32,6 +33,12 @@ def mask_program():
                 for name, compare in (("equal", operator.eq), ("less", operator.lt), ("less_equal", operator.le)):
                     lines.append(f"    print(simd_mask.{name}({a}, {b}).bits)")
                     expected.append(sum(compare(x, y) << i for i, (x, y) in enumerate(lanes)))
+                # Select between different values in every lane, including the signed minimum.
+                lane = n - 1
+                mask = f"simd_mask.less({a}, {b})"
+                selected = f"simd_mask.select({mask}, simd.splat({ty}, {n}, {low}), simd.splat({ty}, {n}, {high}))"
+                lines.append(f"    print(simd.extract({selected}, {lane}))")
+                expected.append(low if lanes[lane][0] < lanes[lane][1] else high)
     # Every comparison with NaN is unordered, even against the same input.
     lines.extend(["    let f = simd.splat(f32, 4, f32_from_bits(0x7fc0002a))",
                   "    print(simd_mask.less_equal(f, f).bits)", "}"])
@@ -50,13 +57,48 @@ class NativeMaskTests(unittest.TestCase):
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])
             output = root / "compiled"
-            for enabled, optimize in ((False, True), (True, False), (True, True)):
+            keys = {}
+            modes = ((False, True), (True, False), (True, True), (False, True), (True, True))
+            for enabled, optimize in modes:
                 with self.subTest(native_simd=enabled, optimize=optimize):
                     build(checker, output, target="native", native_artifact="exe", optimize=optimize,
                           native_simd=enabled)
                     emitted = (output / "module.c").read_text()
-                    # 24 integer specializations and one floating-point comparison.
-                    self.assertEqual(emitted.count("vector_size(16)"), 25 if enabled else 0)
+                    # 24 integer comparisons, eight selections and one floating-point comparison.
+                    self.assertEqual(emitted.count("vector_size(16)"), 33 if enabled else 0)
                     self.assertEqual(emitted.count("typedef float u_vector_"), int(enabled))
+                    if optimize:
+                        cache = json.loads((output / ".native-cache/build.json").read_text())
+                        current = {unit["key"] for unit in cache["units"]}
+                        self.assertTrue(current)
+                        for unit in cache["units"]:
+                            self.assertEqual(unit["reused"], enabled in keys)
+                        self.assertEqual(keys.setdefault(enabled, current), current)
                     result = subprocess.check_output([output / host_target().program_name], timeout=30, text=True)
                     self.assertEqual(list(map(int, result.splitlines())), expected)
+
+            self.assertTrue(keys[False].isdisjoint(keys[True]))
+
+
+class MaskProbeTests(unittest.TestCase):
+    def test_blend_must_be_inside_the_correct_specialization(self):
+        from tools.checks.simd_native_probe.masks import check_codegen
+
+        asm = """0000 <select_u8>:
+  0: cmeq v0.16b, v0.16b, #0
+  4: ret
+0010 <select_i8>:
+  10: cmeq v0.16b, v0.16b, #0
+  14: bsl v0.16b, v1.16b, v2.16b
+  18: ret
+"""
+        symbols = {("select", "u8"): "select_u8", ("select", "i8"): "select_i8"}
+        with self.assertRaisesRegex(RuntimeError, r"vector code for select u8"):
+            check_codegen(asm, symbols, "aarch64", True)
+        fixed = asm.replace("  4: ret", "  4: bif v0.16b, v1.16b, v2.16b\n  8: ret")
+        check_codegen(fixed, symbols, "aarch64", True)
+        with self.assertRaisesRegex(RuntimeError, r"scalar code for select u8"):
+            check_codegen(fixed, symbols, "aarch64", False)
+        with self.assertRaisesRegex(RuntimeError, r"vector code for select u8"):
+            check_codegen(fixed.replace("cmeq v0.16b, v0.16b, #0", "cmeq v0.8h, v0.8h, #0", 1),
+                          symbols, "aarch64", True)

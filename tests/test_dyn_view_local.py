@@ -55,6 +55,38 @@ class LocalDynTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.rejected(BIND + body, "E172")
 
+    def test_deferred_write_still_conflicts_with_pending_or_reachable_read(self):
+        for body in (
+                "write(mut first) defer show(item)",
+                "defer show(item) if true { write(mut first) return } defer show(item)",
+                "defer show(item) defer bump(dyn(Add, mut first)) defer show(item)",
+                "defer show(item) if true { defer write(mut first) defer show(item) }",
+                "if true { defer write(mut first) defer show(item) } defer show(item)",
+                "while true { defer write(mut first) defer show(item) continue }",
+                "outer: while true { defer write(mut first) while true { defer show(item) break outer } } show(item)"):
+            with self.subTest(body=body):
+                self.rejected(BIND + body, "E172")
+
+    def test_deferred_read_does_not_end_a_cleanup_guard_loan(self):
+        # Even after print has run, destruction of guard will read the bytes.
+        with self.assertRaises(Fault) as failed:
+            self.checked("""import "base:cleanup"
+trait Change { fn inc(self: mut Self) }
+type Counter { bytes: [2]u8 }
+impl Change for Counter { fn inc(self: mut Self) { self.bytes[0] += 1 } }
+fn bump(c: mut dyn Change) { Change.inc(mut c) }
+type Guard { data: []u8 }
+impl cleanup.Cleanup for Guard { fn cleanup(self: mut Self) { print(self.data[0]) } }
+fn main() {
+    mut first = Counter { bytes: [2]u8 { 1, 2 } }
+    let bytes = first.bytes[0..]
+    let guard = Guard { data: bytes }
+    defer bump(dyn(Change, mut first))
+    defer print(guard.data[0])
+}
+""")
+        self.assertEqual(failed.exception.diagnostic.code, "E715", failed.exception.diagnostic)
+
     def test_local_requires_direct_shared_constructor(self):
         for body in ("mut item: ref dyn Read = dyn(Read, ref first)",
                      "let item: mut dyn Read = dyn(Read, mut first)",

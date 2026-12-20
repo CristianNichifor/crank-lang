@@ -171,9 +171,10 @@ class _InputComponent(_StreamComponent):
         self.bind(self.clock(), 'subscribe-duration', 'timer')
         self.bind(self.poll, 'poll', 'poll')
         self.bind(streams, '[method]input-stream.read', 'read')
-        scratch = (_scratch(MAX_CHUNK, _CHUNK_PAYLOAD, fill=fill, transform=transform is not None) if chunks
+        filtered = transform is not None
+        scratch = (_scratch(MAX_CHUNK, _CHUNK_PAYLOAD, fill=fill, incoming=filtered, transform=filtered) if chunks
                    else _scratch(8, _SCALAR_PAYLOAD))
-        names = self._lower(scratch, fill=fill)
+        names = self._lower(scratch, fill=fill, incoming=filtered)
         if chunks:
             params = [('delay', self.valtype('u64')), ('limit', self.valtype('u32'))]
             # The guest returns the read result address. The lift copies its
@@ -193,8 +194,17 @@ class _InputComponent(_StreamComponent):
                 borrow = self.define(b'\x68' + uleb(self.pollable))
                 params.append(('cancel', sleb(borrow, 33)))
                 result = _CANCEL_RESULT
-            return self._lift(guest, 'host', 'run', params, result, names,
-                              prior_modules=2 if transform is not None else 1, options=[b'\x03\0'])
+            memory = b'\x03\0'
+            if not filtered:
+                return self._lift(guest, 'host', 'run', params, result, names, prior_modules=1, options=[memory])
+            guest_instance = self._instantiate_guest(guest, 'host', names, 2)
+            self._lift_entry(guest_instance, len(names), 'run', params, result, [memory])
+            # A user trap during apply must never strand a stream borrow in
+            # the lifted call, even when the guest has already dropped it.
+            data = List('u8')
+            self._lift_entry(guest_instance, len(names) + 1, 'apply', [('data', self.valtype(data))], data,
+                             [memory, b'\x04' + uleb(self.incoming_allocator)])
+            return self.encode()
         params = [('delay', self.valtype('u64')), ('consume', self.valtype('bool'))]
         return self._lift(guest, 'host', 'run', params, 'u32', names, prior_modules=1)
 
@@ -216,7 +226,7 @@ def encode_fill_reader():
 
 
 def encode_filter(core, *, cancel=False, read_some=False):
-    """Wrap an import-free Crank transform(u8) -> u8 and borrow a held input stream."""
+    """Expose a borrowed read and a separate import-free transform of its bytes."""
     if _imports(core):
         raise ValueError('the stream filter cannot import host functions')
     guest = _guest(chunks=True, fill=True, transform=True, cancel=cancel, read_some=read_some)
@@ -286,15 +296,14 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
 
     # A successful chunk is already in canonical list form at 24. Return
     # zero for that case, or the byte itself in the original scalar probe.
-    # Error codes start above the byte range and follow _READ_ERROR order.
+    # Status codes start above the byte range and share the fill enum order.
     def status(name):
-        return 256 + _READ_ERROR.labels.index(name)
+        return 256 + (_CANCEL_STATUS if cancel else _FILL_STATUS).labels.index(name)
 
     read_status = module.declare_function(('i32', 'i32', 'i32'), 'i32')
     module.define_function(read_status, (), b''.join([
         # Cancellation takes priority over an expired timer and ready data.
-        _return_if(local_get(1) + _i32(4) + OP['i32.and'],
-                   256 + _CANCEL_STATUS.labels.index('cancelled')) if cancel else b'',
+        _return_if(local_get(1) + _i32(4) + OP['i32.and'], status('cancelled')) if cancel else b'',
         _return_if(local_get(1) + _i32(2) + OP['i32.and'], status('deadline')),
         local_get(0) + local_get(2) + OP['i64.extend_i32_u'] + _i32(24) + read,
         _i32(24) + byte + OP['if'] + b'\x40',
@@ -343,24 +352,11 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
             # the request. Copy now, before the next poll reuses the bytes.
             local_get(total) + _i32(32) + load + local_tee(length) + append,
             local_get(total) + local_get(length) + OP['i32.add'] + advance,
-            _i32(256 + _FILL_STATUS.labels.index('complete')) + local_set(mask),
+            _i32(status('complete')) + local_set(mask),
             OP['end'] + OP['end'],
         ])
         finish = (_i32(40) + local_get(total) + store
                   + _i32(44) + local_get(mask) + _i32(256) + OP['i32.sub'] + store + _i32(36))
-        if transform:
-            # Release every host borrow before calling user code. The Crank
-            # export receives bytes in input order, including a short prefix.
-            address = _i32(_FILL_OUTPUT) + local_get(index) + OP['i32.add']
-            finish = b''.join([
-                local_get(total) + OP['if'] + b'\x40',
-                _i32(0) + local_set(index),
-                OP['loop'] + b'\x40',
-                address + address + byte + apply + put,
-                local_get(index) + _i32(1) + OP['i32.add'] + local_tee(index),
-                local_get(total) + OP['i32.lt_u'] + OP['br_if'] + b'\0',
-                OP['end'] + OP['end'], finish,
-            ])
     elif chunks:
         # Keep invalid arguments side-effect free, including no subscription.
         fail = (_i32(24) + _i32(1) + store
@@ -376,8 +372,9 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
         finish = local_get(mask)
     module.define_function(run, ('i32',) * (6 if fill else 4), b''.join([
         check,
-        _i32(0) + acquire + local_tee(stream) + subscribe + store,
+        # Charge stream acquisition and subscription to the same deadline.
         _i32(4) + local_get(0) + timer + store,
+        _i32(0) + acquire + local_tee(stream) + subscribe + store,
         _i32(8) + cancel_handle + store if cancel else b'',
         b'' if fill else poll_once,
         consume,
@@ -386,4 +383,20 @@ def _guest(*, chunks, fill=False, cancel=False, leak_subscription=False, transfo
         b'' if leak_subscription else _i32(0) + load + drop,
         local_get(stream) + close + finish,
     ]))
+    if transform:
+        # Apply the Crank export in place to the host's canonical list copy.
+        # Return the original pointer and length as a canonical list again.
+        entry = module.declare_function(('i32', 'i32'), 'i32', 'apply')
+        module.define_function(entry, (), b''.join([
+            _trap_if(local_get(1) + _i32(MAX_CHUNK) + OP['i32.gt_u']),
+            _i32(36) + local_get(0) + store,
+            _i32(40) + local_get(1) + store,
+            local_get(1) + OP['if'] + b'\x40',
+            OP['loop'] + b'\x40',
+            local_get(0) + local_get(0) + byte + apply + put,
+            local_get(0) + _i32(1) + OP['i32.add'] + local_set(0),
+            local_get(1) + _i32(1) + OP['i32.sub'] + local_tee(1) + OP['br_if'] + b'\0',
+            OP['end'] + OP['end'],
+            _i32(36),
+        ]))
     return module.encode()

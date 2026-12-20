@@ -48,3 +48,33 @@ fn main(host: Host) -> Error!void {
 test "sequential producer and consumer" {
     assert_equal(try exercise(task.sequential(), 32), 2016)
 }
+
+fn send_last(tx: sync.Sender) -> Error!void { try sync.send(tx, 7) }
+
+fn drained(rx: ref sync.Receiver) -> bool {
+    let extra = sync.receive(rx) catch |why| { return why == sync.Error.Closed }
+    return false
+}
+
+test "moving the sender leaves the receiver live until it drains the closed channel" {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let tx = try sync.sender(ch)
+    let rx = try sync.receiver(ch)
+    try send_last(move tx)
+    assert_equal(try sync.receive(rx), 7)
+    assert(drained(rx))
+}
+
+test "a task owns the sender while its peer stays with the caller" {
+    mut heap = system_allocator()
+    let ch = try sync.channel(1, mut heap)
+    let tx = try sync.sender(ch)
+    let rx = try sync.receiver(ch)
+    try task_scope tasks = task.scope(task.sequential(), task.Policy.join_all) {
+        let t = try spawn tasks, send_last(move tx)
+        try task.join(move t)
+    }
+    assert_equal(try sync.receive(rx), 7)
+    assert(drained(rx))
+}

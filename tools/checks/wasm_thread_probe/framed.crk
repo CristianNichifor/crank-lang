@@ -1,0 +1,35 @@
+error SampleError { Omitted = "omitted" }
+
+// Recursive frames keep a different array live across each nested call.
+fn sample(index: u32, depth: u32) -> SampleError!u32 {
+    let marker = index + depth
+    let values = [64]u32 { repeat marker }
+    mut slot = (index % 64) as usize
+    if depth == 0 {
+        if index == 61000 { slot = index as usize }
+        let value = values[slot]
+        if index % 31 == 0 { fail SampleError.Omitted }
+        return value
+    }
+    let value = try sample(index, depth - 1)
+    assert_equal(values[slot], value + depth)
+    return value
+}
+
+export extern "C" fn contribution(index: u32) -> u32 {
+    mut depth: u32 = 2
+    if index == 60000 { depth = 512 }
+    let value = sample(index, depth) catch 0
+    return value * value + 1
+}
+
+test "nested worker contribution" {
+    assert_equal(contribution(7), 50)
+    assert_equal(contribution(31), 1)
+    assert_equal(contribution(64), 4097)
+    assert_equal(contribution(65535), 4294836226)
+}
+
+test "checked worker indexing" traps index_out_of_bounds { print(contribution(61000)) }
+
+test "checked worker multiplication" traps integer_overflow { print(contribution(65536)) }

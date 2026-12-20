@@ -10,6 +10,7 @@ from crank_lang.backends.c.backend import CBackend
 from crank_lang.frontend.frontend import core_module_path, expression_children
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.host_uses import HostUses
+from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
 
 
@@ -81,6 +82,16 @@ def validate(ir):
     if any(total % width for width, total in counts.items()):
         raise ValueError('incomplete task group')
 
+    scalar_fields = LANGUAGE_INTEGERS | {'bool'}
+
+    def plain_record(ty):
+        # Task frames may copy these records directly. Keep owners, nested
+        # borrows and atomic storage out of the by-value representation.
+        record = ir.records.get(ty.name)
+        return (record is not None and record.kind == 'type'
+                and all(field.attrs['type'].name in scalar_fields for field in record.children)
+                and not affine(ty, ir.records))
+
     def check_type(ty):
         if ty is None:
             return
@@ -92,7 +103,7 @@ def validate(ir):
             return
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
-        elif ty.name not in LANGUAGE_INTEGERS and ty.name not in {'bool', 'void'}:
+        elif ty.name not in LANGUAGE_INTEGERS and ty.name not in {'bool', 'void'} and not plain_record(ty):
             raise ValueError(f'unsupported task program type {ty}')
 
     for name in sorted(live):

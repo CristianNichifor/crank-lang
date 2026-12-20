@@ -389,14 +389,18 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     },
     // Optional io.files.size(handle), a size or a negative status, and truncate(handle, size as a BigInt).
     file_size(handle) {
-      return io.files?.size ? BigInt(io.files.size(handle)) : -1n;
+      if (!io.files?.size) return -1n;
+      const size = BigInt(synchronous(io.files.size(handle)));
+      // Reject values outside the ABI range before Wasm can wrap them to i64.
+      return size >= 0n && size < (1n << 63n) ? size : -1n;
     },
     file_kind(handle) {
       if (handle < 0) return -1;
       return io.files?.kind ? status(io.files.kind(handle)) : -2;
     },
     file_truncate(handle, size) {
-      return io.files?.truncate ? status(io.files.truncate(handle, BigInt.asUintN(64, size))) : -1;
+      // Wasm passes i64 as signed, so a negative value encodes a length of at least 2^63.
+      return size >= 0n && io.files?.truncate ? status(io.files.truncate(handle, size)) : -1;
     },
     // core.dir: optional io.files.openBeneath(handle, pathBytes, directory), create(handle, pathBytes, how), mode(handle, pathBytes),
     // change(handle, pathBytes, change), rename(handle, fromBytes, toBytes) and list(handle).

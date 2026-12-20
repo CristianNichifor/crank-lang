@@ -1,0 +1,33 @@
+import "core:host"
+import "core:net"
+
+fn exchange(conn: mut net.Connection) -> i32 {
+    mut block = [4]u8 { repeat 255 }
+    mut count: usize = 99
+    net.read_exact(mut conn, mut block[0..0], mut count) catch return 1
+    if count != 0 { return 2 }
+    count = 99
+    net.write_all(mut conn, block[0..0], mut count) catch return 3
+    if count != 0 { return 4 }
+    count = 99
+    net.read_exact(mut conn, mut block, mut count) catch |why| {
+        if count >= block.len or block[count] != 255 { return 5 }
+        if why == net.Error.UnexpectedEof { return 10 + count as i32 }
+        if why == net.Error.ReadFailed { return 20 + count as i32 }
+        return 6
+    }
+    if count != block.len { return 7 }
+    net.write_all(mut conn, view(block), mut count) catch |why| {
+        if why == net.Error.WriteFailed { return 30 + count as i32 }
+        return 8
+    }
+    if count != block.len { return 9 }
+    return 0
+}
+
+fn main(system: host.Host) -> i32 {
+    mut conn = net.take(move system) catch |why| { return 77 }
+    let status = exchange(mut conn)
+    net.close(move conn) catch |why| { return 78 }
+    return status
+}

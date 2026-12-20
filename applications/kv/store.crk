@@ -121,9 +121,8 @@ fn read_whole(file: mut host.FileAccess, into: mut []u8, at: u64) -> fs.Error!vo
     }
 }
 
-// Append the value of key to out, and tell whether there is one. A value that is in
-// the file passes through space, which needs record.LONGEST_VALUE bytes and a little.
-pub fn get(store: ref Store, file: mut host.FileAccess, space: mut Allocator, key: []u8, out: mut Buffer(u8)) -> Error!bool {
+// Append the value of key to out, and tell whether there is one.
+pub fn get(store: ref Store, file: mut host.FileAccess, key: []u8, out: mut Buffer(u8)) -> Error!bool {
     let place = map.get(store.places, key) catch { return false }
     let skipped = record.HEADER + key.len
     let length = place.value as usize
@@ -132,9 +131,12 @@ pub fn get(store: ref Store, file: mut host.FileAccess, space: mut Allocator, ke
         try buffer.append(mut out, store.held[start..start + length])
         return true
     }
-    mut value = try buffer.fill(mut space, length, 0 as u8)
-    try read_whole(mut file, mut value, place.at + skipped as u64)
-    try buffer.append(mut out, value)
+    let start = out.len
+    try buffer.extend(mut out, length, 0 as u8)
+    read_whole(mut file, mut out[start..out.len], place.at + skipped as u64) catch |why| {
+        buffer.truncate(mut out, start)
+        fail why
+    }
     return true
 }
 

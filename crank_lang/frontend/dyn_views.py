@@ -60,15 +60,49 @@ def local(checker, binding):
     init.attrs["dyn_local"] = True
 
 
+def _scalar_argument(node):
+    # The ordinary call checker enforces the scalar type. Only allow operators
+    # that cannot invoke user code (even equality can dispatch to a trait).
+    if node.kind in {"literal", "name"}:
+        return True
+    if node.kind == "prefix" and node.value == "-":
+        return _scalar_argument(node.children[0])
+    if node.kind == "binary" and node.value in {"+", "-", "*", "/", "%"}:
+        return all(_scalar_argument(child) for child in node.children)
+    return False
+
+
 def _exclusive_arguments(checker, arg, args, params):
     # Between creating the erased loan and returning from its consumer, no
     # other argument may hold a place, capture a loan or run another call.
     for sibling, param in zip(args, params):
         if sibling is arg:
             continue
-        if (sibling.kind not in {"literal", "name"} or param.attrs["type"].name not in _PLAIN_SCALARS
+        if (not _scalar_argument(sibling) or param.attrs["type"].name not in _PLAIN_SCALARS
                 or param.attrs.get("readonly") or param.attrs["mutable"]):
-            checker.fail("E171", "Pass only scalar names or literals by value beside a mutable trait view", sibling)
+            checker.fail("E171", "Pass only scalar names, literals or arithmetic by value beside a mutable trait view", sibling)
+
+
+def _shared_argument(arg, param):
+    if arg.kind in {"literal", "name"}: return True
+    if arg.kind != "closure": return False
+    # In a template body the literal has not been expanded yet. Its ref
+    # and copy captures will become names, a mut capture an explicit borrow.
+    from crank_lang.frontend.closures import is_ref_fn_param
+    return is_ref_fn_param(param) and all(c.attrs["mode"] in {"copy", "ref"} for c in arg.attrs["captures"])
+
+
+def arguments(checker, fn, args):
+    """Check sibling syntax before typing or specializing the call.
+
+    A name can become a dereference, a string literal a view() call, and a
+    disallowed operator a folded literal. Specialization removes callbacks.
+    """
+    params = fn.attrs["params"]
+    if len(args) != len(params): return  # ordinary arity diagnostic
+    for param, arg in zip(params, args):
+        if "dyn_trait" in param.attrs:
+            argument(checker, param, arg, args, params)
 
 
 def argument(checker, param, arg, args, params):
@@ -77,7 +111,9 @@ def argument(checker, param, arg, args, params):
     exclusive = param.attrs.get("dyn_mut", False)
     mode = "mut" if exclusive else "ref"
     if arg.attrs.get("dyn_made"): return
-    if exclusive:
+    if exclusive and not arg.attrs.get("dyn_forwarded"):
+        # Like a constructor, an already forwarded argument passed the
+        # syntax check before implicit reads rewrote its siblings.
         _exclusive_arguments(checker, arg, args, params)
         if arg.kind == "prefix" and arg.value == "mut" and arg.children[0].kind == "name":
             # Forward the same loan. Consume the explicit mode once, before
@@ -97,7 +133,7 @@ def argument(checker, param, arg, args, params):
     loan = arg.children[2]
     if loan.kind != "prefix" or loan.value != mode or loan.children[0].kind != "name":
         checker.fail("E171", f"A borrowed trait argument requires {mode} of a named record", loan)
-    if any(a is not arg and a.kind not in {"literal", "name"} for a in args):
+    if not exclusive and any(a is not arg and not _shared_argument(a, p) for a, p in zip(args, params)):
         checker.fail("E171", "Bind other arguments before borrowing a trait receiver", arg)
     place = loan.children[0]
     concrete = checker.lookup(place.value, place).ty
@@ -127,7 +163,7 @@ def receiver_call(checker, call, value, tag):
     if requires_mut != (value is not call.children[1]):
         checker.fail("E228", "Use mut exactly for methods with a mut Self receiver", call)
     if checker.records[binding.ty.name].attrs.get("dyn_mut"):
-        if any(a.kind not in {"literal", "name"} for a in call.children[2:]):
+        if any(not _scalar_argument(a) for a in call.children[2:]):
             checker.fail("E171", "Bind other arguments before calling through a mutable trait view", call)
     call.children[1] = value
     name = dyn_lowering.caller(checker, binding.ty, tag, call.token)

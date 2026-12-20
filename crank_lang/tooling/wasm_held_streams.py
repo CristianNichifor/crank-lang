@@ -150,6 +150,9 @@ class HeldFilter:
                 break
 
             if pending:
+                # The read call has returned and released all borrows. Only
+                # complete frames and short EOF frames reach the transform.
+                pending = _call(self.store, self.reader, 'apply', pending)
                 # Wasmtime's inherited stdout can advertise WASI credit even
                 # when the underlying pipe is full. Wait before borrowing.
                 if self.wait_output is not None:

@@ -191,6 +191,18 @@ def mark_unused_names(body):
 
 ALWAYS_INLINE = "static inline __attribute__((always_inline)) "
 
+# Clang's x86-64 convention keeps the slab in its argument register across a
+# recursive call. Outside optimized System V builds the macro has no effect.
+PRESERVE_RECURSIVE = """#if defined(__clang__) && defined(__x86_64__) && !defined(_WIN32) && defined(__OPTIMIZE__)
+#if __has_attribute(preserve_most)
+#define UNI_PRESERVE_RECURSIVE __attribute__((preserve_most))
+#endif
+#endif
+#ifndef UNI_PRESERVE_RECURSIVE
+#define UNI_PRESERVE_RECURSIVE
+#endif
+"""
+
 
 def float_range_test(value, low, high_exclusive):
     """C test that truncating `value` lands in [low, high_exclusive), with
@@ -667,12 +679,61 @@ class CBackend(NativeBoundsFacts):
             linkage = ALWAYS_INLINE + "__attribute__((unused)) "
         elif linkage and (self.borrowed_lookup(fn) or self.small_predicate(fn)): linkage += "UNI_LOOKUP "
         elif linkage and self.loop_after_fast_path(fn): linkage += "__attribute__((noinline)) "
+        if fn.value in self.preserved_recursive_functions:
+            linkage += "UNI_PRESERVE_RECURSIVE "
         result = self.ctype(fn.attrs['return'])
         if fn.value in self.typed_void_results:
             result = f"UNI_ERES({result})"
         elif fn.value in self.typed_word_results:
             result = f"UNI_CRES({result})"
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
+    @cached_property
+    def preserved_recursive_functions(self):
+        """Direct branching recursion over a shared read-only slab.
+
+        Ordinary calls make the caller keep a copy of the slab pointer and
+        reload the argument before each call. Preserving that argument helps
+        when more than one child is called, with a leaf body containing only
+        slab reads and simple computation. Recursive writers retain the
+        ordinary convention because extra register saves on each leaf can
+        outweigh the moves saved on internal calls.
+        """
+        from crank_lang.semantics.arena_provenance import walk
+
+        if self.profile == "freestanding": return frozenset()
+        candidates = set()
+        for name, fn in self.ir.functions.items():
+            params = fn.attrs["params"]
+            if (not params or name in self.external_functions or name in self.native_shared_functions
+                    or any(fn.attrs.get(key) for key in ("using", "c_symbol", "indirect_target"))):
+                continue
+            # Borrowed parameters are ineligible as function values (E710).
+            slab = params[0].attrs
+            ty = slab["type"]
+            if ty.name != "buffer" or ty.size != "slab" or not slab.get("readonly"):
+                continue
+            result = fn.attrs["return"]
+            if result.name not in INTEGER_TYPES:
+                continue
+            recursive = 0
+            for node in walk(fn):
+                if node.kind != "call": continue
+                callee, args = self.ir.call_parts(node)
+                if callee == "id_index": continue
+                if callee != name: break
+                argument = args[0]
+                if argument.kind == "prefix" and argument.value == "ref":
+                    argument = argument.children[0]
+                if argument.kind != "name" or argument.attrs.get("binding") != slab["binding"]: break
+                recursive += 1
+            else:
+                if recursive >= 2: candidates.add(name)
+        if candidates:
+            # Generated function references must retain the ordinary C ABI.
+            for fn in self.ir.functions.values():
+                candidates.difference_update(node.value for node in walk(fn) if node.kind == "function_ref")
+        return frozenset(candidates)
+
     # Integer argument registers of the x86-64 C calling convention.
     ARGUMENT_REGISTERS = 6
     def passed_buffers(self, fn):
@@ -1435,11 +1496,12 @@ class CBackend(NativeBoundsFacts):
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
         unary = name in {"abs", "square_root"}
+        mask_select = name == "select"
         if name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
         elif not self._native_simd:
             return False
-        elif comparison:
+        elif comparison or mask_select:
             module = "simd_mask"
         elif arithmetic or unary or name in {"select_less", "min", "max"}:
             module = "simd_float"
@@ -1448,11 +1510,12 @@ class CBackend(NativeBoundsFacts):
         if core_module_path(fn.token) != module:
             return False
         params, result = fn.attrs["params"], fn.attrs["return"]
-        if (len(params) != (1 if unary else 2) or fn.attrs.get("using") or fn.value in self.external_functions
+        if (len(params) != (3 if mask_select else 1 if unary else 2)
+                or fn.attrs.get("using") or fn.value in self.external_functions
                 or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
-        vector = params[0].attrs["type"]
-        if (not unary and params[1].attrs["type"] != vector) or (not comparison and result != vector):
+        vector = params[-1].attrs["type"]
+        if (not unary and params[-2].attrs["type"] != vector) or (not comparison and result != vector):
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
@@ -1460,7 +1523,7 @@ class CBackend(NativeBoundsFacts):
             return False
         floating = shape.elem.name in {"f32", "f64"}
         if floating:
-            if module == "simd_int":
+            if module == "simd_int" or mask_select:
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
@@ -1482,7 +1545,21 @@ class CBackend(NativeBoundsFacts):
             bits = " | ".join(f"((({lanes}[{i}]) & 1u) << {i})" for i in range(shape.size))
             self.line(f"return ({self.ctype(result)}){{.f_bits={bits}}};")
         else:
-            if name == "abs":
+            if mask_select:
+                mask, *inputs = inputs
+                width = INTEGER_TYPES[shape.elem.name].bits
+                unsigned = self.ctype(Ty(f"u{width}"))
+                x, y = self.native_vector_inputs(unsigned, *inputs)
+                # Broadcast the mask bits that fit in a lane, then compare each
+                # lane's own flag. A byte vector needs one broadcast per half.
+                bits, flags, selected = (self.fresh(kind) for kind in ("bits", "flags", "selected"))
+                broadcasts = ", ".join(f"({unsigned})({mask}.f_bits >> {i // width * width})"
+                                       for i in range(shape.size))
+                lane_flags = ", ".join(f"{1 << (i % width)}u" for i in range(shape.size))
+                self.line(f"__typeof__({x}) {bits} = {{{broadcasts}}}, {flags} = {{{lane_flags}}};")
+                self.line(f"__typeof__({x}) {selected} = (__typeof__({x}))(({bits} & {flags}) == {flags});")
+                self.line(f"{x} = ({x} & {selected}) | ({y} & ~{selected});")
+            elif name == "abs":
                 # Clear just the sign bit, including for signaling NaNs.
                 width = 32 if shape.elem.name == "f32" else 64
                 unsigned = self.ctype(Ty(f"u{width}"))
@@ -1966,7 +2043,8 @@ class CBackend(NativeBoundsFacts):
                 # Any element may be the one incremented, so the entry test
                 # bounds the largest element (see the slice loop emitter).
                 for item in lhs.children[1:]: visit(item, False)
-                return ("element", lhs.children[0].value), self.SUM_BITS[self.ty(lhs).name], rhs.value
+                array = lhs.children[0]
+                return ("element", array.value, array.attrs.get("binding")), self.SUM_BITS[self.ty(lhs).name], rhs.value
             if (lhs.kind == "name" and rhs.kind == "literal" and type(rhs.value) is int and rhs.value > 0
                     and self.ty(rhs) == self.ty(lhs) and self.SUM_BITS.get(self.ty(lhs).name) in (32, 64)
                     and re.fullmatch(r"u_\w+_\d+", self.env.get(lhs.value, ""))):
@@ -2001,8 +2079,33 @@ class CBackend(NativeBoundsFacts):
                 elif hasattr(item, "kind") and hasattr(item, "attrs"): visit(item, nested)
         for statement in loop.attrs["body"]: visit(statement, False)
         spoiled.add(loop.value)
-        return {name: plan for name, plan in found.items()
-                if (name[1] if isinstance(name, tuple) else name) not in spoiled}
+        # An unsigned step larger than the entire range cannot prove even
+        # one iteration safe and may not fit the generated ULL divisor.
+        return {name: (limit, step, keys) for name, (limit, step, keys) in found.items()
+                if (limit < 0 or step <= limit)
+                and (name[1] if isinstance(name, tuple) else name) not in spoiled}
+    def counter_array_maximum(self, key, previous, source):
+        """Entry maximum for a bounded array of unsigned counters.
+
+        Only the immediately preceding binding in this block qualifies for
+        a constant maximum. A named slice copies its descriptor, whereas
+        evaluating a computed source could already have changed the array.
+        A filled array keeps one child, the maximum of all its copies.
+        """
+        _, name, binding = key
+        if (binding is not None and previous is not None and previous.kind == "bind"
+                and previous.attrs.get("binding") == binding and source.kind == "name"):
+            init = previous.children[0]
+            if init.kind == "array" and init.children and all(
+                    c.kind == "literal" and type(c.value) is int and self.ty(c) == self.ty(init).elem
+                    for c in init.children):
+                return f"{max(c.value for c in init.children)}ULL"
+        array = self.env[name]
+        current, k = self.fresh("top"), self.fresh("index")
+        self.line(f"uni_u64 {current} = 0;")
+        self.line(f"for (uni_u64 {k}=0; {k}<sizeof(({array}).data)/sizeof(({array}).data[0]); ++{k}) "
+                  f"if ((uni_u64)({array}).data[{k}] > {current}) {current} = (uni_u64)({array}).data[{k}];")
+        return current
     call_count_sums = frozenset()
     accumulator_operations = frozenset()
     monotone_differences = frozenset()
@@ -2249,9 +2352,9 @@ class CBackend(NativeBoundsFacts):
             self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
             return self.temporary(ty, f"uni_process_run({words}.data,{self.length(words,self.ty(args[0]))},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
-        # The captured output of a child is an open file (c_process_runtime.h); the chunk is a local array, read in place.
+        # The captured output of a child is an open file (c_process_runtime.h).
         if name == "host_process_read":
-            into=self.place(args[1].children[0])
+            into=self.expr(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
         if name in {"host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
@@ -2728,6 +2831,12 @@ class CBackend(NativeBoundsFacts):
             # One read serves the store, the id and the increment; the store
             # could otherwise alias the length. Measured slower for buffer.push.
             length = self.temporary(Ty("usize"), length)
+            # Both reserve paths cap capacity at UNI_ALLOCATION_LIMIT / sizeof(T).
+            # A slab never grows, so on success the old length is below that
+            # limit. Clang can reuse it when the u32 id widens back to usize.
+            self.line("#ifndef __wasm__")
+            self.line(f"UNI_ASSUME({length} < UNI_ALLOCATION_LIMIT);")
+            self.line("#endif")
         self.line(f"{buffer}->data[{length}] = {offered};")
         self.clear(offered, element)
         if ty.elem != VOID:
@@ -3017,20 +3126,20 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"UNI_ASSUME({expression}.len <= UNI_OBJECT_SIZE_MAX);")
             for node, pointer in getattr(self, "raw_backings", ()):
                 self.line(f"unsigned char *{pointer} = __builtin_alloca_with_align(sizeof({self.ctype(node.attrs['resolved'])}), 128);")
-        previous = None
+        previous_store = None
         pair_context = (file_pair, []) if file_pair is not None else None
         single = None
         if self.task_file_cancel_experiment and file_pair is None:
             from crank_lang.backends.c.task_file_single import single_read, emit_single_read
             single = single_read(body, self)
-        for n in body:
+        for i, n in enumerate(body):
             key = self.scalar_element_store(n)
-            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous else frozenset()
-            previous = key and key[:2]
+            self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
+            previous_store = key and key[:2]
             if single and n is single[0]:
                 emit_single_read(self, single)
             else:
-                self.stmt(n, file_pair=pair_context)
+                self.stmt(n, file_pair=pair_context, previous=body[i - 1] if i else None)
             self.repeated_indexes = frozenset()
         # A block ending in return/break/continue already ran its cleanup on
         # that exit; cleanup emitted after it could never execute.
@@ -3163,7 +3272,7 @@ class CBackend(NativeBoundsFacts):
         self.line(f"{right} = {second}.result;")
         self.line("#endif")
 
-    def stmt(self, n, file_pair=None):
+    def stmt(self, n, file_pair=None, previous=None):
         enclosing = self.trap_site
         if self.no_trap or self.trap_reports: self.trap_site = n
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
@@ -3176,7 +3285,7 @@ class CBackend(NativeBoundsFacts):
         scope = self.scopes.current
         start = scope.mark()
         try:
-            self.emit_statement(n, file_pair=file_pair)
+            self.emit_statement(n, file_pair=file_pair, previous=previous)
             if n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
@@ -3188,7 +3297,7 @@ class CBackend(NativeBoundsFacts):
         if n.kind == "while":
             self.learn_after_loop(n, entry)
 
-    def emit_statement(self, n, file_pair=None):
+    def emit_statement(self, n, file_pair=None, previous=None):
         if file_pair is not None:
             (executor, first, second), frames = file_pair
             if n is first or n is second:
@@ -3398,12 +3507,7 @@ class CBackend(NativeBoundsFacts):
                     terms.append(f"{current} >= {limit}LL && {current} < {-limit}LL && {length} <= {-limit // step}ULL")
                     continue
                 if isinstance(name, tuple):
-                    # An incremented array element: bound the largest one.
-                    array = self.env[name[1]]
-                    current, k = self.fresh("top"), self.fresh("index")
-                    self.line(f"uni_u64 {current} = 0;")
-                    self.line(f"for (uni_u64 {k}=0; {k}<sizeof(({array}).data)/sizeof(({array}).data[0]); ++{k}) "
-                              f"if ((uni_u64)({array}).data[{k}] > {current}) {current} = (uni_u64)({array}).data[{k}];")
+                    current = self.counter_array_maximum(name, previous, source)
                 else:
                     current = f"(uni_u64){self.env[name]}"
                 terms.append(f"{length} <= ({limit}ULL - {current}) / {step}ULL")
@@ -3618,6 +3722,7 @@ class CBackend(NativeBoundsFacts):
                 self.arena_enabled, self.authority_enabled, self.provider_enabled,
                 tuple(self.function_symbols.items()), tuple(sorted(self.external_functions)), self.passed_positions(),
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
+                tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
@@ -3781,6 +3886,8 @@ class CBackend(NativeBoundsFacts):
             # A test runs inside its host, not under main, and crank test asks for the same watch.
             bodies.append("#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
         header=self.runtime_text("c_runtime.h")
+        if self.preserved_recursive_functions:
+            header = PRESERVE_RECURSIVE + header
         if self.memory_limit is not None:
             header = apply_memory_limit("c_runtime.h", header)
         if self.concurrent:
@@ -4721,7 +4828,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
     # After the objects that need them, in command-line order.
-    library_options = [f"-l{item['name']}" for item in libraries]
+    library_options = [item["path"] if native == MACHO and item["name"] == "c" else f"-l{item['name']}"
+                       for item in libraries]
     if getattr(emitter, "uses_random", False):
         library_options += native.random_library()
     if native_artifact != "exe":
@@ -4799,15 +4907,23 @@ def _link_reusing(command, output, *, reusable, published=None):
     edited or replaced output is linked again. Foreign inputs always relink.
     """
     import os
-    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, TOOL_ENV, compiler_limit, content_key, digest_file,
-                                                    host_target, write_atomic)
+    from crank_lang.backends.c.native_build import (COFF, COMPILER_SECONDS, MACHO, TOOL_ENV, compiler_limit,
+                                                    content_key, digest_file, host_target, write_atomic)
     dest = Path(command[command.index("-o") + 1])
+    native = host_target()
+    # ld64 writes object modification times into N_OSO. The object names
+    # already identify their contents, so use deterministic debug maps.
+    # Limit the override to this linker process, including its children.
+    link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            compiler_process.run(command, check=True, capture_output=True, text=True, timeout=COMPILER_SECONDS)
+            compiler_process.run(command, check=True, capture_output=True, text=True,
+                                 timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
-    native = host_target()
+    environment = {name: os.environ.get(name) for name in TOOL_ENV}
+    if link_env is not None:
+        environment["ZERO_AR_DATE"] = link_env["ZERO_AR_DATE"]
     linker = shutil.which(native.system_linker)
     keyed_command = command
     if published is not None:
@@ -4816,7 +4932,7 @@ def _link_reusing(command, output, *, reusable, published=None):
     key = content_key({"format": "unified.native-link.v1", "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
-                       "environment": {name: os.environ.get(name) for name in TOOL_ENV}})
+                       "environment": environment})
     def receipt_for_outputs():
         record = {"key": key, "output": digest_file(dest)}
         if native == COFF:

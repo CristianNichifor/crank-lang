@@ -108,7 +108,7 @@ and `compact` puts a new one in its place.
 
 | What | Where | Why |
 | --- | --- | --- |
-| the value of a `get` on its way from the file | a scratch arena of the longest value, emptied after each line of a batch | one block for all lines |
+| the value of a `get` on its way from the file | the heap-backed output buffer | reads directly into the bytes that will be written to standard output |
 | the sorted keys of `list` and `compact` | an arena of the exact size, from a count of the keys and their bytes | two blocks, gone at once |
 | the index, the records that wait for a write, the new file of `compact` | the heap | they grow, or have no honest fixed bound below 64 MiB; an arena gives no room back |
 
@@ -119,8 +119,8 @@ the value.
 
 ## Against C
 
-`benchmarks/programs/kv/main.c` is the same program in C: the same file, messages, status
-and plan for memory; its first comment lists what differs. `tests/test_kv_benchmark.py`
+`benchmarks/programs/kv/main.c` uses the same file format, messages and exit codes.
+The C port reads file-backed values through a scratch buffer. `tests/test_kv_benchmark.py`
 runs both on the cases of `kv()` in `tools/bench/benchmark_programs.py`, whose answers
 come from the model in `oracle.py`, and compares the stores that they leave. The
 Cachegrind job counts the instructions of both on a batch of 100,000 lines
@@ -128,7 +128,7 @@ Cachegrind job counts the instructions of both on a batch of 100,000 lines
 it does not count. The job fails when the Crank build executes more than 1.25 times
 the instructions of the C port.
 
-A count on one laptop, one run each on that batch (10,000 keys in the store): 76,779,381
+An earlier count on one laptop, one run each on that batch (10,000 keys in the store): 76,779,381
 user-space instructions for the Crank release build and 67,438,009 for the C port, 1.14
 times as many. Both gave the same output and left the same store. The counter of the
 processor gave it, through `tools/icount.c`, not Cachegrind:

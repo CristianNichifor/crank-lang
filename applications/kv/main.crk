@@ -32,8 +32,6 @@ error Failure {
 }
 
 const OUTPUT_BYTES: usize = 65536
-// One value on its way from the file to the output, and what the arena takes for it.
-const SCRATCH_BYTES: usize = record.LONGEST_VALUE + 4096
 
 type Output { held: Buffer(u8) }
 
@@ -94,8 +92,7 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
     match borrow command {
         commands.Command.Get { key } {
-            mut scratch = try arena(mut heap, SCRATCH_BYTES)
-            try say_value(store, mut file, mut scratch, key, mut output)
+            if !try append_value_line(store, mut file, key, mut output) { fail Failure.NoSuchKey }
         }
         _ {
             let room = stores.key_room(mut store)
@@ -111,9 +108,14 @@ fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands
     return flush(host, mut output)
 }
 
-fn say_value(store: ref stores.Store, file: mut core_host.FileAccess, space: mut Allocator, key: []u8, output: mut Output) -> Failure!void {
-    if !try stores.get(store, mut file, mut space, key, mut output.held) { fail Failure.NoSuchKey }
-    try buffer.append(mut output.held, "\n")
+fn append_value_line(store: ref stores.Store, file: mut core_host.FileAccess, key: []u8, output: mut Output) -> Failure!bool {
+    let start = output.held.len
+    if !try stores.get(store, mut file, key, mut output.held) { return false }
+    buffer.push(mut output.held, '\n') catch |why| {
+        buffer.truncate(mut output.held, start)
+        fail why
+    }
+    return true
 }
 
 fn write_store(host: ref core_host.Host, name: []u8, at: ref path.Path, command: ref commands.Command) -> Failure!u64 {
@@ -199,15 +201,13 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
     mut end = try dir.append(host.files, at)
     defer fs.discard(move end)
     mut output = Output { held: try buffer.reserve(u8, mut space, OUTPUT_BYTES) }
-    // Each get reads its value into scratch, which is empty again after the line.
-    mut scratch = try arena(mut space, SCRATCH_BYTES)
     mut missing: u64 = 0
     mut number: u64 = 0
     mut start: usize = 0
     while start < input.len {
         let stop = option.unwrap_or(bytes.index_of_from(input, 10, start), input.len)
         number += 1
-        let found = run_line(input[start..stop], mut store, mut file, mut end, tables, mut scratch, mut output) catch |why| {
+        let found = run_line(input[start..stop], mut store, mut file, mut end, tables, mut output) catch |why| {
             try finish(mut store, mut end)
             try flush(host, mut output)
             try complain(host, number, error_message(why))
@@ -218,7 +218,6 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
             try complain(host, number, error_message(Failure.NoSuchKey))
         }
         if output.held.len >= OUTPUT_BYTES { try flush(host, mut output) }
-        arena_reset(mut scratch)
         start = stop + 1
     }
     try finish(mut store, mut end)
@@ -227,12 +226,9 @@ fn batch(host: ref core_host.Host, at: ref path.Path, store: mut stores.Store, f
 }
 
 fn run_line(line: []u8, store: mut stores.Store, file: mut core_host.FileAccess, end: mut core_host.FileAccess, tables: ref checksum.Tables,
-    space: mut Allocator, output: mut Output) -> Failure!bool {
+    output: mut Output) -> Failure!bool {
     match try commands.from_line(line) {
-        commands.Command.Get { key } {
-            if !try stores.get(store, mut file, mut space, key, mut output.held) { return false }
-            try buffer.append(mut output.held, "\n")
-        }
+        commands.Command.Get { key } { return append_value_line(store, mut file, key, mut output) }
         commands.Command.Set { key, value } { try stores.set(mut store, tables, mut end, key, value) }
         commands.Command.Delete { key } {
             if !stores.has(store, key) { return false }
@@ -266,4 +262,41 @@ fn main(host: core_host.Host) -> Failure!i32 {
     }
     if missing > 0 { return 1 }
     return 0
+}
+
+test "a failed get line preserves earlier output" (system: Host) {
+    let tables = checksum.new_tables()
+    mut heap = system_allocator()
+    mut log = try buffer.reserve(u8, mut heap, 0)
+    try buffer.append(mut log, record.MAGIC)
+    try record.write(tables, mut log, "key", "value", false)
+
+    let at = try path.parse(mut heap, "kv-get-line-test.kv")
+    mut writer = try dir.create_new(system.files, at)
+    defer unlock(system.files, at)
+    defer fs.discard(move writer)
+    try fs.write(mut writer, log)
+    mut reader = try dir.open_read(system.files, at)
+    defer fs.discard(move reader)
+    let opened = try stores.scan(tables, mut reader)
+
+    // One 16-byte buffer fits in this arena. Earlier output and the value will
+    // fill it, so only the newline requires another allocation.
+    mut space = try arena(mut heap, 32)
+    mut bounded = Output { held: try buffer.reserve(u8, mut space, 16) }
+    try buffer.append(mut bounded.held, "prior line\n")
+    let got_line = append_value_line(opened, mut reader, "key", mut bounded) catch |why| why != Failure.OutOfMemory
+    assert(!got_line)
+    assert(bounded.held == "prior line\n")
+
+    mut output = Output { held: try buffer.reserve(u8, mut heap, 0) }
+    assert(try append_value_line(opened, mut reader, "key", mut output))
+    assert(output.held == "value\n")
+    try fs.resize(mut writer, (log.len - 1) as u64)
+    append_value_line(opened, mut reader, "key", mut output) catch |why| {
+        assert(why == Failure.ReadFailed)
+        assert(output.held == "value\n")
+        return
+    }
+    assert(false)
 }

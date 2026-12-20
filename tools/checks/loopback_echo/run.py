@@ -33,10 +33,10 @@ def fixture_policy(family):
 @contextmanager
 def pair(policy, family):
     local = LOOPBACK[family] + bytes(2)
-    with loopback._bound(policy, local, socket.SOCK_STREAM) as (server, listener):
-        outbound = policy.restrict(_NetworkPolicy(outbound=[listener.local]))
-        with loopback._connect(outbound, listener.local) as client, loopback._accept(server, listener) as peer:
-            yield client, peer
+    with loopback._ListenGrant(policy, local).listen() as listener:
+        with loopback._DialGrant(policy, listener.local).dial() as client:
+            with listener.accept(client.local) as peer:
+                yield client, peer
 
 
 def _send(stream, data):

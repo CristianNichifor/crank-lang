@@ -17,18 +17,14 @@ FIXTURE = Path(__file__).resolve().parent / 'fixtures/task-file-single-cancel.cr
 HOST = r'''
 #include <assert.h>
 #include <pthread.h>
+#include <sched.h>
 
 static int writer;
 static uni_cancel_read_wake wake;
 
 static void *interrupt(void *unused) {
     (void)unused;
-    while (!__atomic_load_n(&waiting, __ATOMIC_ACQUIRE)) {
-        struct timespec delay = {0, 1000000};
-        nanosleep(&delay, NULL);
-    }
-    struct timespec delay = {0, 20000000};
-    nanosleep(&delay, NULL);
+    while (!__atomic_load_n(&waiting, __ATOMIC_ACQUIRE)) sched_yield();
     assert(uni_cancel_read_signal(&wake) == 0);
     return NULL;
 }
@@ -44,6 +40,11 @@ int main(int argc, char **argv) {
     deadline.tv_nsec += 50000000;
     if (deadline.tv_nsec >= 1000000000) { deadline.tv_nsec -= 1000000000; ++deadline.tv_sec; }
     uni_task_file_control control = {.wake=&wake, .deadline=mode=='d' ? &deadline : NULL};
+    if (mode=='t') {
+        deadline.tv_sec += 60;
+        expire_on_ready = &deadline;
+        control.deadline = &deadline;
+    }
     if (mode=='f') control.wake = NULL;
     if (mode!='n') uni_task_file_single_requested = &control;
     pthread_t thread;
@@ -56,7 +57,8 @@ int main(int argc, char **argv) {
     if (mode=='c') assert(pthread_join(thread, NULL) == 0);
     assert(!uni_task_file_active.control);
     if (mode=='c' || mode=='r') assert(control.results[0] == UNI_CANCEL_READ_CANCELLED);
-    if (mode=='d') assert(control.results[0] == UNI_CANCEL_READ_DEADLINE);
+    if (mode=='d' || mode=='t') assert(control.results[0] == UNI_CANCEL_READ_DEADLINE);
+    if (mode=='t') assert(waiting && deadline.tv_sec == 0);
     if (mode=='a') assert(control.results[0] == 1);
     if (mode=='f') assert(control.results[0] == UNI_CANCEL_READ_FAILED);
     uni_task_file_single_requested = NULL;
@@ -90,10 +92,15 @@ class SingleFileCancelTests(unittest.TestCase):
         self.assertNotIn('c_task_file_identity.h', emitter.runtime_headers)
         # Observe entry into the two-descriptor wait. Keep the FIFO empty and
         # its writer open until the host read returns, then feed the next read.
+        # In mode t make the byte ready first, then expire the deadline before
+        # the syscall. The ordinary read after the caught error must get Z.
         for marker, code in (
                 ('#define UNI_CANCEL_FILE_READ_SUPPORTED 1',
-                 'UNI_RUNTIME_STORAGE int waiting, resume_writer;\n'),
+                 'UNI_RUNTIME_STORAGE int waiting, resume_writer;\n'
+                 'UNI_RUNTIME_STORAGE struct timespec *expire_on_ready;\n'),
                 ('int ready = poll(waits, 2,', '__atomic_store_n(&waiting, 1, __ATOMIC_RELEASE);\n'),
+                ('if (waits[0].revents & POLLIN)',
+                 'if (expire_on_ready && ready > 0) *expire_on_ready = (struct timespec){0,0};\n'),
                 ('slot.control->results[slot.index] = count;',
                  'if (resume_writer && write(resume_writer, "Z", 1) != 1) uni_trap();\n')):
             self.assertEqual(emitter.native_header.count(marker), 1)
@@ -109,7 +116,8 @@ class SingleFileCancelTests(unittest.TestCase):
                            check=True, timeout=60)
             os.mkfifo(folder / 'held')
             for mode, first in [('c', 'Error.Cancelled\n33'), ('r', 'Error.Cancelled\n33'),
-                                ('d', 'Error.DeadlineExceeded\n33'), ('f', 'Error.ReadFailed\n33'),
+                                ('d', 'Error.DeadlineExceeded\n33'), ('t', 'Error.DeadlineExceeded\n33'),
+                                ('f', 'Error.ReadFailed\n33'),
                                 ('n', '65'), ('a', '65')]:
                 with self.subTest(mode=mode):
                     run = subprocess.run([binary, mode], cwd=folder, capture_output=True, text=True, timeout=10)

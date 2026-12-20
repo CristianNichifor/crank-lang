@@ -1,13 +1,14 @@
 """Private W3 stack experiment for the Direct Wasm binary encoder.
 
 One instance claims one fixed 64 KiB page in fresh, zeroed shared memory.
-The first word is the claim flag. Remaining bytes below STACK_BOTTOM stay
-reserved. No allocator, static data, or production worker entry uses this
-layout. Discard trapped instances and never recycle a slot in live memory.
+The first word is the claim flag. An optional passive image initializes
+the rest of page zero's header once, before other pages can be claimed.
+No allocator or production worker entry uses this layout. Discard trapped
+instances and never recycle a slot in live memory.
 """
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align
 from crank_lang.backends.direct_wasm.wasm_binary import (
-    BLOCK_VOID, OP, const, global_get, global_set, local_get, local_tee,
+    BLOCK_VOID, OP, const, global_get, global_set, local_get, local_tee, memory_init,
 )
 
 
@@ -18,10 +19,18 @@ def _i32(value):
 class WorkerStacks:
     """Install after function imports. Only a successful claim enables frames."""
 
-    def __init__(self, module, slots):
+    def __init__(self, module, slots, *, initial=b''):
+        """With initial bytes, own the module's one passive segment.
+
+        Claim page zero first. Its flag advances from 0 to 1 (initializing)
+        to 2 (published). Other claims fail without reserving their page
+        until they observe 2. Without an image the claim order is free.
+        """
         # Even the last exclusive top must fit the i32 stack pointer.
         if type(slots) is not int or slots < 1 or slots * STACK_TOP >= 1 << 32:
             raise ValueError('Worker stacks must fit the wasm32 address space')
+        if not isinstance(initial, bytes) or len(initial) > STACK_BOTTOM - 4:
+            raise ValueError('Worker image must be bytes that fit the first page header')
         module.declare_memory(slots, slots, experimental_shared_import=True)
         self.pointer = module.declare_global('i32', 0)
         self.bottom = module.declare_global('i32', 0)
@@ -31,15 +40,25 @@ class WorkerStacks:
         # an existing instance's pointer, including during a nested call.
         code = global_get(self.pointer) + reject
         code += local_get(0) + _i32(slots) + OP['i32.ge_u'] + reject
+        if initial:
+            # i32.atomic.load of the caller's claim flag.
+            code += local_get(0) + OP['if'] + BLOCK_VOID
+            code += _i32(0) + b'\xfe\x10\x02\x00' + _i32(2) + OP['i32.ne'] + reject + OP['end']
         code += local_get(0) + _i32(STACK_TOP) + OP['i32.mul'] + local_tee(1)
         # i32.atomic.rmw.cmpxchg at page offset zero. Only one instance can
         # observe a previous value of zero, even when workers race to start.
         code += _i32(0) + _i32(1) + b'\xfe\x48\x02\x00' + reject
+        if initial:
+            module.set_passive_data(initial)
+            code += local_get(0) + OP['i32.eqz'] + OP['if'] + BLOCK_VOID
+            code += _i32(4) + _i32(0) + _i32(len(initial)) + memory_init(module.passive_segment())
+            # Publish only after memory.init, with i32.atomic.store.
+            code += _i32(0) + _i32(2) + b'\xfe\x17\x02\x00' + OP['end']
         code += local_get(1) + _i32(STACK_BOTTOM) + OP['i32.add'] + global_set(self.bottom)
         code += local_get(1) + _i32(STACK_TOP) + OP['i32.add'] + global_set(self.pointer)
         module.define_function(claim, ('i32',), code + _i32(1))
 
-    def enter(self, size, saved):
+    def enter(self, size, saved, *, frame=None):
         """Save the incoming pointer in an i32 local and reserve an aligned frame."""
         size = max(align(size), align(1))
         if size > STACK_TOP - STACK_BOTTOM:
@@ -49,7 +68,8 @@ class WorkerStacks:
         return (global_get(self.pointer) + local_tee(saved)
                 + global_get(self.bottom) + _i32(size) + OP['i32.add'] + OP['i32.lt_u']
                 + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end']
-                + local_get(saved) + _i32(size) + OP['i32.sub'] + global_set(self.pointer))
+                + local_get(saved) + _i32(size) + OP['i32.sub']
+                + (local_tee(frame) if frame is not None else b'') + global_set(self.pointer))
 
     def leave(self, saved):
         """Restore the saved pointer on normal return."""

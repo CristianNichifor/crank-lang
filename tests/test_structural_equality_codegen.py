@@ -5,6 +5,7 @@ from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.frontend.frontend import compile_source
 from tools.checks.conformance import checked
 import test_direct_wasm as direct_tests
+import test_wasm_binary as wasm_binary_tests
 from crank_lang.backends.direct_wasm.wasm_numeric import comparison
 from crank_lang.backends.direct_wasm.wasm_binary import local_get, OP
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS as _WASM_SCALARS
@@ -59,6 +60,33 @@ class StructuralEqualityCodegenTests(unittest.TestCase):
                 decode = float if name in {'f32', 'f64'} else int
                 expected = [{'value': str(int(decode(a) == decode(b)))} for a,b in values]
                 self.assertEqual(actual, expected)
+
+    @unittest.skipUnless(direct_tests.NODE, "Node is not installed")
+    def test_byte_equality_at_linear_memory_end(self):
+        _, _, checker, diagnostics = compile_source('fn main() {}')
+        self.assertEqual(diagnostics, [])
+        backend = DirectWasmBackend(checker)
+        backend.module.declare_memory(1, 1, export='memory')
+        backend.module.export_function('equal', backend.bytes_equality())
+        wasm_binary_tests.EngineTests().run_module(backend.module, """
+const data = new Uint8Array(e.memory.buffer);
+const end = data.length;
+assert.equal(e.equal(end, end, 0n), 1);
+for (let length = 1; length <= 65; ++length) {
+    const left = 129;
+    const right = end - length;
+    for (let i = 0; i < length; ++i) {
+        data[left + i] = data[right + i] = (length + i * 19) & 255;
+    }
+    assert.equal(e.equal(left, right, BigInt(length)), 1, `length ${length}`);
+    assert.equal(e.equal(right, left, BigInt(length)), 1, `length ${length}, reversed`);
+    for (let i = 0; i < length; ++i) {
+        data[right + i] ^= 0x80;
+        assert.equal(e.equal(left, right, BigInt(length)), 0, `length ${length}, difference at ${i}`);
+        data[right + i] ^= 0x80;
+    }
+}
+""")
 
     def test_lengths_effects_padding_and_float_semantics_fixture(self):
         runner = direct_tests.DirectWasmTests()

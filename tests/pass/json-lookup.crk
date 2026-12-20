@@ -58,3 +58,23 @@ test "lookup validates the entire document and every key it examines" {
     bad("{\"\\udfff\":0}", "", json.Error.InvalidUtf8)
     try found("{\"a\":1,\"\\ud800\":0}", "a", "1", json.Kind.Number)
 }
+
+test "lookup checks document grammar before reporting key errors or returning a match" {
+    let invalid_key = [1]u8 { 255 }
+    bad("{\"a\":1} false", "a", json.Error.InvalidSyntax)
+    bad("{\"a\":1,\"later\":[false,]}", "a", json.Error.InvalidSyntax)
+    bad("{\"\\ud800\":0,\"a\":1", "a", json.Error.InvalidSyntax)
+    bad("{\"a\":1,}", invalid_key, json.Error.InvalidSyntax)
+    bad("{\"a\":1}", invalid_key, json.Error.InvalidUtf8)
+    bad([8]u8 { '{', '"', 'a', '"', ':', '1', '}', 255 }, "a", json.Error.InvalidUtf8)
+
+    mut nested = [150]u8 { repeat ' ' }
+    let prefix = view("{\"a\":1,\"later\":")
+    for i in 0..prefix.len { nested[i] = prefix[i] }
+    for i in 0..64 {
+        nested[prefix.len + i] = '['
+        nested[prefix.len + 64 + i] = ']'
+    }
+    nested[prefix.len + 128] = '}'
+    bad(nested, "a", json.Error.NestingLimit)
+}

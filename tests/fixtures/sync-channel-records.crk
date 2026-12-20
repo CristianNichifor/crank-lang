@@ -1,0 +1,225 @@
+// test_task_scope.py appends this private probe to core/sync.crk in a
+// temporary program. This keeps the ring's leases and lifecycle helpers
+// private and leaves the bundled library and scalar channel unchanged.
+
+// Only the cursors commit whole messages. Never copy a live SampleSlot,
+// even when reading just one field. Sample itself has no owners or views.
+type Sample { sequence: u64, check: u64, delta: i16, active: bool }
+type SampleSlot {
+    sequence: atomic.AtomicCell(u64),
+    check: atomic.AtomicCell(u64),
+    delta: atomic.AtomicCell(i16),
+    active: atomic.AtomicCell(bool)
+}
+type SampleChannel { control: [4]atomic.AtomicCell(u64), slots: Buffer(SampleSlot) }
+type SampleSender { lease: SendLease, slots: []SampleSlot }
+type SampleReceiver { lease: ReceiveLease, slots: []SampleSlot }
+
+fn sample_channel(capacity: usize, allocator: mut Allocator) -> Error!SampleChannel {
+    if capacity == 0 or capacity == 18446744073709551615 { fail Error.InvalidCapacity }
+    let count = capacity + 1
+    mut slots = try buffer.reserve(SampleSlot, mut allocator, count)
+    for i in 0..count {
+        let slot = SampleSlot {
+            sequence: atomic.cell(u64, 0), check: atomic.cell(u64, 0),
+            delta: atomic.cell(i16, 0), active: atomic.cell(bool, false)
+        }
+        try buffer.push(mut slots, move slot)
+    }
+    let control = [4]atomic.AtomicCell(u64) {
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
+    }
+    return SampleChannel { control: move control, slots: move slots }
+}
+
+fn sample_sender(ch: ref SampleChannel) -> Error!SampleSender {
+    let cells = view(ch.control)
+    let slots = view(ch.slots)
+    try claim(cells, TX)
+    return SampleSender { lease: SendLease { cells }, slots }
+}
+
+fn sample_receiver(ch: ref SampleChannel) -> Error!SampleReceiver {
+    let cells = view(ch.control)
+    let slots = view(ch.slots)
+    try claim(cells, RX)
+    return SampleReceiver { lease: ReceiveLease { cells }, slots }
+}
+
+fn send_sample(tx: ref SampleSender, value: Sample) -> Error!void {
+    let cells = view(tx.lease.cells)
+    try enter(cells, TX, BUSY)
+    defer store(cells, TX, LIVE)
+    if load(cells, RX) == CLOSED { fail Error.Closed }
+    let tail = load(cells, TAIL) as usize
+    let after = next(tail, tx.slots.len)
+    if after == load(cells, HEAD) as usize { fail Error.Full }
+    atomic.store(tx.slots[tail].sequence, value.sequence, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(tx.slots[tail].check, value.check, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(tx.slots[tail].delta, value.delta, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(tx.slots[tail].active, value.active, atomic.MemoryOrder.sequentially_consistent)
+    store(cells, TAIL, after as u64)
+}
+
+fn receive_sample(rx: ref SampleReceiver) -> Error!Sample {
+    let cells = view(rx.lease.cells)
+    try enter(cells, RX, BUSY)
+    defer store(cells, RX, LIVE)
+    let closed = load(cells, TX) == CLOSED
+    let head = load(cells, HEAD) as usize
+    if head == load(cells, TAIL) as usize {
+        if closed { fail Error.Closed }
+        fail Error.Empty
+    }
+    let value = Sample {
+        sequence: atomic.load(rx.slots[head].sequence, atomic.MemoryOrder.sequentially_consistent),
+        check: atomic.load(rx.slots[head].check, atomic.MemoryOrder.sequentially_consistent),
+        delta: atomic.load(rx.slots[head].delta, atomic.MemoryOrder.sequentially_consistent),
+        active: atomic.load(rx.slots[head].active, atomic.MemoryOrder.sequentially_consistent)
+    }
+    store(cells, HEAD, next(head, rx.slots.len) as u64)
+    return value
+}
+
+fn sample(sequence: u64) -> Sample {
+    return Sample { sequence, check: ~sequence, delta: ((sequence % 65536) as i32 - 32768) as i16, active: sequence % 2 == 1 }
+}
+
+fn check_sample(value: Sample, expected: u64) {
+    assert_equal(value.sequence, expected)
+    assert_equal(value.check, ~expected)
+    assert_equal(value.delta as i32, (expected % 65536) as i32 - 32768)
+    assert_equal(value.active, expected % 2 == 1)
+}
+
+fn sample_error(rx: ref SampleReceiver, expected: Error) -> bool {
+    let value = receive_sample(rx) catch |why| { return why == expected }
+    return false
+}
+
+fn sample_full(tx: ref SampleSender) -> bool {
+    send_sample(tx, sample(42)) catch |why| { return why == Error.Full }
+    return false
+}
+
+fn sample_refused(space: mut Allocator, n: usize, expected: Error) -> bool {
+    let ch = sample_channel(n, mut space) catch |why| { return why == expected }
+    return false
+}
+
+test "invalid and unaffordable record rings leave the arena untouched" {
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let available = arena_remaining(mut space)
+    assert(sample_refused(mut space, 0, Error.InvalidCapacity))
+    assert(sample_refused(mut space, 18446744073709551615, Error.InvalidCapacity))
+    assert(sample_refused(mut space, 256, Error.OutOfMemory))
+    assert_equal(arena_remaining(mut space), available)
+}
+
+test "a partly written record stays invisible before tail publication" {
+    mut heap = system_allocator()
+    let ch = try sample_channel(1, mut heap)
+    let tx = try sample_sender(ch)
+    let rx = try sample_receiver(ch)
+    let cells = view(ch.control)
+    try enter(cells, TX, BUSY)
+    atomic.store(ch.slots[0].sequence, 7, atomic.MemoryOrder.sequentially_consistent)
+    assert(sample_error(rx, Error.Empty))
+    expect_busy(send_sample(tx, sample(99)))
+    store(cells, TX, LIVE)
+
+    try enter(cells, RX, BUSY)
+    try send_sample(tx, sample(8))
+    assert(sample_error(rx, Error.Busy))
+    assert(sample_full(tx))
+    store(cells, RX, LIVE)
+    check_sample(try receive_sample(rx), 8)
+}
+
+test "a one-slot record ring preserves every field through reuse and sender drop" {
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try sample_channel(1, mut space)
+    let live = live_allocations()
+    let remaining = arena_remaining(mut space)
+    let rx = try sample_receiver(ch)
+    if true {
+        let tx = try sample_sender(ch)
+        for i in 0..17 {
+            let seq = i as u64
+            assert(sample_error(rx, Error.Empty))
+            try send_sample(tx, sample(seq))
+            assert(sample_full(tx))
+            check_sample(try receive_sample(rx), seq)
+        }
+        try send_sample(tx, sample(18446744073709551615))
+    }
+    check_sample(try receive_sample(rx), 18446744073709551615)
+    assert_equal(live_allocations(), live)
+    assert_equal(arena_remaining(mut space), remaining)
+    assert(sample_error(rx, Error.Closed))
+}
+
+// Both tasks get a fixed number of attempts. Full and Empty cost one
+// attempt each, so either task can run to completion on its own.
+fn offer_samples(tx: ref SampleSender, attempts: u64) -> Error!u64 {
+    mut sent: u64 = 1
+    for i in 0..attempts {
+        send_sample(tx, sample(sent)) catch |why| {
+            if why == Error.Full { continue }
+            fail why
+        }
+        sent += 1
+    }
+    return sent
+}
+
+fn poll_samples(rx: ref SampleReceiver, attempts: u64) -> Error!u64 {
+    mut received: u64 = 0
+    for i in 0..attempts {
+        let value = receive_sample(rx) catch |why| {
+            if why == Error.Empty { continue }
+            fail why
+        }
+        check_sample(value, received)
+        received += 1
+    }
+    return received
+}
+
+error SampleTestError { include task.Error, include Error }
+
+fn exchange_samples(executor: task.Executor, ch: ref SampleChannel, attempts: u64) -> SampleTestError!u64 {
+    let tx = try sample_sender(ch)
+    let rx = try sample_receiver(ch)
+    try send_sample(tx, sample(0))
+    mut sent: u64 = 0
+    mut received: u64 = 0
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let writer = try spawn tasks, offer_samples(tx, attempts)
+        let reader = try spawn tasks, poll_samples(rx, attempts)
+        sent = try task.join(move writer)
+        received = try task.join(move reader)
+    }
+    try enter(tx.lease.cells, TX, CLOSED)
+    assert(received <= sent)
+    for i in received..sent { check_sample(try receive_sample(rx), i) }
+    assert(sample_error(rx, Error.Closed))
+    return sent
+}
+
+test "record tasks agree on every accepted message with either task first" (host: Host) {
+    mut heap = system_allocator()
+    let ch = try sample_channel(2, mut heap)
+    let sent = try exchange_samples(task.parallel(host), ch, 32)
+    assert(sent >= 2)
+}
+
+fn main(host: Host) -> SampleTestError!void {
+    mut heap = system_allocator()
+    let ch = try sample_channel(2, mut heap)
+    let sent = try exchange_samples(task.parallel(host), ch, 100000)
+    assert(sent >= 2)
+    print(live_allocations())
+}

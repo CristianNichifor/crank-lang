@@ -1,0 +1,86 @@
+module tests.bounded_counter_arrays
+
+fn histogram(data: []u8) -> usize {
+    mut counts = [256]usize { repeat 7 }
+    for byte in data {
+        counts[byte as usize] += 1
+    }
+    return counts[255]
+}
+
+fn pairs(data: []u8) -> u32 {
+    mut counts = [2]u32 { 0, 4294967293 }
+    for byte in data {
+        counts[byte as usize] += 1
+        counts[byte as usize] += 1
+    }
+    return counts[1]
+}
+
+fn wide_steps(data: []u8) -> u64 {
+    mut counts = [2]u64 { repeat 0 }
+    for byte in data {
+        if byte != 0 { counts[0] += 18446744073709551615 }
+        if byte == 1 { continue }
+        counts[0] += 1
+    }
+    return counts[0]
+}
+
+fn seed(counts: mut [2]u32, data: []u8) -> []u8 {
+    counts[1] = 4294967295
+    return data
+}
+
+fn computed(data: []u8) -> u32 {
+    mut counts = [2]u32 { repeat 0 }
+    for byte in seed(mut counts, data) {
+        counts[byte as usize] += 1
+    }
+    return counts[1]
+}
+
+fn changed(data: []u8) -> u32 {
+    mut counts = [2]u32 { repeat 0 }
+    if data.len > 0 { counts[1] = 4294967295 }
+    for byte in data {
+        counts[byte as usize] += 1
+    }
+    return counts[1]
+}
+
+test "filled array and uneven seed" {
+    assert_equal(histogram(view("")), 7)
+    assert_equal(histogram([3]u8 { 255, 0, 255 }), 9)
+    assert_equal(pairs([1]u8 { 1 }), 4294967295)
+    assert_equal(pairs([3]u8 { 0, 0, 1 }), 4294967295)
+}
+
+test "two steps per iteration" traps integer_overflow {
+    print(pairs([2]u8 { 1, 1 }))
+}
+
+test "bounds still checked when the sum fits" traps index_out_of_bounds {
+    print(pairs([1]u8 { 2 }))
+}
+
+test "bounds trap before a later overflow" traps index_out_of_bounds {
+    print(pairs([3]u8 { 1, 2, 1 }))
+}
+
+test "source evaluation may write a counter" traps integer_overflow {
+    print(computed([1]u8 { 1 }))
+}
+
+test "intervening branch may write a counter" traps integer_overflow {
+    print(changed([1]u8 { 1 }))
+}
+
+test "combined step exceeds u64 but individual paths fit" {
+    assert_equal(wide_steps([1]u8 { 0 }), 1)
+    assert_equal(wide_steps([1]u8 { 1 }), 18446744073709551615)
+}
+
+test "combined step exceeds u64 on the taken path" traps integer_overflow {
+    print(wide_steps([1]u8 { 2 }))
+}

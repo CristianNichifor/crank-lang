@@ -156,6 +156,47 @@ class InlineNumericTests(unittest.TestCase):
                     if a != b:
                         self.assertEqual(a, b, case)
 
+    def test_literal_products_at_quotient_boundaries(self):
+        functions, cases, expected = [], [], []
+        for ty in ("u64", "usize", "i64"):
+            bounds = numeric_type(ty).bounds
+            lo, hi = bounds.lower, bounds.upper - 1
+            factors = [0, 1, 2, 10, 3037000500, hi]
+            factors += [lo, -10, -3, -2, -1] if lo < 0 else [1 << 63]
+            for factor in factors:
+                probes = {lo, hi, -1, 0, 1}
+                if factor:
+                    for limit in (lo, hi):
+                        probes.update(limit // factor + step for step in (-1, 0, 1))
+                for body in (f"return x * {factor}", f"return {factor} * x",
+                             f"mut y = x y *= {factor} return y"):
+                    name = f"product{len(functions)}"
+                    functions.append(f'export extern "C" fn {name}(x: {ty}) -> {ty} {{ {body} }}')
+                    for x in sorted(probes):
+                        if bounds.contains(x):
+                            cases.append((name, [str(x)]))
+                            value = x * factor
+                            expected.append({"value": str(value)} if bounds.contains(value) else {"trap": True})
+        checker = self.checked("\n".join(functions))
+        for inline in (True, False):
+            _, results = self.run_backend(checker, inline, cases)
+            for case, result, want in zip(cases, results, expected, strict=True):
+                self.assertEqual(result, want, (inline, case))
+
+    def test_literal_product_captures_effects_and_memory_operand_once(self):
+        checker = self.checked('''
+        fn bump(x: mut i64) -> i64 { x += 1 return x }
+        export extern "C" fn run(x: i64) -> i64 {
+            mut y = x
+            mut a = [1]i64 { 10 * bump(mut y) }
+            a[0] *= -2
+            return a[0] + y
+        }
+        ''')
+        cases = [("run", [str(x)]) for x in (4, (1 << 63) // 20, (1 << 63) // 10, (1 << 63) - 1)]
+        _, results = self.run_backend(checker, True, cases)
+        self.assertEqual(results, [{"value": "-95"}, {"trap": True}, {"trap": True}, {"trap": True}])
+
     def test_plain_operators_need_no_helper_or_call(self):
         parts = []
         for i, ty in enumerate(TYPES):

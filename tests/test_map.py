@@ -262,6 +262,31 @@ fn main() {}
         for engine, got in self.guests(ir, 'hash', cases).items():
             self.assertEqual(got, expected, engine)
 
+    def test_unstable_hash_matches_oracle_across_word_boundaries(self):
+        data = bytes((i * 197 + 31) % 256 for i in range(40))
+        lengths = (0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33)
+        offsets = (0, 1, 5)
+        ir = self.source(f'''import "core:text" as core_text
+export extern "C" fn probe(start: usize, length: usize) -> u64 {{
+    let data = {array(data)}
+    return core_text.hash_bytes_unstable(data[start..start + length])
+}}
+fn main() {{}}
+''', 'hash-boundaries.crk')
+        calls = [('probe', [start, length]) for start in offsets for length in lengths]
+        expected = [oracle(data[start:start + length]) for _, (start, length) in calls]
+        vm = Interpreter(ir)
+        fn = ir.functions[ir.exports['probe']]
+        interpreted = [vm.invoke(fn, {'start': Cell(start), 'length': Cell(length)})
+                       for _, (start, length) in calls]
+        out = self.folder / 'hash-boundaries-native'
+        build(ir, out, optimize=True, target='native')
+        self.assertEqual(interpreted, expected)
+        self.assertEqual(native_calls(out, calls), expected)
+        expected_wasm = [{'value': str(value)} for value in expected]
+        for engine, got in self.guests(ir, 'hash-boundaries', calls).items():
+            self.assertEqual(got, expected_wasm, engine)
+
     def test_forced_collisions_keep_every_entry_correct(self):
         keys = congruent_keys(240)
         absent = congruent_keys(241)[-1]

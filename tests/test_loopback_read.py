@@ -166,6 +166,67 @@ class LoopbackReadTests(unittest.TestCase):
             self.assertEqual(buf, b'a\0')
             self.assertEqual(peer.read_into(buf), 0)
 
+    def test_write_all_joins_real_short_sends_and_final_byte_wins_cancel(self):
+        with self.pair() as (client, peer):
+            writer = client.cancellable_writer()
+            send = socket.socket.send
+            fragments = []
+
+            def partial(stream, data):
+                fragments.append(data)
+                count = send(stream, data[:1])
+                if len(data) == 1:
+                    writer.cancel()
+                return count
+
+            with patch.object(socket.socket, 'send', partial):
+                self.assertEqual(writer.write_all(b'a\0\xff'), 3)
+                with self.assertRaises(CancelledError) as stopped:
+                    writer.write_all(b'd')
+            self.assertEqual(fragments, [b'a\0\xff', b'\0\xff', b'\xff'])
+            self.assertEqual(stopped.exception.bytes_written, 0)
+            client.close()
+            with peer._socket.makefile('rb') as response:
+                self.assertEqual(response.read(), b'a\0\xff')
+
+    def test_write_all_reports_prefix_after_cancel_deadline_or_write_failure(self):
+        for failure, expected in (
+                ('cancel', CancelledError), ('deadline', probe._DeadlineExceeded),
+                ('error', BrokenPipeError), ('zero', ConnectionError)):
+            with self.subTest(failure=failure), self.pair() as (client, peer):
+                deadline = 2_000_000_000
+                start = monotonic_ns()
+                offset = 0
+                writer = client.cancellable_writer(deadline)
+                send = socket.socket.send
+                fragments = []
+
+                def partial(stream, data):
+                    nonlocal offset
+                    fragments.append(data)
+                    if len(fragments) == 1:
+                        count = send(stream, data[:1])
+                        if failure == 'cancel':
+                            writer.cancel()
+                        elif failure == 'deadline':
+                            offset = deadline
+                        return count
+                    if failure == 'error':
+                        raise BrokenPipeError
+                    return 0
+
+                with (patch.object(probe, 'monotonic_ns', lambda: monotonic_ns() - start + offset),
+                      patch.object(socket.socket, 'send', partial),
+                      self.assertRaises(expected) as stopped):
+                    writer.write_all(b'ab')
+                self.assertEqual(stopped.exception.bytes_written, 1)
+                self.assertEqual(fragments, [b'ab'] if failure in ('cancel', 'deadline') else [b'ab', b'b'])
+                self.assertEqual(client._socket.gettimeout(), probe._TIMEOUT)
+                self.assertEqual(client.cancellable_writer().write_all(b'b'), 1)
+                client.close()
+                with peer._socket.makefile('rb') as response:
+                    self.assertEqual(response.read(), b'ab')
+
     def test_busy_stream_refuses_overlapping_transfers_and_close(self):
         with self.pair() as (client, peer):
             writer = client.cancellable_writer()

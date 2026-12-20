@@ -1,6 +1,6 @@
 # Compare binary inputs across four backends
 
-The developer tool `tools/checks/fuzz_differential.py` runs a trusted Crank
+`crank fuzz --replay` runs a trusted Crank
 program with the same stdin on the interpreter, native, Clang Wasm and Direct
 Wasm. It checks stdout byte for byte and compares exit codes or traps.
 An identical trap on all four backends counts as agreement. Stderr, trap
@@ -20,7 +20,7 @@ file in a fresh directory.
 ```sh
 work=$(mktemp -d)
 printf 'abc' > "$work/seed.bin"
-python3 tools/checks/fuzz_differential.py \
+./crank fuzz \
   --replay tests/fixtures/host-stream-read.crk --input "$work/seed.bin" \
   --mutations 16 --mutation-seed 9 > "$work/report.json"
 ```
@@ -34,25 +34,33 @@ to 65,536 bytes. Omitting `--input` starts with empty stdin.
 A campaign tries at most 100 mutations after the baseline. It builds once and
 starts fresh interpreter, native and Wasm executions for each input. A complete
 run above reports 17 agreements. Use `--release` for optimized Clang builds.
+`--steps` sets the interpreter's execution budget for each case and each
+reduction trial. It defaults to 200,000 steps. Reaching the limit yields an
+inconclusive result.
 
 ## Replay a finding
 
 The first divergence, execution error or inconclusive case ends the campaign
-with exit status 1. Its JSON report includes `case` and the exact binary input
-as `input_base64`. A divergence also includes backend groups, statuses and
-base64 stdout. Setup errors, such as a permission refusal, have no input case.
+with exit status 1. The JSON report records the case index and exact binary
+input in `case` and `input_base64`. A divergence also includes backend groups,
+statuses and base64 stdout. Setup errors such as a permission refusal occur
+before any input case.
+
+The `replay` field contains a shell command that reruns the original invocation
+with absolute paths and the same settings. Rerunning a campaign regenerates its
+inputs from the original seed file and mutation seed.
 
 Replay a divergence directly from a saved JSON report of up to 2 MiB.
 Supply the trusted program explicitly. The tool ignores the program path
 in the report and checks the current project's permissions again.
 
 ```sh
-python3 tools/checks/fuzz_differential.py \
+./crank fuzz \
   --replay tests/fixtures/host-stream-read.crk --case "$work/report.json"
 ```
 
-The tool restores the exact stdin bytes and the original debug or release
-mode. It runs one case without regenerating mutations. The new report sets
+The tool restores the exact stdin bytes, interpreter step budget and debug or
+release mode. It runs one case without regenerating mutations. The new report sets
 `reproduced` when the same backends disagree with the same exit codes or
 trap statuses. `exact_match` also requires identical stdout for each backend.
 The command exits 0 if all four backends now agree and 1 if any divergence
@@ -60,7 +68,7 @@ remains, even if it differs from the original finding.
 
 For a larger report or a campaign that ended in an execution error or an
 inconclusive case, extract the input manually. Use the same project, compiler
-and release setting.
+release mode and interpreter step budget.
 
 ```sh
 python3 - "$work/report.json" "$work/failed.bin" <<'PY'
@@ -70,7 +78,7 @@ data = base64.b64decode(report["input_base64"], validate=True)
 with open(sys.argv[2], "xb") as file:
     file.write(data)
 PY
-python3 tools/checks/fuzz_differential.py \
+./crank fuzz \
   --replay tests/fixtures/host-stream-read.crk --input "$work/failed.bin"
 ```
 

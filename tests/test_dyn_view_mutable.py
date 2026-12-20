@@ -36,14 +36,41 @@ class MutableDynTests(unittest.TestCase):
                 ("E171", "mut x = Cell { x: 0 } set(dyn(Set, ref x), 1)"),
                 ("E171", "mut x = Cell { x: 0 } set(dyn(Set, mut x.x), 1)"),
                 ("E171", "mut x = Cell { x: 0 } set(dyn(Set, mut x), x.x)"),
+                ("E171", "mut x = Cell { x: 0 } set(dyn(Set, mut x), 1 + x.x * 2)"),
+                ("E172", "mut x = Cell { x: 0 } let y = ref x.x set(dyn(Set, mut x), y + 1)"),
+                ("E172", "mut x = Cell { x: 0 } let y = mut x.x set(dyn(Set, mut x), 2 * y)"),
                 ("E172", "mut x = Cell { x: 0 } let y = ref x set(dyn(Set, mut x), 1) print(y.x)"),
                 ("E172", "mut x = Cell { x: 0 } let y = mut x set(dyn(Set, mut x), 1) print(y.x)")):
             with self.subTest(body=body):
                 self.reject("fn main() { " + body + " }", code)
 
+    def test_sibling_checks_precede_implicit_reads_and_constant_folding(self):
+        prefix = "fn last(n: i32, s: mut dyn Set) { set(mut s, n) }\n"
+        for code, body in (
+                ("E172", "let y = ref x.x last(y + 1, dyn(Set, mut x))"),
+                ("E172", "let y = mut x.x last(y + 1, dyn(Set, mut x))"),
+                ("E171", "last(~-1, dyn(Set, mut x))"),
+                ("E171", "set(dyn(Set, mut x), ~-1)"),
+                ("E171", "last(x.x, dyn(Set, mut x))")):
+            with self.subTest(body=body):
+                self.reject(prefix + "fn main() { mut x = Cell { x: 0 } " + body + " }", code)
+        self.reject(prefix + "fn relay(s: mut dyn Set) { last(~-1, mut s) } fn main() {}", "E171")
+
+    def test_callback_cannot_disappear_beside_exclusive_loan(self):
+        prefix = """fn one() -> i32 { return 1 }
+fn apply(s: mut dyn Set, f: ref fn() -> i32) { let n = f() set(mut s, n) }
+"""
+        for callback in ("one", "fn () { return 1 }"):
+            with self.subTest(callback=callback):
+                self.reject(prefix + "fn main() { mut x = Cell { x: 0 } apply(dyn(Set, mut x), "
+                            + callback + ") }", "E171")
+        self.reject(prefix + "fn relay(s: mut dyn Set) { apply(mut s, one) } fn main() {}", "E171")
+
     def test_receiver_modes_and_forwarding(self):
         for code, body in (
                 ("E171", "set(s, 1)"),
+                ("E171", "set(mut s, 2 * (other(mut s) + 1))"),
+                ("E171", "Set.write(mut s, -other(mut s))"),
                 ("E228", "Set.write(s, 1)"),
                 ("E171", "let leaked = s"),
                 ("E171", "print(s.env)"),

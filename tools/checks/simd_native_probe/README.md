@@ -97,6 +97,27 @@ On x86-64, LLVM can compare bytes to test all 16-bit lanes or compare
 bit of every lane. For both targets, the scalar wrappers use fewer
 instructions for 32- and 64-bit lanes. Wide comparison stays opt-in.
 
+## Integer mask operations
+
+```sh
+python3 tools/checks/simd_native_probe/masks.py
+python3 tools/checks/simd_native_probe/masks.py --target aarch64-linux-musl
+```
+
+The probe inspects the individual `core:simd_mask` specializations for
+`equal`, `less`, `less_equal` and `select` at each signed and unsigned
+integer shape. It disables inlining and automatic vectorization so each
+instruction can be attributed to the bundled operation. The x86-64 check
+allows the SSE2 sequences that implement 64-bit lane comparisons using
+packed 32-bit halves. The scalar build checks for the absence of the
+packed sequences.
+
+The independent C oracle exhausts the active mask values, sets unused bits,
+checks comparisons at signed minima and across the unsigned high bit, and
+exercises last-lane differences and signed extraction. The local probe
+uses UBSan. The arm64 runner links and executes the same objects it
+inspects.
+
 ## Subtraction and multiplication
 
 The internal hosted native option `experimental_simd_int=True` selects
@@ -113,9 +134,19 @@ python3 tools/checks/simd_native_probe/arithmetic.py --target aarch64-linux-gnu
 
 The probe substitutes each core call in the addition fixture while
 retaining its export names. It checks all eight shapes against an
-independent unsigned C oracle with UBSan on the host. The table shows
-scalar and vector wrapper instruction counts with Clang 22.1.8 at
-`-O2`. Arm64 results cover cross-disassembly only.
+independent unsigned C oracle with UBSan on the host. A second build
+disables inlining and automatic vectorization so the probe can verify
+the instructions in each signed and unsigned specialization. It rejects
+packed arithmetic in scalar builds, requires packed instructions in the
+opt-in builds and checks for two scalar multiplies in each opt-in
+AArch64 64-bit multiplication specialization. A differential executable
+calls both modes and compares them lane by lane with the oracle. The
+inputs rotate extrema, borrows across half-lanes and multiplication
+cross terms through each lane alongside deterministic generated cases.
+
+The table shows scalar and vector aggregate wrapper instruction counts
+with Clang 22.1.8 at `-O2`. The probe writes these counts and the
+per-specialization disassembly results to `arithmetic-report.json`.
 
 | Target | Operation | 8-bit | 16-bit | 32-bit | 64-bit |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -147,14 +178,21 @@ minus one, unsigned wrap and a mismatch in the last lane.
 The floating-point fixture checks rounding, NaNs, signed zeros, subnormals,
 selection and extrema on both lane widths. The runner executes scalar and
 vector builds at `-O0` and `-O2` under QEMU. With automatic vectorization
-disabled it checks the unoptimized guest objects for packed add, subtract,
-multiply and divide on both widths before linking the C runtime.
+disabled it inspects each unoptimized specialization before linking the C
+runtime. Both lane widths must use packed arithmetic, square root, absolute
+value and comparison-based selection. Each minimum and maximum must perform
+a second packed blend for unordered inputs. The same operations in the
+scalar build must stay scalar. These checks require a Zig toolchain with
+the Clang elementwise square root builtin.
 
 The runner also cross-compiles all eight integer shapes in both modes
-for addition, subtraction, multiplication and comparison. It verifies
-the instructions in the slice exports called by the C oracles and
-links the inspected objects with Zig's static musl toolchain. Each
-arithmetic operation checks 256 runtime input pairs per shape.
+for addition, subtraction, multiplication, comparison and mask operations.
+It verifies the instructions in the slice exports for the arithmetic
+and whole-vector comparisons and in the bundled arithmetic and mask
+specializations. It links the inspected objects with Zig's static musl
+toolchain. Each arithmetic operation checks 256 runtime input pairs
+per shape. Subtraction and multiplication also run the differential
+executable with both inspected specialization objects.
 Comparisons check equality and each of 128 single-bit differences.
 A guest must exit successfully and print a completion marker.
 Results and disassemblies are under

@@ -241,3 +241,68 @@ fn main() {
             wasm = subprocess.run(["clang", "--target=wasm32", "-ffreestanding", "-E", "-P", source],
                                   capture_output=True, check=True, timeout=30)
             self.assertNotIn(b"u_vector_", wasm.stdout)
+
+
+class IntegerArithmeticProbeTests(unittest.TestCase):
+    def test_packed_opcode_must_match_each_specialization_and_lane_width(self):
+        from tools.checks.simd_native_probe.arithmetic import check_specializations
+
+        asm = """0000 <signed_word>:
+  00: psubd %xmm0, %xmm1
+0008 <unsigned_word>:
+  08: psubd %xmm0, %xmm1
+"""
+        symbols = {"i32": "signed_word", "u32": "unsigned_word"}
+        check_specializations(asm, symbols, "x86_64", "sub", True)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected packed sub in i32"):
+            check_specializations(asm, symbols, "x86_64", "sub", False)
+        with self.assertRaisesRegex(RuntimeError, "Missing packed sub in u32"):
+            check_specializations(asm.replace("08: psubd", "08: psubq"), symbols, "x86_64", "sub", True)
+
+    def test_arm64_wide_multiply_checks_both_scalar_lanes(self):
+        from tools.checks.simd_native_probe.arithmetic import check_specializations
+
+        asm = """0000 <wide>:
+  00: mul x1, x3, x1
+  04: mul x0, x2, x0
+  08: ret
+"""
+        symbols = {"u64": "wide"}
+        report = check_specializations(asm, symbols, "aarch64", "mul", True)
+        self.assertEqual(len(report["u64"]["scalar_fallback"]), 2)
+        self.assertEqual(report["u64"]["packed"], [])
+        with self.assertRaisesRegex(RuntimeError, "Expected two scalar multiplies in u64"):
+            check_specializations(asm.replace("04: mul", "04: mov"), symbols, "aarch64", "mul", True)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected packed mul in u64"):
+            check_specializations(asm.replace("08: ret", "08: mul v0.2s, v1.2s, v0.2s"),
+                                  symbols, "aarch64", "mul", True)
+
+
+class Arm64FloatProbeTests(unittest.TestCase):
+    def test_packed_instructions_must_belong_to_the_right_specialization(self):
+        from tools.checks.simd_native_probe.arm64 import check_float_ops
+
+        def function(name, shape, *instructions):
+            symbol = f"u_function_core_simd_float_{name}_{'a' if shape == '4s' else 'b'}"
+            return f"0000 <{symbol}>:\n" + "".join(f"  00: deadbeef {op} v0.{width}, v1.{width}\n"
+                                                  for op, width in instructions)
+
+        asm = ""
+        for shape in ("4s", "2d"):
+            for name in ("add", "sub", "mul", "div"):
+                asm += function(name, shape, ("f" + name, shape))
+            asm += function("square_root", shape, ("fsqrt", shape))
+            asm += function("abs", shape, ("and", "16b"))
+            for name in ("select_less", "min", "max"):
+                blends = [("bsl", "16b")] * (1 if name == "select_less" else 2)
+                asm += function(name, shape, ("fcmgt", shape), *blends)
+        check_float_ops(asm, True)
+        with self.assertRaisesRegex(RuntimeError, "scalar build"):
+            check_float_ops(asm, False)
+        with self.assertRaisesRegex(RuntimeError, "lane width for square_root"):
+            check_float_ops(asm.replace("fsqrt v0.2d", "fsqrt v0.4s"), True)
+        with self.assertRaisesRegex(RuntimeError, "packed abs"):
+            check_float_ops(asm.replace("and v0", "mov v0", 1), True)
+        with self.assertRaisesRegex(RuntimeError, "blend count for max"):
+            missing, _, suffix = asm.rpartition("bsl v0")
+            check_float_ops(missing + "mov v0" + suffix + function("unused", "2d", ("bsl", "16b")), True)

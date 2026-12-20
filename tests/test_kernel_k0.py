@@ -170,6 +170,13 @@ class ReproducibleEmissionTests(unittest.TestCase):
         self.assertTrue(passed, summary)
         self.assertEqual(summary, {"fixtures": 2, "differing": [], "skipped": []})
 
+    def test_directory_import_through_a_tracked_symlink_is_compared(self):
+        graph = ROOT / "tests/pass/graph-analyzer.crk"
+        with patch.object(kernel_k0_checks, "corpus", return_value=[graph]):
+            summary, passed = kernel_k0_checks.reproducible(SimpleNamespace(jobs=2))
+        self.assertTrue(passed, summary)
+        self.assertEqual(summary, {"fixtures": 1, "differing": [], "skipped": []})
+
     def test_a_checkout_path_in_the_c_fails(self):
         def leak_path(root, source, output):
             output.mkdir(parents=True)

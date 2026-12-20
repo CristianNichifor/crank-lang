@@ -11,7 +11,7 @@ import unittest
 from crank_lang.backends.direct_wasm.wasm_binary import Module, _read_uleb, call, const, local_get, local_tee
 from crank_lang.backends.shared.wasm_component import encode_component
 from crank_lang.backends.shared.wasm_input_component import (
-    encode_cancellable_reader, encode_chunk_reader, encode_fill_reader, encode_input, input_guest,
+    encode_cancellable_reader, encode_chunk_reader, encode_fill_reader, encode_filter, encode_input, input_guest,
 )
 from crank_lang.backends.shared.wasm_pollable_component import encode_clock, encode_consumer
 
@@ -282,22 +282,35 @@ class WasiResourceImportTests(unittest.TestCase):
         linker = component.Linker(engine)
         events = []
         pollable, stream, error = 77, 78, 79
+        open_delay = subscribe_delay = 0
+        now = deadline = 0
 
         def drop(store, rep):
             events.append(('drop', rep))
 
+        def open_input(store):
+            nonlocal now
+            now += open_delay
+            return component.ResourceHost.own(3, stream)
+
         def timer(store, delay):
+            nonlocal deadline
+            deadline = now + delay
             events.append(('timer', delay))
             return component.ResourceHost.own(2, pollable)
 
         def poll(store, items):
             events.append(('poll', [item.to_host(store).rep for item in items]))
+            if now >= deadline:
+                return [0, 1]
             # Input wins first. Simultaneous readiness on the next poll
             # must stop the loop before a second read.
             return next(readiness)
 
         def subscribe(store, resource):
+            nonlocal now
             self.assertEqual(resource.to_host(store).rep, 3)
+            now += subscribe_delay
             return component.ResourceHost.own(1, pollable)
 
         def read(store, resource, limit):
@@ -316,7 +329,7 @@ class WasiResourceImportTests(unittest.TestCase):
                 interface.add_func('[method]input-stream.subscribe', subscribe)
                 interface.add_func('[method]input-stream.read', read)
             with root.add_instance('wasi:cli/stdin@0.2.3') as interface:
-                interface.add_func('get-stdin', lambda store: component.ResourceHost.own(3, stream))
+                interface.add_func('get-stdin', open_input)
             with root.add_instance('wasi:clocks/monotonic-clock@0.2.3') as interface:
                 interface.add_func('subscribe-duration', timer)
         store = wasmtime.Store(engine)
@@ -340,6 +353,28 @@ class WasiResourceImportTests(unittest.TestCase):
                 if status == 'last-operation-failed':
                     expected.append(('drop', 4))
                 self.assertEqual(events, expected + [('drop', 2), ('drop', 1), ('drop', 3)])
+
+        identity = wasmtime.wat2wasm('(module (func (export "transform") (param i32) (result i32) local.get 0))')
+        borrowed = component.Component(engine, encode_filter(identity))
+        borrow_run = linker.instantiate(store, borrowed).get_func(store, 'run')
+        source = component.ResourceHost.own(3, stream).to_any(store)
+        try:
+            for setup, entry, args in [('open', run, ()), ('subscribe', run, ()),
+                                       ('subscribe', borrow_run, (source,))]:
+                with self.subTest(setup=setup, borrowed=bool(args)):
+                    open_delay = 123 if setup == 'open' else 0
+                    subscribe_delay = 123 if setup == 'subscribe' else 0
+                    events.clear()
+                    readiness = iter([[0]])
+                    reads = iter([b'a'])
+                    result = entry(store, 123, 1, *args)
+                    entry.post_return(store)
+                    self.assertEqual(vars(result), {'status': 'deadline', 'data': b''})
+                    expected = [('timer', 123), ('poll', [1, 2]), ('drop', 2), ('drop', 1)]
+                    self.assertEqual(events, expected if args else expected + [('drop', 3)])
+        finally:
+            source.drop(store)
+        open_delay = subscribe_delay = 0
 
         # Reuse the same host owner across lifted calls. Even simultaneous
         # readiness cannot trigger another read after cancellation.

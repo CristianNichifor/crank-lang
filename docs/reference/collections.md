@@ -118,7 +118,9 @@ allow-unsafe = ["shared"]   # named roots that may contain unsafe or extern
 
 - `crank lock [PATH]` writes `crank.lock` beside `crank.toml`: the SHA-256 of
   every `.crk` file under each named root, hidden folders left out, sorted by
-  root name then path. `project:` is not pinned, and a digest of the bundled
+  root name then path. The scan accepts the suffix in any case and records
+  each file's name exactly as it appears on disk.
+  `project:` is not pinned, and a digest of the bundled
   `base:` and `core:` sources stands in the header. An `origin` line of a
   root is a note for readers and is copied from the previous lock.
   A root on another Windows drive or UNC share has no relative path.

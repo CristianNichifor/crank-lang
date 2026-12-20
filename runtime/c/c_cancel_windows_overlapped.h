@@ -16,9 +16,18 @@ static inline int uni_win_overlapped_read_until(HANDLE wake, HANDLE file, uint8_
     if (stopped) return stopped;
     if (GetFileType(file) != FILE_TYPE_PIPE) return UNI_WIN_PIPE_FAILED;
     if (!capacity) return 0;
+    stopped = uni_win_pipe_check(wake, deadline, &unused);
+    if (stopped) return stopped;
     OVERLAPPED op = {0};
     op.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!op.hEvent) return UNI_WIN_PIPE_FAILED;
+    /* A stop during setup must leave ready data untouched. There is
+       no request to cancel or drain until ReadFile has been issued. */
+    stopped = uni_win_pipe_check(wake, deadline, &unused);
+    if (stopped) {
+        CloseHandle(op.hEvent);
+        return stopped;
+    }
 
     DWORD count = 0;
     if (capacity > 0x40000000u) capacity = 0x40000000u;

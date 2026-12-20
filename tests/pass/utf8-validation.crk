@@ -33,3 +33,24 @@ test "malformed tails report one stable language error" {
     assert(utf8.validate(bad[1..3]) == invalid())
     assert(utf8.validate(bad[2..2]) == success())
 }
+
+test "mixed words preserve valid scalars and reject malformed sequences across byte offsets" {
+    for offset in 1..18 {
+        mut bytes = [22]u8 {
+            255,
+            65, 65, 65, 65, 65, 65, 65, 65, 65, 65,
+            65, 65, 65, 65, 65, 65, 65, 65, 65, 65,
+            255
+        }
+        bytes[offset] = 244
+        bytes[offset + 1] = 143
+        bytes[offset + 2] = 191
+        bytes[offset + 3] = 191
+        assert(utf8.validate(bytes[1..21]) == success())
+        assert(utf8.validate(bytes[1..offset + 3]) == invalid())
+        bytes[offset + 1] = 144
+        assert(utf8.validate(bytes[1..21]) == invalid())
+        bytes[offset] = 128
+        assert(utf8.validate(bytes[1..21]) == invalid())
+    }
+}

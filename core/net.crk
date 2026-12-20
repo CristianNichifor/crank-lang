@@ -8,6 +8,7 @@ pub error Error {
     ReadFailed = "connection read failed",
     WriteFailed = "connection write failed",
     CloseFailed = "connection close failed",
+    UnexpectedEof = "connection ended before the requested bytes arrived",
 }
 
 pub type Connection { private access: host.NetworkAccess }
@@ -33,6 +34,25 @@ export fn write(connection: mut Connection, data: []u8) -> Error!usize {
     let count = host_net_write(data)
     if count <= 0 { fail Error.WriteFailed }
     return count as usize
+}
+
+/// Fill the slice or fail. On every exit received counts the initialized prefix.
+export fn read_exact(connection: mut Connection, into: mut []u8, received: mut usize) -> Error!void {
+    received = 0
+    while received < into.len {
+        let n = try read(mut connection, mut into[received..])
+        if n == 0 { fail Error.UnexpectedEof }
+        received += n
+    }
+}
+
+/// Write the entire slice. On every exit sent counts the bytes accepted by the host.
+export fn write_all(connection: mut Connection, data: []u8, sent: mut usize) -> Error!void {
+    sent = 0
+    while sent < data.len {
+        let n = try write(mut connection, data[sent..])
+        sent += n
+    }
 }
 
 /// Close consumes the connection even if the host reports an error.

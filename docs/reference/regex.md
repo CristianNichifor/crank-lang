@@ -24,8 +24,8 @@ there. For example, `a|aa` on `xaa` returns the range `1..3`. Use
 equal offsets.
 
 For repeated searches, pass the same pattern and complete input to
-`next_match` each time. The cursor holds only a position and an exhaustion
-flag. Offsets and anchors always refer to the original input. The next search
+`next_match` each time. The cursor holds fixed-size search state with no
+borrows. Offsets and anchors always refer to the original input. The next search
 starts at the previous end, advancing one extra byte after an empty match.
 A match may end at the final byte boundary and be followed by one empty
 match there. After that empty match or a failed search the cursor always
@@ -227,17 +227,21 @@ The matcher maintains one reachability state per atom boundary. Each input
 byte visits at most 64 atoms, keeping competing matches in the same state set.
 For `is_match` and `full_match`, an anchored alternative stops as soon as
 all its states become unreachable. Boolean queries use 65 boundary states.
-Offset queries advance all alternatives together. Each atom stores a live
-bit and the earliest start that can consume the next byte there. Once a
-match is found, the search stops when every remaining path starts later.
-For example, finding `z+|a|aa` in a run of `a` bytes only needs the first
-two bytes.
+Offset queries advance all eligible alternatives together. Each atom stores
+the earliest start that can consume the next byte there, or marks that state
+unreachable. Once a match is found, the search stops when every remaining
+path starts later. For example, finding `z+|a|aa` in a run of `a` bytes only
+needs the first two bytes.
 
 For `m` atoms and `n` input bytes, one search takes O((m + 1)(n + 1)) time.
-Each call to `next_match` can still scan all remaining bytes. For example,
-`a|a*b` must rule out a longer match on every suffix of a run of `a` bytes.
-Iterating over every match may therefore take O((m + 1)(n + 1)²) time
-with fixed storage.
+The compiled pattern and cursor each store a 64-bit mask of alternatives.
+When a cursor search reaches the final boundary, subsequent searches skip
+alternatives that never matched anywhere in that suffix. For example,
+`a|a*b` rules out `a*b` in the first search of a run of `a` bytes.
+An alternative that can match later may still need repeated scans.
+For example, `a|a*b?$` can match an empty suffix after a run of `a` bytes
+followed by `c`. Iterating over every match can still take
+O((m + 1)(n + 1)²) time with fixed storage.
 Compilation takes linear time in the raw pattern length. Byte-range expansion
 is bounded by the 256-byte alphabet.
 Neither operation allocates or recurses. The compiled pattern's size is bounded

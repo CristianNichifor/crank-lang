@@ -338,6 +338,28 @@ class GenericDataTests(unittest.TestCase):
                     self.assertEqual(error.code, 'E183')
                     self.assertIn('4096', error.message)
 
+    def test_specialized_storage_limit_checks_nested_branches_and_record_initializers(self):
+        # Box(i32) consumes one level. Wrapping R62 in an array uses
+        # exactly 64 levels, while wrapping R63 requires 65.
+        declarations = BOX + "type R1 { value: Box(i32) }\n"
+        declarations += "".join(f"type R{i} {{ value: R{i - 1} }}\n" for i in range(2, 64))
+        declarations += "type Wrapper { size: usize }\n"
+        cases = (
+            ("if false {} else { let nested: [1]T = [1]T { x } }", "nested"),
+            ("match true { true { let nested: [1]T = [1]T { x } } false {} }", "nested"),
+            ("let wrapper = Wrapper { size: ([1]T { x }).len }", "["),
+        )
+        for body, token in cases:
+            with self.subTest(body=body):
+                generic = declarations + f"fn wrap(comptime T: Type, x: T) {{ {body} }}\n"
+                lower(self.checked(generic + "fn use(x: R62) { wrap(R62, x) }"))
+                checker = self.checked(generic + "fn use(x: R63) { wrap(R63, x) }")
+                with self.assertRaises(Fault) as caught:
+                    lower(checker)
+                diagnostic = caught.exception.diagnostic
+                self.assertEqual((diagnostic.code, diagnostic.token.text), ("E183", token))
+                self.assertEqual(diagnostic.message, "Generic data storage exceeds 64 nested levels")
+
     def test_pure_nominal_payload_preserves_slice_parameter_origin_and_scalar_abi(self):
         from crank_lang.backends.shared.resource_profile import verify_freestanding_wasm
         source = """

@@ -9,7 +9,9 @@ python3 tools/checks/wasm_thread_probe/run.py
 ```
 
 The script builds plain and shared-memory Wasm modules from the same C
-fixture, including a pair linked with a compiled Crank export. It records compiler versions, disassemblies and test results in
+fixture, including a pair linked with a compiled Crank export. It also
+runs a private Direct Wasm pair. It records compiler versions, disassemblies
+and test results in
 `outputs/wave2/wasm-thread-probe/`. The Node process has a 30-second watchdog.
 The Linux x64 and arm64 Wasmtime jobs also run these Node checks and
 archive their outputs with the correctness evidence. Live Chromium and
@@ -137,7 +139,8 @@ at least two adjacent spawns eligible for the compiler's pool. Groups may repeat
 and alternate on one worker and shared memory. Each group must join before
 the next submission, so a spawned job cannot start another group, even
 through helper functions. Use direct,
-nonrecursive functions on integers, booleans, fixed arrays and slices.
+nonrecursive functions on integers, booleans, fixed arrays, slices,
+atomic cells and plain records with integer and boolean fields.
 The runner checks the lowered call graph and task report. It rejects
 host effects beyond thread selection, foreign code, user exports,
 unsupported instructions and types, and programs whose generated C
@@ -412,6 +415,52 @@ On 2026-12-19 the guest passed 50 consecutive invocations with Wasmtime
 project's pinned component runtime unchanged. This check covers a legacy
 host and one submission without a production allocator or pool.
 
+## Private Direct Wasm pair
+
+`direct.py` compiles the freestanding `contribution.crk` export once. The
+ordinary module supplies the sequential result. The probe adds an entry
+to the same encoder module for a caller and one persistent Node worker.
+The export must use no linear memory or host I/O. Only the probe entry
+uses shared memory, with a fixed 64 KiB page per instance.
+
+The caller claims page zero and copies a passive data segment once. Its
+atomic publication enables the worker to claim page one. Each job claims
+a generation-tagged ticket, saves its first index in its own frame, and
+adds one contribution before a two-party barrier. The frame stays live
+until the remaining contributions are complete. Each participant runs
+2–1,024 contributions with a wait of at most five seconds.
+
+`direct.test.mjs` checks the per-page addresses and sequential sum across
+32 consecutive generations and the final generation, 65,535. It rejects
+stale and duplicate requests. A delayed worker loses its ticket on timeout.
+A checked overflow on either participant leaves exactly one contribution
+from that job. The host stops the worker and discards both instances and
+their memory after failure, with no replay.
+
+### Compiled recursive frames
+
+`run.py` also builds [framed.crk](framed.crk) twice. The ordinary module
+supplies a sequential reference. In the shared module every compiled
+function that takes a frame checks the bottom of its claimed page before
+lowering the instance's stack pointer. The module exports only
+`claim_stack` and the ticketed `entry`. An ordinary C export wrapper would
+reset the worker's pointer to the top of page zero.
+
+The recursive helper keeps three 64-word arrays live. Every 31st index
+propagates a typed error through the frames and recovers at the caller.
+After both replies the test checks the arrays in each page and compares
+the sum with the ordinary export and an independent formula. Special
+inputs exercise stack exhaustion, out-of-bounds indexing and checked
+multiplication on either participant after the first addition. The guard
+area stays intact, and a trapped ticket prevents another submission.
+
+The private path accepts a single trusted freestanding `u32` to `u32`
+job. It rejects active data, allocation, host effects, extra entry points
+and frames requiring alignment above 16 bytes or more than one stack.
+Only the structural decoder recognizes the probe's six atomic encodings
+for call renumbering and branch hints. The scalar optimizers and instruction
+profiler still decline them.
+
 ## Remaining W1–W3 work
 
 - Specify the production entry selector, import return semantics, and stack
@@ -430,6 +479,6 @@ host and one submission without a production allocator or pool.
 - Decide which hosts can support production worker startup given the
   legacy WASI interface's limited availability.
 - W2 still needs browser verification in hosted CI and validation on other engines.
-- W3 still needs Direct Wasm shared-memory imports, atomic instructions,
-  stack handling and a synchronized allocator. The probe compiles C with
-  Clang and makes no Direct Wasm or Crank code generation claim.
+- W3 still needs general Direct Wasm task and atomic lowering, shared
+  static storage, over-aligned frames and a synchronized allocator.
+  The private pair has no public runner and leaves ordinary builds unchanged.

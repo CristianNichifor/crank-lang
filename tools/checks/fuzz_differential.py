@@ -20,6 +20,7 @@ import json
 import time
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_STEPS = 200_000
 RECORD = 'type Rec { x: i32, y: i64, z: u8, a: i8, b: i16, c: u16 }'
 ENUM = 'enum Op { Keep, Add(i32), Scale(i64), Mark(Rec) }'
 # A fallible helper (fail/try) and its caller, called from main through catch.
@@ -656,12 +658,12 @@ class Inconclusive(Exception):
     """The program exceeded an interpreter budget; it says nothing about parity."""
 
 
-def interpret(typed, stdin=b''):
+def interpret(typed, stdin=b'', *, steps=DEFAULT_STEPS):
     from crank_lang.frontend.frontend import Fault, error_messages
     from crank_lang.interpreter.runtime import Interpreter, Result
     chunks = []
     vm = Interpreter(typed, lambda text: chunks.append((text + '\n').encode()),
-                     input_reader=io.BytesIO(stdin).read, byte_writer=chunks.append)
+                     limit=steps, input_reader=io.BytesIO(stdin).read, byte_writer=chunks.append)
     try:
         value = vm.run()
         if isinstance(value, Result):
@@ -702,12 +704,12 @@ def native_status(code, stderr, release):
     return f'exit:{code}'
 
 
-def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False):
+def execute_checked(typed, workdir, release, stdin=b'', *, reuse_build=False, steps=DEFAULT_STEPS):
     from crank_lang.backends.c.backend import build
     from crank_lang.backends.c.native_build import host_target
     from tools.checks.conformance import command
     from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-    results = {'interpreter': interpret(typed, stdin)}
+    results = {'interpreter': interpret(typed, stdin, steps=steps)}
     clang = workdir / ('release' if release else 'debug')
     if not reuse_build:
         build(typed, clang, optimize=release)
@@ -954,11 +956,14 @@ def saved_case(path, reduced):
     groups = divergence(expected)
     if not groups or groups != report.get('groups'):
         raise ValueError('saved divergence groups do not match backend results')
-    return stdin, report['release'], expected
+    steps = report.get('steps', DEFAULT_STEPS)
+    if type(steps) is not int or steps < 1:
+        raise ValueError('invalid saved interpreter step limit')
+    return stdin, report['release'], steps, expected
 
 
 def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_failure=False,
-           case_path=None, reduced=False):
+           case_path=None, reduced=False, steps=None):
     """Compile in place to honor project permissions and imports. Run trusted code only."""
     from crank_lang.semantics.host_uses import HostUses
     from tools.checks.conformance import checked
@@ -971,6 +976,9 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         raise ValueError('--mutations must be between 0 and 100')
     if not 0 <= mutation_seed < 1 << 64:
         raise ValueError('--mutation-seed must fit an unsigned 64-bit integer')
+    if steps is not None and (type(steps) is not int or steps < 1):
+        raise ValueError('--steps must be positive')
+    path = path.absolute()
     if path.suffix != '.crk' or not path.is_file():
         raise ValueError('--replay requires a .crk file')
     typed = checked(path)
@@ -983,10 +991,12 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
         raise ValueError('replay supports standard streams only, found: ' + ', '.join(refused))
     stdin = b''
     if case_path is not None:
-        stdin, saved_release, expected = saved_case(case_path, reduced)
+        stdin, saved_release, saved_steps, expected = saved_case(case_path, reduced)
         if release and not saved_release:
             raise ValueError('--release conflicts with the saved debug build')
-        release = saved_release
+        if steps is not None and steps != saved_steps:
+            raise ValueError('--steps conflicts with the saved interpreter step limit')
+        release, steps = saved_release, saved_steps
     elif input_path is not None:
         if not input_path.is_file():
             raise ValueError('--input requires a regular file')
@@ -994,41 +1004,44 @@ def replay(path, input_path, release, *, mutations=0, mutation_seed=0, reduce_fa
             stdin = stream.read(MAX_INPUT + 1)
         if len(stdin) > MAX_INPUT:
             raise ValueError('--input exceeds 65536 bytes')
+    if steps is None:
+        steps = DEFAULT_STEPS
+    report = {'program': str(path), 'release': release, 'steps': steps, 'outcome': 'agreed'}
+    if mutations:
+        report.update(mutation_seed=mutation_seed, mutations=mutations, agreed=0)
     with tempfile.TemporaryDirectory(prefix='fuzz-replay-') as temp:
+        workdir = Path(temp)
+
         def rerun(candidate):
-            return execute_checked(typed, Path(temp), release, candidate, reuse_build=True)
+            return execute_checked(typed, workdir, release, candidate, reuse_build=True, steps=steps)
 
         reduce_with = rerun if reduce_failure else None
-        if not mutations:
-            results = execute_checked(typed, Path(temp), release, stdin)
-            entry = replay_report(path, release, stdin, results, reduce_with)
-            if case_path is not None:
-                # A reduction preserves backend groups and statuses, but stdout may change.
-                entry['reproduced'] = signature(results) == signature(expected)
-                if not reduced:
-                    entry['exact_match'] = results == expected
-            return entry
-        report = {'program': str(path), 'release': release, 'mutation_seed': mutation_seed,
-                  'mutations': mutations, 'outcome': 'agreed', 'agreed': 0}
         for index, data in enumerate(mutate_inputs(stdin, mutations, mutation_seed)):
             try:
                 # The build belongs exclusively to this checked program and temporary directory.
-                results = execute_checked(typed, Path(temp), release, data, reuse_build=index > 0)
-                if divergence(results) is None:
+                results = execute_checked(typed, workdir, release, data, reuse_build=index > 0, steps=steps)
+                if mutations and divergence(results) is None:
                     report['agreed'] += 1
                     continue
-                report.update(replay_report(path, release, data, results, reduce_with))
+                report.update(replay_report(path, release, data, results, reduce_with, steps=steps))
+                if case_path is not None:
+                    # A reduction preserves backend groups and statuses, but stdout may change.
+                    report['reproduced'] = signature(results) == signature(expected)
+                    if not reduced:
+                        report['exact_match'] = results == expected
             except Exception as error:
-                report.update(replay_error(path, error))
-            # Save the exact input even if execution stopped before all backends returned.
-            report.update(case=index, input_base64=base64.b64encode(data).decode('ascii'))
+                # Save the input even if execution stopped before all backends returned.
+                report.update(replay_error(path, error), input_bytes=len(data),
+                              input_base64=base64.b64encode(data).decode('ascii'))
+            if mutations:
+                report['case'] = index
             break
-        return report
+    return report
 
 
-def replay_report(path, release, stdin, results, reduce_with=None):
+def replay_report(path, release, stdin, results, reduce_with=None, *, steps=DEFAULT_STEPS):
     groups = divergence(results)
-    entry = {'program': str(path), 'release': release, 'input_bytes': len(stdin),
+    entry = {'program': str(path), 'release': release, 'steps': steps, 'input_bytes': len(stdin),
              'outcome': 'diverged' if groups else 'agreed', 'groups': groups,
              'results': {name: {'status': result['status'],
                                 'stdout_base64': base64.b64encode(result['output']).decode('ascii')}
@@ -1053,16 +1066,70 @@ def parse_seeds(text):
     return [int(part) for part in text.split(',')]
 
 
+def add_replay_options(parser, mode):
+    mode.add_argument('--replay', type=Path, metavar='FILE', help='compare stdin on a trusted Crank program')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--case', type=Path, help='replay the stdin and settings of a saved divergence report')
+    inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
+    parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
+    parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
+    parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
+    parser.add_argument('--steps', type=int, help='interpreter step limit for --replay (default 200000)')
+
+
+def validate_replay_options(parser, args):
+    if args.replay is None:
+        for option in ('case', 'input', 'mutations', 'steps'):
+            if getattr(args, option) is not None:
+                parser.error(f'--{option} requires --replay')
+    if args.reduced and args.case is None:
+        parser.error('--reduced requires --case')
+    if args.mutation_seed is not None and not args.mutations:
+        parser.error('--mutation-seed requires --mutations')
+
+
+def replay_arguments(args, entry):
+    command = [sys.executable, str(ROOT / 'crank'), 'fuzz', '--replay', str(args.replay.absolute())]
+    for option in ('input', 'case'):
+        path = getattr(args, option)
+        if path is not None:
+            command.extend((f'--{option}', str(path.absolute())))
+    if args.mutations is not None:
+        command.extend(('--mutations', str(args.mutations)))
+    if args.mutation_seed is not None:
+        command.extend(('--mutation-seed', str(args.mutation_seed)))
+    steps = entry.get('steps', args.steps)
+    if steps is not None:
+        command.extend(('--steps', str(steps)))
+    if entry.get('release', args.release):
+        command.append('--release')
+    if args.reduced:
+        command.append('--reduced')
+    if args.minimize:
+        command.append('--minimize')
+    return command
+
+
+def run_replay_cli(parser, args):
+    if not (shutil.which('node') and shutil.which('clang')):
+        parser.error('node and clang are required')
+    try:
+        with redirect_stdout(sys.stderr):
+            entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
+                           mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize,
+                           case_path=args.case, reduced=args.reduced, steps=args.steps)
+    except Exception as error:
+        entry = replay_error(args.replay.absolute(), error)
+    if entry['outcome'] != 'agreed':
+        entry['replay'] = shlex.join(replay_arguments(args, entry))
+    print(json.dumps(entry, indent=2))
+    return 0 if entry['outcome'] == 'agreed' else 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--replay', type=Path, help='execute a trusted Crank program with standard streams only')
-    inputs = parser.add_mutually_exclusive_group()
-    inputs.add_argument('--case', type=Path, help='replay the stdin and build mode of a saved divergence report')
-    parser.add_argument('--reduced', action='store_true', help='use the minimized stdin in --case')
-    inputs.add_argument('--input', type=Path, help='stdin bytes for --replay (up to 65536 bytes)')
-    parser.add_argument('--mutations', type=int, help='try up to 100 stdin edits after the --replay baseline')
-    parser.add_argument('--mutation-seed', type=int, help='unsigned 64-bit seed for --mutations (default 0)')
+    add_replay_options(parser, mode)
     mode.add_argument('--seeds', default='0:50', help='START:STOP range or comma list')
     mode.add_argument('--seed', type=int, help='print and run one seed')
     parser.add_argument('--release', action='store_true', help='optimized Clang builds')
@@ -1072,30 +1139,13 @@ def main(argv=None):
     parser.add_argument('--profile', choices=sorted(GENERATORS), default='mixed',
                         help='mixed programs, check-elision boundaries, or integer SIMD operations')
     args = parser.parse_args(argv)
-    if not (shutil.which('node') and shutil.which('clang')):
-        parser.error('node and clang are required')
-    if args.case is not None and args.replay is None:
-        parser.error('--case requires --replay')
-    if args.reduced and args.case is None:
-        parser.error('--reduced requires --case')
-    if args.input is not None and args.replay is None:
-        parser.error('--input requires --replay')
-    if args.mutations is not None and args.replay is None:
-        parser.error('--mutations requires --replay')
-    if args.mutation_seed is not None and not args.mutations:
-        parser.error('--mutation-seed requires --mutations')
+    validate_replay_options(parser, args)
     if args.replay is not None:
         if args.report or args.jobs != 1 or args.profile != 'mixed':
             parser.error('--replay cannot use --report, multiple jobs or generator profiles')
-        try:
-            with redirect_stdout(sys.stderr):
-                entry = replay(args.replay, args.input, args.release, mutations=args.mutations or 0,
-                               mutation_seed=args.mutation_seed or 0, reduce_failure=args.minimize,
-                               case_path=args.case, reduced=args.reduced)
-        except Exception as error:
-            entry = replay_error(args.replay, error)
-        print(json.dumps(entry, indent=2))
-        return 0 if entry['outcome'] == 'agreed' else 1
+        return run_replay_cli(parser, args)
+    if not (shutil.which('node') and shutil.which('clang')):
+        parser.error('node and clang are required')
     if args.seed is not None:
         source = GENERATORS[args.profile](args.seed)
         if args.minimize:

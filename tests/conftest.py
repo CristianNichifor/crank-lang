@@ -27,7 +27,6 @@ if sys.platform == "darwin":
 WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
 WINDOWS_SEP = "reports paths with backslashes where the test expects /"
 WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
-WINDOWS_RESOURCE = "imports the POSIX-only resource module, directly or through a helper"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
@@ -37,7 +36,6 @@ MACOS_NODE_DIR = "the Node Wasm host requires Linux /proc/self/fd for descriptor
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
-        "tests/test_c_exports.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_ci_reuse_tested_inputs.py": "fakes gh with a POSIX shell script on a ':'-separated PATH; the script runs only on Linux runners",
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
@@ -50,11 +48,26 @@ PLATFORM_GAPS = {
             WINDOWS_NATIVE,
         "tests/test_byte_builder.py::ByteBuilderTests::test_finish_writes_exact_bytes_on_repeated_calls":
             WINDOWS_NATIVE,
+        "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
+        "tests/test_c_export_errors.py::BorderTests": WINDOWS_NATIVE,
+        "tests/test_c_export_errors.py::NativeErrorTests": WINDOWS_NATIVE,
+        "tests/test_c_export_errors.py::WasmErrorTests": "requires Windows Wasm toolchain verification",
         "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
+        "tests/test_c_exports.py::HostTests": WINDOWS_NATIVE,
+        "tests/test_c_exports.py::BorderTests": WINDOWS_NATIVE,
+        "tests/test_c_exports.py::VisibilityTests": WINDOWS_NATIVE,
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_collection_imports.py": WINDOWS_NATIVE + "; also the resource module",
-        "tests/test_collection_roots.py": WINDOWS_NATIVE + "; also the resource module",
+        "tests/test_collection_imports.py::CollectionImportTests::test_four_backends_agree_on_the_fixture":
+            WINDOWS_NATIVE,
+        "tests/test_collection_imports.py::CollectionImportTests::test_base_directory_modules_agree_on_four_backends":
+            WINDOWS_NATIVE,
+        "tests/test_collection_roots.py::CollectionRootTests::test_four_backends_agree_with_a_cli_root":
+            WINDOWS_NATIVE,
+        "tests/test_collection_roots.py::CollectionRootTests::test_semantic_session_hits_after_a_named_root_moves":
+            "embeds native paths in Crank and compares them inside JSON text",
+        "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts":
+            WINDOWS_NATIVE,
         "tests/test_compiler_profile.py::CompilerProfileTests::test_native_cache_counters_and_cli_success":
             WINDOWS_NATIVE,
         "tests/test_compiler_workload.py": WINDOWS_NATIVE,
@@ -95,42 +108,22 @@ PLATFORM_GAPS = {
         "tests/test_threaded_hosts.py": WINDOWS_NATIVE,
         "tests/test_typed_errors.py": WINDOWS_NATIVE,
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
-        # the resource module: 26 entries, 55 failing tests
-        "tests/test_ast_copy.py::AstCopyTests::test_conservative_atomic_memo_mode_preserves_compiled_ir":
-            WINDOWS_RESOURCE,
-        "tests/test_ast_copy.py::AstCopyTests::test_real_generic_and_owner_ir_and_c_match_original_token_copy":
-            WINDOWS_RESOURCE,
-        "tests/test_c_bool_fields.py": WINDOWS_RESOURCE,
-        "tests/test_clone_ast.py::CloneAstTests::test_corpus_ir_and_c_match_deepcopy": WINDOWS_RESOURCE,
-        "tests/test_discovery_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_emitted_c_comparison.py": WINDOWS_RESOURCE,
-        "tests/test_emitted_c_reuse.py": WINDOWS_RESOURCE + "; also not yet traced",
-        "tests/test_export_surface.py": WINDOWS_RESOURCE,
-        "tests/test_function_reuse_benchmark.py": WINDOWS_RESOURCE,
-        "tests/test_incremental_call_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_incremental_pass_skips.py": WINDOWS_RESOURCE,
-        "tests/test_ordinary_scalar_call_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_owned_build.py": WINDOWS_RESOURCE,
-        "tests/test_owned_generic_expansion.py": WINDOWS_RESOURCE,
-        "tests/test_owned_lowering_apps.py": WINDOWS_RESOURCE,
-        "tests/test_python_binding.py": WINDOWS_RESOURCE,
-        "tests/test_recheck_carry.py": WINDOWS_RESOURCE,
-        "tests/test_replay_preflight.py": WINDOWS_RESOURCE,
-        "tests/test_scalar_immutable_replay.py": WINDOWS_RESOURCE,
-        "tests/test_semantic_session.py": WINDOWS_RESOURCE,
-        "tests/test_semantic_session_benchmark.py": WINDOWS_RESOURCE,
-        "tests/test_session_aggregate_fixture.py": WINDOWS_RESOURCE,
-        "tests/test_session_eviction.py": WINDOWS_RESOURCE,
-        "tests/test_session_parse_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_session_retention.py": WINDOWS_RESOURCE,
-        "tests/test_source_check_reuse.py": WINDOWS_RESOURCE,
+        "tests/test_python_binding.py::PythonBinding": WINDOWS_NATIVE,
+        # The Windows runner may lack permission to create symlinks.
+        "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
+            "requires creating file symlinks",
+        "tests/test_semantic_session.py::SemanticSessionTests::test_lazy_import_ignores_timestamp_valid_stale_bytecode":
+            "the copied compiler fixture creates directory symlinks",
+        "tests/test_semantic_session.py::SemanticSessionTests::test_compiler_drift_permanently_invalidates_even_after_restore":
+            "the copied compiler fixture creates directory symlinks",
+        "tests/test_session_eviction.py::SemanticSessionEvictionTests::test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate":
+            "requires creating file symlinks",
         # not yet traced
         "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_the_typed_program_lists_functions_left_out":
             WINDOWS_OTHER,
         "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
         "tests/test_config_resident_measure.py::ResidentMeasurementTests::test_marker_race_does_not_claim_or_write_other_attempt":
             WINDOWS_OTHER,
-        "tests/test_crank_lock.py::LockFileTests::test_lock_records_digest_and_tree": WINDOWS_OTHER,
         "tests/test_emitted_c_bundle_reuse.py::BundleReuseTests::test_environment_strict_rehash_and_metadata_changes_rehash_on_a_hit":
             WINDOWS_OTHER,
         "tests/test_fix_permissions.py": WINDOWS_OTHER,
@@ -147,8 +140,6 @@ PLATFORM_GAPS = {
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # backslash paths
-        "tests/test_ci_phase_driver.py": WINDOWS_SEP,
-        "tests/test_config_resident.py": WINDOWS_SEP,
         "tests/test_edit_reuse.py": WINDOWS_SEP + "; also the native build, CRLF checkout digests",
         "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
         "tests/test_stable_c_names.py": WINDOWS_SEP + "; also the native build",
@@ -188,25 +179,8 @@ PLATFORM_GAPS = {
         "tests/test_fs_metadata.py": WINDOWS_OTHER,
         "tests/test_parse.py": WINDOWS_OTHER,
         "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_unsafe_report.py": WINDOWS_OTHER + "; also backslash paths",
         "tests/test_wasi.py": WINDOWS_OTHER,
-        # the resource module: 13 entries, 22 failing tests
-        "tests/test_c_export_errors.py": WINDOWS_RESOURCE,
-        "tests/test_c_exports_wasm.py": WINDOWS_RESOURCE,
-        "tests/test_generic_compact_parity.py": WINDOWS_RESOURCE,
-        "tests/test_incremental_functions.py::IncrementalFunctionTests::test_leaf_edit_reuses_unrelated_snapshot_and_skips_lowering":
-            WINDOWS_RESOURCE,
-        "tests/test_liveness_sidecar.py": WINDOWS_RESOURCE,
-        "tests/test_liveness_sidecar_project.py": WINDOWS_RESOURCE,
-        "tests/test_owned_lowering.py": WINDOWS_RESOURCE,
-        "tests/test_quick_semantic_benchmark.py": WINDOWS_RESOURCE,
-        "tests/test_scalar_analysis_reuse.py": WINDOWS_RESOURCE,
-        "tests/test_semantic_session_profile.py": WINDOWS_RESOURCE,
-        "tests/test_session_connected_fixture.py": WINDOWS_RESOURCE,
-        "tests/test_session_native_evidence.py": WINDOWS_RESOURCE,
-        "tests/test_wasm_component.py": WINDOWS_RESOURCE,
-        # backslash paths: 3 entries, 15 failing tests
-        "tests/test_emitted_c_session_profile.py": WINDOWS_SEP + "; also the resource module",
+        # backslash paths
         "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
         "tests/test_kv.py": WINDOWS_SEP,
         # Linux-only os calls: 3 entries, 9 failing tests
@@ -215,7 +189,7 @@ PLATFORM_GAPS = {
         "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
     "darwin": {
-        # foreign objects need a Linux ELF target: 61 tests
+        # foreign objects need a Linux ELF target: 62 tests
         "tests/test_c_bool_fields.py::CBoolFieldTests::test_bools_behind_a_c_pointer": "foreign objects need a Linux ELF target",
         "tests/test_c_buffer_interop.py::CBufferInteropTests::test_checksum_write_order_zero_length_and_owner_cleanup": "foreign objects need a Linux ELF target",
         "tests/test_c_export_errors.py::BorderTests::test_calling_back_during_a_foreign_call_traps": "foreign objects need a Linux ELF target",
@@ -238,6 +212,7 @@ PLATFORM_GAPS = {
         "tests/test_c_interop.py::NativeSliceFromTest::test_slice_from_views_c_memory_with_bounds": "foreign objects need a Linux ELF target",
         "tests/test_c_interop.py::NativeSliceTest::test_record_and_scalar_slices_cross_as_pointer_and_count": "foreign objects need a Linux ELF target",
         "tests/test_c_interop.py::NativeWriteTest::test_callback_writes_through_a_c_pointer_with_i64_arguments": "foreign objects need a Linux ELF target",
+        "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "foreign objects need a Linux ELF target",
         "tests/test_c_types.py::CTypesTests::test_char_pointers_cross_in_every_place": "foreign objects need a Linux ELF target",
         "tests/test_c_types.py::CTypesTests::test_edge_values_cross_in_both_directions": "foreign objects need a Linux ELF target",
         "tests/test_native_c_interop.py::NativeScalarCTests::test_all_scalar_abis_and_void_return_in_exe_and_shared": "foreign objects need a Linux ELF target",
@@ -308,19 +283,10 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        # --link-library c looks for libc.so or libc.a; macOS has libSystem: 6 tests
-        "tests/test_c_types.py::CTypesTests::test_a_byte_pointer_is_not_a_char_pointer": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_c_types.py::CTypesTests::test_adding_native_code_needs_extern": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_c_types.py::CTypesTests::test_libc_functions_match_their_headers": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_extern_pointer_address.py::ExternPointerAddressTests::test_native_build_with_pointer_extern_functions_reads_the_address": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_extern_pointer_address.py::ExternPointerAddressTests::test_native_build_with_scalar_extern_functions_reads_the_address": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
-        "tests/test_threaded_hosts.py::PlainPrograms::test_a_program_without_exports_keeps_the_plain_runtime": "--link-library c looks for libc.so or libc.a; macOS has libSystem",
         # clang -shared -nostdlib cannot link a Mach-O shared object: 3 tests
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_no_trap_object_has_no_libc_symbol_and_no_trap": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_range_loop_step_is_proven_on_every_no_trap_target": "clang -shared -nostdlib cannot link a Mach-O shared object",
         "tests/test_kernel_k0.py::NativeFreestandingTests::test_wrapping_shift_kernel_builds_without_traps": "clang -shared -nostdlib cannot link a Mach-O shared object",
-        # cross-compiling to aarch64-linux-gnu needs Linux headers: 2 tests
-        "tests/test_atomics.py::AArch64LoweringTest": "cross-compiling to aarch64-linux-gnu needs Linux headers",
         # go and zig are not installed on the macOS runner: 2 tests
         "tests/test_config_benchmarks.py::ConfigBenchmarkTests": "go and zig are not installed on the macOS runner",
         # gcc on macOS is Apple clang: 2 tests

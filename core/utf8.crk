@@ -53,10 +53,27 @@ export fn validate(bytes: []u8) -> Error!void {
 fn validate_mixed(bytes: []u8) -> Error!void {
     mut index: usize = 0
     while index < bytes.len {
-        let lead = bytes[index]
+        mut lead = bytes[index]
         if lead < 128 {
             index += 1
-            continue
+            if index >= bytes.len { return }
+            lead = bytes[index]
+            if lead < 128 {
+                if bytes.len - index < 8 {
+                    index += 1
+                    continue
+                }
+                let word = load_little_endian(bytes, u64, index)
+                let high_bits = word & 9259542123273814144
+                if high_bits == 0 {
+                    index += 8
+                    continue
+                }
+                // Round the first high bit down to its byte's position.
+                let shift = int.trailing_zeros(high_bits) & 56
+                index += (shift >> 3) as usize
+                lead = int.truncate(u8, word >> shift)
+            }
         }
         // The allowed non-ASCII lead ranges are C2–DF, E0–EF and F0–F4.
         if lead < 194 or lead > 244 { fail Error.InvalidUtf8 }

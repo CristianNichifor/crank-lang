@@ -17,6 +17,9 @@ _SIMD_LANES.update({Ty("f32"): 4, Ty("f64"): 2})
 _ATOMIC_CELL_TYPE = re.compile(r"(^|_)AtomicCell$")
 _DATA_DECLARATIONS = {"type", "enum"}
 _MAX_STORAGE_DEPTH = 64
+_STORAGE_TYPES = ("type", "return", "key_policy_type")
+_STORAGE_NESTED = ("params", "body", "else", "arms")
+_STORAGE_ATTRIBUTES = frozenset((*_STORAGE_TYPES, *_STORAGE_NESTED, "fields"))
 _MAX_DISPLAY_LENGTH = 4096
 
 
@@ -280,20 +283,24 @@ class GenericData(ViewTypes):
             depths[node.value] = levels, generic
 
         pending = list(program.children)
+        pop, extend = pending.pop, pending.extend
+        has_no_storage_attributes = _STORAGE_ATTRIBUTES.isdisjoint
         while pending:
-            node = pending.pop()
+            node = pop()
+            extend(node.children)
             attrs = node.attrs
-            if not attrs:  # most expression nodes carry no attributes
-                pending.extend(node.children)
+            # Checked expression nodes usually carry only inferred metadata.
+            # The depth limit uses written type slots and the nested ASTs.
+            if has_no_storage_attributes(attrs):
                 continue
-            for key in ("type", "return", "key_policy_type"):
+            for key in _STORAGE_TYPES:
                 ty = attrs.get(key)
                 if ty is not None:
                     require_fit(*depth(ty), node)
-            pending.extend(node.children)
-            for key in ("params", "body", "else", "arms"):
-                pending.extend(attrs.get(key, ()))
-            pending.extend(attrs.get("fields", {}).values())
+            for key in _STORAGE_NESTED:
+                extend(attrs.get(key, ()))
+            if "fields" in attrs:
+                extend(attrs["fields"].values())
 
     def source_name(self, declaration):
         if declaration.attrs.get("variant_record"): return declaration.attrs["display_name"]

@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from crank_lang.backends.c.native_build import host_target  # noqa: E402
 
+ARRAYS = ROOT / 'tests' / 'fixtures' / 'bounded-counter-arrays.crk'
+
 SOURCE = """module tests.bounded_counters
 import "core:io"
 
@@ -44,8 +46,28 @@ fn main(host: Host) -> Error!void {
 """
 
 
+class CounterArrayTests(unittest.TestCase):
+    def test_only_fresh_literal_arrays_skip_the_maximum_scan(self):
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.frontend.frontend import compile_source
+        _, _, checker, diagnostics = compile_source(ARRAYS.read_text())
+        self.assertFalse(diagnostics)
+        emitted, _ = CBackend(checker).generate()
+        self.assertIn('<= (18446744073709551615ULL - 7ULL) / 1ULL', emitted)
+        self.assertIn('<= (4294967295ULL - 4294967293ULL) / 2ULL', emitted)
+        # Both the branch and the computed loop source can change the maximum.
+        self.assertEqual(emitted.count('<= (4294967295ULL - u_top_'), 2)
+        self.assertNotIn('18446744073709551616ULL', emitted)
+
+
 @unittest.skipUnless(shutil.which('clang'), 'Clang is not installed')
 class BoundedCounterTests(unittest.TestCase):
+    def test_counter_arrays_keep_the_first_trap(self):
+        run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'test', str(ARRAYS), '--backend', 'native'],
+                             capture_output=True, text=True, timeout=180)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('8/8 tests passed', run.stdout)
+
     def test_entry_proof_keeps_overflow_trap(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp, 'counters.crk')
