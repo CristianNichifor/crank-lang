@@ -1,4 +1,4 @@
-"""Run a Crank program over one explicitly granted TCP stream."""
+"""Run a Crank program over explicitly granted TCP streams, one session at a time."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import errno
@@ -616,6 +616,58 @@ def stop(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def run_session(args, path, transfer, session, stream=None, grant=None):
+    """Use fresh pipes, build directory and guest process for exactly one connection."""
+    if args.connect is not None:
+        policy = peer_grant(args.peer)
+        destination = policy.connect(endpoint(args.connect))
+    # Reject a missing grant or forbidden effect before initiating
+    # an outbound connection or relaying any inherited peer bytes.
+    if args.backend == 'interpreter':
+        program(path, 'native', args.network)
+    tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
+    pipes = NetworkPipes(session) if args.network else None
+    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, grant is not None)
+    if args.connect is not None:
+        stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+    guest = pipes.launch(argv, tmp) if pipes else subprocess.Popen(
+        argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
+    with guest as child:
+        try:
+            options = {}
+            if grant is not None:
+                stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
+            status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
+            return status if status >= 0 else 128 - status
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def serve_peers(args, path, transfer):
+    # Validate the entire ordered grant list before the first accept. A later
+    # grant never authorizes an earlier connection, even from the same IP.
+    peers = [args.peer, *args.next_peer]
+    local = endpoint(args.accept_local)
+    remotes = [endpoint(peer) for peer in peers]
+    if any(len(remote) != len(local) for remote in remotes):
+        raise ValueError('listener and peer must use the same address family')
+    if len(set(remotes)) != len(peers):
+        raise ValueError('each peer may be granted only once')
+    with socket.socket(fileno=args.fd) as listener:
+        listener.set_inheritable(False)
+        for peer in peers:
+            # granted_stream owns and closes this duplicate, restoring the
+            # shared blocking mode before any guest executes.
+            with ExitStack() as session:
+                stream = session.enter_context(granted_stream(os.dup(listener.fileno()), peer,
+                                                              args.accept_local, args.timeout))
+                status = run_session(args, path, transfer, session, stream)
+            if status:
+                return status
+    return 0
+
+
 def main(*, _windows_requests=False):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
@@ -631,7 +683,9 @@ def main(*, _windows_requests=False):
     parser.add_argument('--network', action='store_true',
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
-    parser.add_argument('--accept-local', help='accept once on a listener bound to this exact IP:port')
+    parser.add_argument('--accept-local', help='accept on a listener bound to this exact IP:port')
+    parser.add_argument('--next-peer', action='append', metavar='PEER',
+                        help='accept one more exact peer in order after success (POSIX listener, up to 7 times)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--request-bytes', type=int, metavar='N',
@@ -657,6 +711,11 @@ def main(*, _windows_requests=False):
         parser.error('--network requires the interpreter or native backend')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
+    if args.next_peer:
+        if args.fd is None or args.accept_local is None:
+            parser.error('--next-peer requires --fd and --accept-local')
+        if len(args.next_peer) > 7:
+            parser.error('at most 7 --next-peer grants are allowed')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
     # can truncate a large argument to a different inherited descriptor.
     if args.fd is not None and not 3 <= args.fd <= 2147483647:
@@ -671,36 +730,16 @@ def main(*, _windows_requests=False):
     signal.signal(signal.SIGINT, stop)
     try:
         path = args.source.resolve()
+        if args.next_peer:
+            return serve_peers(args, path, transfer)
         with ExitStack() as session:
+            stream = grant = None
             if request:
                 grant = EndpointGrant(args.peer, args.guest_listen)
             elif args.connect is None:
                 stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local,
                                                               args.timeout, args.shared_socket))
-            else:
-                policy = peer_grant(args.peer)
-                destination = policy.connect(endpoint(args.connect))
-            # Reject a missing grant or forbidden effect before initiating
-            # an outbound connection or relaying any inherited peer bytes.
-            if args.backend == 'interpreter':
-                program(path, 'native', args.network)
-            tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
-            pipes = NetworkPipes(session) if args.network else None
-            argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request)
-            if args.connect is not None:
-                stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
-            guest = pipes.launch(argv, tmp) if pipes else subprocess.Popen(
-                argv, cwd=tmp, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
-            with guest as child:
-                try:
-                    options = {}
-                    if request:
-                        stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
-                    status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
-                    return status if status >= 0 else 128 - status
-                finally:
-                    if child.poll() is None:
-                        child.kill()
+            return run_session(args, path, transfer, session, stream, grant)
     except (OSError, ValueError, subprocess.SubprocessError, Fault) as exc:
         parser.exit(1, f'connected stream: {exc}\n')
 

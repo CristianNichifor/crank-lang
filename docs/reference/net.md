@@ -12,6 +12,10 @@ Both Wasm backends reject `core:net`. Numeric address parsing through
 | `net.dial(move system, peer)` | `--guest-dial --peer PEER` on POSIX | The launcher connects after verifying the request. |
 | `net.accept_once(move system, local, peer)` | `--guest-listen LOCAL --peer PEER` on POSIX | The launcher binds and listens after verifying the request. The first client must match the granted source address and port. |
 
+A POSIX supervisor can [serve up to eight peers in order](../../tools/connected_stream/README.md#accept-in-order-on-posix)
+on an inherited listener. Each client gets a fresh guest process with its
+own `net.take` grant. The listener stays with the host.
+
 Each call consumes the host even on failure. For guest requests, parse
 numeric endpoints with `net_address.parse_endpoint`. The launcher checks
 direction, family, address bytes and nonzero port before opening a socket.

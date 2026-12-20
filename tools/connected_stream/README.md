@@ -2,7 +2,7 @@
 
 This standalone host can connect once to an explicitly granted numeric
 TCP endpoint on Windows and POSIX. It can also use an inherited
-connection or accept one peer on an inherited listener. The host checks
+connection or accept explicitly granted peers on an inherited listener. The host checks
 the actual peer before reading or starting the guest. By default the guest
 uses `core:io` streams. With `--network` it claims a typed `core:net`
 connection. It never inherits a TCP descriptor or selects a destination.
@@ -22,6 +22,7 @@ Choose one mode and replace the example source with your Crank entry file.
 | Connect once | `--connect DESTINATION --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |
+| [Accept in order (POSIX)](#accept-in-order-on-posix) | `--fd FD --accept-local LOCAL --peer FIRST --next-peer SECOND` |
 | Use an existing connection (Windows) | `--shared-socket MODE --peer GRANT` |
 | Accept once (Windows) | `--shared-socket MODE --accept-local LOCAL --peer GRANT` |
 
@@ -184,6 +185,40 @@ accept temporarily changes the shared descriptor's blocking mode. The
 host restores the original mode on success, refusal or timeout and closes
 its inherited copy before launching the guest. The caller retains its
 own listener.
+
+## Accept in order on POSIX
+
+For a known sequence of clients, add one `--next-peer` per additional
+source address and port. The supervisor must provide an inherited listener
+and reserve each client's exact source port. This example serves two
+clients using the [four-byte echo program](../../tests/fixtures/stream-net-exact.crk).
+The supervisor passes its listening socket as descriptor 3.
+
+```sh
+./crank-stream tests/fixtures/stream-net-exact.crk --network --backend native \
+  --fd 3 --accept-local 127.0.0.1:8080 \
+  --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
+```
+
+The host validates the entire list before accepting. Up to eight distinct
+peers of the listener's family are allowed, including the first. Each
+connection must match the next grant exactly. A later grant never authorizes
+an earlier arrival. The host keeps its private listener copy for the batch
+and restores the shared blocking mode after each accept. Give it exclusive
+use of the listener until it exits.
+
+Each peer gets fresh pipes, a fresh build directory and one new guest
+process. Keep the source and build inputs stable throughout the batch.
+With `--network`, each guest uses `net.take` once. Standard stream guests
+also work on both Wasm backends. Setup, session, idle and request byte
+limits apply separately to each peer. No guest gets the listener.
+
+The host finishes and reaps each guest before attempting another accept.
+A denied connection, timeout, build or relay error, or nonzero guest exit
+ends the batch immediately with the usual single-session status. No
+request is retried and completed sends stand. After the last grant the
+host closes its listener copy without accepting any extra connection.
+Any queued connections remain with the supervisor.
 
 ## Share a connection or listener on Windows
 
