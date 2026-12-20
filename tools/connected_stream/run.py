@@ -82,6 +82,9 @@ def listen_once(local, policy, timeout):
     port = int.from_bytes(local[-2:], 'big')
     with ExitStack() as resources:
         with socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP) as server:
+            # Winsock otherwise permits another process to reuse the grant's port.
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             if family == socket.AF_INET6:
                 server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             server.bind((address, port))
@@ -923,7 +926,7 @@ def serve_peers(args, path, transfer):
     return 0
 
 
-def main(*, _windows_requests=False):
+def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     parser.add_argument('--name-record', action='append', metavar='NAME=ENDPOINT',
@@ -936,9 +939,9 @@ def main(*, _windows_requests=False):
                            help='connect once through an exact --name-record matching --peer')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     transport.add_argument('--guest-dial', action='store_true',
-                           help='allow net.dial once to --peer (POSIX, requires --network)')
+                           help='allow net.dial once to --peer (requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
-                           help='allow net.accept_once at this endpoint from --peer (POSIX, requires --network)')
+                           help='allow net.accept_once at this endpoint from --peer (requires --network)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (POSIX, up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
@@ -983,9 +986,8 @@ def main(*, _windows_requests=False):
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     request = args.guest_dial or args.guest_listen is not None
-    # Private target tests only until the Windows transport is verified.
-    if request and (not args.network or (os.name == 'nt' and not _windows_requests)):
-        parser.error('guest endpoint requests require POSIX and --network')
+    if request and not args.network:
+        parser.error('guest endpoint requests require --network')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
     if args.peer_workers is not None:
