@@ -429,7 +429,7 @@ def also_doc_examples(args, status):
     if args.command != "test" or args.filter is not None or not str(args.file).endswith(".crk"): return status
     from crank_lang.tooling.doc_tests import run as run_doc_tests
     return max(status, run_doc_tests([args.file], evaluate, compile_path, print, args.steps, backend=args.backend,
-                                     silent_when_none=True))
+                                     silent_when_none=True, timeout_ms=args.compiled_timeout_ms))
 
 
 def run_command(folders):
@@ -441,7 +441,9 @@ def run_command(folders):
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
         s.add_argument("file", help="A source file; with run, -- and the arguments of the program may follow the options")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
-        s.add_argument("--steps", type=int, default=200_000)
+        s.add_argument("--steps", type=int, default=200_000,
+                       help="Interpreter steps per test (default 200000), independent of compiled timeouts"
+                       if command == "test" else None)
         s.add_argument("--explain-generics", action="store_true",
                        help="Print each call whose comptime arguments were inferred, in its explicit form")
         collection_arguments(s)
@@ -459,6 +461,9 @@ def run_command(folders):
                            help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
                                 "verify also runs the ordinary check and compares")
         if command=="test":
+            s.add_argument("--compiled-timeout-ms", type=int, metavar="MS",
+                           help="Wait 1 to 2147483647 ms for each native or Wasm test result, including host startup "
+                                "(default 15000 ms, excludes compilation and doc example main functions)")
             s.add_argument("--filter", metavar="TEXT", help="Run only the tests whose name contains TEXT; with --docs, the examples whose FILE:LINE does")
             s.add_argument("--coverage", action="store_true",
                            help="Report which statement lines of your modules the tests ran on the interpreter (--backend interpreter or all)")
@@ -702,9 +707,15 @@ def run_command(folders):
                 from crank_lang.tooling.fix_permissions import fix_permissions
                 return fix_permissions(args.paths, check=args.check, diff=args.diff)
             return fix(args.rule, args.paths, check=args.check, diff=args.diff)
+        if args.command == "test" and args.compiled_timeout_ms is not None:
+            if not 1 <= args.compiled_timeout_ms <= 2_147_483_647:
+                p.error("--compiled-timeout-ms must be between 1 and 2147483647")
+            if args.backend == "interpreter":
+                p.error("--compiled-timeout-ms requires a compiled backend or all. Use --steps for the interpreter.")
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
-            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json, backend=args.backend, text=args.filter)
+            return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json,
+                                 backend=args.backend, text=args.filter, timeout_ms=args.compiled_timeout_ms)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":
@@ -974,14 +985,16 @@ def run_command(folders):
             elif not chosen: show(f"no tests: {args.file} declares no test blocks")
             for backend in (["native","wasm"] if selected=="all" else [selected]):
                 at = (wasm_folder, wasm_manifest) if selected == "all" and backend == "wasm" else (folder, manifest)
-                failed+=run_compiled(backend,*at,chosen,show,show_error)
+                failed+=run_compiled(backend,*at,chosen,show,show_error,timeout_ms=args.compiled_timeout_ms)
             if selected=="all":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 try: _,manifest=build_direct(wasm_checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)
                 except Fault as e:
                     if e.diagnostic.code != "W001": raise
                     show(f"SKIP [direct-wasm] {e.diagnostic.render(source,args.file).splitlines()[0]}")
-                else: failed+=run_compiled("direct-wasm",folder/"direct-wasm",manifest,chosen,show,show_error)
+                else:
+                    failed += run_compiled("direct-wasm", folder/"direct-wasm", manifest, chosen, show, show_error,
+                                           timeout_ms=args.compiled_timeout_ms)
             if as_json:
                 result["output"] += "".join(heard).splitlines()
                 result["failed"], result["ok"] = failed, not (failed or status)

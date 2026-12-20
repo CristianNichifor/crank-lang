@@ -192,8 +192,12 @@ def _leaks(counted):
     return {"leaked": counted[0], "leaked_bytes": counted[1]}
 
 
+def _timeout_reason(timeout):
+    return f"timed out waiting for a test result (--compiled-timeout-ms {round(timeout * 1000)})"
+
+
 def _native_outcome(status, timeout, output, errors):
-    if status is None: return Outcome(f"no result after {timeout} s", None, output, errors)
+    if status is None: return Outcome(_timeout_reason(timeout), None, output, errors)
     if status == 0: return Outcome(None, None, output, errors)
     if status > 0: return Outcome(f"exit status {status}", None, output, errors)
     trap = _reported_trap(output, errors)
@@ -231,7 +235,7 @@ def run_wasm(folder, manifest, selected, timeout=TIMEOUT):
                 node.stdout.close()
             if remaining:
                 errors.seek(0)
-                ended = f"no result after {timeout} s" if line is None else "the Wasm host stopped"
+                ended = _timeout_reason(timeout) if line is None else "the Wasm host stopped"
                 yield remaining.pop(0), Outcome(ended, errors=errors.read().decode(errors="replace"))
 
 
@@ -281,10 +285,11 @@ def _lines_by_thread(stream, timeout):
 RUNNERS = {"native": run_native, "wasm": run_wasm, "direct-wasm": run_wasm}
 
 
-def run_compiled(backend, folder, manifest, selected, show, show_error):
+def run_compiled(backend, folder, manifest, selected, show, show_error, *, timeout_ms=None):
     """Run the selected tests of one compiled backend; return its failure lines."""
     failed = []
-    for case, outcome in RUNNERS[backend](folder, manifest, selected):
+    timeout = TIMEOUT if timeout_ms is None else timeout_ms / 1000
+    for case, outcome in RUNNERS[backend](folder, manifest, selected, timeout):
         outcome = settle(case, outcome)
         reason = failure(case, outcome)
         if outcome.output: show(outcome.output, end="")

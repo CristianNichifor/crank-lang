@@ -77,6 +77,16 @@ class InterpreterRunnerTests(unittest.TestCase):
                 self.assertEqual((status, out), (1, ""))
                 self.assertIn("--filter 'absent' matches none of the 1 tests in", err)
 
+    def test_compiled_timeout_requires_compiled_tests_and_a_valid_wait(self):
+        for value in ("0", "-1", "2147483648", "1.5"):
+            with self.subTest(value=value):
+                status, out, err = crank_test(TRAPS, "--backend", "all", "--compiled-timeout-ms", value)
+                self.assertEqual((status, out), (2, ""))
+                self.assertIn("--compiled-timeout-ms", err)
+        status, out, err = crank_test(TRAPS, "--compiled-timeout-ms", "1")
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("Use --steps for the interpreter", err)
+
     def test_output_limit_is_per_test(self):
         source = self.source('test "loud" { mut i = 0 while i < 20000 { print("xxxxxxxx") i += 1 } }\n'
                              'test "quiet" { print("heard") }\n')
@@ -185,7 +195,27 @@ class CompiledRunnerTests(unittest.TestCase):
         for backend, found in results.items():
             with self.subTest(backend=backend):
                 self.assertEqual([(name, outcome.ended, outcome.output) for name, outcome in found],
-                                 [("before", None, "a\n"), ("hangs", "no result after 2 s", ""), ("after", None, "b\n")])
+                                 [("before", None, "a\n"),
+                                  ("hangs", "timed out waiting for a test result (--compiled-timeout-ms 2000)", ""),
+                                  ("after", None, "b\n")])
+
+    def test_cli_budgets_are_independent_and_reset_after_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "budget.crk"
+            source.write_text('test "spin" traps assertion_failed { mut i = 0 while i < 2 { i = 1 } }\n'
+                              'test "next" { assert(true) }\n')
+            status, out, err = crank_test(source, "--backend", "all", "--json", "--steps", "64",
+                                          "--compiled-timeout-ms", "1234")
+        self.assertEqual(status, 1, out + err)
+        report = json.loads(out)
+        self.assertFalse(report["ok"])
+        self.assertEqual(len(report["failed"]), 4, report)
+        self.assertIn("error[R001]: Execution budget exceeded (64 steps)", report["failed"][0])
+        self.assertIn("PASS next", report["output"])
+        for backend, failure in zip(BACKENDS[1:], report["failed"][1:]):
+            self.assertIn(f"spin [{backend}]: expected trap R010, got timed out", failure)
+            self.assertIn("--compiled-timeout-ms 1234", failure)
+            self.assertIn(f"PASS [{backend}] next", report["output"])
 
     def test_output_this_process_buffered_is_not_a_test_output(self):
         import ctypes
