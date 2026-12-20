@@ -1,0 +1,9 @@
+module support.derived_order
+import "core:sort" as ordering
+pub type Box(comptime T: Type) { n: T }
+impl(comptime T: Type) ordering.Ordered for Box(T) where T: ordering.Ordered {
+    fn less(self: ref Self, other: ref Self) -> bool { return ordering.Ordered.less(self.n, other.n) }
+}
+pub type Key { first: Box(i32), second: i32 }
+impl Equal for Key from fields
+impl ordering.Ordered for Key from fields

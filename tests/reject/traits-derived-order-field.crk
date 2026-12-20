@@ -1,0 +1,6 @@
+// expect: E223
+import "core:sort"
+type Key { n: i32, label: str }
+impl Equal for Key from fields
+impl sort.Ordered for Key from fields
+fn main() {}
