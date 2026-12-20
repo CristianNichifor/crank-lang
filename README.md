@@ -48,7 +48,8 @@ change. The Python compiler remains authoritative.
 | [#256](https://github.com/CristianNichifor/crank-lang/pull/256) (`a25ef89f`) | Shared trait parameters, structured tasks, guarded native file reads, integer and floating-point SIMD, WASI stream filters and a TCP host for standard streams |
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
 | [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
-| Nightly · validation pending | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
+| [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · draft in CI | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
+| Follow-up · selected local tests only | Direct Wasm workers, derived ordering for generic records, per-test time limits for compiled backends and repeat builds with artifact checks |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
 for backend coverage, opt-in features and remaining limits.
@@ -92,7 +93,8 @@ For example, build the integer checksum workload with
 
 For compute-only programs with parallel task groups, the experimental
 [`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
-Clang Wasm with one to eight Node workers. Try a shared atomic counter
+with one to eight Node workers. It defaults to Clang Wasm. Select Direct
+Wasm with `--wasm-backend direct`. Try a shared atomic counter
 and a single-winner claim. The JSON result should show `"result":0` and
 `"submissions":8`.
 

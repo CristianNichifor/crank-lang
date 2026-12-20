@@ -9,7 +9,8 @@ The implementation history up to 2026-12-10 is in
 
 The [backend and feature matrix](docs/status/production-readiness.md) compares
 the features merged through [#258](https://github.com/CristianNichifor/crank-lang/pull/258)
-with nightly changes pending validation.
+with draft [#259](https://github.com/CristianNichifor/crank-lang/pull/259) in CI.
+Only selected paths in the follow-up have been tested locally.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -17,7 +18,7 @@ target. It leaves the rest of that prerequisite open.
 | Next phase | What still needs to work |
 | --- | --- |
 | A2 · SIMD | Review Wasm instruction prices and validate packed lowering across targets before changing defaults. |
-| B · Language | Extend task I/O and cancellation across hosts, bring worker execution to Direct Wasm and extend checked borrowing for dynamic dispatch. |
+| B · Language | Extend task I/O and cancellation across hosts, validate Direct Wasm workers and extend checked borrowing for dynamic dispatch. |
 | C · Libraries | Extend guest TCP requests beyond POSIX, support more channel payloads and close filesystem differences. |
 | D · Tooling | Extend WASI 0.2 integration and describe aggregate values and aliases in debugger output. |
 | E · Portability | Replace platform exclusions with equivalent passing tests on Windows and macOS. |
@@ -26,10 +27,10 @@ target. It leaves the rest of that prerequisite open.
 
 See [Phases ahead](#phases-ahead) for scope and sequencing.
 
-## Integration tree and pending nightly changes
+## Integration tree and pending changes
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-merged features from nightly changes and private experiments.
+merged features, the draft, local follow-up work and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
@@ -41,13 +42,16 @@ merged features from nightly changes and private experiments.
   views remain call-scoped. Both support inherited methods with scalar
   arguments and scalar or void results.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
+  Local work extends this to [generic records](tests/pass/traits-derived-generic-order.crk)
+  with suitable field bounds and an `Equal` implementation.
   The [borrow checker](docs/reference/stored-views.md) can prove more slices
-  disjoint using arithmetic on immutable bounds.
-- [Clang Wasm workers](docs/reference/wasm-workers.md) run compute groups
-  with up to eight Node workers alongside the caller. Workers support
-  shared atomic cells and plain integer or boolean records. The
-  [Direct Wasm pool](tools/checks/wasm_thread_probe/direct-pool.md) is a
-  private experiment. Wasm I/O stays sequential.
+  disjoint using arithmetic on immutable bounds. Local changes also allow
+  records to borrow from multiple disjoint mutable slice parameters.
+- [Wasm workers](docs/reference/wasm-workers.md) run compute groups with
+  up to eight Node workers alongside the caller. The local follow-up adds
+  `--wasm-backend direct` to `crank run-wasm-workers`. Clang remains the
+  default. Both support shared atomic cells and plain integer or boolean
+  records. Wasm I/O stays sequential.
 - Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
@@ -68,7 +72,8 @@ merged features from nightly changes and private experiments.
 - [Process capture](docs/reference/process.md) supports Windows and POSIX
   on native and interpreter targets. `process.run_limited` bounds retained
   output per stream. `process.run_timeout` also bounds the wait for the direct
-  child. Temporary storage and cleanup time remain unbounded. Descendants can survive.
+  child. Local Linux changes bound temporary file contents for limits
+  below the maximum `usize`. Cleanup can take longer and descendants can survive.
 - [JSON Lines](docs/reference/json-children.md#reading-json-lines-in-bounded-space)
   handles chunked input within a caller-supplied line buffer.
   [Decimal parsing](docs/reference/error-context.md) can report the byte
@@ -78,7 +83,8 @@ merged features from nightly changes and private experiments.
 - Direct Wasm emits DWARF lexical scopes for nested blocks and tracks
   changes to outer locals across those blocks. The debugger can locate
   frame-backed scalars, eligible record parameters and locals, and selected
-  aliases. See [debug data](HOST-ABI.md#debug-data) for lifetime restrictions.
+  aliases. Local changes add eligible tagged enums.
+  See [debug data](HOST-ABI.md#debug-data) for lifetime restrictions.
 
 The
 [completeness checklist](docs/status/completeness.md) tracks these gates.

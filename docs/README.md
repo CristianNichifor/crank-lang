@@ -12,10 +12,10 @@ by revision. Use the reference for the checkout you build.
 | Lend an interface and update the receiver | [Mutable dispatch](../tests/pass/dyn-mutable.crk) | [Shared and exclusive trait views](reference/borrowed-dispatch.md) |
 | Transfer a signed value between tasks | [Typed channel](../tests/pass/sync-channel-typed.crk) | [Capacity, closure and failure](reference/sync.md) |
 | Transfer a sensor reading | [Four-field messages](../tests/pass/sync-channel-records.crk) | [Record channels](reference/sync.md#four-field-records) |
-| Sort by field order | [Records and enums](../tests/pass/traits-derived-order.crk) | [Deriving traits](reference/agent-quick-reference.md#generics-and-comptime) |
+| Sort by field order | [Records and enums](../tests/pass/traits-derived-order.crk), [generic records](../tests/pass/traits-derived-generic-order.crk) | [Deriving traits](reference/agent-quick-reference.md#generics-and-comptime) |
 | Process JSON Lines in chunks | [Sensor input](../examples/json-lines-stream.crk) | [Reader limits](reference/json-children.md#reading-json-lines-in-bounded-space) |
 | Report a bad decimal field | [Port validator](../examples/error-context.crk) | [Error details](reference/error-context.md) |
-| Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Experimental Wasm workers](reference/wasm-workers.md) |
+| Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Clang and Direct Wasm workers](reference/wasm-workers.md) |
 | Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
 | Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |
 | Compare vector lanes | [Float operations](../tests/pass/simd-float.crk) | [Float vectors](reference/simd-float.md), [integer vectors](reference/simd-int.md) and [masks](reference/simd-mask.md) |
