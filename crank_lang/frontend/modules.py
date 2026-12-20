@@ -25,6 +25,51 @@ PRELUDE_NAMES = ("Host", "stdio", "Equal")
 # The module each prelude name comes from.
 PRELUDE_MODULES = {"Host": "core:host", "stdio": "core:host", "Equal": "base:equal"}
 
+def _project_associated(loader, sites, scope, aliases, program):
+    """Resolve concrete Name.Item annotations after all impl signatures are qualified."""
+    from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
+    concrete = {n.value for n in loader.units
+                if n.kind in {"type", "enum"} and not n.attrs.get("type_params")}
+    candidates = {}
+    for fn in loader.units:
+        tag = fn.attrs.get("trait_impl")
+        if not tag or tag[0] not in scope or fn.attrs.get("trait_generic"): continue
+        owner = impl_self_type(fn)
+        if owner.name not in concrete or owner.args: continue
+        dispatcher = loader.trait_table[tag[0]].get(tag[1])
+        if not dispatcher or not dispatcher.attrs.get("trait_types"): continue
+        # Method-local compile-time parameters cannot fix a type for the entire impl.
+        if any(p.attrs.get("method_comptime") for p in fn.attrs["params"]): continue
+        bound = {}
+        if conforms(_shape(fn, owner, len(impl_parameters(fn))), _shape(dispatcher, owner, 1),
+                    dispatcher.attrs["trait_types"], bound):
+            for member, actual in bound.items():
+                candidates.setdefault((owner.name, member), {})[tag[0]] = actual
+
+    def replace(t, node, nested=False):
+        if not isinstance(t, Ty): return t
+        if t.name == "@projection":
+            owner, spelling, member = t.size
+            key = owner, member
+            choices = candidates.get(key, {})
+            if len(choices) != 1:
+                reason = "Ambiguous" if choices else "Unknown"
+                loader.error("E392", f"{reason} associated type {spelling}.{member}", node.token,
+                             "Bring exactly one trait with an impl fixing this name into scope.")
+            if nested:
+                loader.error("E392", f"An impl must fix a concrete type before projecting {spelling}.{member}", node.token)
+            return replace(next(iter(choices.values())), node, True)
+        if t.elem is None and not t.args: return t
+        return Ty(t.name, replace(t.elem, node, nested), t.size,
+                  tuple(replace(arg, node, nested) for arg in t.args))
+
+    for name, target in aliases.items():
+        aliases[name] = replace(target, program)
+    for node in sites.values():
+        for key, value in node.attrs.items():
+            if isinstance(value, Ty): node.attrs[key] = replace(value, node)
+
+
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
 
@@ -847,6 +892,7 @@ class ModuleLoader:
         # which resolved it with no import before MutableIterable existed.
         siblings = {trait[:-len("MutableIterable")] + "Iterable" for trait in iter_ids if trait.endswith("__MutableIterable")}
         iter_ids = tuple(sorted(set(iter_ids) | {trait for trait in siblings if trait in self.trait_table}))
+        projections = {}
         def ty(t, context, parameters, strict=False, argument=False):
             if not isinstance(t,Ty):
                 for symbol in sorted(t.symbols) if isinstance(t, Affine) else ():
@@ -873,6 +919,9 @@ class ModuleLoader:
                 return alias_imports[t.name]
             if "." in t.name and t.name.split(".")[0] not in parameters:
                 namespace, member = t.name.split(".", 1)
+                if namespace not in namespaces and namespace in mapping and not t.args and t.elem is None:
+                    projections[id(context)] = context
+                    return Ty("@projection", size=(mapping[namespace], namespace, member))
                 name = qualified(namespace, member, context.token)
                 known = True
             else:
@@ -929,12 +978,28 @@ class ModuleLoader:
             if operand.kind == "name" and operand.value not in parameters and operand.value in vector_aliases:
                 operand.attrs["simd_type_operand"] = vector_aliases[operand.value]
 
+        def check_type_operand(operand, parameters, *, argument=False):
+            # Keep value members out of type positions. A named declaration
+            # can also supply an associated type after all impls are known.
+            try:
+                raw = type_operand(operand, parameters=parameters)
+            except Fault as fault:
+                if fault.diagnostic.code != "E130": raise
+                raw = type_operand(operand, parameters=parameters | mapping.keys())
+                resolved = ty(raw, operand, parameters, argument=argument)
+                if id(operand) not in projections: raise
+                operand.attrs["projected_operand"] = resolved
+                return
+            ty(raw, operand, parameters, argument=argument)
+
         def check_applied_operand(operand, parameters):
             check_vector_operand(operand, parameters)
+            if operand.kind == "member" and operand.children[0].kind == "name" and operand.children[0].value in mapping:
+                check_type_operand(operand, parameters)
             if operand.kind == "call":
                 head = operand.children[0]
                 if head.kind == "name" and mapping.get(head.value, head.value).startswith("@template_"):
-                    ty(type_operand(operand, parameters=parameters), operand, parameters)
+                    check_type_operand(operand, parameters)
         # Trait methods resolve on the receiver type in the checker.
         trait_methods = {method for trait in trait_ids for method in self.trait_table[trait]}
         # A method of a trait this module cannot see must not resolve here.
@@ -951,7 +1016,7 @@ class ModuleLoader:
                 if index < len(arguments):
                     operand = arguments[index]
                     check_vector_operand(operand, parameters)
-                    ty(type_operand(operand, parameters=parameters), operand, parameters, argument=True)
+                    check_type_operand(operand, parameters, argument=True)
         certify_node = self._certify_source_node
         certify_call = self._certify_source_call
         certifying = has_calls = False
@@ -1101,6 +1166,7 @@ class ModuleLoader:
                 if not entry: n.attrs["export"]=False
             if n.kind not in {"module","import"}: self.units.append(n)
         from crank_lang.frontend.traits import _shape, conforms, impl_parameters, impl_self_type
+        if projections: _project_associated(self, projections, trait_ids, self.exported_aliases[path], program)
         associated = {}
         for method, dispatcher, trait in trait_checks:
             self_type = impl_self_type(method)

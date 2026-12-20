@@ -696,6 +696,8 @@ def type_operand(node, qualified=False, *, parameters=()):
     T.Item remains a member and is a type only for a type parameter T.
     The caller checks the associated name against the parameter's bounds.
     """
+    if "projected_operand" in node.attrs:
+        return node.attrs["projected_operand"]
     if "simd_type_operand" in node.attrs:
         return node.attrs["simd_type_operand"]
     if node.kind == "name":
