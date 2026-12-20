@@ -689,12 +689,14 @@ class CBackend(NativeBoundsFacts):
         return f"{linkage}{result} {self.function_symbols[fn.value]}({', '.join(params) or 'void'})"
     @cached_property
     def preserved_recursive_functions(self):
-        """Direct branching recursion that passes the same slab to each child.
+        """Direct branching recursion over a shared read-only slab.
 
         Ordinary calls make the caller keep a copy of the slab pointer and
         reload the argument before each call. Preserving that argument helps
         when more than one child is called, with a leaf body containing only
-        slab primitives and simple computation.
+        slab reads and simple computation. Recursive writers retain the
+        ordinary convention because extra register saves on each leaf can
+        outweigh the moves saved on internal calls.
         """
         from crank_lang.semantics.arena_provenance import walk
 
@@ -708,19 +710,19 @@ class CBackend(NativeBoundsFacts):
             # Borrowed parameters are ineligible as function values (E710).
             slab = params[0].attrs
             ty = slab["type"]
-            if ty.name != "buffer" or ty.size != "slab" or not (slab["mutable"] or slab.get("readonly")):
+            if ty.name != "buffer" or ty.size != "slab" or not slab.get("readonly"):
                 continue
             result = fn.attrs["return"]
-            if result.name not in INTEGER_TYPES and name not in self.typed_word_results:
+            if result.name not in INTEGER_TYPES:
                 continue
             recursive = 0
             for node in walk(fn):
                 if node.kind != "call": continue
                 callee, args = self.ir.call_parts(node)
-                if callee in {"slab_push", "slab_clear", "id_index"}: continue
+                if callee == "id_index": continue
                 if callee != name: break
                 argument = args[0]
-                if argument.kind == "prefix" and argument.value in {"ref", "mut"}:
+                if argument.kind == "prefix" and argument.value == "ref":
                     argument = argument.children[0]
                 if argument.kind != "name" or argument.attrs.get("binding") != slab["binding"]: break
                 recursive += 1

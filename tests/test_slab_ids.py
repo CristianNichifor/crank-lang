@@ -282,7 +282,7 @@ export extern "C" fn probe() -> usize { return run() catch 0 }
             with self.subTest(name=name):
                 signature = re.search(rf'u_function_{name}_\w+\((.*?)\);', c).group(1)
                 self.assertEqual('uni_u64 len_' in signature, by_words, signature)
-        for name, preserves_registers in (('build', True), ('count', True), ('sum', False), ('element', False),
+        for name, preserves_registers in (('build', False), ('count', True), ('sum', False), ('element', False),
                                             ('forwarded', False)):
             with self.subTest(name=name):
                 signatures = re.findall(rf"(?m)^static inline [^\n]* u_function_{name}_\w+\([^\n]*\);?$", c)
