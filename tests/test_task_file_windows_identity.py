@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.native_build import COFF
 from tools.checks.conformance import checked
 from tools.checks.task_file_windows import WindowsReadProbe
 
@@ -176,7 +177,8 @@ class WindowsReadGuardTests(unittest.TestCase):
             path = folder / 'module.c'
             path.write_text(source(folder))
             binary = folder / 'module.exe'
-            subprocess.run(['clang', '-std=c11', '-DUNI_THREADS=2', '-O2', path, '-o', binary],
+            subprocess.run(['clang', '-std=c11', '-DUNI_THREADS=2', '-O2', path, *COFF.link_options(),
+                            '-o', binary],
                            check=True, timeout=60)
             for name, data in zip(('left', 'right', 'middle', 'last'), (b'ab', b'xy', b'12', b'de')):
                 (folder / name).write_bytes(data)

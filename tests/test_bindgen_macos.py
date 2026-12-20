@@ -172,4 +172,6 @@ int main(void) { return run_client() == 42 ? 0 : 1; }
     def test_call_generated_client(self):
         arch = platform.machine()
         self.assertIn(arch, ARCHES)
-        self.link_client(arch, ['clang', '--target=' + arch + '-apple-macosx11.0'])
+        # CI runs Homebrew Clang directly, outside the Apple driver shim.
+        self.link_client(arch, ['clang', '--target=' + arch + '-apple-macosx11.0',
+                                '-isysroot', native_build.macos_sdk()])
