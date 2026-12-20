@@ -140,6 +140,10 @@ fn main() {
     print(value([10]u8 { 52, 50, 57, 52, 57, 54, 55, 50, 57, 53 }), value([2]u8 { 49, 47 }), value([11]u8 { repeat 57 }))
 }
 """
+# A fresh byte on each iteration. Only the guard constrains its value.
+BOUND_BYTE = GUARDED.replace('if data[pos] < 48 or data[pos] > 57',
+                              'let byte = data[pos]\n        if byte < 48 or byte > 57')
+BOUND_BYTE = BOUND_BYTE.replace('data[pos] - 48', 'byte - 48')
 CHECKED_U64_MUL = re.compile(r'= uni_checked_u64_mul\(')
 
 
@@ -177,6 +181,19 @@ class LoopAccumulatorAnalysisTests(unittest.TestCase):
     def test_a_disjunct_of_the_guard_bounds_the_loop(self):
         # *, + and the u8 subtraction, which the two refused comparisons keep in 0..9.
         self.assertEqual(self.proven_in_guarded(), 3)
+
+    def test_a_fresh_integer_binding_before_the_guard(self):
+        def proven(source):
+            ir = lowered(source)
+            return len(bounded_accumulator_operations(ir.functions['value'], ir.functions, ir.call_parts))
+
+        self.assertEqual(proven(BOUND_BYTE), 3)
+        self.assertEqual(proven(BOUND_BYTE.replace('let byte', 'mut byte')), 0)
+        self.assertEqual(proven(BOUND_BYTE.replace('byte < 48 or ', '')), 0)
+        self.assertEqual(proven(BOUND_BYTE.replace('digits == 10', 'digits == 20')), 0)
+        # Another expression in the initializer could reset the counter.
+        reset = BOUND_BYTE.replace('fn value', 'fn reset(i: mut usize, b: u8) -> u8 { i = 0 return b }\nfn value')
+        self.assertEqual(proven(reset.replace('let byte = data[pos]', 'let byte = reset(mut digits, data[pos])')), 0)
 
     def test_a_guard_without_the_counter_keeps_the_checks(self):
         self.assertEqual(self.proven_in_guarded(' or digits == 10', ''), 0)
@@ -232,6 +249,27 @@ class LoopAccumulatorBackendTests(unittest.TestCase):
                     emitted = (out / 'module.c').read_text()
                     # nineteen, skipping, rewritten and seeded keep theirs.
                     self.assertEqual(len(CHECKED_MUL.findall(emitted)), 4)
+
+    def test_bound_byte_preserves_the_index_check_on_all_backends(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp, 'bound.crk')
+            for index in ('pos', 'end'):
+                text = BOUND_BYTE
+                if index == 'end':
+                    text = text.replace('mut pos:', 'let end = data.len\n    mut pos:')
+                    text = text.replace('let byte = data[pos]', 'let byte = data[end]')
+                ir = lowered(text)
+                self.assertEqual(len(bounded_accumulator_operations(ir.functions['value'], ir.functions, ir.call_parts)), 3)
+                source.write_text(text)
+                for backend in BACKENDS:
+                    with self.subTest(index=index, backend=backend):
+                        run = subprocess.run([sys.executable, str(ROOT / 'crank'), 'run', str(source),
+                                              '--backend', backend], capture_output=True, timeout=180)
+                        if index == 'pos':
+                            self.assertEqual((run.returncode, run.stdout), (0, b'4294967295 0 0\n'), run.stderr)
+                        else:
+                            self.assertNotEqual(run.returncode, 0)
+                            self.assertIn(b'R004', run.stderr)
 
     def test_native_emits_the_guarded_digits_unchecked(self):
         with TemporaryDirectory() as tmp:

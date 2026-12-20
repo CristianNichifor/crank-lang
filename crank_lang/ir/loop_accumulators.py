@@ -16,7 +16,7 @@ Ranges of other operands come from literals, casts and the loop condition:
 a conjunct comparing a local or an index `v[i]` with a literal, or a call
 of a predicate whose body is one `return` of such comparisons on its
 parameters. The facts hold at the update because everything before it in
-the body is a call-free exit guard. The disjuncts beside the counter's
+the body is a call-free exit guard or an immutable integer read. The disjuncts beside the counter's
 comparison are false past its guard, which narrows what they compare the
 other way. Everything here is target-neutral; the
 interpreter keeps its checks, which can never fail.
@@ -302,6 +302,11 @@ def _loop_operations(loop, frames, functions, call_parts):
         return NONE
     found = set()
     for g, guard in enumerate(body):
+        # A scalar copy or indexed read can trap but cannot change a local.
+        # Subsequent comparisons constrain the fresh binding only.
+        if (guard.kind == "bind" and not guard.attrs.get("mutable") and len(guard.children) == 1
+                and _key(guard.children[0]) is not None and _bounds(guard.children[0]) is not None):
+            continue
         bounds = list(_guard_bounds(guard))
         if not bounds:
             if guard.kind == "if" and not guard.attrs.get("else") and _exits(guard.attrs.get("body", ())) \

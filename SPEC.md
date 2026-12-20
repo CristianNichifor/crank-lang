@@ -1418,7 +1418,11 @@ interpreter keeps it. All three compiled backends ask the same analysis.
   return }` or `if c { ...; break }` with call-free conditions, and one of
   them is `if m == K`, `m >= K` or `m > K` (`K + 1`) for a literal `K`,
   where `m` is a counter local `i` or `i - b`; that comparison may also
-  be one disjunct of the guard's `or`. The body's only write of
+  be one disjunct of the guard's `or`. Before the counter guard, the body
+  may also bind an immutable integer from a local or from `v[i]` where
+  `v` is a slice or fixed array local and `i` is a local. The read still
+  runs with its ordinary index rules. It cannot change an earlier binding.
+  A comparison on the copy constrains only that copy. The body's only write of
   `i` is a top-level `i += 1` after the guard, the loop condition does not
   write `i` or `b`, and the body holds no `continue`. The entry value of
   `m` is `i`'s literal initializer, or `0` when `b` is an immutable
