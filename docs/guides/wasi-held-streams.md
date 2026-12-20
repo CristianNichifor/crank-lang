@@ -1,7 +1,7 @@
 # Running a Crank byte filter on borrowed WASI streams
 
 Use `crank run-wasi-filter` to compile a Crank byte transform and run it
-over explicitly granted standard streams. The command builds temporary
+over explicitly granted standard streams or files. The command builds temporary
 WebAssembly artifacts and runs them as WASI 0.2 components with Wasmtime.
 Install the optional Python bindings in the environment that runs Crank.
 The tested version is 51.0.0.
@@ -17,7 +17,7 @@ Crank library exporting `export extern "C" fn transform(byte: u8) -> u8`.
 The default backend is Direct Wasm. Select Clang Wasm with
 `--wasm-backend clang`. The two backends use the same stream protocol.
 
-Both `--allow-stdin` and `--allow-stdout` are required. Omitting either
+Standard streams require both `--allow-stdin` and `--allow-stdout`. Omitting either
 stops the command before compilation or input consumption. Supply a
 trusted local source file. The compiler runs with its ordinary project
 access and receives no stream input.
@@ -32,7 +32,7 @@ The transform runs in a separate call after the read drops its subscriptions
 and returns its stream and cancellation borrows. No handle or guest pointer
 crosses that boundary.
 
-The CLI inherits stdin and stdout. A parent can attach an already connected
+In this mode the CLI inherits stdin and stdout. A parent can attach an already connected
 TCP descriptor to both, as in the [Linux test](../../tests/test_wasi_held_streams.py).
 The CLI cannot bind, resolve, accept or connect. Use `--frames N` to process
 up to N frames on the same connection. For example, `--frames 3 --limit 5`
@@ -48,6 +48,35 @@ when a peer sends one byte and waits for each reply. The limit caps the
 requested bytes per read. The provider can split or combine the sender's
 writes. An empty read that signals backpressure does not use up a frame.
 Use the default fixed-size mode when the protocol requires exact framing.
+
+## Filtering files from the command line
+
+Use `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT` with two trusted directory
+paths and a single filename in each. For example, from the repository root
+in a POSIX shell, run
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/in" "$work/out"
+printf 'Hello' > "$work/in/message"
+./crank run-wasi-filter tests/fixtures/wasi-stream-filter.crk --limit 3 --frames 2 \
+  --preopen-files "$work/in" message "$work/out" reply
+cat "$work/out/reply"
+```
+
+The output is `HELLO`. The host grants its WASI adapter read-only access to
+the input directory and mutable access to the output directory. The adapter
+opens a regular input without following a final symlink and creates a new
+output exclusively. Reusing an existing output name fails. Keep special
+files such as FIFOs out of the trusted directories. A blocking open can
+outlast the deadline.
+
+This mode excludes both standard stream flags. The WASI context inherits
+neither stream. The transform still receives only bytes. Missing preopens
+or unsupported interfaces fail without fallback. The deadline runs from
+directory lookup through flush. A failure can leave an empty or partial
+output. A successful transfer can stop at the byte budget before EOF.
+Check the progress report on stderr for the terminal status.
 
 ## Embedding
 
@@ -169,7 +198,7 @@ transfer with `deadline`.
 
 ## Exit status and diagnostics
 
-The command writes only transformed bytes to stdout. On a completed
+Only standard stream mode writes transformed bytes to stdout. On a completed
 transfer it reports progress on stderr, for example
 `{"consumed": 5, "accepted": 5, "status": "complete"}`.
 

@@ -475,12 +475,17 @@ def run_command(folders):
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("run-wasi-filter", help="Build and run a byte filter on explicitly granted WASI 0.2 streams",
-                       description="Compile transform(u8) -> u8 and stream its output to stdout. Requires the Wasmtime "
+                       description="Compile transform(u8) -> u8 on inherited streams or preopened files. Requires the Wasmtime "
                                    "Python bindings. Progress goes to stderr. See docs/guides/wasi-held-streams.md.",
                        allow_abbrev=False, formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Crank library exporting transform with the C ABI")
-    s.add_argument("--allow-stdin", action="store_true", required=True, help="Grant input from inherited stdin")
-    s.add_argument("--allow-stdout", action="store_true", required=True, help="Grant output to inherited stdout")
+    filter_parser = s
+    streams = s.add_mutually_exclusive_group(required=True)
+    streams.add_argument("--allow-stdin", action="store_true", help="Grant input from inherited stdin")
+    streams.add_argument("--preopen-files", nargs=4, metavar=("IN_DIR", "INPUT", "OUT_DIR", "OUTPUT"),
+                         help="Grant the host two trusted directories for one regular input and one new output. "
+                              "Use single filenames. Excludes --allow-stdin and --allow-stdout.")
+    s.add_argument("--allow-stdout", action="store_true", help="Grant output to inherited stdout")
     s.add_argument("--wasm-backend", choices=["direct", "clang"], default="direct")
     s.add_argument("--limit", type=int, required=True, help="Maximum bytes in a frame (1 to 4096)")
     s.add_argument("--frames", type=int, default=1, help="Maximum frames to transfer (default 1)")
@@ -673,7 +678,7 @@ def run_command(folders):
     try:
         if args.command == "run-wasi-filter":
             from crank_lang.tooling.wasm_held_streams import run_filter
-            return run_filter(args)
+            return run_filter(args, filter_parser)
         if args.command == "bindgen":
             from crank_lang.tooling.bindgen import main as bindgen
             return bindgen(args)

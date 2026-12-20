@@ -769,7 +769,9 @@ is an exit status, not printed output. The message of an unhandled error is prin
 and the exit status is 1. Wasm uses the generated `uni_run` entry and explicit host
 imports for output/input. For WASI 0.2 stream processing, use
 [`crank run-wasi-filter`](wasi-held-streams.md) with an exported byte
-transform and explicit `--allow-stdin` and `--allow-stdout` grants.
+transform. Grant standard streams with `--allow-stdin` and `--allow-stdout`
+or supply `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT` for two trusted
+directories, an existing regular input and a new output.
 This command supports Direct Wasm and Clang Wasm through Wasmtime.
 
 ## Choosing execution options

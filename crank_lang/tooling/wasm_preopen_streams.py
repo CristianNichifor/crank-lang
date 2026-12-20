@@ -270,3 +270,22 @@ class PreopenedFilter:
                 return adapter._transfer_until(source, destination, limit, deadline, frames, cancel)
         except _SetupStopped as stopped:
             return held.Progress(0, 0, str(stopped))
+
+
+def transfer_files(engine, linker, store, config, binary, args):
+    """Use a fresh WASI context with no inherited streams or environment."""
+    src, name, dst, output = args.preopen_files
+    try:
+        # Older bindings took permission enums. Never let a positional
+        # boolean silently select unrelated rights on such a host.
+        config.preopen_dir(src, 'source', fs_mutable=False)
+        config.preopen_dir(dst, 'target', fs_mutable=True)
+    except (AttributeError, TypeError) as error:
+        raise ValueError('--preopen-files requires Wasmtime directory permissions (tested with wasmtime==51.0.0)') from error
+    store.set_wasi(config)
+    adapter = PreopenedFilter(engine, linker, store, binary)
+    try:
+        return adapter.transfer(input_dir='source', input_name=name, output_dir='target', output_name=output,
+                                limit=args.limit, timeout_ms=args.timeout_ms, frames=args.frames)
+    except FileStreamError as error:
+        raise ValueError(f'WASI filter filesystem: {error}') from error
