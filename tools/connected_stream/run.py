@@ -1,4 +1,4 @@
-"""Run a Crank program over explicitly granted TCP streams, one session at a time."""
+"""Run a Crank program over explicitly granted TCP streams, sequentially or in one bounded batch."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import errno
@@ -425,7 +425,7 @@ class RequestBody:
                     raise ConnectionError('cannot finish TCP request') from exc
 
 
-def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
+def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None, cancelled=None):
     """Two independent, bounded queues. Never change the caller's socket mode."""
     start = time.monotonic() if start is None else start
     end = start + timeout
@@ -436,6 +436,8 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
 
     def remaining(progress=False):
         nonlocal idle_end
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('parallel session cancelled')
         now = time.monotonic()
         if now >= min(end, idle_end):
             raise timeout_error()
@@ -453,8 +455,10 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
         budget = remaining()
         if child.stdout.closed and not outgoing:
             try:
-                return child.wait(timeout=budget)
+                return child.wait(timeout=budget if cancelled is None else min(budget, 0.25))
             except subprocess.TimeoutExpired:
+                if cancelled is not None:
+                    continue  # check cancellation and the absolute deadline again
                 raise timeout_error() from None
         poll = select.poll()
         events = 0
@@ -612,6 +616,13 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
     if args.connect is not None:
         policy = peer_grant(args.peer)
         destination = policy.connect(endpoint(args.connect))
+    prepared = prepare_session(args, path, session, grant is not None)
+    if args.connect is not None:
+        stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+    return exchange(args, transfer, session, prepared, stream, grant)
+
+
+def prepare_session(args, path, session, request):
     # Reject a missing grant or forbidden effect before initiating
     # an outbound connection or relaying any inherited peer bytes.
     scratch = getattr(args, 'scratch_files', False)
@@ -619,19 +630,24 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
         program(path, 'native', args.network, scratch)
     tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
     pipes = NetworkPipes(session) if args.network else None
-    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, grant is not None, scratch)
+    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request, scratch)
     # Never make the compiler outputs accessible via the guest directory token.
     cwd = tmp
     if scratch:
         cwd = Path(tmp) / 'scratch'
         cwd.mkdir(mode=0o700)
-    if args.connect is not None:
-        stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+    return argv, cwd, pipes
+
+
+def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled=None):
+    argv, cwd, pipes = prepared
     guest = pipes.launch(argv, cwd) if pipes else subprocess.Popen(
         argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
     with guest as child:
         try:
             options = {}
+            if cancelled is not None:
+                options['cancelled'] = cancelled
             if grant is not None:
                 stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
             status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
@@ -639,6 +655,36 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
         finally:
             if child.poll() is None:
                 child.kill()
+
+
+def serve_parallel(args, path, transfer, listener, peers):
+    """Admit the whole ordered list before starting any guest. Join in grant order."""
+    from concurrent.futures import ThreadPoolExecutor, wait
+    from threading import Event
+
+    cancelled = Event()
+    with ExitStack() as batch:
+        prepared = [prepare_session(args, path, batch, False) for _ in peers]
+        streams = [batch.enter_context(granted_stream(os.dup(listener.fileno()), peer,
+                                                     args.accept_local, args.timeout))
+                   for peer in peers]
+
+        def run_one(stream, job):
+            # Close promptly on completion even while another peer is stalled.
+            with stream:
+                if cancelled.is_set():
+                    raise InterruptedError('parallel session cancelled')
+                return exchange(args, transfer, batch, job, stream, cancelled=cancelled)
+
+        with ThreadPoolExecutor(max_workers=len(peers)) as pool:
+            try:
+                jobs = [pool.submit(run_one, stream, job) for stream, job in zip(streams, prepared)]
+                # All admitted guests complete, even on a sibling failure.
+                wait(jobs)
+                return next((code for job in jobs if (code := job.result())), 0)
+            except BaseException:
+                cancelled.set()
+                raise
 
 
 def serve_peers(args, path, transfer):
@@ -653,6 +699,8 @@ def serve_peers(args, path, transfer):
         raise ValueError('each peer may be granted only once')
     with socket.socket(fileno=args.fd) as listener:
         listener.set_inheritable(False)
+        if args.parallel_peers:
+            return serve_parallel(args, path, transfer, listener, peers)
         for peer in peers:
             # granted_stream owns and closes this duplicate, restoring the
             # shared blocking mode before any guest executes.
@@ -687,8 +735,10 @@ def main(*, _windows_requests=False):
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
     parser.add_argument('--accept-local', help='accept on a listener bound to this exact IP:port')
+    parser.add_argument('--parallel-peers', action='store_true',
+                        help='admit the whole ordered listener grant list and run one guest per peer concurrently')
     parser.add_argument('--next-peer', action='append', metavar='PEER',
-                        help='accept one more exact peer in order after success (POSIX listener, up to 7 times)')
+                        help='accept one more exact peer in order (POSIX listener, up to 7 times)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--request-bytes', type=int, metavar='N',
@@ -725,6 +775,8 @@ def main(*, _windows_requests=False):
         parser.error('--network requires the interpreter or native backend')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
+    if args.parallel_peers and not args.next_peer:
+        parser.error('--parallel-peers requires --next-peer')
     if args.next_peer:
         if args.fd is None or args.accept_local is None:
             parser.error('--next-peer requires --fd and --accept-local')

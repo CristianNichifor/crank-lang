@@ -214,12 +214,43 @@ With `--network`, each guest uses `net.take` once. Standard stream guests
 also work on both Wasm backends. Setup, session, idle and request byte
 limits apply separately to each peer. No guest gets the listener.
 
-The host finishes and reaps each guest before attempting another accept.
+By default the host finishes and reaps each guest before attempting another accept.
 A denied connection, timeout, build or relay error, or nonzero guest exit
 ends the batch immediately with the usual single-session status. No
 request is retried and completed sends stand. After the last grant the
 host closes its listener copy without accepting any extra connection.
 Any queued connections remain with the supervisor.
+
+### Parallel peer sessions
+
+Add `--parallel-peers` to an inherited listener with two to eight explicitly
+listed peers. The launcher prepares one isolated guest per grant, then
+accepts the entire list in order. **All clients must connect before any
+guest starts.** An admission failure closes already accepted sockets and
+starts no guest. The listener remains with the supervisor.
+
+After admission, the host runs one relay thread and one guest process per
+peer. Each session closes its own socket on completion, even if a sibling
+has yet to receive input. The host waits for all sessions and reports the
+first failure in grant order. A guest failure leaves siblings running under
+their own timeouts. SIGINT or SIGTERM to the launcher cancels active relays,
+terminates unfinished guests and waits for cleanup. OS operations may delay
+shutdown. Bytes already sent stay delivered. There is no replay.
+
+On Linux, this example uses two independent scratch directories. Each
+client can stage the first record while the other waits for further bytes.
+
+```sh
+./crank-stream tools/connected_stream/reverse.crk --backend direct-wasm \
+  --fd 3 --accept-local 127.0.0.1:8080 --parallel-peers --scratch-files \
+  --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
+```
+
+All four backends support the standard stream protocol. The interpreter and
+native backend also support `--network`. Local diagnostics from simultaneous
+guests can interleave. Budget memory, disk and descriptors per guest.
+The flag changes scheduling across connections only. Within a guest, task
+execution follows its usual backend rules.
 
 ## Share a connection or listener on Windows
 
