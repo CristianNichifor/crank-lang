@@ -1,0 +1,41 @@
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+import "core:path"
+
+error Error { include fs.Error, include task.Error, include path.Error }
+
+fn transfer(host: ref Host, first: mut core_host.FileAccess, positioned: mut core_host.FileAccess,
+    cursor: mut core_host.FileAccess, last: mut core_host.FileAccess,
+    a: mut []u8, b: mut []u8, offset: u64) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let start = try spawn tasks, fs.write(mut first, "ABC")
+        let at = try spawn tasks, fs.read_at(mut positioned, mut a, offset)
+        let next = try spawn tasks, fs.read(mut cursor, mut b)
+        let finish = try spawn tasks, fs.write(mut last, "XYZ")
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let p = try path.parse(mut heap, "first")
+    let q = try path.parse(mut heap, "positioned")
+    let r = try path.parse(mut heap, "cursor")
+    let s = try path.parse(mut heap, "last")
+    mut first = try dir.append(host.files, p)
+    defer fs.discard(move first)
+    mut positioned = try dir.open_read(host.files, q)
+    defer fs.discard(move positioned)
+    mut cursor = try dir.open_read(host.files, r)
+    defer fs.discard(move cursor)
+    mut last = try dir.append(host.files, s)
+    defer fs.discard(move last)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let result = transfer(ref host, mut first, mut positioned, mut cursor, mut last, mut a, mut b, 2)
+    result catch |why| { print(error_name(why)) }
+    print(a[0], b[0])
+    try fs.read(mut positioned, mut a)
+    try fs.read(mut cursor, mut b)
+    print(a[0], b[0])
+}

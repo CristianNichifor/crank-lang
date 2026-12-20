@@ -61,10 +61,11 @@ checks for #259 cover the merged snapshot. Nightly changes have separate tests.
 | --- | --- | --- |
 | Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
+| Mix reads, writes and syncs on independent files | [Parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io) | Use `--parallel-io --threads 2` for groups of 2 to 32 on hosted native Linux or macOS. Check file stability, exclusive output access and independent storage budgets first. |
 | Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. |
 | Write to independent files | [Guarded writes](docs/design/threads-and-task-io.md#guarded-writes) | Use `--parallel-file-writes --threads 2` for eligible literal writes only when storage and failure budgets are independent. |
 | Submit native jobs from C | [Scoped team example](tools/checks/native_team/README.md) | A POSIX host can submit, cancel and join bounded batches of scalar calls to a pure Crank export. |
-| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or add it to the parallel options above for a checked group. A syscall can outlast the deadline. |
+| Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or combine it with `--parallel-file-reads --threads 2` for a checked group. A syscall can outlast the deadline. |
 | Compare and hash records | [Generic bounds](docs/reference/generic-data-contract.md) · [Derived hashing](docs/reference/derived-hash.md) | Field-derived ordering and hashing require equality and matching field implementations. |
 | Print a record or enum | [Derived descriptions](docs/reference/derived-describe.md) | Each field needs a compatible description. The caller supplies writer scratch space. |
 | Locate a configuration error | [Error context](docs/reference/error-context.md) · [Validator](examples/config-location.crk) | Lines and byte columns start at one. The absolute byte offset starts at zero. |
@@ -134,7 +135,10 @@ passed by POSIX descriptor or Windows socket sharing. Crank programs
 read and write through `core:io` on all four backends. On POSIX, the host
 can use an inherited listener and [ordered peer grants](tools/connected_stream/README.md#accept-in-order-on-posix)
 to serve up to eight connections, each in a fresh guest. Add `--parallel-peers`
-to admit the full list before running the guests concurrently. The
+to admit the full list before running the guests concurrently. Use
+[`--peer-workers N`](tools/connected_stream/README.md#start-guests-as-peers-arrive)
+to start guests as peers arrive, with up to 32 ordered grants and at most
+eight active guests. The
 [name table](tools/connected_stream/names.md) can select a destination
 from an explicit mapping. Its numeric peer grant is still required. Run
 `./crank-stream --help` for options.

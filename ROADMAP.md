@@ -66,6 +66,9 @@ features merged through #259, nightly additions and private experiments.
   The deadline also applies to eligible positioned reads. A separate
   [guarded write option](docs/design/threads-and-task-io.md#guarded-writes)
   requires stable files and independent storage budgets.
+  `--parallel-io` schedules 2–32 independent reads, positioned reads,
+  writes and syncs together. The compiler reports eligible spawns in
+  `crank effects`. Arbitrary blocking calls still occupy a thread.
 - [Scoped native teams](tools/checks/native_team/README.md) let a POSIX C host
   submit bounded batches to a Crank export, cancel unclaimed jobs and join
   in input order.
@@ -85,6 +88,8 @@ features merged through #259, nightly additions and private experiments.
   A mismatched client ends the attempt. The POSIX launcher can also
   serve up to eight granted peers with a fresh guest per connection.
   `--parallel-peers` runs them concurrently after ordered admission.
+  [Streaming admission](tools/connected_stream/README.md#start-guests-as-peers-arrive)
+  starts guests on arrival with 1–8 workers and up to 32 grants.
   On Linux, [file tasks on a TCP stream](tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)
   use a private scratch directory per guest with `--scratch-files`.
 - [Process capture](docs/reference/process.md) supports Windows and POSIX

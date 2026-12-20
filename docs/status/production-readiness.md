@@ -83,6 +83,12 @@ an option that depends on its runtime.
 - [Scoped worker teams](../../tools/checks/native_team/README.md) let a POSIX C11
   host submit bounded batches to a pure Crank export. Cancellation stops new
   claims. Jobs already running finish before the team releases their storage.
+- [Parallel file I/O](../design/threads-and-task-io.md#parallel-file-io)
+  supports groups of 2 to 32 direct reads, positioned reads, writes and
+  syncs with `--target native --threads 2 --parallel-io` on hosted Linux
+  and macOS. The host must permit reordering across files and provide
+  stable inputs, exclusive outputs and independent storage budgets.
+  Deadlines require the separate read options.
 - [Guarded writes](../design/threads-and-task-io.md#guarded-writes) require
   separate storage and failure budgets. Read deadlines also support
   `fs.read_at` on regular files.
@@ -105,7 +111,10 @@ an option that depends on its runtime.
 - The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
   can accept up to eight explicitly granted peers in order on an inherited
   listener. Each client gets a fresh guest. With `--parallel-peers`, all
-  sessions start after the entire grant list has been admitted. The first
+  sessions start after the entire grant list has been admitted. With
+  [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
+  the launcher admits up to 32 exact grants as slots become available.
+  It runs at most eight guests at once. The first
   failure in grant order determines the result after all sessions finish.
 - On Linux with `/proc/self/fd`, `--scratch-files` gives each guest a fresh
   directory. The [TCP example](../../tools/connected_stream/reverse.crk)
@@ -174,12 +183,19 @@ builds with `--parallel-file-reads --threads 2 --target native` can schedule
 eligible groups. If the first and last reads alias the same file, the entire
 group must run on the caller in spawn order. Check that each read runs
 once. Check independent writes and alias fallback separately with
-`--parallel-file-writes`. For both Wasm runners, check eight workers on groups
+`--parallel-file-writes`. For `--parallel-io`, check mixed groups, shared
+read-only write inputs, per-operation rights and failure of the last
+identity check. Verify that every call finishes once and that the first
+error in spawn order propagates. Compare `crank effects` candidates with
+the `guarded_io` entries in `build.json` for a build with `--build-facts`.
+
+For both Wasm runners, check eight workers on groups
 of nine and the single worker used for pairs. For [channels](../reference/sync.md),
 verify ordered delivery after sender cleanup and checked failures on
 closed, full and empty channels.
 
 ```sh
+python3 -m unittest discover -s tests -p 'test_parallel_io*.py'
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
 python3 tools/checks/wasm_thread_probe/run.py
 PYTHONPATH=tests python3 -m unittest test_task_file_writes test_parallel_peers test_stream_names

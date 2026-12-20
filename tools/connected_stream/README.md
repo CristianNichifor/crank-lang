@@ -253,8 +253,9 @@ The supervisor passes its listening socket as descriptor 3.
   --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
 ```
 
-The host validates the entire list before accepting. Up to eight distinct
-peers of the listener's family are allowed, including the first. Each
+The host validates the entire list before accepting. The default and
+`--parallel-peers` allow up to eight distinct peers, including the first.
+`--peer-workers` allows 32. All peers must match the listener's family. Each
 connection must match the next grant exactly. A later grant never authorizes
 an earlier arrival. The host keeps its private listener copy for the batch
 and restores the shared blocking mode after each accept. Give it exclusive
@@ -303,6 +304,35 @@ native backend also support `--network`. Local diagnostics from simultaneous
 guests can interleave. Budget memory, disk and descriptors per guest.
 The flag changes scheduling across connections only. Within a guest, task
 execution follows its usual backend rules.
+
+### Start guests as peers arrive
+
+Use `--peer-workers N` with an inherited POSIX listener and 2–32 exact
+grants. Set N from 1 to 8. This mode is mutually exclusive with
+`--parallel-peers`. Clients connect in grant order. Each admitted guest
+can start before the next peer arrives.
+
+```sh
+./crank-stream tools/connected_stream/reply.crk --backend native \
+  --fd 3 --accept-local 127.0.0.1:8080 --peer-workers 2 \
+  --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001 --next-peer 127.0.0.1:9002
+```
+
+At most N sessions can be preparing, accepting or running in total.
+While all slots are occupied, additional connections stay on the listener
+queue. Any completed session can free a slot after closing its socket,
+reaping its guest and removing its temporary directory. In this example
+the third client can receive a greeting as soon as the second guest
+finishes, even if the first guest is still running. Setup timeout starts
+at each accept. Waiting for a slot and compilation are outside that budget.
+
+A guest or relay failure leaves other grants eligible. After all sessions
+finish, the launcher reports the first failure in grant order. This also
+applies at width one. A build or admission error stops admission and
+cancels active sessions, as do SIGINT and SIGTERM. Previously sent bytes
+remain delivered. Active relays, guests and private scratch files are
+cleaned up before exit. The supervisor retains the original listener and
+any unaccepted connections.
 
 ## Share a connection or listener on Windows
 

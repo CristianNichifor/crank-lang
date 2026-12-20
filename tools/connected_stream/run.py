@@ -844,6 +844,44 @@ def serve_parallel(args, path, transfer, listener, peers):
                 raise
 
 
+def serve_workers(args, path, transfer, listener, peers):
+    """Bound preparation, admission and execution together. Join in grant order."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from threading import Event
+
+    cancelled = Event()
+
+    def run_one(resources, job, stream):
+        with resources:
+            if cancelled.is_set():
+                raise InterruptedError('peer session cancelled')
+            return exchange(args, transfer, resources, job, stream, cancelled=cancelled)
+
+    jobs = []
+    active = set()
+    with ExitStack() as batch, ThreadPoolExecutor(max_workers=args.peer_workers) as pool:
+        try:
+            for peer in peers:
+                if len(active) == args.peer_workers:
+                    _, active = wait(active, return_when=FIRST_COMPLETED)
+                # The worker closes the stack before freeing its slot. Keep an
+                # idempotent fallback after pool shutdown for interrupted setup
+                # or a submit that fails before the worker takes ownership.
+                resources = ExitStack()
+                batch.callback(resources.close)
+                job = prepare_session(args, path, resources, False)
+                stream = resources.enter_context(granted_stream(os.dup(listener.fileno()), peer,
+                                                                args.accept_local, args.timeout))
+                future = pool.submit(run_one, resources, job, stream)
+                jobs.append(future)
+                active.add(future)
+            wait(active)
+            return next((code for job in jobs if (code := job.result())), 0)
+        except BaseException:
+            cancelled.set()
+            raise
+
+
 def serve_peers(args, path, transfer):
     # Validate the entire ordered grant list before the first accept. A later
     # grant never authorizes an earlier connection, even from the same IP.
@@ -856,6 +894,8 @@ def serve_peers(args, path, transfer):
         raise ValueError('each peer may be granted only once')
     with socket.socket(fileno=args.fd) as listener:
         listener.set_inheritable(False)
+        if args.peer_workers is not None:
+            return serve_workers(args, path, transfer, listener, peers)
         if args.parallel_peers:
             return serve_parallel(args, path, transfer, listener, peers)
         for peer in peers:
@@ -894,10 +934,13 @@ def main(*, _windows_requests=False):
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
     parser.add_argument('--accept-local', help='accept on a listener bound to this exact IP:port')
-    parser.add_argument('--parallel-peers', action='store_true',
-                        help='admit the whole ordered listener grant list and run one guest per peer concurrently')
+    scheduling = parser.add_mutually_exclusive_group()
+    scheduling.add_argument('--peer-workers', type=int, metavar='N',
+                            help='run 1 to 8 sessions as peers arrive (POSIX listener, up to 32 grants)')
+    scheduling.add_argument('--parallel-peers', action='store_true',
+                            help='admit the whole ordered listener grant list and run one guest per peer concurrently')
     parser.add_argument('--next-peer', action='append', metavar='PEER',
-                        help='accept one more exact peer in order (POSIX listener, up to 7 times)')
+                        help='accept one more exact peer in order (7 additional grants, or 31 with --peer-workers)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--request-bytes', type=int, metavar='N',
@@ -934,13 +977,19 @@ def main(*, _windows_requests=False):
         parser.error('--network requires the interpreter or native backend')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
+    if args.peer_workers is not None:
+        if not 1 <= args.peer_workers <= 8:
+            parser.error('--peer-workers requires 1 to 8 workers')
+        if not args.next_peer:
+            parser.error('--peer-workers requires --next-peer')
     if args.parallel_peers and not args.next_peer:
         parser.error('--parallel-peers requires --next-peer')
     if args.next_peer:
         if args.fd is None or args.accept_local is None:
             parser.error('--next-peer requires --fd and --accept-local')
-        if len(args.next_peer) > 7:
-            parser.error('at most 7 --next-peer grants are allowed')
+        limit = 31 if args.peer_workers is not None else 7
+        if len(args.next_peer) > limit:
+            parser.error(f'at most {limit} --next-peer grants are allowed')
     # POSIX descriptors are signed C ints. Reject overflow before socket()
     # can truncate a large argument to a different inherited descriptor.
     if args.fd is not None and not 3 <= args.fd <= 2147483647:

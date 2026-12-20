@@ -51,8 +51,8 @@ from crank_lang.backends.shared.resource_profile import (MEMORY_ARTIFACT, PROFIL
                               verify_freestanding_wasm, verify_wasm_memory, write_memory_evidence,
                               write_profile_evidence)
 
-# Internal test switches. Public read scheduling is selected per build
-# through parallel_file_threads. Only file_read_deadlines installs the public deadline adapter.
+# Internal test switches. Public file scheduling is selected per build.
+# Only file_read_deadlines installs the public deadline adapter.
 TASK_FILE_PAIR_EXPERIMENT = False
 TASK_FILE_CANCEL_EXPERIMENT = False
 
@@ -3272,7 +3272,8 @@ class CBackend(NativeBoundsFacts):
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
 
-    # One access mode per build. Select the IR query and rights bit together.
+    # The unified scheduler selects rights separately for each operation.
+    parallel_io = False
     parallel_file_writes = False
     task_file_target = "!defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
 
@@ -3280,6 +3281,9 @@ class CBackend(NativeBoundsFacts):
         return self.runtime_text("c_task_file_identity.h")
 
     def task_file_groups(self, fn):
+        if self.parallel_io:
+            from crank_lang.semantics.task_io import native_io_groups
+            return native_io_groups(fn.children, self.ir)
         if self.parallel_file_writes:
             from crank_lang.semantics.task_file_writes import native_file_write_groups
             return native_file_write_groups(fn.children, self.ir)
@@ -3289,7 +3293,7 @@ class CBackend(NativeBoundsFacts):
             from crank_lang.backends.c.task_file_single import deadline_group
         return native_file_read_groups(fn.children, self.ir, deadline_group=deadline_group)
 
-    def task_file_wait(self, frames, deadline=None):
+    def task_file_wait(self, frames, spawns, deadline=None):
         """Finish all operations and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         count = len(frames)
@@ -3308,8 +3312,16 @@ class CBackend(NativeBoundsFacts):
         files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle") for frame, _, _ in frames]
         # Check all rights before a single identity query. On refusal each
         # bundled function still performs its own rights check in spawn order.
-        rights = " & ".join(f"{frame}.{argument}->f_rights" for frame, _, _ in frames)
-        executor = f"({frames[0][2]} && ({rights} & {2 if self.parallel_file_writes else 1}u))"
+        if self.parallel_io:
+            from crank_lang.semantics.task_io import io_right
+            # A common bitwise mask would reject a legal mix of read-only
+            # and write-only grants. Test each captured handle separately.
+            rights = " && ".join(f"({frame}.a0->f_rights & {io_right(spawn, self.ir)}u)"
+                                 for (frame, _, _), spawn in zip(frames, spawns, strict=True))
+            executor = f"({frames[0][2]} && {rights})"
+        else:
+            rights = " & ".join(f"{frame}.{argument}->f_rights" for frame, _, _ in frames)
+            executor = f"({frames[0][2]} && ({rights} & {2 if self.parallel_file_writes else 1}u))"
         if self.task_file_cancel_experiment:
             slots = ", ".join(f"&{frame}.slot" for frame, _, _ in frames)
             clock, limit = "0", "0"
@@ -3371,7 +3383,7 @@ class CBackend(NativeBoundsFacts):
             if any(n is spawn for spawn in group[1:]):
                 frames.append(self.task_spawn(n, file_executor=self.env[group[0].value], deadline=deadline))
                 if n is group[-1]:
-                    self.task_file_wait(frames, deadline)
+                    self.task_file_wait(frames, group[1:], deadline)
                 return
         k = n.kind
         if n.attrs.get("task_wait"):
@@ -3791,7 +3803,7 @@ class CBackend(NativeBoundsFacts):
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
                 tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,
-                self.parallel_file_writes)
+                self.parallel_file_writes, self.parallel_io)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -4033,6 +4045,9 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_group\(", body) for body in bodies)
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
+        if self.parallel_io and not (has_pair or has_group):
+            raise ValueError("--parallel-io requires 2 to 32 adjacent direct file operations "
+                             "in a parallel join_all scope with implicit joins")
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
                              "in a top-level parallel join_all scope with implicit joins")
@@ -4058,8 +4073,11 @@ class CBackend(NativeBoundsFacts):
                        f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if has_group:
-                from crank_lang.semantics.task_file_candidates import MAX_FILE_READS
-                header += f"#define UNI_TASK_FILE_LIMIT {MAX_FILE_READS}\n"
+                if self.parallel_io:
+                    from crank_lang.semantics.task_io import MAX_IO_GROUP as limit
+                else:
+                    from crank_lang.semantics.task_file_candidates import MAX_FILE_READS as limit
+                header += f"#define UNI_TASK_FILE_LIMIT {limit}\n"
             if self.task_file_cancel_experiment:
                 header += "\n" + self.runtime_text("c_cancel_file_read.h")
             if has_single:
@@ -4313,7 +4331,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          parallel_write_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
+          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4324,6 +4342,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
     """
+    if parallel_io_threads is not None and (parallel_file_threads is not None or parallel_write_threads is not None
+                                            or file_read_deadlines):
+        raise ValueError("--parallel-io cannot be combined with --parallel-file-reads, "
+                         "--parallel-file-writes or --file-read-deadlines")
     if file_read_deadlines:
         if target != "native" or emit is not None or profile != "hosted":
             raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
@@ -4333,8 +4355,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             raise ValueError("--file-read-deadlines cannot be combined with --memory-limit")
     if parallel_write_threads is not None and (parallel_file_threads is not None or file_read_deadlines):
         raise ValueError("--parallel-file-writes cannot be combined with --parallel-file-reads or --file-read-deadlines")
-    file_flag = "--parallel-file-writes" if parallel_write_threads is not None else "--parallel-file-reads"
-    file_threads = parallel_write_threads if parallel_write_threads is not None else parallel_file_threads
+    if parallel_io_threads is not None:
+        file_flag, file_threads = "--parallel-io", parallel_io_threads
+    elif parallel_write_threads is not None:
+        file_flag, file_threads = "--parallel-file-writes", parallel_write_threads
+    else:
+        file_flag, file_threads = "--parallel-file-reads", parallel_file_threads
     if file_threads is not None:
         if experimental_file_threads is not None:
             raise ValueError(f"{file_flag} conflicts with experimental_file_threads")
@@ -4509,6 +4535,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         if sys.platform not in ("linux", "darwin"):
             raise ValueError(f"{file_flag} requires Linux or macOS")
         emitter.file_threads = file_threads
+        emitter.parallel_io = parallel_io_threads is not None
         emitter.parallel_file_writes = parallel_write_threads is not None
         emitter.task_file_pair_experiment = True
         emitter.task_file_cancel_experiment = file_read_deadlines
@@ -4685,8 +4712,11 @@ def _guarded_file_facts(emitter, facts):
     if emitter.file_read_deadlines:
         from crank_lang.backends.c.task_file_single import deadline_group
         query = deadline_group
-    tasks = report(emitted, experimental_file_pairs=True, deadline_group=query,
-                   write_groups=emitter.parallel_file_writes)
+    if emitter.parallel_io:
+        tasks = report(emitted, experimental_file_pairs=True, io_groups=True)
+    else:
+        tasks = report(emitted, experimental_file_pairs=True, deadline_group=query,
+                       write_groups=emitter.parallel_file_writes)
     entries = [entry for entry in tasks if "conditional" in entry]
     if emitter.task_file_cancel_experiment and not emitter.file_read_deadlines:
         for entry in entries:
@@ -4707,7 +4737,9 @@ def _with_build_facts(emitter, output, artifacts, sources):
         groups = _guarded_file_facts(emitter, facts)
         if emitter.parallel_file_writes and groups:
             facts = {**facts, "guarded_file_writes": groups}
-        reads = [] if emitter.parallel_file_writes else groups
+        if emitter.parallel_io and groups:
+            facts = {**facts, "guarded_io": groups}
+        reads = [] if emitter.parallel_file_writes or emitter.parallel_io else groups
         deadlines = [entry for entry in reads if entry["conditional"].get("deadline")]
         ordinary = [entry for entry in reads if not entry["conditional"].get("deadline")]
         if deadlines: facts = {**facts, "guarded_deadline_reads": deadlines}

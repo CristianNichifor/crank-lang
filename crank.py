@@ -549,6 +549,12 @@ def run_command(folders):
                    help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
     s.add_argument("--file-read-deadlines", action="store_true",
                    help="Apply time.cancel_after to one read or, with --parallel-file-reads, a group of 2 to 8 on hosted native Linux or macOS. Requires exclusive FIFO read access")
+    s.add_argument("--parallel-io", action="store_true",
+                   help="Allow 2 to 32 adjacent direct fs.read, fs.read_at, fs.sync or fs.write spawns "
+                        "(writes take a literal or named []u8 slice) "
+                        "in a parallel join_all scope with implicit joins on hosted native Linux or macOS "
+                        "with --threads N (N >= 2). Requires stable regular files for reads, exclusive "
+                        "files for writes and syncs, independent storage budgets and unobservable inter-file order")
     s.add_argument("--parallel-file-writes", action="store_true",
                    help="Allow 2 to 8 independent literal fs.write spawns on hosted native Linux or macOS "
                         "with --threads N (N >= 2). Requires exclusive files, independent storage budgets "
@@ -783,13 +789,16 @@ def run_command(folders):
                         raise ValueError("--borrowed-dispatch expects TRAIT=RECORD[,RECORD...]")
                     selections.append(BorrowedDispatch(trait, records))
                 selection = tuple(selections)
-            if args.file_read_deadlines and (args.target != "native" or args.wasm_backend == "direct" or platform
-                                             or args.emit or args.profile != "hosted"):
-                raise ValueError("--file-read-deadlines requires hosted --target native without --emit c")
-            if (args.parallel_file_reads or args.parallel_file_writes) and (args.target != "native" or args.wasm_backend == "direct" or platform
-                                             or args.emit or args.profile != "hosted"):
-                flag = "--parallel-file-writes" if args.parallel_file_writes else "--parallel-file-reads"
-                raise ValueError(f"{flag} requires hosted --target native without --emit c")
+            if args.parallel_io and (args.file_read_deadlines or args.parallel_file_reads or args.parallel_file_writes):
+                raise ValueError("--parallel-io cannot be combined with --parallel-file-reads, "
+                                 "--parallel-file-writes or --file-read-deadlines")
+            if args.target != "native" or args.wasm_backend == "direct" or platform or args.emit or args.profile != "hosted":
+                for enabled, flag in ((args.file_read_deadlines, "--file-read-deadlines"),
+                                      (args.parallel_file_writes, "--parallel-file-writes"),
+                                      (args.parallel_file_reads, "--parallel-file-reads"),
+                                      (args.parallel_io, "--parallel-io")):
+                    if enabled:
+                        raise ValueError(f"{flag} requires hosted --target native without --emit c")
             if args.native_simd and (args.target != "native" or args.wasm_backend == "direct" or platform):
                 raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
@@ -934,12 +943,13 @@ def run_command(folders):
                 from crank_lang.backends.c import backend
                 from crank_lang.backends.c.backend import build
                 if args.threads < 0: raise ValueError("--threads takes a count of at least 0")
-                if not (args.parallel_file_reads or args.parallel_file_writes):
+                if not (args.parallel_file_reads or args.parallel_file_writes or args.parallel_io):
                     backend.NATIVE_THREADS = args.threads
                 artifacts, _ = build(checker, args.output, args.target, args.release,
                                      native_artifact=args.native_artifact, profile=args.profile,
                                      file_read_deadlines=args.file_read_deadlines,
                                      parallel_file_threads=args.threads if args.parallel_file_reads else None,
+                                     parallel_io_threads=args.threads if args.parallel_io else None,
                                      parallel_write_threads=args.threads if args.parallel_file_writes else None,
                                      native_simd=args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
