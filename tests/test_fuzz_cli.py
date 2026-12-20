@@ -26,7 +26,7 @@ class FuzzCliTests(unittest.TestCase):
         help_result = self.invoke('--help')
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         for option in ('--seed', '--count', '--profile', '--release', '--json', '--replay',
-                       '--input', '--case', '--mutations', '--mutation-seed', '--reduced', '--steps'):
+                       '--input', '--case', '--mutations', '--mutation-seed', '--reduced', '--steps', '--trials'):
             self.assertIn(option, help_result.stdout)
         for args in [('--count', '0'), ('--count', '101'), ('--seed', '-1'),
                      ('--seed', str(1 << 64)), ('--seed', str((1 << 64) - 1), '--count', '2'),
@@ -38,7 +38,9 @@ class FuzzCliTests(unittest.TestCase):
                 self.assertNotIn('node and clang are required', result.stderr)
 
     def test_replay_options_reject_conflicts_before_tools_are_needed(self):
-        for args in [('--input', 'seed.bin'), ('--steps', '1'), ('--reduced',), ('--mutation-seed', '0'),
+        for args in [('--input', 'seed.bin'), ('--steps', '0'), ('--steps', '-1'),
+                     ('--trials', '2'), ('--minimize', '--trials', '0'), ('--minimize', '--trials', '33'),
+                     ('--replay', 'app.crk', '--trials', '2'), ('--reduced',), ('--mutation-seed', '0'),
                      ('--replay', 'app.crk', '--seed', '0'), ('--replay', 'app.crk', '--count', '1'),
                      ('--replay', 'app.crk', '--profile', 'mixed'),
                      ('--replay', 'app.crk', '--input', 'seed.bin', '--case', 'report.json')]:
@@ -98,11 +100,11 @@ class FuzzCliTests(unittest.TestCase):
         for entry in report['entries'][1:]:
             self.assertEqual(entry['replay'], f"crank fuzz --seed {entry['seed']} --profile elision --release")
         self.assertEqual([item.args for item in check.call_args_list], [(n, True) for n in range(17, 21)])
-        self.assertTrue(all(item.kwargs == {'profile': 'elision'} for item in check.call_args_list))
+        self.assertTrue(all(item.kwargs == {'profile': 'elision', 'steps': 200_000} for item in check.call_args_list))
 
     @patch.object(fuzz.shutil, 'which', return_value='/tool')
     def test_success_and_diagnostics_are_separate_from_json(self, _):
-        def agreed(seed, release, profile):
+        def agreed(seed, release, profile, steps):
             print('backend diagnostic')
             return {'seed': seed, 'outcome': 'agreed', 'status': 'exit:0'}
 
@@ -121,10 +123,48 @@ class FuzzCliTests(unittest.TestCase):
         self.assertIn('seed 8: error (bad)', stdout.getvalue())
         self.assertIn('Replay: crank fuzz --seed 8 --profile mixed', stdout.getvalue())
 
+    @unittest.skipUnless(shutil.which('node') and shutil.which('clang'), 'Node and Clang are required')
+    def test_each_generated_seed_gets_the_budget_and_replays_independently(self):
+        result = self.invoke('--seed', '4', '--count', '2', '--profile', 'elision', '--release',
+                             '--steps', '1', '--json')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['steps'], 1)
+        self.assertEqual([entry['seed'] for entry in report['entries']], [4, 5])
+        for entry in report['entries']:
+            self.assertEqual(entry['outcome'], 'inconclusive', entry)
+            command = shlex.split(entry['replay'])
+            self.assertEqual(command, ['crank', 'fuzz', '--seed', str(entry['seed']), '--profile',
+                                       'elision', '--release', '--steps', '1'])
+        rerun = self.invoke(*command[2:], '--json')
+        self.assertEqual(rerun.returncode, 1, rerun.stderr)
+        self.assertEqual(json.loads(rerun.stdout)['entries'], [entry])
+
+    @patch.object(fuzz.shutil, 'which', return_value='/tool')
+    def test_unstable_shorter_source_keeps_original_and_replays_budgets(self, _):
+        original = {'interpreter': {'status': 'exit:0', 'output': b'a'},
+                    'native': {'status': 'exit:0', 'output': b'b'}}
+        changed = {**original, 'native': original['interpreter']}
+        stdout = io.StringIO()
+        with patch.object(fuzz, 'execute', side_effect=[original, original, original, changed]) as run, \
+                redirect_stdout(stdout):
+            self.assertEqual(fuzz.run_cli(4, 1, 'mixed', True, True, True, steps=456, trials=1), 1)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual((report['steps'], report['trial_limit']), (456, 1))
+        self.assertEqual(run.call_count, 4)
+        self.assertTrue(all(call.kwargs['steps'] == 456 for call in run.call_args_list))
+        self.assertEqual(run.call_args_list[-1].args[0], run.call_args_list[-2].args[0])
+        entry = report['entries'][0]
+        self.assertEqual(entry['outcome'], 'diverged')
+        self.assertEqual(entry['results']['native']['output'], 'b')
+        self.assertNotIn('reproducer', entry)
+        self.assertIn('changed after reduction', entry['reduction_error'])
+        self.assertIn('--release --steps 456 --minimize --trials 1', entry['replay'])
+
     def test_seed_directories_are_cleaned_and_generation_failures_reported(self):
         workdirs = []
 
-        def fail(source, workdir, release):
+        def fail(source, workdir, release, *, steps):
             workdirs.append(workdir)
             workdir.mkdir()
             (workdir / 'artifact').touch()
@@ -176,7 +216,7 @@ class FuzzCliTests(unittest.TestCase):
                 fuzz, 'minimize', return_value='small\n') as reduce, redirect_stdout(stdout):
             self.assertEqual(fuzz.run_cli(4, 1, 'elision', True, True, True), 1)
         reduce.assert_called_once_with(fuzz.GENERATORS['elision'](4), True, trials=32, expected=groups,
-                                       expected_statuses=statuses)
+                                       expected_statuses=statuses, steps=200_000)
         entry = json.loads(stdout.getvalue())['entries'][0]
         self.assertEqual(entry['reproducer'], 'small\n')
         self.assertEqual(entry['groups'], groups)
@@ -190,7 +230,8 @@ class FuzzCliTests(unittest.TestCase):
                    for name, out in [('interpreter', b'a'), ('native', b'b')]}
         with patch.object(fuzz, 'execute', return_value=results) as run:
             self.assertEqual(fuzz.minimize('a\nb\nc\n', trials=1), 'a\nb\n')
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 3)  # original, one trial, final verification
+            self.assertEqual(run.call_args_list[-1].args[0], 'a\nb\n')
             with self.assertRaisesRegex(ValueError, 'changed during replay'):
                 fuzz.minimize('a\n', expected=[['native', 'interpreter']])
 

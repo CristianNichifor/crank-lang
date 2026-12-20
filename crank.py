@@ -689,7 +689,8 @@ def run_command(folders):
                     fuzz_parser.error("--replay cannot use --count or --profile")
                 return run_replay_cli(fuzz_parser, args)
             count = 1 if args.count is None else args.count
-            return run_cli(args.seed or 0, count, args.profile or "mixed", args.release, args.json, args.minimize)
+            return run_cli(args.seed or 0, count, args.profile or "mixed", args.release, args.json, args.minimize,
+                           steps=args.steps, trials=args.trials)
         if args.command == "profile": return profile(args)
         if args.command == "fix":
             from crank_lang.tooling.source_fixes import fix, list_rules
