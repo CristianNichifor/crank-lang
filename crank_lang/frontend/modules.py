@@ -536,7 +536,7 @@ class ModuleLoader:
             if name not in scope: self.error("E220", f"Unknown trait {name}", token)
             return scope[name]
         for n in program.children:
-            if n.kind != "fn": continue
+            if n.kind != "fn" and not n.attrs.get("bounds"): continue
             for key in ("trait_dispatch", "trait_impl"):
                 tag = n.attrs.get(key)
                 if tag:

@@ -1620,7 +1620,19 @@ class Parser:
                 parameters.append(Node("param", name, name.text, attrs={"type": self.typ()}))
                 if not self.accept(","): break
             self.expect(")")
-        return {"type_params": parameters} if parameters else {}
+        attrs = {"type_params": parameters} if parameters else {}
+        if self.accept("where"):
+            from crank_lang.frontend.traits import parse_bound
+            bounds = {}
+            names = {param.value for param in parameters}
+            while True:
+                name = self.t
+                parse_bound(self, bounds)
+                if name.text not in names:
+                    raise Fault("E220", f"Bound on {name.text} needs a declared data type parameter", name)
+                if not self.accept(","): break
+            attrs["bounds"] = bounds
+        return attrs
     def program(self):
         if self.internal_name is not None:
             self.diagnostics.append(Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
@@ -3592,6 +3604,9 @@ class Checker(ViewTypes):
                         if not self.returns(n.children): n.children.append(Node("return", end))
                         if n.kind == "test": n.attrs["test_try"] = True
                 except Fault as e: closures.report(self, e.diagnostic)
+        if self.data.bounded and not self.diagnostics:
+            try: self.data.check_bounds(self)
+            except Fault as error: self.diagnostics.append(error.diagnostic)
         # Generic calls in function bodies can introduce further concrete cells.
         if len(self.data.invalid_cells) > reported_cells:
             self.diagnostics.extend(list(self.data.invalid_cells.values())[reported_cells:])

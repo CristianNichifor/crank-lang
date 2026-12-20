@@ -48,6 +48,7 @@ class GenericData(ViewTypes):
         self.sites = {}
         self.checked_arguments = []
         self.invalid_cells = {}
+        self.bounded = False
         # Whether some constructor leaves out its type arguments (open_constructor).
         self.has_open = False
         for node in program.children:
@@ -200,6 +201,12 @@ class GenericData(ViewTypes):
                 if parameter.value in parameters or parameter.value in reserved_names or shadows:
                     self.fail("E104", f"Duplicate or reserved type parameter {parameter.value}", parameter)
                 parameters.add(parameter.value)
+            if declaration.attrs.get("bounds"):
+                self.bounded = True
+                for traits in declaration.attrs["bounds"].values():
+                    for trait in traits:
+                        if trait not in self.trait_supers:
+                            self.fail("E220", f"Unknown trait {trait}", declaration)
             if declaration.kind == "enum" and not declaration.children:
                 self.fail("E190", "An enum must declare at least one variant", declaration)
             names = set()
@@ -550,6 +557,24 @@ class GenericData(ViewTypes):
                 ty = self.resolve(type_operand(argument), argument, {}, symbolic)
                 node.children[position] = Node("name", argument.token, ty.name,
                                         attrs={"comptime_type": ty} if ty.args else {})
+
+    def check_bounds(self, checker):
+        """Check each closed application, including those created during lowering.
+
+        Use the source impl table with this fork's concrete records. A nested
+        argument can itself have a generic impl or a structural task property.
+        The final IR checker no longer has the source trait declarations.
+        """
+        from crank_lang.frontend.traits import check_bound
+        context = copy.copy(checker)
+        context.data = self
+        context.generics = set()
+        context.records = {**checker.records, **self.concrete}
+        for instance, (name, arguments) in self.applications.items():
+            declaration = self.templates[name]
+            if declaration.attrs.get("bounds"):
+                for parameter, ty in zip(self.parameters(declaration), arguments):
+                    check_bound(context, declaration, parameter, ty, self.sites[instance])
 
     def fork(self):
         result = copy.copy(self)
