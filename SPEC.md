@@ -4337,6 +4337,14 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
+- On hosted Windows, the same `--parallel-file-reads` and `--parallel-io`
+  rules and bounds apply only to entire groups of direct `fs.read` calls.
+  Use exclusive, stable, synchronous local disk files opened in binary mode
+  and allow reordered access times. Windows compares the volume serial
+  number and full 128-bit file ID of every held file. Missing or uncertain
+  identity keeps the whole group on the caller. A scope containing
+  `fs.read_at` retains ordinary execution. Windows does not support
+  `--parallel-file-writes` or `--file-read-deadlines`.
 - With `crank build --target native --threads N --parallel-file-writes`,
   hosted Linux and macOS builds may run two to eight independent literal
   writes together. Use this option only with exclusive, stable ordinary

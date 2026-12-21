@@ -3292,12 +3292,21 @@ class CBackend(NativeBoundsFacts):
     # The unified scheduler selects rights separately for each operation.
     parallel_io = False
     parallel_file_writes = False
+    windows_files = False
     task_file_target = "!defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
 
     def task_file_identity(self):
+        if self.windows_files:
+            return self.runtime_text("c_process_windows_prelude.h") + "\n" + self.runtime_text("c_task_file_windows.h")
         return self.runtime_text("c_task_file_identity.h")
 
     def task_file_groups(self, fn):
+        groups = self._candidate_file_groups(fn)
+        if not self.windows_files: return groups
+        from crank_lang.semantics.task_io import windows_file_group
+        return {key: group for key, group in groups.items() if windows_file_group(group, self.ir)}
+
+    def _candidate_file_groups(self, fn):
         if self.parallel_io:
             from crank_lang.semantics.task_io import native_io_groups
             return native_io_groups(fn.children, self.ir)
@@ -3349,7 +3358,8 @@ class CBackend(NativeBoundsFacts):
             scope_only = int(deadline is not None and self.file_read_deadlines)
             executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
                         f"{clock}, {limit}, {scope_only})")
-        if count == 2:
+        # Windows uses the same all-or-caller guard for pairs and larger groups.
+        if count == 2 and not self.windows_files:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
         else:
@@ -3820,7 +3830,7 @@ class CBackend(NativeBoundsFacts):
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
                 tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,
-                self.parallel_file_writes, self.parallel_io)
+                self.parallel_file_writes, self.parallel_io, self.windows_files)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -4068,7 +4078,8 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
             raise ValueError("--parallel-io requires 2 to 32 adjacent direct file operations "
-                             "in a parallel join_all scope with implicit joins")
+                             "in a parallel join_all scope with implicit joins"
+                             + (" (Windows requires a group of direct fs.read calls)" if self.windows_files else ""))
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
                              "in a top-level parallel join_all scope with implicit joins")
@@ -4090,7 +4101,8 @@ class CBackend(NativeBoundsFacts):
             # A caller-only executor still needs the cancellation slots. The
             # runtime skips the identity guard and pool with fewer than two threads.
             minimum = 1 if self.task_file_cancel_experiment else 2
-            header += (f"\n#if {self.task_file_target}"
+            target = "defined(_WIN32) && !defined(__wasm__)" if self.windows_files else self.task_file_target
+            header += (f"\n#if {target}"
                        f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if has_group:
@@ -4554,8 +4566,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.task_file_pair_experiment = False
     if file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
-        if sys.platform not in ("linux", "darwin"):
-            raise ValueError(f"{file_flag} requires Linux or macOS")
+        if sys.platform == "win32" and parallel_write_threads is not None:
+            raise ValueError("--parallel-file-writes requires Linux or macOS")
+        if sys.platform not in ("linux", "darwin", "win32"):
+            raise ValueError(f"{file_flag} requires Linux, macOS or Windows")
+        emitter.windows_files = sys.platform == "win32"
         emitter.file_threads = file_threads
         emitter.parallel_io = parallel_io_threads is not None
         emitter.parallel_file_writes = parallel_write_threads is not None
@@ -4729,7 +4744,8 @@ def _guarded_file_facts(emitter, facts):
     presence does not mean the preprocessor enabled the threaded path.
     """
     target = facts["target"]
-    if target.startswith("wasm") or not re.search(r"-(?:linux(?:-|$)|apple-(?:darwin|macos))", target): return []
+    supported = r"-windows(?:-|$)" if emitter.windows_files else r"-(?:linux(?:-|$)|apple-(?:darwin|macos))"
+    if target.startswith("wasm") or not re.search(supported, target): return []
     threads = next((flag.partition("=")[2] for flag in facts["compile"] if flag.startswith("-DUNI_THREADS=")), "")
     if not threads.isdecimal() or int(threads) < 2: return []
     from crank_lang.semantics.task_report import report
@@ -4741,10 +4757,10 @@ def _guarded_file_facts(emitter, facts):
         from crank_lang.backends.c.task_file_single import deadline_group
         query = deadline_group
     if emitter.parallel_io:
-        tasks = report(emitted, experimental_file_pairs=True, io_groups=True)
+        tasks = report(emitted, experimental_file_pairs=True, io_groups=True, windows_files=emitter.windows_files)
     else:
         tasks = report(emitted, experimental_file_pairs=True, deadline_group=query,
-                       write_groups=emitter.parallel_file_writes)
+                       write_groups=emitter.parallel_file_writes, windows_files=emitter.windows_files)
     entries = [entry for entry in tasks if "conditional" in entry]
     if emitter.task_file_cancel_experiment and not emitter.file_read_deadlines:
         for entry in entries:
@@ -4761,7 +4777,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
         facts = {**facts, "file_read_deadlines": True}
         if emitter.task_file_pair_experiment:
             facts["file_read_deadline_groups"] = True
-    if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
+    if facts is not None and {"c_task_file_identity.h", "c_task_file_windows.h"}.intersection(
+            getattr(emitter, "runtime_headers", ())):
         groups = _guarded_file_facts(emitter, facts)
         if emitter.parallel_file_writes and groups:
             facts = {**facts, "guarded_file_writes": groups}

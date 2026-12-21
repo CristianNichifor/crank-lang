@@ -554,15 +554,18 @@ def run_command(folders):
     s.add_argument("--parallel-io", action="store_true",
                    help="Allow 2 to 32 adjacent direct fs.read, fs.read_at, fs.sync or fs.write spawns "
                         "(writes take a literal or named []u8 slice) "
-                        "in a parallel join_all scope with implicit joins on hosted native Linux or macOS "
-                        "with --threads N (N >= 2). Requires stable regular files for reads, exclusive "
+                        "in a parallel join_all scope with implicit joins on hosted native Linux or macOS. "
+                        "Windows supports only fs.read groups on exclusively held synchronous local binary files. "
+                        "Use --threads N (N >= 2). Requires stable regular files for reads, exclusive "
                         "files for writes and syncs, independent storage budgets and unobservable inter-file order")
     s.add_argument("--parallel-file-writes", action="store_true",
                    help="Allow 2 to 8 independent literal fs.write spawns on hosted native Linux or macOS "
                         "with --threads N (N >= 2). Requires exclusive files, independent storage budgets "
                         "and unobservable inter-file order")
     s.add_argument("--parallel-file-reads", action="store_true",
-                   help="Allow groups of 2 to 8 independent regular-file reads on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
+                   help="Allow 2 to 8 independent regular-file reads on hosted native Linux, macOS or Windows "
+                        "with --threads N (N >= 2). Windows supports only fs.read groups on exclusively held "
+                        "synchronous local binary files. Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
                         "(hosted --target native on x86-64 or AArch64)")

@@ -71,3 +71,15 @@ def io_group(scope, ir):
 
 def native_io_groups(body, ir):
     return placed_file_groups(body, lambda scope: io_group(scope, ir))
+
+
+def windows_file_group(group, ir):
+    """The Windows CRT must not allocate a new descriptor inside a worker.
+
+    read_at reopens the held object and needs a fresh descriptor. A limited
+    supply could change which spawn fails. Keep the whole scope on the caller.
+    Windows has no core:dir write grant. Deadline groups carry additional
+    control state and are POSIX-only.
+    """
+    return isinstance(group, tuple) and all(io_operation(spawn, ir) == "read"
+                                            for spawn in group[1:])
