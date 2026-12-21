@@ -1,8 +1,19 @@
 # Checking item documentation
 
 Run `./crank test FILE.crk --docs --check-items --json` to check a file's
-documentation and run its marked examples. The JSON report includes source
-locations, resolved links and rendered constants.
+documentation and run marked examples from attached item blocks. Detached
+blocks produce E820. The ordinary `--docs` command still discovers legacy
+examples without checking attachment.
+
+The JSON report includes resolved links, rendered constants and locations.
+Lines and columns start at one. `byte_offset` starts at zero, `byte_length`
+counts UTF-8 bytes from the original file, and `length` counts source
+characters. Item locations point at the declaration's first token, and
+`documentation_span` covers the attached comment block. Example spans cover
+the opening through the closing code fence. Example IDs use the file, the declaration kind and name, its occurrence
+among declarations of that kind and name, and the example's ordinal within
+that declaration. Moving the documented item within its file preserves its
+example IDs when those ordinals stay the same.
 
 ```crk test
 const MAX_BATCH: i32 = 8

@@ -160,6 +160,161 @@ class DocTests(unittest.TestCase):
         self.assertEqual(status, 1, text)
         self.assertIn('error[E821]', text)
 
+    def test_checked_example_moves_keep_its_id_and_detached_examples_do_not_run(self):
+        block = (
+            '/// café [marker]\r\n'
+            '///   ```crk test no-run\r\n'
+            '///   fn zero() -> i32 { return 0 } // café\r\n'
+            '///   fn main() { print(1 / zero()) }\r\n'
+            '///   ```\r\n'
+        )
+        path = self.folder / "moving.crk"
+        before = 'fn marker() {}\r\n' + block + 'fn owner() {}\r\n'
+        after = block + 'fn owner() {}\r\nfn marker() {}\r\n'
+        identities = []
+        for source, first_line in ((before, 3), (after, 2)):
+            with self.subTest(first_line=first_line):
+                raw = source.encode("utf-8")
+                path.write_bytes(raw)
+                status, text = crank_docs(path, '--check-items', '--json')
+                self.assertEqual(status, 0, text)
+                result = json.loads(text)
+                item, = result["items"]
+                example, = result["examples"]
+                self.assertEqual(item["example_ids"], [example["id"]])
+                self.assertEqual(example["actions"], ["check"])
+                identities.append(example["id"])
+                start = raw.index(b'```crk')
+                stop = raw.index(b'```', start + 3) + 3
+                span = example["span"]
+                self.assertEqual(span, {
+                    "file": str(path.resolve()), "line": first_line, "column": 7,
+                    "byte_offset": start, "length": len(raw[start:stop].decode("utf-8")),
+                    "byte_length": stop - start,
+                })
+                doc_span = item["documentation_span"]
+                doc_start = raw.index(b'///')
+                self.assertEqual(doc_span, {
+                    "file": str(path.resolve()), "line": first_line - 1, "column": 1,
+                    "byte_offset": doc_start, "length": len(raw[doc_start:stop].decode("utf-8")),
+                    "byte_length": stop - doc_start,
+                })
+                self.assertEqual((item["byte_offset"], item["byte_length"]), (raw.index(b'fn owner'), 2))
+                mention, = item["mentions"]
+                self.assertEqual(mention, {
+                    "file": str(path.resolve()), "line": first_line - 1, "column": 10,
+                    "byte_offset": raw.index(b'[marker]'), "length": 8, "byte_length": 8,
+                    "symbol": "marker",
+                })
+        identity = {"file": str(path.resolve()), "kind": "fn", "name": "owner",
+                    "occurrence": 1, "ordinal": 1}
+        self.assertEqual(identities, [identity, identity])
+
+        # Legacy example discovery still runs this fence. The strict report
+        # diagnoses the attachment and never executes its failing body.
+        detached = (after.replace('test no-run', 'test').replace('fn owner()', '\r\nfn owner()'))
+        path.write_bytes(detached.encode("utf-8"))
+        status, text = crank_docs(path, '--check-items', '--json')
+        self.assertEqual(status, 1, text)
+        result = json.loads(text)
+        self.assertEqual((result["items"], result["examples"]), ([], []))
+        fault, = result["diagnostics"]
+        self.assertEqual((fault["code"], fault["byte_offset"], fault["byte_length"]), ("E820", 0, 3))
+        status, text = crank_docs(path, '--json')
+        self.assertEqual(status, 1, text)
+        self.assertEqual(json.loads(text)["total"], 1)
+        path.write_bytes(detached.replace("crk test", "crk test unknown-option").encode("utf-8"))
+        status, text = crank_docs(path, '--check-items', '--json')
+        self.assertEqual(status, 1, text)
+        self.assertEqual([fault["code"] for fault in json.loads(text)["diagnostics"]], ["E820"])
+
+    def test_formatter_round_trip_keeps_checked_comments_and_examples(self):
+        path = self.folder / "format.crk"
+        path.write_bytes(
+            'const LIMIT:i32= 7\r\n'
+            '// [ignored] {ignored}\r\n'
+            '  /// café [LIMIT] {LIMIT}\r\n'
+            '  /// ```crk test\r\n'
+            '  /// fn main() { print(7) } // output: 7\r\n'
+            '  /// ```\r\n'
+            'fn item( x:i32 )->i32 {\r\n'
+            'return x+LIMIT\r\n'
+            '}\r\n'.encode("utf-8")
+        )
+
+        def report():
+            status, text = crank_docs(path, '--check-items', '--json')
+            self.assertEqual(status, 0, text)
+            return json.loads(text)
+
+        before = report()
+        command = [sys.executable, ROOT / "crank", "fmt", path]
+        formatted = subprocess.run(command, capture_output=True, timeout=30)
+        self.assertEqual(formatted.returncode, 0, formatted.stderr)
+        checked = subprocess.run([*command, "--check"], capture_output=True, timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        raw = path.read_bytes()
+        self.assertIn('// [ignored] {ignored}'.encode(), raw)
+        self.assertIn('/// café [LIMIT] {LIMIT}'.encode("utf-8"), raw)
+        after = report()
+        self.assertEqual(after["examples"][0]["id"], before["examples"][0]["id"])
+        self.assertEqual(after["passed"], 1)
+        link, constant = after["items"][0]["mentions"]
+        self.assertEqual((link["symbol"], constant["rendered"]), ("LIMIT", "7"))
+        self.assertEqual((link["column"], link["byte_offset"]), (10, raw.index(b'[LIMIT]')))
+
+    def test_lsp_symbol_rename_invalidates_a_checked_link(self):
+        from io import BytesIO
+
+        from crank_lang.tooling.lsp_server import LineIndex, Server, uri_from_path
+
+        path = self.document('fn amount() -> i32 { return 7 }\n'
+                             '/// The [amount] is shown.\n'
+                             'fn show() { print(amount()) }\n', 'rename.crk')
+        status, text = crank_docs(path, '--check-items')
+        self.assertEqual(status, 0, text)
+        original = path.read_text(encoding="utf-8")
+        lines = LineIndex(original)
+        server = Server(BytesIO())
+        uri = uri_from_path(path.resolve())
+        edit = server.rename({"textDocument": {"uri": uri}, "newName": "total",
+                              "position": {"line": 0, "character": 4}})
+        changes = edit["changes"][uri]
+        self.assertEqual(len(changes), 2)
+        replacements = [(lines.offset(change["range"]["start"], server.encoding),
+                         lines.offset(change["range"]["end"], server.encoding), change["newText"])
+                        for change in changes]
+        for start, end, value in sorted(replacements, reverse=True):
+            original = original[:start] + value + original[end:]
+        path.write_text(original, encoding="utf-8")
+        status, text = crank_docs(path, '--check-items', '--json')
+        self.assertEqual(status, 1, text)
+        fault, = json.loads(text)["diagnostics"]
+        self.assertEqual((fault["code"], fault["line"], fault["column"]), ("E821", 2, 9))
+        path.write_text(original.replace("[amount]", "[total]"), encoding="utf-8")
+        status, text = crank_docs(path, '--check-items')
+        self.assertEqual(status, 0, text)
+
+    def test_editing_a_constant_invalidates_the_previous_rendering(self):
+        path = self.folder / "constant.crk"
+        for declaration, code, rendering in (('const LABEL: str = "café"', None, '"café"'),
+                                             ('const LABEL: [1]i32 = [1]i32 { 4 }', "E822", None),
+                                             ('const LABEL: i32 = 9', None, '9')):
+            with self.subTest(declaration=declaration):
+                raw = f"{declaration}\r\n/// étiquetter {{LABEL}}\r\nfn item() {{}}\r\n".encode("utf-8")
+                path.write_bytes(raw)
+                status, text = crank_docs(path, '--check-items', '--json')
+                self.assertEqual(status, int(code is not None), text)
+                result = json.loads(text)
+                if code is None:
+                    mention, = result["items"][0]["mentions"]
+                    self.assertEqual(mention["rendered"], rendering)
+                else:
+                    mention, = result["diagnostics"]
+                    self.assertEqual(mention["code"], code)
+                self.assertEqual((mention["line"], mention["column"], mention["byte_offset"], mention["byte_length"]),
+                                 (2, 16, raw.index(b'{LABEL}'), 7))
+
     def test_checked_items_reject_ambiguous_constant_names(self):
         path = self.document('const AMOUNT: i32 = 1\n'
                              'const AMOUNT: i32 = 2\n'

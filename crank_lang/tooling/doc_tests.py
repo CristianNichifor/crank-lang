@@ -40,6 +40,7 @@ class Example:
     stdin: bytes | None = None  # what the program reads; None is no input
     name: str = "example.crk"
     others: tuple = ()  # (name, text) of the files beside the program
+    fence: tuple[int, int] | None = None  # original opening and closing lines
 
     @property
     def actions(self):
@@ -106,14 +107,15 @@ def _examples(file, numbered):
         # Every file keeps its line numbers from the document.
         others = tuple((other, "\n" * (numbered[start - 1][0] + at) + "\n".join(lines) + "\n") for other, at, lines in parts[:-1])
         found.append(Example(str(file), numbered[start - 1][0] + 1 + offset, "\n".join(root) + "\n",
-                             "no-run" not in info, expected, stdin, name, others))
+                             "no-run" not in info, expected, stdin, name, others,
+                             fence=(numbered[start - 1][0], numbered[start + len(body)][0])))
     return found
 
 
 def examples(path):
     """The examples of one .md document or of the /// comments of one .crk file."""
     path = Path(path)
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
     if path.suffix != ".crk": return _examples(path, list(enumerate(lines, 1)))
     found, comment = [], []
     for number, text in [*enumerate(lines, 1), (0, "")]:
@@ -205,27 +207,32 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
     """Run every example under the paths; the exit status. as_json shows one object instead of lines."""
     records = []
     documents = files(paths)
-    found = [example for file in documents for example in examples(file)]
-    items, diagnostics = [], []
+    found, items, diagnostics, details = [], [], [], {}
     if check_items:
         from crank_lang.tooling.item_docs import check
-        for file in documents:
-            if file.suffix != ".crk": continue
-            checked, faults = check(file)
+    for file in documents:
+        if check_items and file.suffix == ".crk":
+            checked, faults, attached = check(file)
             items.extend(checked)
             diagnostics.extend(faults)
-        if not as_json:
-            for fault in diagnostics:
-                show("{file}:{line}:{column}: error[{code}]: {message}".format(**fault))
-            show(f"{len(items)} item doc blocks checked, {len(diagnostics)} errors")
-    if silent_when_none and not found: return 0
+            for example, detail in attached:
+                found.append(example)
+                details[example.file, example.line] = detail
+        else:
+            found.extend(examples(file))
+    if check_items and not as_json:
+        for fault in diagnostics:
+            show("{file}:{line}:{column}: error[{code}]: {message}".format(**fault))
+        show(f"{len(items)} item doc blocks checked, {len(diagnostics)} errors")
+    if silent_when_none and not found and not diagnostics: return 0
     selected = [example for example in found if text is None or text in f"{example.file}:{example.line}"]
     if found and not selected:
         raise ValueError(f"--filter {text!r} matches none of the {len(found)} doc examples (it is compared with FILE:LINE)")
     for example in selected:
         reason = failure(example, evaluate, compile_path, steps, backend, timeout_ms=timeout_ms)
         records.append({"file": example.file, "line": example.line, "actions": list(example.actions),
-                        "ok": reason is None, "reason": reason})
+                        "ok": reason is None, "reason": reason,
+                        **details.get((example.file, example.line), {})})
         if reason is not None and not as_json:
             show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
     passed = sum(record["ok"] for record in records)

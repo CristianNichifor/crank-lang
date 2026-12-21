@@ -1,13 +1,14 @@
 """Opt-in resolution for top-level item documentation."""
 from bisect import bisect_right
 from collections import Counter
+from functools import cached_property
 import json
 from pathlib import Path
 import re
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import ModuleLoader
-from crank_lang.tooling.doc_tests import _FENCE
+from crank_lang.tooling.doc_tests import _FENCE, _examples
 
 _NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
 _MARKUP = re.compile(r"\\[^\n]|`+|\[|\{")
@@ -151,23 +152,48 @@ class _Symbols:
         return json.dumps(value, ensure_ascii=False) if type(value) in (str, bool, int) else None
 
 
-def check(path):
-    """Return checked items and diagnostics with locations in the original UTF-8 bytes."""
-    path = Path(path).resolve()
-    source = path.read_bytes().decode("utf-8")
-    if "///" not in source:
-        return [], []
-    lines = source.split("\n")
-    offsets = []
-    end = 0
-    for line in lines:
-        offsets.append(end)
-        end += len(line.encode("utf-8")) + 1
-    end = len(source.encode("utf-8"))
+class _Source:
+    """Map original code-point positions to UTF-8 byte ranges."""
 
-    def place(line, column, length=1):
-        offset = offsets[line - 1] + len(lines[line - 1][:column - 1].encode("utf-8")) if line <= len(lines) else end
-        return {"file": str(path), "line": line, "column": column, "byte_offset": offset, "length": length}
+    def __init__(self, path):
+        self.path = str(path)
+        self.text = path.read_bytes().decode("utf-8")
+
+    @cached_property
+    def lines(self):
+        return self.text.split("\n")
+
+    @cached_property
+    def positions(self):
+        offsets = []
+        character = byte = 0
+        for line in self.lines:
+            offsets.append((character, byte))
+            character += len(line) + 1
+            byte += len(line.encode("utf-8")) + 1
+        return offsets, (character - 1, byte - 1)
+
+    def offset(self, line, column):
+        offsets, end = self.positions
+        if line > len(offsets):
+            return end
+        character, byte = offsets[line - 1]
+        prefix = self.lines[line - 1][:column - 1]
+        return character + len(prefix), byte + len(prefix.encode("utf-8"))
+
+    def place(self, line, column, length=1, *, end=None):
+        character, byte = self.offset(line, column)
+        end_character, end_byte = self.offset(*(end if end is not None else (line, column + length)))
+        return {"file": self.path, "line": line, "column": column,
+                "byte_offset": byte, "length": end_character - character, "byte_length": end_byte - byte}
+
+
+def check(path):
+    """Check item blocks and return their attached examples without running them."""
+    path = Path(path).resolve()
+    source = _Source(path)
+    if "///" not in source.text:
+        return [], [], []
 
     loader = ModuleLoader(item_docs=True)
     try:
@@ -175,40 +201,55 @@ def check(path):
     except Fault as fault:
         diagnostics = [fault.diagnostic]
     faults = []
+    sources = {"": source, str(path): source}
     for diagnostic in diagnostics:
         if diagnostic.code.startswith("W"):
             continue
         token = diagnostic.token
-        site = (place(token.line, token.col, len(token.text)) if token.file in ("", str(path)) else
+        if token.file not in sources:
+            try:
+                sources[token.file] = _Source(Path(token.file))
+            except (OSError, UnicodeError):
+                sources[token.file] = None
+        original = sources[token.file]
+        site = (original.place(token.line, token.col, len(token.text)) if original is not None else
                 {"file": token.file, "line": token.line, "column": token.col})
         faults.append({**site, "code": diagnostic.code, "message": diagnostic.message})
     if faults:
-        return [], faults
+        return [], faults, []
 
     index = loader.item_docs
     symbols = _Symbols(path, index, program, checker, getattr(loader, "trait_table", {}))
-    starts = {}
+    starts, occurrences = {}, Counter()
     for token, kind, name in index["declarations"]:
-        starts.setdefault(token.line, (token, kind, name))
-    items = []
-    for group in _groups(index["comments"], lines):
+        occurrences[kind, name] += 1
+        starts.setdefault(token.line, (token, kind, name, occurrences[kind, name]))
+    items, attached = [], []
+    for group in _groups(index["comments"], source.lines):
         first, last = group[0], group[-1]
         document = starts.get(last.line + 1)
-        if document is None or document[1] not in _ITEMS or lines[first.line - 1][:first.col - 1].strip():
-            faults.append({**place(first.line, first.col, 3), "code": "E820",
+        if document is None or document[1] not in _ITEMS or source.lines[first.line - 1][:first.col - 1].strip():
+            faults.append({**source.place(first.line, first.col, 3), "code": "E820",
                            "message": "Item documentation must immediately precede a top-level declaration"})
             continue
-        declaration, kind, name = document
+        declaration, kind, name, occurrence = document
         contents = [token.text[3:].removeprefix(" ") for token in group]
         breaks = [0]
         for content in contents:
             breaks.append(breaks[-1] + len(content) + 1)
+
+        def content_position(row, column):
+            comment = group[row]
+            prefix = len(comment.text) - len(contents[row])
+            return comment.line, comment.col + prefix + column
+
         mentions = []
         for offset, length, opening, target in _mentions(contents):
             row = bisect_right(breaks, offset) - 1
-            comment = group[row]
-            prefix = len(comment.text) - len(contents[row])
-            site = place(comment.line, comment.col + prefix + offset - breaks[row], length)
+            last_row = bisect_right(breaks, offset + length - 1) - 1
+            start = content_position(row, offset - breaks[row])
+            end = content_position(last_row, offset + length - breaks[last_row])
+            site = source.place(*start, end=end)
             if opening == "[":
                 if symbols.link(target):
                     mentions.append({**site, "symbol": target})
@@ -220,5 +261,18 @@ def check(path):
             else:
                 faults.append({**site, "code": "E822",
                                "message": f"Documentation substitution {target!r} must name a visible scalar or string constant"})
-        items.append({**place(declaration.line, declaration.col), "kind": kind, "name": name, "mentions": mentions})
-    return items, faults
+        ids = []
+        for ordinal, example in enumerate(_examples(path, [(token.line, text) for token, text in zip(group, contents)]), 1):
+            identity = {"file": source.path, "kind": kind, "name": name, "occurrence": occurrence, "ordinal": ordinal}
+            ids.append(identity)
+            open_line, close_line = example.fence
+            open_row, close_row = open_line - first.line, close_line - first.line
+            opening = contents[open_row]
+            start = content_position(open_row, len(opening) - len(opening.lstrip()))
+            end = content_position(close_row, len(contents[close_row].rstrip()))
+            attached.append((example, {"id": identity, "span": source.place(*start, end=end)}))
+        documentation_span = source.place(first.line, first.col, end=(last.line, last.col + len(last.text)))
+        items.append({**source.place(declaration.line, declaration.col, len(declaration.text)),
+                      "kind": kind, "name": name, "mentions": mentions, "example_ids": ids,
+                      "documentation_span": documentation_span})
+    return items, faults, attached
