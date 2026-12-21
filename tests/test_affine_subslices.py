@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from crank_lang.frontend.frontend import Fault, SliceBound, bound_at_most
+from crank_lang.frontend.frontend import Fault, SliceBound, bound_at_most, transitive_orders
 from crank_lang.semantics.affine import Affine
 from tools.checks.conformance import checked
 
@@ -55,7 +55,7 @@ class AffineSubsliceTests(unittest.TestCase):
         run = subprocess.run([sys.executable, ROOT / "crank", "test", fixture, "--backend", "all"],
                              cwd=ROOT, capture_output=True, text=True, timeout=300)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("3/3 tests passed"), 4, run.stdout)
+        self.assertEqual(run.stdout.count("5/5 tests passed"), 4, run.stdout)
 
     def test_guard_order_is_local_to_the_edge_and_bindings(self):
         header = "fn split(data: mut []u8, end: usize, start: usize) { "
@@ -73,6 +73,40 @@ class AffineSubsliceTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.rejected(header + body.replace("CALL", call) + " }", "E112")
         self.rejected(header + "if end <= start { let pair = Parts { head: data[0..end + 1], tail: data[start..] } } }", "E172")
+
+    def test_copy_and_chained_order_facts_follow_binding_identity(self):
+        header = "fn split(data: mut []u8, a: usize, b: usize, c: usize) { "
+        call = "stamp(mut data[0..a + 1], mut data[c..])"
+        for body in (
+            "if a < b and b <= c { CALL }",
+            "if a >= b or b > c {} else { CALL }",
+            "let mid = b if a < b { if mid <= c { CALL } }",
+            "if a < b { let mid = b if mid <= c { CALL } }",
+        ):
+            with self.subTest(body=body):
+                self.compile(header + body.replace("CALL", call) + " }")
+        for body in (
+            "if a < b or b <= c { CALL }",
+            "if a >= b and b > c {} else { CALL }",
+            "if a <= b { if b <= c { CALL } }",
+            "if a < b { let b: usize = 0 if b <= c { CALL } }",
+            "let mid = b if a < mid { let mid: usize = 0 if mid <= c { CALL } }",
+            "mut cursor = b let mid = cursor if a < mid { cursor = 0 if cursor <= c { CALL } }",
+            "if a < b and b <= c { let a = c CALL }",
+            "let mid = b if a < mid and b <= c {} CALL",
+        ):
+            with self.subTest(body=body):
+                self.rejected(header + body.replace("CALL", call) + " }", "E112")
+
+    def test_transitive_distance_is_valid_in_small_domains(self):
+        for gaps in product((0, 1), repeat=3):
+            edges = list(zip("abc", "bcd", gaps))
+            orders = transitive_orders(edges[::-1])
+            self.assertIn(("a", "d", sum(gaps)), orders)
+            for vals in product(range(4), repeat=4):
+                if all(vals[i] + gaps[i] <= vals[i + 1] for i in range(3)):
+                    values = dict(zip("abcd", vals))
+                    self.assertTrue(all(values[a] + gap <= values[b] for a, b, gap in orders))
 
     def test_ordered_affine_proofs_never_accept_overlap(self):
         domain = range(-2, 3)

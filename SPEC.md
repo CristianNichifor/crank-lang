@@ -975,7 +975,11 @@ integer range of each symbol. Inside either branch of an `if` comparing
 two immutable integer names with `<`, `<=`, `>` or `>=`, the checker may
 also use the ordering established on that branch. For example, `i < j`
 proves `i + 1 <= j` for checked endpoints. The fact applies to those
-bindings only and expires at the end of the branch.
+bindings only and expires at the end of the branch. Direct `let` copies
+of the same immutable integer share its value for this proof. Up to 32
+active comparisons may compose across nested guards, the true branch
+of `and` and the false branch of `or`. Each strict step contributes one
+unit of separation, so `a < b and b < c` proves `a + 2 <= c`.
 Bounds and arithmetic still execute in source
 order and can trap. A proof for one binding leaves loans through other
 bindings of the same storage in force. See [stored views](docs/reference/stored-views.md).
