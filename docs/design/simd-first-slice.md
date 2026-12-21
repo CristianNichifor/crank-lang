@@ -163,6 +163,16 @@ the flat export manifest.
   `experimental_float_v128=True` selects SIMD128 for both float shapes.
   Float comparisons use lane-wise inequality and reduce the mismatch mask
   with `v128.any_true`, preserving NaN and signed-zero equality rules.
+  The same shape-specific options enable packed per-lane `equal`, `less`
+  and `less_equal`, which collect bits in lane order, and `select`, which
+  copies lane bits through `v128.bitselect`. Unsigned 64-bit ordering biases
+  both operands by their sign bit before the packed comparison. The float
+  option also lowers `reduce_add` with the adjacent-pair tree and
+  `reduce_min` and `reduce_max` with the source-order fold. Scalar operations
+  already work on the compact mask word for `bitmask`, `bit_and`, `bit_or`,
+  `bit_xor`, `bit_not`, `count`, `any` and `all`.
+  The `simd-v1` profiler rejects modules using the 25 newly emitted
+  comparison, bitmask and vector bitwise opcodes until they are priced.
   Modules that emit vector instructions declare `+simd128` in the
   `target_features` custom section. For an opted-in build, `build.json`,
   when requested, records both the option and actual SIMD128 use.

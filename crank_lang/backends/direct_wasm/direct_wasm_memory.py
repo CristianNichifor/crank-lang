@@ -74,8 +74,83 @@ V128_FLOAT_OPS = {
 }
 
 
-def packed_simd_body(backend, fn):
+# Comparisons produce all-one lanes, and bitmask collects their sign bits.
+V128_MASK_OPS = {
+    # width: (eq, lt_s, lt_u, le_s, le_u, bitmask)
+    8: (0x23, 0x25, 0x26, 0x29, 0x2a, 0x64),
+    16: (0x2d, 0x2f, 0x30, 0x33, 0x34, 0x84),
+    32: (0x37, 0x39, 0x3a, 0x3d, 0x3e, 0xa4),
+    64: (0xd6, 0xd8, 0xd8, 0xda, 0xda, 0xc4),
+    "f32": (0x41, 0x43, 0x43, 0x45, 0x45, 0xa4),
+    "f64": (0x47, 0x49, 0x49, 0x4b, 0x4b, 0xc4),
+}
+
+
+def v128_constant(lanes, bits):
+    return v128_op(0x0c) + b"".join(lane.to_bytes(bits // 8, "little") for lane in lanes)
+
+
+def v128_shuffle(lanes, stride):
+    return v128_op(0x0d) + bytes(lane * stride + byte for lane in lanes for byte in range(stride))
+
+
+def packed_mask_body(name, types, result, shape, masks, lane):
+    integer = INTEGER_TYPES.get(lane)
+    bits = 128 // shape.size
+    eq, lt_s, lt_u, le_s, le_u, bitmask = V128_MASK_OPS[bits if integer else lane]
+    if name == "select" and len(types) == 3 and types[1] == types[2] == result and types[0] in masks:
+        # Broadcast the compact bits, isolate one flag per lane, then turn
+        # each nonzero flag into an all-one lane for v128.bitselect.
+        flags = local_get(1) + load(Ty("u32"))
+        if bits == 8:
+            flags += v128_op(0x10)
+            flags += local_get(1) + load(Ty("u32")) + v128_op(0x10)
+            flags += v128_shuffle([0] * 8 + [1] * 8, 1)
+        else:
+            if bits == 64:
+                flags += OP["i64.extend_i32_u"]
+            flags += v128_op(V128_INTEGER_LANES[bits][0])
+        mask = (flags + v128_constant((1 << (i % bits) for i in range(shape.size)), bits)
+                + v128_op(0x4e) + v128_constant([0] * shape.size, bits)
+                + v128_op(V128_INTEGER_LANES[bits][3]))
+        return (local_get(0) + local_get(2) + V128_LOAD + local_get(3) + V128_LOAD
+                + mask + v128_op(0x52) + V128_STORE)
+    if name in {"equal", "less", "less_equal"} and len(types) == 2 and types[0] == types[1] and result in masks:
+        unsigned = integer is not None and not integer.signed
+        opcode = {"equal": eq, "less": lt_u if unsigned else lt_s,
+                  "less_equal": le_u if unsigned else le_s}[name]
+        # Bias unsigned i64 lanes into signed order. Wasm SIMD supplies
+        # only signed i64x2 ordering comparisons.
+        bias = (v128_constant([1 << 63] * 2, 64) + v128_op(0x51)
+                if lane == "u64" and name != "equal" else b"")
+        return (local_get(0) + local_get(1) + V128_LOAD + bias + local_get(2) + V128_LOAD
+                + bias + v128_op(opcode) + v128_op(bitmask) + store(Ty("u32")))
+    return None
+
+
+def packed_float_reduction(name, shape, vector_local):
+    lane = shape.elem.name
+    count, stride = shape.size, 16 // shape.size
+    extract = v128_op(V128_FLOAT_LANES[lane][1]) + b"\x00"
+    vector = local_get(vector_local)
+    code = local_get(0) + V128_LOAD + local_tee(vector_local)
+    if name == "reduce_add":
+        add = v128_op(V128_FLOAT_OPS["add"][lane == "f64"])
+        # Adjacent pairs first, then the two pair sums for f32x4.
+        code += vector + vector + v128_shuffle([i ^ 1 for i in range(count)], stride) + add
+        if count == 4:
+            code += local_tee(vector_local) + vector + vector + v128_shuffle([2, 3, 0, 1], stride) + add
+    else:
+        op = v128_op(V128_FLOAT_OPS[name.removeprefix("reduce_")][lane == "f64"])
+        # Keep the source's left fold and use lane zero as its accumulator.
+        for i in range(1, count):
+            code += vector + vector + v128_shuffle([i] * count, stride) + op
+    return code + extract
+
+
+def packed_simd_body(emitter):
     """Replace a trusted lane loop, retaining the ordinary aggregate ABI."""
+    backend, fn = emitter.backend, emitter.fn
     identity = fn.attrs.get("specialization_identity")
     if not identity or not fn.attrs.get("core_module") or fn.attrs.get("using"):
         return None
@@ -86,24 +161,45 @@ def packed_simd_body(backend, fn):
         return None
     name = match[1]
     params, result = fn.attrs["params"], fn.attrs["return"]
-    if (len(params) != (1 if name in {"abs", "square_root"} else 2)
-            or any(p.attrs["type"] != result or p.attrs["mutable"] or p.attrs.get("readonly")
-                   for p in params)):
+    if not params or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params):
         return None
-    record = backend.ir.records.get(result.name)
+    types = [p.attrs["type"] for p in params]
+    module = core_module_path(fn.token)
+    vector = result if name == "select" else types[0]
+    record = backend.ir.records.get(vector.name)
     shape = record.attrs.get("simd_shape") if record else None
     if not shape:
+        return None
+    lane = shape.elem.name
+    integer = backend.experimental_v128 and lane in INTEGER_TYPES
+    floating = backend.experimental_float_v128 and lane in V128_FLOAT_LANES
+    if not (integer or floating):
+        return None
+
+    body = None
+    if module == "simd_mask":
+        masks = {ty for ty in (result, types[0])
+                 if (rec := backend.ir.records.get(ty.name)) is not None
+                 and [(field.value, field.attrs["type"]) for field in rec.children] == [("bits", Ty("u32"))]}
+        body = packed_mask_body(name, types, result, shape, masks, lane)
+    elif (module == "simd_float" and floating and types == [vector] and result == shape.elem
+          and name in {"reduce_add", "reduce_min", "reduce_max"}):
+        vector_local = emitter.param_count + len(emitter.locals)
+        emitter.locals.append("v128")
+        body = packed_float_reduction(name, shape, vector_local)
+    if body is not None:
+        backend.module.uses_simd128 = True
+        return backend.line_mark(fn) + body
+
+    if types != [result] * (1 if name in {"abs", "square_root"} else 2):
         return None
 
     # Operand addresses are caller snapshots. Load both before storing to
     # the hidden result address, even for an overlapping destination.
     inputs = b"".join(local_get(i) + V128_LOAD for i in range(1, len(params) + 1))
-    lane = shape.elem.name
-    if (backend.experimental_float_v128 and lane in V128_FLOAT_LANES
-            and name in V128_FLOAT_OPS and core_module_path(fn.token) == "simd_float"):
+    if floating and name in V128_FLOAT_OPS and module == "simd_float":
         operation = v128_op(V128_FLOAT_OPS[name][lane == "f64"])
-    elif (backend.experimental_v128 and lane in INTEGER_TYPES
-          and name in {"wrapping_sub", "wrapping_mul"} and core_module_path(fn.token) == "simd_int"):
+    elif integer and name in {"wrapping_sub", "wrapping_mul"} and module == "simd_int":
         bits = INTEGER_TYPES[lane].bits
         if name == "wrapping_sub":
             operation = v128_op({8: 0x71, 16: 0x91, 32: 0xb1, 64: 0xd1}[bits])
@@ -1040,7 +1136,7 @@ class MemoryEmitter(FunctionEmitter):
         self.saved_sp = self.local(Ty("u32"))
         body = None
         if self.backend.experimental_v128 or self.backend.experimental_float_v128:
-            body = packed_simd_body(self.backend, self.fn)
+            body = packed_simd_body(self)
         if body is None:
             body = super().block(self.fn.children)
         else:

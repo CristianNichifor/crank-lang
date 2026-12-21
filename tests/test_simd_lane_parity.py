@@ -36,11 +36,14 @@ def integer_case(bits, signed):
     a = [lane(high + 17 * i) for i in range(n)]
     b = [lane(-1 - 7 * i) for i in range(n)]
     # Include equality even with only two lanes and retain a high-bit product.
+    b[0] = 3  # Force signed and unsigned ordering to differ across the high bit.
     b[-1] = a[-1]
     add = [lane(x + y) for x, y in zip(a, b)]
     sub = [lane(x - y) for x, y in zip(a, b)]
     mul = [lane(x * y) for x, y in zip(a, b)]
     less = sum((x < y) << i for i, (x, y) in enumerate(zip(a, b)))
+    flags = 0x55aa | 0xffff0000
+    chosen = [x if flags & (1 << i) else y for i, (x, y) in enumerate(zip(a, b))]
     return f'''
 fn product_{ty}(a: simd.Vector({ty}, {n}), b: simd.Vector({ty}, {n})) -> Probe!simd.Vector({ty}, {n}) {{
     if simd.extract(a, {n-1}) != simd.extract(b, {n-1}) {{ fail Probe.Last }}
@@ -57,6 +60,10 @@ fn check_{ty}() -> i32 {{
     if mask.less(a, b).bits != {less} {{ return 5 }}
     if mask.equal(a, b).bits != {1 << (n-1)} {{ return 6 }}
     if mask.less_equal(a, b).bits != {less | (1 << (n-1))} {{ return 7 }}
+    mut pick = mask.equal(a, b)
+    pick.bits = {flags}
+    if mask.select(pick, a, b) != {vector(chosen)} {{ return 13 }}
+    if mask.count(pick) != {n//2} or mask.any(pick) == false or mask.all(pick) {{ return 14 }}
     let changed = simd.replace(b, {n-1}, 0)
     if changed == b {{ return 8 }}
     if simd.extract(simd.splat({ty}, {n}, simd.extract(a, 0)), {n-1}) != {a[0]} {{ return 12 }}
@@ -75,6 +82,8 @@ def float_case(bits):
     n = 128 // bits
     sign = 1 << (bits - 1)
     nan = (0x7f800000 if bits == 32 else 0x7ff0000000000000) | 37
+    pair = ('1e20, 1.0, -1e20, 1.0' if bits == 32 else '1.0, 2.0')
+    expected = '0.0' if bits == 32 else '3.0'
     return f'''
 fn check_{ty}() -> i32 {{
     let zero = simd.splat({ty}, {n}, 0.0)
@@ -94,6 +103,15 @@ fn check_{ty}() -> i32 {{
     if {ty}_to_bits(simd.extract(chosen, {n-1})) != {nan} {{ return 8 }}
     if {ty}_to_bits(simd.extract(vf.min(negative, zero), 0)) != {sign} {{ return 9 }}
     if {ty}_to_bits(simd.extract(vf.max(negative, zero), 0)) != 0 {{ return 10 }}
+    let pair = simd.from_array([{n}]{ty} {{ {pair} }})
+    if vf.reduce_add(pair) != {expected} {{ return 11 }}
+    if {ty}_to_bits(vf.reduce_add(negative)) != {sign} {{ return 12 }}
+    let mixed = simd.replace(negative, {n-1}, 0.0)
+    if {ty}_to_bits(vf.reduce_min(mixed)) != {sign} {{ return 13 }}
+    if {ty}_to_bits(vf.reduce_max(mixed)) != 0 {{ return 14 }}
+    let min_nan = vf.reduce_min(a)
+    let max_nan = vf.reduce_max(a)
+    if min_nan == min_nan or max_nan == max_nan {{ return 15 }}
     return 0
 }}
 '''
@@ -158,15 +176,33 @@ class LaneParityTests(unittest.TestCase):
                                  trap_reports=enabled, dwarf=enabled)
                 path = folder / 'module.wasm'
                 binary = path.read_bytes()
-                seen = {op for _, counts in body_counts(binary) for op in counts}
+                bodies = [counts for _, counts in body_counts(binary)]
+                seen = {op for counts in bodies for op in counts}
                 if enabled:
                     # Require every Direct specialization, including signed and unsigned
                     # narrow extracts. Ambient Clang opcodes are a separate inventory.
                     prices = review_prices(packed=True)
-                    names = {prices[op][0] for op in seen}
-                    required = {'v128.load', 'v128.store', 'v128.any_true'}
+                    additional = {
+                        0x25: "i8x16.lt_s", 0x26: "i8x16.lt_u", 0x29: "i8x16.le_s", 0x2a: "i8x16.le_u",
+                        0x2f: "i16x8.lt_s", 0x30: "i16x8.lt_u", 0x33: "i16x8.le_s", 0x34: "i16x8.le_u",
+                        0x39: "i32x4.lt_s", 0x3a: "i32x4.lt_u", 0x3d: "i32x4.le_s", 0x3e: "i32x4.le_u",
+                        0xd8: "i64x2.lt_s", 0xda: "i64x2.le_s",
+                        0x43: "f32x4.lt", 0x45: "f32x4.le", 0x49: "f64x2.lt", 0x4b: "f64x2.le",
+                        0x64: "i8x16.bitmask", 0x84: "i16x8.bitmask",
+                        0xa4: "i32x4.bitmask", 0xc4: "i64x2.bitmask",
+                        0x4e: "v128.and", 0x51: "v128.xor", 0x52: "v128.bitselect",
+                    }
+                    self.assertEqual(seen - prices.keys(), additional.keys())
+                    # The packed reductions pair arithmetic with shuffles in
+                    # the same body, unlike element-wise arithmetic.
+                    for opcode in (0xe4, 0xe8, 0xe9):
+                        self.assertTrue(any(body[0x0d] >= 2 and opcode in body for body in bodies))
+                    for opcode in (0xf0, 0xf4, 0xf5):
+                        self.assertTrue(any(body[0x0d] == 1 and opcode in body for body in bodies))
+                    names = {prices[op][0] for op in seen - additional.keys()}
+                    required = {'v128.load', 'v128.store', 'v128.any_true', 'v128.const'}
                     for shape in ('i8x16', 'i16x8', 'i32x4', 'i64x2', 'f32x4', 'f64x2'):
-                        required.update(f'{shape}.{op}' for op in ('splat', 'replace_lane', 'ne'))
+                        required.update(f'{shape}.{op}' for op in ('splat', 'replace_lane', 'ne', 'eq'))
                         if shape.startswith('i'):
                             required.update((shape + '.add', shape + '.sub'))
                             if shape != 'i8x16':
@@ -181,6 +217,8 @@ class LaneParityTests(unittest.TestCase):
                     self.assertEqual(names, required)
                     with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
                         profile.instrument(binary)
+                    with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
+                        profile.instrument(binary, simd_model="simd-v1")
                 else:
                     self.assertFalse(seen)
                 subprocess.run(['node', '-e', """

@@ -426,7 +426,8 @@ class Module:
             raise ValueError(f'Function {index} is already defined')
         locals = tuple(locals)
         for ty in locals:
-            _type(ty)
+            if ty != "v128":
+                _type(ty)
         if not isinstance(code, bytes):
             raise ValueError('Function code must be bytes')
         params, _ = self._signatures[self._functions[index]]
@@ -438,7 +439,8 @@ class Module:
                 groups[-1] = (groups[-1][0] + 1, ty)
             else:
                 groups.append((1, ty))
-        declarations = _vector([_u32(count) + _type(ty) for count, ty in groups])
+        declarations = _vector([_u32(count) + (b"\x7b" if ty == "v128" else _type(ty))
+                                for count, ty in groups])
         self._bodies[index] = declarations + code + OP['end']
         if lines:
             self._lines[index] = [(len(declarations) + offset, file, line) for offset, file, line in lines]
