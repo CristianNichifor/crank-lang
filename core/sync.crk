@@ -527,8 +527,9 @@ export fn close_multi_receiver(comptime T: Type, rx: ref MultiReceiver(T)) -> Er
 }
 
 test "a contested publication releases its own lease without unlocking another sender" {
-    mut heap = system_allocator()
-    let ch = try multi_channel(i32, 1, 2, mut heap)
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try multi_channel(i32, 1, 2, mut space)
     let first = try multi_sender(ch, 0)
     let second = try multi_sender(ch, 1)
     let rx = try multi_receiver(ch)
