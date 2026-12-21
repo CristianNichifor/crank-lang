@@ -560,8 +560,8 @@ def program(path, target, network=False, scratch=False, clock=False, parallel_io
 
 def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False, *,
             parallel_io_threads=None, workers=None, read_files=()):
-    if workers is not None and (backend not in ('wasm', 'direct-wasm') or pipes is None or request or scratch):
-        raise ValueError('Wasm workers require a preconnected network grant')
+    if workers is not None and (backend not in ('wasm', 'direct-wasm') or pipes is None or scratch):
+        raise ValueError('Wasm workers require a network grant')
     if read_files and workers is None:
         raise ValueError('--read-file requires --workers')
     if backend == 'interpreter':
@@ -575,7 +575,7 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
     typed = program(path, target, pipes is not None, scratch, clock,
                     parallel_io_threads is not None or workers is not None, worker_file_reads=bool(read_files))
     if workers is not None:
-        return worker_command(typed, backend, folder, pipes, workers, read_files)
+        return worker_command(typed, backend, folder, pipes, workers, read_files, request)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder, wasm_simd=False)
@@ -597,24 +597,25 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
     return argv
 
 
-def worker_command(typed, backend, folder, pipes, workers, read_files):
+def worker_command(typed, backend, folder, pipes, workers, read_files, request):
     from crank_lang.backends.shared.wasm_worker_launch import grant_arguments
 
+    mode = 'batch' if request == 2 else 'request' if request else 'preconnected'
     if backend == 'wasm':
         from crank_lang.backends.c.wasm_tasks import build
-        build(typed, folder, workers=workers, file_reads=bool(read_files), cancellation=True, network=True)
+        build(typed, folder, workers=workers, file_reads=bool(read_files), cancellation=True, network=mode)
         module = folder
         slots = workers
     elif backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.wasm_worker_pool import build
-        binary, slots = build(typed, workers=workers, io=bool(read_files), network=True)
+        binary, slots = build(typed, workers=workers, io=bool(read_files), network=mode)
         module = folder / 'module.wasm'
         module.write_bytes(binary)
     else:
         raise ValueError('expected a Wasm worker backend')
     grants = grant_arguments(read_files=read_files, read_dirs=(), write_dirs=(),
                              stdin=False, stdout=False, stderr=False)
-    return ['node', HERE / 'worker-stream.mjs', backend, module, str(slots), *map(str, pipes), *grants]
+    return ['node', HERE / 'worker-stream.mjs', backend, module, str(slots), *map(str, pipes), mode, *grants]
 
 
 class NetworkPipes:
@@ -1297,7 +1298,7 @@ def main():
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--parallel-io', action='store_true', help='schedule independent native guest I/O')
     parser.add_argument('--threads', type=int, help='native guest caller and worker thread budget')
-    parser.add_argument('--workers', type=int, metavar='N', help='Node Wasm workers for a preconnected grant (1 to 8)')
+    parser.add_argument('--workers', type=int, metavar='N', help='Node Wasm workers for a TCP grant (1 to 8)')
     parser.add_argument('--read-file', action='append', default=[], metavar='PATH',
                         help='allow a regular file to be opened for reading by a Node Wasm worker guest')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
@@ -1353,8 +1354,8 @@ def main():
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     request = args.guest_dial or args.guest_listen is not None
     if args.workers is not None:
-        if not (args.network and not request and not args.scratch_files and args.backend in ('wasm', 'direct-wasm')):
-            parser.error('--workers requires a preconnected --network grant and a Wasm backend without --scratch-files')
+        if not (args.network and not args.scratch_files and args.backend in ('wasm', 'direct-wasm')):
+            parser.error('--workers requires an explicit --network grant and a Wasm backend without --scratch-files')
         if not 1 <= args.workers <= 8:
             parser.error('--workers must be between 1 and 8')
         if len(args.read_file) > 32:

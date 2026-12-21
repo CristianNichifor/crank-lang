@@ -3,13 +3,14 @@ import {preopen} from '../../runtime/js/wasm-task-files.mjs';
 import {openNetwork} from '../../runtime/js/wasm-task-network.mjs';
 
 try {
-    const [backend, path, slots, readFd, writeFd, ...options] = process.argv.slice(2);
+    const [backend, path, slots, readFd, writeFd, mode, ...options] = process.argv.slice(2);
     const windowsNowait = options.length % 2 !== 0 && options.at(-1) === '--windows-nowait';
     if (windowsNowait) options.pop();
     const ready = windowsNowait && options.at(-2) === '--windows-network-ready'
         ? options.splice(-2)[1] : undefined;
     const workers = Number(slots);
-    const opened = openNetwork(Number(readFd), Number(writeFd), windowsNowait, ready);
+    const opened = openNetwork(Number(readFd), Number(writeFd), windowsNowait, ready,
+        ['preconnected', 'request', 'batch'].indexOf(mode));
     let files;
     try {
         files = preopen(options, workers);

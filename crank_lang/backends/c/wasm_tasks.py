@@ -129,7 +129,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     uses = HostUses(ir)
     live = uses.reachable(['main'])
     if network:
-        validate_worker_network(ir, live)
+        validate_worker_network(ir, live, network)
     graph = {}
     spawned, compute = [], []
     cancellation = cancellation or network

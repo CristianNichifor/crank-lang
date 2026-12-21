@@ -45,7 +45,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
     live = graph.reachable(['main'])
     if network:
         from crank_lang.semantics.task_io import validate_worker_network
-        validate_worker_network(ir, live)
+        validate_worker_network(ir, live, network)
     groups = {}
     grouped_entries = Counter()
     io_spawns = set()

@@ -475,13 +475,17 @@ def _worker_deadline_group(scope, ir, *, streams):
     return (executor, *spawns) if group is not None else None
 
 
-def validate_worker_network(ir, live):
-    """The worker host grants one preconnected stream and no setup channel."""
+def validate_worker_network(ir, live, mode):
+    """Check the guest claim before the launcher contacts a peer."""
+    claims = {"take": "preconnected", "dial": "request", "accept_once": "request", "batch": "batch"}
+    if mode is True:
+        mode = "preconnected"
     for name in live:
         fn = ir.functions[name]
-        if (core_module_path(fn.token) == "net"
-                and source_name(fn.value) in {"batch", "dial", "accept_once", "request", "negotiate"}):
-            raise ValueError("Wasm workers only support a preconnected stream through net.take")
+        if core_module_path(fn.token) == "net":
+            expected = claims.get(source_name(fn.value))
+            if expected and expected != mode:
+                raise ValueError(f"Wasm worker net.{source_name(fn.value)} requires a {expected} grant")
 
 
 def require_worker_network_peers(group, ir, workers):

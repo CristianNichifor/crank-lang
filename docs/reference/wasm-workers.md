@@ -195,7 +195,7 @@ spawn order.
 A `join_all` group can combine one direct `io.read` or
 `io.write_stream` call, including their cancellable forms, with eligible
 compute work or independent file operations. Node worker programs can
-claim one preconnected TCP stream when started with
+claim a preconnected stream or request explicitly granted TCP endpoints with
 [`crank-stream --network --workers N`](../../tools/connected_stream/README.md#node-wasm-workers).
 Native TCP scheduling uses
 [parallel I/O](../design/threads-and-task-io.md#parallel-file-io).
@@ -239,6 +239,15 @@ pipe descriptors. On Windows the launcher peeks at its private input pipe
 and publishes the available byte count in a temporary directory outside
 the guest grants. Only the guest reads the bytes, after checking cancellation.
 The session timeout still bounds the guest process and relay.
+
+### Guest TCP requests
+
+Both runners support `net.dial` and `net.accept_once` with an exact launcher
+grant. For two to eight connections in order, use [the worker batch
+example](../../tools/connected_stream/README.md#node-wasm-workers). One
+`net.batch` claim covers all the grants. Batch control and transfers run on
+the caller with one open socket at a time. The host rejects a wrong peer,
+an exhausted grant list or a second setup before disconnect.
 
 ## Direct Wasm stack and task limits
 

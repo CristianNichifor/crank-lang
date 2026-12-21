@@ -1,4 +1,4 @@
-"""Both worker compilers admit only explicitly granted preconnected streams."""
+"""Both worker compilers require explicit network grants and sufficient worker slots."""
 from pathlib import Path
 import shutil
 import tempfile
