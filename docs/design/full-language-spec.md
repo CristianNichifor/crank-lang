@@ -364,14 +364,19 @@ liveness and the retained view and arena roots before it can destroy an
 owner. A separate replay derives directly expressed local backing and task
 loans from bound IR, checks their origin annotations, and keeps those loans
 live until the concrete join. It checks cleanup on fresh and reused IR.
-Interprocedural view results, mutable redirection, path-sensitive alias
-disjointness, implicit ownership transfers, full bounds provenance and
-backend-specific check elimination remain open.
+[Returned slice replay](../../tests/test_origin_verify.py) follows immutable
+slice parameters through direct calls, including recursive calls. The
+[transfer checks](../../tests/test_implicit_ownership_verify.py) distinguish
+consuming positions in by-value calls, selected intrinsics, constructors
+and returns from shared arguments. The [backend audits](../../tests/test_backend_bounds_audit.py)
+also check selected range and masked-index rewrites. Remaining work includes
+mutable redirection, aggregate results, indirect and imported calls,
+path-sensitive disjointness and complete provenance for eliminated checks.
 
-Current [lowering](../../crank_lang/ir/ir.py) already invokes the
-[structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory
-checks enabled. Proposed `--verify-ir` adds read-only checks to applicable
-boundaries. Crank's concrete IR uses typed nodes. Do not impose SSA dominance
+[Lowering](../../crank_lang/ir/ir.py) invokes the
+[structural verifier](../../crank_lang/ir/ir_verify.py). Mandatory checks
+stay enabled. `--verify-ir` adds read-only checks at applicable boundaries.
+Crank's concrete IR uses typed nodes. Do not impose SSA dominance
 or phi-node rules on representations that do not contain them.
 
 | Boundary | Invariant to check | Deliberate negative fixture |
