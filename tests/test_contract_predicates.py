@@ -92,7 +92,7 @@ class ContractPredicateTests(unittest.TestCase):
                     # Both byte lookups have the same return expression.
                     start = snippet.index("fn unguarded_byte") if name == "unproved_control" else 0
                     line = snippet.count("\n", 0, snippet.index(marker, start)) + 1
-                    diagnostic = rf"^{re.escape(str(source))}:{line}:(\d+): error\[{code}\]"
+                    diagnostic = rf"^(?P<path>[^\r\n]+):{line}:(?P<column>\d+): error\[{code}\]"
                 for backend in BACKENDS:
                     with self.subTest(case=name, backend=backend):
                         run = command([*CRANK, "run", "--backend", backend, source], cwd=directory, timeout=30)
@@ -103,9 +103,12 @@ class ContractPredicateTests(unittest.TestCase):
                         self.assertNotEqual(run.returncode, 0)
                         located = re.search(diagnostic, run.stderr.decode(), re.MULTILINE)
                         self.assertIsNotNone(located, run.stderr)
+                        # Windows may spell the temp directory with an 8.3
+                        # alias while the compiler reports its resolved path.
+                        self.assertTrue(source.samefile(located["path"]), run.stderr)
                         if span_column is None:
-                            span_column = located[1]
-                        self.assertEqual(located[1], span_column, run.stderr)
+                            span_column = located["column"]
+                        self.assertEqual(located["column"], span_column, run.stderr)
 
     def test_release_preserves_entry_and_success_traps(self):
         with TemporaryDirectory() as folder:
