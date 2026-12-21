@@ -58,7 +58,9 @@ class WasmTaskBackend(CBackend):
                                     streams=self.worker_streams, network=self.worker_network)
         return super().task_file_groups(fn)
 
-    def task_file_wait(self, frames, spawns, deadline=None):
+    def task_file_wait(self, frames, spawns, deadline=None, *, pipe_steps=()):
+        if pipe_steps:
+            raise AssertionError("native pipe steps cannot run on Wasm workers")
         # The host grants distinct regular files and issues each handle once.
         # Checked source loans keep each FileAccess and output buffer exclusive.
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
