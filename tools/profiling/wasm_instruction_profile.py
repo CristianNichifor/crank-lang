@@ -391,6 +391,11 @@ def _instrument_body(body, function, params, first_global, bytes_global, fill_gl
             current['classes']['frame_setup' if setup else kind] += 1
             current['op_weight'] += OP_WEIGHTS.get(op, 1) - 1
             if op == 0x10: current['calls'][immediate] += 1
+            elif raw[0] == 0xfd:
+                # A priced SIMD instruction can also occur inside frame setup.
+                # Preserve its identity independently of its reporting class.
+                if 'simd' not in current: current['simd'] = Counter()
+                current['simd'][op[1]] += 1
         if ends_setup or (setup and op in (0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11)):
             setup = False
         if kind in ('memory_copy', 'memory_fill') and current is not None:
@@ -501,6 +506,9 @@ def _per_function(blocks, functions, record, names):
         if block['function'] not in opened:
             opened.add(block['function']); item['entries'] = executed
         item['op_weight'] += block['op_weight'] * executed
+        if 'simd' in block and executed:
+            if 'simd' not in item: item['simd'] = Counter()
+            for op, count in block['simd'].items(): item['simd'][op] += count * executed
         for name, count in block['classes'].items(): item['classes'][name] += count * executed
         for callee, count in block['calls'].items(): item['callees'][callee] += count * executed
     for function, copied in zip(functions, map(int, record['copy_bytes'])):
