@@ -289,6 +289,44 @@ class WorkBatchTests(unittest.TestCase):
     def test_native_pool_participates_drains_and_reuses_or_falls_back(self):
         self.assert_native_pool(TEAM, 2)
 
+    @unittest.skipUnless(all(shutil.which(name) for name in ('clang', 'wasm-ld', 'node')),
+                         'needs native Clang, Clang Wasm and Node')
+    def test_reused_team_overwrites_cancelled_outputs(self):
+        fixture = TEAM.with_name('work-team-reuse.crk')
+        with tempfile.TemporaryDirectory() as folder:
+            oracle = self.cli(folder, 'test', fixture, '--backend', 'all')
+            self.assertEqual(oracle.returncode, 0, oracle.stderr)
+            out = Path(folder) / 'out'
+            native = self.cli(folder, 'build', fixture, '--release', '--target', 'native',
+                              '--threads', '2', '-o', out)
+            self.assertEqual(native.returncode, 0, native.stderr)
+            subprocess.run([out / host_target().program_name], timeout=30, check=True)
+            for backend in ('direct', 'clang'):
+                with self.subTest(backend=backend):
+                    run = self.cli(folder, 'run-wasm-workers', fixture, '--wasm-backend', backend,
+                                   '--workers', '1')
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    report = json.loads(run.stdout)
+                    self.assertEqual((report['result'], report['submissions']), (0, 2))
+                    self.assertGreater(report['threadId'], 0)
+
+    @unittest.skipUnless(shutil.which('node'), 'needs Node')
+    def test_direct_worker_split_requires_bundled_views(self):
+        fixture = TEAM.with_name('work-team-reuse.crk').read_text(encoding='utf-8')
+        source = fixture.replace('import "core:views"', '').replace('views.split_mut', 'split_mut')
+        with tempfile.TemporaryDirectory() as folder:
+            program = Path(folder) / 'main.crk'
+            program.write_text(source + """
+type Split(comptime T: Type) { left: mut []T, right: mut []T }
+
+fn split_mut(comptime T: Type, items: mut []T, middle: usize) -> Split(T) {
+    return Split(T) { left: items[0..middle], right: items[middle..] }
+}
+""", encoding='utf-8')
+            run = self.cli(folder, 'run-wasm-workers', program, '--wasm-backend', 'direct', '--workers', '1')
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn('unsupported task program type', run.stderr)
+
     def workers(self, backend):
         with tempfile.TemporaryDirectory() as folder:
             for n in (1, 2, 8):

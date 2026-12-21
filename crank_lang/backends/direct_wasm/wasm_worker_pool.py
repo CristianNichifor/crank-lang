@@ -112,6 +112,14 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
             return check_type(ty.elem, worker)
         record = ir.records.get(ty.name)
         if record is not None:
+            # A caller may partition its storage before spawning workers.
+            # Only individual slices cross the task boundary.
+            if (not worker and record.kind == 'type' and core_module_path(record.token) == 'views'
+                    and record.attrs.get('display_name', '').startswith('Split(')
+                    and [field.value for field in record.children] == ['left', 'right']):
+                left, right = (field.attrs['type'] for field in record.children)
+                if left == right and left.name == 'slice' and left.elem.name in NUMBERS | {'bool'}:
+                    return
             if record.attrs.get('base_atomic') or record.attrs.get('error_enum'):
                 return
             if work_batch(record, ir.records):

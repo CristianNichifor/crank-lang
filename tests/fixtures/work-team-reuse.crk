@@ -1,0 +1,59 @@
+import "core:work"
+import "core:views"
+
+error Error { include work.Error, include task.Error }
+
+fn fill(jobs: ref work.Batch, output: mut []u32, marker: u32, stop: bool) {
+    for index in 0..output.len {
+        let run = work.claim(ref jobs)
+        if run.start == run.end { return }
+        if stop {
+            let stopped = work.cancel(ref jobs)
+        }
+        output[index] = marker + (index as u32)
+    }
+}
+
+fn check(executor: task.Executor, count: u32) -> Error!bool {
+    let owner = work.team(executor)
+    let plan = try work.batch(count, 1)
+    let next = try work.batch(count, 1)
+    mut slots = [8]u32 { repeat 0 }
+    mut drained = false
+    try task_scope group = task.scope(work.executor(ref owner), task.Policy.join_all) {
+        let first = work.submit(move owner, move plan)
+        mut parts = views.split_mut(u32, mut slots, 4)
+        let a = try spawn group, fill(ref first.jobs, mut parts.left, 10, true)
+        let b = try spawn group, fill(ref first.jobs, mut parts.right, 20, true)
+        try task.join(move a)
+        try task.join(move b)
+        let claimed = work.claimed(ref first.jobs)
+        mut written: u32 = 0
+        if slots[0] == 10 { written += 1 }
+        if slots[4] == 20 { written += 1 }
+        drained = work.cancelled(ref first.jobs) and written > 0 and written == claimed
+        let reuse = work.finish(move first)
+
+        // Exchange the partitions so the previous worker's output now belongs to the caller.
+        let second = work.submit(move reuse, move next)
+        mut again = views.split_mut(u32, mut slots, 4)
+        let c = try spawn group, fill(ref second.jobs, mut again.right, 30, false)
+        let d = try spawn group, fill(ref second.jobs, mut again.left, 40, false)
+        try task.join(move c)
+        try task.join(move d)
+        drained = drained and !work.cancelled(ref second.jobs) and work.claimed(ref second.jobs) == count
+    }
+    for i in 0..4 {
+        if slots[i] != 40 + (i as u32) or slots[i + 4] != 30 + (i as u32) { return false }
+    }
+    return drained
+}
+
+fn main(host: Host) -> i32 {
+    if check(task.parallel(host), 8) catch false { return 0 }
+    return 1
+}
+
+test "reuse cancelled output storage with the partitions exchanged" {
+    assert(try check(task.sequential(), 8))
+}
