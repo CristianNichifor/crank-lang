@@ -1,0 +1,77 @@
+// expect: 42
+import "core:sync"
+
+type Reader = sync.SharedRecordReceiver(i32, i16, bool, f32)
+type Message = sync.Record(i32, i16, bool, f32)
+error Error { include sync.Error, include task.Error }
+
+fn message(tag: i32) -> Message {
+    return sync.Record(i32, i16, bool, f32) {
+        first: tag, second: (-tag) as i16, third: tag == 17, fourth: tag as f32
+    }
+}
+
+fn read(rx: ref Reader) -> Error!i32 {
+    let value = sync.receive_shared_record(rx) catch |why| {
+        if why == sync.Error.Busy { return 0 }
+        fail why
+    }
+    assert_equal(value.second as i32, -value.first)
+    assert_equal(value.third, value.first == 17)
+    assert_equal(value.fourth, value.first as f32)
+    return value.first
+}
+
+fn exercise(executor: task.Executor) -> Error!i32 {
+    mut heap = system_allocator()
+    let ch = try sync.shared_record_channel(i32, i16, bool, f32, 2, 2, 2, mut heap)
+    let tx = try sync.shared_record_sender(ch, 0)
+    let other = try sync.shared_record_sender(ch, 1)
+    let first = try sync.shared_record_receiver(ch, 0)
+    let second = try sync.shared_record_receiver(ch, 1)
+    mut total: i32 = 0
+    for i in 0..8 {
+        try sync.send_multi_record(tx, message(17))
+        try sync.send_multi_record(other, message(25))
+        mut x = 0
+        mut y = 0
+        try task_scope group = task.scope(executor, task.Policy.join_all) {
+            let a = try spawn group, read(first)
+            let b = try spawn group, read(second)
+            x = try task.join(move a)
+            y = try task.join(move b)
+        }
+        assert(x != 0 or y != 0)
+        if x == 0 { x = try read(first) }
+        if y == 0 { y = try read(second) }
+        assert((x == 17 and y == 25) or (x == 25 and y == 17))
+        total = x + y
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void { print(try exercise(task.parallel(host))) }
+
+test "two record readers consume complete mixed messages over wraparound" {
+    assert_equal(try exercise(task.sequential()), 42)
+}
+
+fn unavailable(rx: ref Reader, expected: sync.Error) -> bool {
+    let value = sync.receive_shared_record(rx) catch |why| { return why == expected }
+    return false
+}
+
+test "a receiver can drain records after the peer reader and writer close" {
+    mut heap = system_allocator()
+    let ch = try sync.shared_record_channel(i32, i16, bool, f32, 1, 1, 2, mut heap)
+    let tx = try sync.shared_record_sender(ch, 0)
+    let a = try sync.shared_record_receiver(ch, 0)
+    let b = try sync.shared_record_receiver(ch, 1)
+    assert(unavailable(a, sync.Error.Empty))
+    try sync.close_shared_record_receiver(a)
+    assert(unavailable(a, sync.Error.Closed))
+    try sync.send_multi_record(tx, message(17))
+    try sync.close_multi_record_sender(tx)
+    assert_equal(try read(b), 17)
+    assert(unavailable(b, sync.Error.Closed))
+}

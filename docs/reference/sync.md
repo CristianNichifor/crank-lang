@@ -1,7 +1,6 @@
 # Bounded channels
 
-`core:sync` provides typed FIFOs with one to eight senders. Scalar queues
-can also have one to eight receivers.
+`core:sync` provides typed FIFOs with one to eight senders and one to eight receivers.
 Both single-sender and multi-sender rings support scalars, records and
 fixed-width blocks. Operations return immediately with a value, success or
 a typed error. They never wait for another task. The same calls work in
@@ -131,6 +130,38 @@ A contending reader gets `Busy` without removing an item. The
 [two-consumer example](../../tests/pass/sync-channel-shared.crk) retries
 after the join. The queue preserves FIFO order but makes no fairness
 promise about which reader wins.
+
+Two related constructors distribute whole messages to competing readers.
+They use the same zero-based claims, closure rules and independent gates
+as the scalar queue.
+
+| Payload | Create a queue | Claim a sender and receiver by index | Receive and close |
+| --- | --- | --- | --- |
+| [Record](../../tests/pass/sync-channel-shared-records.crk) | `shared_record_channel(A, B, C, D, capacity, senders, receivers, mut allocator)` | `shared_record_sender`, `shared_record_receiver` | `receive_shared_record`, `close_shared_record_receiver` |
+| [Block](../../tests/pass/sync-channel-shared-blocks.crk) | `shared_block_channel(T, width, capacity, senders, receivers, mut allocator)` | `shared_block_sender`, `shared_block_receiver` | `receive_shared_block`, `close_shared_block_receiver` |
+
+Use the same sender operations as for the multiple-producer queues below.
+A reader holds the read gate through the last field or cell. A failed
+block receive leaves the output untouched, including on `WrongWidth`.
+
+```crk test
+import "core:sync"
+
+test "distribute complete byte pairs" {
+    mut heap = system_allocator()
+    let ch = try sync.shared_block_channel(u8, 2, 2, 1, 2, mut heap)
+    let tx = try sync.shared_block_sender(ch, 0)
+    let first = try sync.shared_block_receiver(ch, 0)
+    let second = try sync.shared_block_receiver(ch, 1)
+    try sync.send_multi_block(tx, view("hi"))
+    try sync.send_multi_block(tx, view("ok"))
+    mut pair = [2]u8 { repeat 0 }
+    try sync.receive_shared_block(first, mut pair)
+    assert(pair[0] == 'h' and pair[1] == 'i')
+    try sync.receive_shared_block(second, mut pair)
+    assert(pair[0] == 'o' and pair[1] == 'k')
+}
+```
 
 ## Four-field records
 

@@ -4673,6 +4673,15 @@ writers or closing this lease. Dropping a receiver or calling
 `sync.close_shared_receiver(rx)` retires only that index. The last receiver
 closure abandons the queue. Unclaimed indices count as open.
 
+`sync.shared_record_channel(A, B, C, D, capacity, senders, receivers, mut allocator)`
+and `sync.shared_block_channel(T, width, capacity, senders, receivers, mut allocator)`
+apply the same indexed leases and closure rules to records and blocks.
+Senders use the corresponding multiple-producer operations.
+`sync.receive_shared_record(rx)` and `sync.receive_shared_block(rx, mut values)`
+hold the read gate until the complete message is copied and the head advances.
+A block width mismatch returns `WrongWidth` before claiming the gate or
+touching the output. Capacity counts complete messages.
+
 `sync.multi_record_channel(A, B, C, D, capacity, senders, mut allocator)` and
 `sync.multi_block_channel(T, width, capacity, senders, mut allocator)` use
 the same indexed sender lifecycle, FIFO order and closure rules. Their
