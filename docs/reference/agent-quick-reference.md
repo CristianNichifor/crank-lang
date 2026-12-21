@@ -272,9 +272,12 @@ Separate options cover [read groups](../design/threads-and-task-io.md#t3a-guarde
 
 For TCP, [the launcher](../../tools/connected_stream/README.md)
 must grant a connection. The `network` permission by itself cannot supply one.
-On the interpreter and hosted native backends, [`net.take`](net.md) claims a
-preconnected stream. POSIX launchers also support `net.dial` and
-`net.accept_once` with exact endpoint grants. All three consume the host.
+Use `--network` on POSIX or Windows with any of the four backends.
+[`net.take`](net.md) claims a preconnected stream. `net.dial` and
+`net.accept_once` require exact endpoint grants. All three consume the
+host. Use `net.batch` and `--also-peer` for two to eight successive
+connections in one guest. Both Wasm backends use hosted `env` imports.
+WASI Preview 1 rejects `core:net` with E209.
 
 [`process.run_timeout`](process.md) bounds retained bytes per stream and
 the wait for a direct child. Setup and cleanup can exceed the wait budget.

@@ -1,9 +1,11 @@
 # Request one TCP connection from Crank
 
-On POSIX, the interpreter and native backends can ask the launcher to
+On POSIX and Windows, all four backends can ask the launcher to
 dial one numeric TCP peer or listen for one connection. Both modes need
 `--network` and a project that permits the network effect. The launcher
 keeps the TCP socket and gives the guest a single `net.Connection`.
+On Windows, run `python crank-stream` in place of `./crank-stream`.
+Use `--backend wasm` or `--backend direct-wasm` for hosted Wasm with Node.
 
 Use an exact peer from trusted configuration. This client requests
 127.0.0.1 on port 8080 and sends four bytes.

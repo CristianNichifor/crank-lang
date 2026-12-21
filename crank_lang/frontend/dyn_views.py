@@ -1,7 +1,7 @@
 """Shared trait loans for calls and immutable locals, exclusive loans for calls only."""
 from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
-from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_argument
+from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_width
 
 
 def declare(checker):
@@ -39,18 +39,15 @@ def _declare_view(checker, p):
         payload = method.attrs["return"]
         while payload.name == "error":
             payload = payload.elem
+        widths = [_view_width(checker, a.attrs["type"]) for a in params]
         if (method.attrs["using"] or method.attrs.get("mut_return")
                 or payload != VOID and payload.name not in _PLAIN_SCALARS
-                or any(a.attrs.get("readonly") or a.attrs["mutable"] or not _view_argument(checker, a.attrs["type"])
-                       for a in params)):
-            checker.fail("E228", "A borrowed trait view requires a method with scalar or flat record arguments and a scalar or void result payload", p)
+                or not all(widths) or any(a.attrs.get("readonly") or a.attrs["mutable"] for a in params)):
+            checker.fail("E228", "A borrowed trait view requires a method with scalar or plain record arguments and a scalar or void result payload", p)
         # The Wasm runner accepts at most 1000 parameters, including the
         # environment and a possible hidden typed-result address.
-        if any(a.attrs["type"].name not in _PLAIN_SCALARS for a in params):
-            width = sum(1 if a.attrs["type"].name in _PLAIN_SCALARS
-                        else len(checker.records[a.attrs["type"].name].children) for a in params)
-            if width > 998:
-                checker.fail("E228", "Borrowed trait record arguments expand beyond 998 scalar parameters", p)
+        if sum(widths) > 998 and any(a.attrs["type"].name not in _PLAIN_SCALARS for a in params):
+            checker.fail("E228", "Borrowed trait record arguments expand beyond 998 scalar parameters", p)
     checker.dyn_views[view.name] = _ordered_methods(checker, trait, slots)
     if view.name not in checker.records:
         dyn_lowering.declare(checker, view, exclusive)

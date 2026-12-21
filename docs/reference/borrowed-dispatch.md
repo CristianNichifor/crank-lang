@@ -86,10 +86,12 @@ first, followed by local methods in declaration order. Calling through the
 view needs no allocation or type test.
 
 Every method must be object-safe and require no capability. After the receiver,
-pass scalars or [flat records](../../tests/pass/dyn-record.crk) by value.
-Each record must be a nonempty plain value with only public integer, float
-or boolean fields. The caller evaluates the record once and passes its fields
-in declaration order. A method taking records can pass at most 998 scalars
+pass scalars or [records](../../tests/pass/dyn-record.crk) by value.
+Each record must be a nonempty plain value. Each field must be public and
+hold an integer, float, boolean or another such record. The caller evaluates
+each argument once in source order, then passes its scalar leaves in
+depth-first declaration order. In the [nested example](../../tests/pass/dyn-nested-record.crk),
+the two `Mark` values travel separately on either side of `step`. A method taking records can pass at most 998 scalars
 after expansion, leaving room for the receiver and a typed result address.
 The result can be a scalar or void,
 including either wrapped in one or more typed error results. Handle each

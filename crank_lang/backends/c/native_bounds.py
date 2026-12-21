@@ -37,15 +37,15 @@ class NativeBoundsFacts:
     learned_facts = frozenset()
     view_blockers = frozenset()  # names whose slices and buffers hold no fact: their address is taken
     readonly_views = frozenset()
-    kept_checks = None  # crank bounds sets a list: (index node, missing fact) of each emitted check
+    kept_checks = None  # crank bounds sets a list: (index node, reason ID, missing fact) of each emitted check
 
     def note_kept_check(self, n, base, index):
         """Record for crank bounds that the access `n` keeps its check, and which fact was missing."""
         if self.kept_checks is not None:
-            self.kept_checks.append((n, self.missing_fact(base, index)))
+            self.kept_checks.append((n, *self.missing_fact(base, index)))
 
     def missing_fact(self, base, index):
-        """Why no rule of bounds_facts removed the check of `base[index]`, in words for the report."""
+        """Stable reason ID and display text for a retained check of `base[index]`."""
         ty = self.ty(base)
         shown = facts_rules.offset_name(index)
         lowered = (index.kind == "binary" and index.value == "-" and index.children[1].kind == "literal"
@@ -53,29 +53,29 @@ class NativeBoundsFacts:
         text = _source_text(index)
         if ty.name == "array":
             if shown is None:
-                return f"`{text}` is not a literal, a usize `i` or `i + k`: no fact can bound it"
+                return "index_expression", f"`{text}` is not a literal, a usize `i` or `i + k`: no fact can bound it"
             if facts_rules.key_binding(shown[2]) in getattr(self, "address_taken", ()):
-                return f"the address of `{_source_text(shown[0])}` is taken: facts about it are not kept"
-            return f"no guard gives `{text} < {ty.size}` (the array size) on every path here"
+                return "index_alias", f"the address of `{_source_text(shown[0])}` is taken: facts about it are not kept"
+            return "array_guard", f"no guard gives `{text} < {ty.size}` (the array size) on every path here"
         if ty.name not in {"slice", "buffer"}:
-            return f"facts are kept for slices, buffers and fixed arrays, not for {ty.name}"
+            return "unsupported_base", f"facts are kept for slices, buffers and fixed arrays, not for {ty.name}"
         if base.kind != "name" or base.attrs.get("binding") not in self.stable_views:
             # A view whose length may change (bounds_facts.VolatileView).
             shown_base = _source_text(base)
             key = facts_rules.view_key(base)
             if key is None:
-                return f"`{shown_base}` is not a name or a field of a record name: no fact can follow its length"
+                return "view_expression", f"`{shown_base}` is not a name or a field of a record name: no fact can follow its length"
             if facts_rules.key_binding(key) in self.view_blockers:
-                return f"`{shown_base}` is lent or has its address taken in this function: its length may change unseen"
-            return f"no guard gives `{text} < {shown_base}.len` since the last use that may change that length"
+                return "view_alias", f"`{shown_base}` is lent or has its address taken in this function: its length may change unseen"
+            return "view_length", f"no guard gives `{text} < {shown_base}.len` since the last use that may change that length"
         if index.kind == "literal":
-            return f"no fact gives `{base.value}.len > {text}`"
+            return "literal_length", f"no fact gives `{base.value}.len > {text}`"
         if lowered:
             name, drop = _source_text(index.children[0]), index.children[1].value
-            return f"needs both `{name} >= {drop}` and `{name} < {base.value}.len` on every path here"
+            return "subtraction_bounds", f"needs both `{name} >= {drop}` and `{name} < {base.value}.len` on every path here"
         if shown is None:
-            return f"`{text}` is not a usize `i`, `i + k` or `i - c`: no fact can bound it"
-        return f"no guard gives `{text} < {base.value}.len` on every path here, unwritten since"
+            return "index_expression", f"`{text}` is not a usize `i`, `i + k` or `i - c`: no fact can bound it"
+        return "view_guard", f"no guard gives `{text} < {base.value}.len` on every path here, unwritten since"
 
     def reset_bounds_facts(self, fn):
         memory = _analysis()

@@ -1,0 +1,6 @@
+// expect: E228
+type Entry { private id: i32 }
+type Batch { item: Entry }
+trait Use { fn read(self: ref Self, b: Batch) }
+fn consume(s: ref dyn Use) {}
+fn main() {}

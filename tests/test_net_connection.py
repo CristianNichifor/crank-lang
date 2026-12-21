@@ -15,30 +15,66 @@ ROOT = Path(__file__).resolve().parents[1]
 GUEST = ROOT / 'tests/fixtures/stream-net.crk'
 
 
-def crank(*args):
-    return subprocess.run([sys.executable, ROOT / 'crank', *args, GUEST], input=b'ordinary stdin',
+def crank(*args, source=GUEST):
+    return subprocess.run([sys.executable, ROOT / 'crank', *args, source], input=b'ordinary stdin',
                           capture_output=True, timeout=30)
 
 
 class ConnectionTests(unittest.TestCase):
     def test_stdio_is_not_a_grant(self):
-        for backend in ('interpreter', 'native'):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
                 result = crank('run', '--backend', backend)
                 self.assertEqual(result.returncode, 77, result.stderr)
                 self.assertEqual(result.stdout, b'')
 
+    def test_hosted_wasm_checks(self):
+        result = crank('check', '--target', 'wasm')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_hosted_wasm_still_requires_network_permission(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            source = folder / 'main.crk'
+            source.write_bytes(GUEST.read_bytes())
+            (folder / 'crank.toml').write_text('[permissions]\nproject = ["output","anywhere"]\n')
+            for backend in ('clang', 'direct'):
+                with self.subTest(backend=backend):
+                    result = crank('build', '--target', 'wasm', '--wasm-backend', backend,
+                                   '-o', folder / 'out', source=source)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b'error[E410]: project uses network', result.stderr)
+                    self.assertFalse((folder / 'out/module.wasm').exists())
+
     def test_target_refusal(self):
-        for args, code in ((('check', '--target', 'wasm'), b'E209'),
-                           (('run', '--backend', 'wasm'), b'E209'),
-                           (('run', '--backend', 'direct-wasm'), b'E209'),
-                           (('build', '--target', 'wasm', '--wasi'), b'E209'),
-                           (('build', '--target', 'native', '--profile', 'freestanding'), b'P001')):
-            with self.subTest(args=args):
-                result = crank(*args)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(code, result.stderr)
-                self.assertIn(b'host_net_take' if code == b'P001' else b'core:net', result.stderr)
+        result = crank('build', '--target', 'native', '--profile', 'freestanding')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'P001', result.stderr)
+        self.assertIn(b'host_net_take', result.stderr)
+        for backend in ('clang', 'direct'):
+            for options, host in ((('--wasi',), b'WASI'), (('--component',), b'Wasm components'),
+                                  (('--profile', 'freestanding'), b'freestanding Wasm')):
+                with self.subTest(backend=backend, options=options):
+                    result = crank('build', '--target', 'wasm', '--wasm-backend', backend, *options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b'stream-net.crk:2:1: error[E209]: core:net is not available on ' + host,
+                                  result.stderr)
+
+    def test_wasi_refuses_already_lowered_program_at_import(self):
+        from crank_lang.backends.c.backend import build as clang
+        from crank_lang.backends.direct_wasm.direct_wasm import build as direct
+
+        program = checked(GUEST)
+        with tempfile.TemporaryDirectory() as temp:
+            for build, options in ((clang, {'target': 'wasm'}), (direct, {})):
+                with self.subTest(backend=build.__module__):
+                    output = Path(temp) / 'out'
+                    with self.assertRaises(Fault) as caught:
+                        build(program, output, wasi=True, **options)
+                    diagnostic = caught.exception.diagnostic
+                    self.assertEqual(diagnostic.code, 'E209')
+                    self.assertEqual(diagnostic.token.line, 2)
+                    self.assertFalse(output.exists())
 
     def test_private_grant_and_move_only_connection(self):
         start = 'let c = try net.take(move system)\n'

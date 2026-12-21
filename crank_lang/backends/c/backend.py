@@ -4417,7 +4417,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     from crank_lang.frontend.target_files import require_target
-    require_target(checker, target)
+    require_target(checker, target, wasi=wasi, profile=profile, component=component)
     validate_profile(profile, target)
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"

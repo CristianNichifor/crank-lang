@@ -10,7 +10,10 @@ The implementation history up to 2026-12-10 is in
 The [backend and feature matrix](docs/status/production-readiness.md) compares
 the features merged through [#258](https://github.com/CristianNichifor/crank-lang/pull/258)
 with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as `af514bef`.
-Nightly changes have separate tests. The results for #259 apply to its merged snapshot.
+[#260](https://github.com/CristianNichifor/crank-lang/pull/260) added scoped teams and ordered TCP batches.
+[#261](https://github.com/CristianNichifor/crank-lang/pull/261) added mixed file scheduling
+and streaming peer admission. Both merged after 34 checks passed per PR.
+Nightly changes have separate tests.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -19,7 +22,7 @@ target. It leaves the rest of that prerequisite open.
 | --- | --- |
 | A2 · SIMD | Review Wasm instruction prices and validate packed lowering across targets before changing defaults. |
 | B · Language | Extend task I/O and cancellation across hosts, validate Direct Wasm workers and extend checked borrowing for dynamic dispatch. |
-| C · Libraries | Extend guest TCP requests beyond POSIX, check multi-sender ownership and close filesystem differences. |
+| C · Libraries | Verify TCP requests on each target host, check multi-sender ownership and close filesystem differences. |
 | D · Tooling | Extend WASI 0.2 integration and track debugger locations across reassignments. |
 | E · Portability | Replace platform exclusions with equivalent passing tests on Windows and macOS. |
 | A · Performance | Meet the C target on each workload for both instruction count and elapsed time. |
@@ -30,7 +33,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #259, nightly additions and private experiments.
+features merged through #261, nightly additions and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
@@ -40,8 +43,8 @@ features merged through #259, nightly additions and private experiments.
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
   views remain call-scoped. Nightly supports inherited defaults,
-  [typed errors](tests/pass/dyn-fallible.crk) and [flat records](tests/pass/dyn-record.crk)
-  with public scalar fields as method arguments. The separate
+  [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
+  with public scalar leaves as method arguments. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
   Nightly extends this to [generic records](tests/pass/traits-derived-generic-order.crk)
@@ -69,9 +72,9 @@ features merged through #259, nightly additions and private experiments.
   `--parallel-io` schedules 2–32 independent reads, positioned reads,
   writes and syncs together. The compiler reports eligible spawns in
   `crank effects`. Arbitrary blocking calls still occupy a thread.
-- [Scoped native teams](tools/checks/native_team/README.md) let a POSIX C host
-  submit bounded batches to a Crank export, cancel unclaimed jobs and join
-  in input order.
+- [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on
+  POSIX and Windows submit bounded batches to a Crank export, cancel
+  unclaimed jobs and join in input order.
 - [Bounded channels](docs/reference/sync.md) support one sender and one
   receiver. Messages can be integers, booleans or a four-field `sync.Record`
   of those types. Nightly adds fixed-width blocks of one scalar type.
@@ -81,12 +84,14 @@ features merged through #259, nightly additions and private experiments.
   Windows and POSIX support outbound connections, inherited connections and
   listeners. The host can shut down TCP writes after a bounded request
   while continuing to receive. `io.read_exact` reports progress on short
-  input and errors. Native and interpreter guests can use `core:net` to
-  claim one preconnected stream with an explicit `--network` grant.
-  On POSIX, [guest requests](docs/reference/net.md) can instead dial one
-  numeric peer or accept the first client at an exact granted endpoint.
-  A mismatched client ends the attempt. The POSIX launcher can also
-  serve up to eight granted peers with a fresh guest per connection.
+  input and errors. All four backends can claim a preconnected stream
+  with `core:net` and an explicit `--network` grant. The [Wasm host](HOST-ABI.md#network-channel)
+  uses synchronous `env` imports. WASI Preview 1 remains unsupported for
+  `core:net`. On POSIX and Windows [guest requests](docs/reference/net.md)
+  can dial or accept once, or work through two to eight ordered grants
+  with one live connection. A mismatched client ends the attempt.
+  An inherited or shared listener can also serve up to eight granted
+  peers with a fresh guest per connection.
   `--parallel-peers` runs them concurrently after ordered admission.
   [Streaming admission](tools/connected_stream/README.md#start-guests-as-peers-arrive)
   starts guests on arrival with 1–8 workers and up to 32 grants.

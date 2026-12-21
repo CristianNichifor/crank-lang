@@ -237,6 +237,33 @@ prints the same as one document (`schema` `crank.bounds_checks`, with
 `missing`). The report is for the native C backend; ranges (`a[lo..hi]`) and
 word reads are not in it.
 
+Use `./crank --explain-checks prog.crk` for a suggested next step at each
+retained check. For example, `[view_length]` means the compiler needs a
+length guard after any operation that could resize the view. Handle a
+shorter view according to the program's requirements. Rerun the report
+to see whether the compiler could prove the access safe.
+
+`./crank --explain-checks prog.crk --json` emits version 2 of
+`crank.bounds_checks`. Each check keeps the version 1 fields and adds
+`reason_id`, `suggestion` and `span`. The span starts at `[` and ends just
+after the matching `]`. Both `span.start` and `span.end` contain one-based
+`line` and `column` values counted in source characters. A synthesized
+access without matching brackets marks one character at its reported
+position. Use `reason_id` for tooling. The wording of the advice may change.
+
+| Reason ID | What to inspect |
+| --- | --- |
+| `array_guard` | Index compared with the fixed array size |
+| `view_guard` | Index compared with the current slice or buffer length |
+| `literal_length` | Minimum length required by a constant index |
+| `subtraction_bounds` | Both bounds of an index before subtraction |
+| `index_expression` | Computed index that could be named and checked once |
+| `index_alias` | An index whose address was taken |
+| `view_expression` | A view expression whose length cannot be tracked |
+| `view_length` | Changes to the length since the last guard |
+| `view_alias` | A loan or address that may allow a length change |
+| `unsupported_base` | An indexed type outside the current proof rules |
+
 `demo` is a quicker smoke demonstration. `--steps` controls the interpreter's
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.

@@ -4,8 +4,10 @@
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
 `038f953a`. [#259](https://github.com/CristianNichifor/crank-lang/pull/259)
-merged as `af514bef` after 34 checks passed. The [nightly changes](#nightly) have separate
-tests. All four [self-hosting prerequisites](completeness.md) F22–F25
+merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianNichifor/crank-lang/pull/260) and
+[#261](https://github.com/CristianNichifor/crank-lang/pull/261) merged as
+`679d3855` and `5ce5d339`. Both passed 34 checks. The [nightly changes](#nightly)
+have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
 | Capability | Merged through #258 | Added in #259 | Limit at #259 |
@@ -43,8 +45,21 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-These changes follow the snapshot verified by CI for #259. Check the target host before relying on
-an option that depends on its runtime.
+This section includes the features merged in #260 and #261. The Windows
+team adapter and Windows guest endpoint requests, the two hosted Wasm
+network adapters and the following compiler changes came after #261.
+
+- [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
+  comparisons and literal offsets against the original typed expressions.
+  [Fault injection tests](../../tests/test_guard_validation.py) verify that
+  rejected proposals leave the runtime checks in place. Other analyses still
+  have their own proof rules.
+- [Function values](../../tests/test_function_record_abi.py) can receive and
+  return nonempty plain records with public scalar fields. Borrowed trait
+  methods can also receive nested plain records.
+- [Diagnostic explanations](../reference/diagnostic-explanations.md) and
+  [source-shape comparisons](../../tools/checks/rule_inventory/README.md)
+  distinguish program rejection from checks kept in valid code.
 
 ### Language and libraries
 
@@ -59,8 +74,8 @@ an option that depends on its runtime.
   record or enum can refer to an [associated type](../reference/iteration.md)
   when exactly one visible trait supplies a direct binding.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
-  defaults, nested typed error results and flat record arguments with public
-  scalar fields. Exclusive views remain call-scoped. The separate
+  defaults, nested typed error results and nested record arguments with public
+  scalar leaves. Exclusive views remain call-scoped. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
   mutable slice parameters when the checker proves disjointness.
@@ -80,9 +95,9 @@ an option that depends on its runtime.
   structured tasks on all four engines. An atomic cursor hands each chunk
   to one worker. Cancellation closes admission, and joining waits for
   previously claimed work.
-- [Scoped worker teams](../../tools/checks/native_team/README.md) let a POSIX C11
-  host submit bounded batches to a pure Crank export. Cancellation stops new
-  claims. Jobs already running finish before the team releases their storage.
+- [Scoped worker teams](../../tools/checks/native_team/README.md) let C11 hosts on
+  Windows and POSIX submit bounded batches to a pure Crank export.
+  Cancellation stops new claims. Jobs already running finish before the team releases their storage.
 - [Parallel file I/O](../design/threads-and-task-io.md#parallel-file-io)
   supports groups of 2 to 32 direct reads, positioned reads, writes and
   syncs with `--target native --threads 2 --parallel-io` on hosted Linux
@@ -105,13 +120,19 @@ an option that depends on its runtime.
   combine `--parallel-file-reads --threads 2 --file-read-deadlines` on
   hosted Linux and macOS native builds. An alias or FIFO keeps the whole
   group on the caller. A blocking system call can outlast the deadline.
-- [Ordered TCP batches](../reference/net.md#ordered-batches) allow an
-  interpreter or hosted native guest on POSIX to keep application state
-  across two to eight granted connections. One socket is active at a time.
-- The [POSIX launcher](../../tools/connected_stream/README.md#accept-in-order-on-posix)
+- [Typed TCP connections](../reference/net.md) use `--network` on all
+  four backends. Hosted Clang and Direct Wasm use the [`env` network
+  channel](../../HOST-ABI.md#network-channel) with Node. WASI Preview 1,
+  freestanding Wasm and component builds reject `core:net`.
+- On POSIX and Windows, guests can request a single dial or accept.
+  [Ordered TCP batches](../reference/net.md#ordered-batches) keep
+  application state across two to eight explicitly granted connections.
+  One socket is active at a time.
+- The [launcher](../../tools/connected_stream/README.md#accept-in-order)
   can accept up to eight explicitly granted peers in order on an inherited
-  listener. Each client gets a fresh guest. With `--parallel-peers`, all
-  sessions start after the entire grant list has been admitted. With
+  POSIX listener or a Windows shared listener. Each client gets a fresh
+  guest. With `--parallel-peers`, sessions start after the entire grant
+  list has been admitted. With
   [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
   the launcher admits up to 32 exact grants as slots become available.
   It runs at most eight guests at once. The first
@@ -200,7 +221,7 @@ python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_c
 python3 tools/checks/wasm_thread_probe/run.py
 PYTHONPATH=tests python3 -m unittest test_task_file_writes test_parallel_peers test_stream_names
 python3 -m pytest -rs tests/test_direct_wasm_worker_pool.py tests/test_direct_wasm_worker_stack.py
-python3 -m pytest -rs tests/test_threaded_hosts.py tests/test_native_task_execution.py
+python3 -m pytest -rs tests/test_threaded_hosts.py tests/test_native_task_execution.py tests/test_windows_native_team.py
 ./crank test tests/pass/sync-channel-blocks.crk --backend all
 ./crank test tests/pass/sync-channel-records.crk --backend all
 python3 -m unittest discover -s tests -p 'test_task_scope.py' -k private_record_channel
@@ -254,11 +275,17 @@ endpoint grants and clean up idle connections on Windows and POSIX.
 Inherited connections and listeners use POSIX descriptors or Windows
 socket sharing. Both paths must restore the original blocking mode.
 Frame forwarding must agree across all four backends on short chunks,
-missing rights and partial frames. For POSIX guest requests, verify that
-a grant mismatch prevents socket creation and that a wrong first client
-ends the attempt.
+missing rights and partial frames. Verify that a grant mismatch prevents
+socket creation and a wrong first client ends the attempt. Exercise
+guest-request batches and shared listeners separately. On Windows check
+that ordinary Wasm output stays on local stderr during a typed session.
+Check `--peer-workers` with more grants than slots and `--parallel-peers`
+with a denied final peer. Run the Windows cases on Windows before
+claiming host parity.
 
 ```sh
+python3 -m pytest -rs tests/test_net_batch.py tests/test_net_batch_windows.py tests/test_shared_socket_peers.py
+python3 -m pytest -rs tests/test_wasm_net.py tests/test_wasm_network_adapter.py
 python3 -m pytest -rs tests/test_net_endpoints.py tests/test_net_connection.py tests/test_net_exact.py tests/test_connected_stream.py tests/test_network_policy.py tests/test_stream_framing.py tests/test_stream_read_exact.py tests/test_stream_peers.py tests/test_stream_names.py
 ```
 

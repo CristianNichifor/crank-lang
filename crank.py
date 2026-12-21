@@ -259,13 +259,13 @@ def evaluate_example(path, action):
     return evaluate(path.read_text(), action, str(path), input_reader=data.read)
 
 def check_target_imports(checker, diagnostics, target):
-    """Report the same native-only import failures as a build for this target."""
-    if diagnostics or target != "wasm" or not checker.native_only_imports:
+    """Report the same import failures as a build for this target."""
+    if diagnostics or target != "wasm" or not checker.target_restricted_imports:
         return diagnostics
     from crank_lang.frontend.frontend import Fault
-    from crank_lang.frontend.target_files import require_native_modules
+    from crank_lang.frontend.target_files import require_target_modules
     try:
-        require_native_modules(checker, target)
+        require_target_modules(checker, target)
     except Fault as fault:
         return [fault.diagnostic]
     return diagnostics
@@ -675,17 +675,32 @@ def run_command(folders):
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: native)")
     collection_arguments(s)
-    s = sub.add_parser("bounds", help="List the element accesses whose bounds check the native build keeps, with the missing fact",
+    s = sub.add_parser("explain", help="Explain a diagnostic with --explain CODE [--json]",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("code", metavar="CODE", help="Diagnostic code, for example E160")
+    s.add_argument("--json", action="store_true", help="Print the explanation as one JSON document")
+    s = sub.add_parser("bounds", help="Use --explain-checks FILE for suggestions on retained native bounds checks",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Print the report as one JSON document")
     collection_arguments(s)
     # What follows "--" belongs to the program, options included.
     words, program_args = sys.argv[1:], []
+    # Only recognize leading aliases. A guest may receive these same words after --.
+    explain_checks = words[:1] == ["--explain-checks"]
+    if explain_checks:
+        words[0] = "bounds"
+    elif words[:1] == ["--explain"]:
+        words[0] = "explain"
+    elif words and words[0].startswith("--explain="):
+        words[:1] = ["explain", words[0].partition("=")[2]]
     if words[:1] == ["run"] and "--" in words:
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
+    if args.command == "explain":
+        from crank_lang.tooling.diagnostic_explanations import explain
+        return explain(args.code, as_json=args.json)
     native_lines = None
 
     def refused(*messages):
@@ -859,6 +874,8 @@ def run_command(folders):
             return report_unsafe(args.file, as_json=args.json, target=args.target, linked=linked, check=args.check)
         if args.command == "bounds":
             from crank_lang.tooling.bounds_report import bounds_report
+            if explain_checks:
+                return bounds_report(args.file, as_json=args.json, explain=True)
             return bounds_report(args.file, as_json=args.json)
         if args.command == "tokens":
             _, parser, _, diagnostics = compile_source(source)
@@ -882,7 +899,7 @@ def run_command(folders):
                 if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
                 args.target = "native"
             if args.native_artifact == "static": args.target = "native"
-            require_target(checker, args.target)
+            require_target(checker, args.target, wasi=args.wasi, profile=args.profile, component=args.component)
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))

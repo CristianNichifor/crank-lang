@@ -1,0 +1,51 @@
+# Explain a diagnostic
+
+Copy the code from a compiler message such as `error[E172]` and run
+`./crank --explain E172`. The lookup works offline, accepts lowercase
+codes and needs no source file. Use the original message to find the
+binding, field or call that caused the diagnostic.
+
+For example, the [split example](../../tests/reject/views-split-mut-local-whole.crk)
+lends one half to a task. The next task tries to borrow the entire split
+while that loan is live. Join the first task before lending the whole split,
+or give each task a disjoint half.
+
+```sh
+./crank check tests/reject/views-split-mut-local-whole.crk
+./crank --explain E172
+./crank --explain E172 --json
+```
+
+The first command deliberately fails. Editors can read `issues[].code`
+from `crank check FILE --json` and pass it to `--explain`.
+
+| Question | Codes | Further reading |
+| --- | --- | --- |
+| Who owns the value after a move? | E160, E331, E332 | [Ownership and cleanup](agent-quick-reference.md) |
+| Can two calls borrow these parts? | E112, E172, E715 | [Stored views](stored-views.md) |
+| Which method signatures support indirect calls? | E228, E710, E711 | [Borrowed dispatch](borrowed-dispatch.md) |
+| Can this value cross the C ABI? | E210, E325, E389 | [C interop](c-interop.md) |
+| Which loops accept this collection? | E103, E390, E391 | [Iteration](iteration.md) |
+| Can a worker run this task? | E301, E304, E305, E309 | [Wasm workers](wasm-workers.md) |
+| Does this host provide the operation? | E208, E209, E410, P001 | [Profiles](resource-profiles.md) |
+
+A task can be legal and still run on the caller. Use
+`./crank effects FILE --target wasm` to see the compiler's task report.
+To inspect retained native bounds checks, use
+`./crank --explain-checks FILE --json`. The original `./crank bounds FILE`
+command keeps its existing report.
+
+## Output contract
+
+`--explain CODE --json` writes one object to standard output. Its
+`schema` is `crank.diagnostic_explanation`, its `version` is 1 and
+`code` is the uppercase input. On success, exit status 0 accompanies
+`ok: true`, a `summary`, a repository-relative `reference` and a
+`suggestion` that is null when no specific remedy is available.
+
+The lookup uses the [diagnostic registry](../design/design-order.md#3-diagnostic-code-registry)
+and additional summaries for checks whose registry entries only assign a
+range. A reservation alone supplies no explanation. An unknown or malformed
+code returns exit status 1 with `ok: false` and an `error` string. In text
+mode that message goes to standard error. Missing command arguments use
+the normal CLI usage error.

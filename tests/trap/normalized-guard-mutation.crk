@@ -1,0 +1,16 @@
+// expect: R004
+// A later operand may invalidate the bound.
+fn advance(i: mut usize) -> bool {
+    i += 1
+    return true
+}
+
+fn changed(data: []u8, start: usize) -> u8 {
+    mut i = start
+    while !(i >= data.len) and advance(mut i) { return data[i] }
+    return 0
+}
+
+fn main() {
+    print(changed(view("abcd"), 3))
+}

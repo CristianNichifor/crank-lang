@@ -1,20 +1,28 @@
 # TCP connections
 
-The interpreter and hosted native backends can obtain one `net.Connection`
-from [crank-stream](../../tools/connected_stream/README.md). Use
-`--network` and allow `network` if the project has a permissions table.
-Both Wasm backends reject `core:net`. Numeric address parsing through
-`core:net_address` works on all four backends.
+On POSIX and Windows, [crank-stream](../../tools/connected_stream/README.md)
+supports `--network` on the interpreter, native, Clang Wasm and Direct Wasm.
+The two Wasm backends use Node with the [hosted network imports](../../HOST-ABI.md#network-channel).
+WASI Preview 1, freestanding Wasm and component builds reject `core:net`
+with E209. Numeric address parsing through `core:net_address` remains portable.
+
+If a project has a permissions table, allow `network` for the library
+making the calls. The launcher must still grant the connection. For a
+single `net.Connection`, choose one of these calls.
 
 | Call | Launcher grant in addition to `--network` | When TCP setup happens |
 | --- | --- | --- |
 | `net.take(move system)` | A preconnected stream on POSIX or Windows | The host supplies the stream before the guest claims it. |
-| `net.dial(move system, peer)` | `--guest-dial --peer PEER` on POSIX | The launcher connects after verifying the request. |
-| `net.accept_once(move system, local, peer)` | `--guest-listen LOCAL --peer PEER` on POSIX | The launcher binds and listens after verifying the request. The first client must match the granted source address and port. |
+| `net.dial(move system, peer)` | `--guest-dial --peer PEER` | The launcher connects after verifying the request. |
+| `net.accept_once(move system, local, peer)` | `--guest-listen LOCAL --peer PEER` | The launcher binds and listens after verifying the request. The first client must match the granted source address and port. |
 
-A POSIX supervisor can [serve up to eight peers in order](../../tools/connected_stream/README.md#accept-in-order-on-posix)
-on an inherited listener. Each client gets a fresh guest process with its
-own `net.take` grant. The listener stays with the host.
+A supervisor can [serve a sequence of peers](../../tools/connected_stream/README.md#accept-in-order)
+on an inherited POSIX listener or a Windows shared listener. Give the
+first address and port with `--peer` and the rest with `--next-peer`.
+Each client gets a fresh guest process with its own `net.take` grant.
+The listener stays with the host. The default and `--parallel-peers`
+accept up to eight grants. `--peer-workers N` accepts up to 32 and runs
+at most eight guests at once.
 
 Each call consumes the host even on failure. For guest requests, parse
 numeric endpoints with `net_address.parse_endpoint`. The launcher checks
@@ -31,7 +39,7 @@ with status 1 even if the program handles the error.
 
 ## Ordered batches
 
-[One POSIX guest](../../tools/connected_stream/README.md#several-connections-in-one-guest)
+[One guest on POSIX or Windows](../../tools/connected_stream/README.md#several-connections-in-one-guest)
 can claim an ordered batch of two to eight grants using
 `net.batch(move system) -> Error!Batch`. The launcher takes `--peer FIRST`
 and one to seven `--also-peer PEER` arguments, together with `--network`
@@ -90,5 +98,5 @@ example that closes the connection after either success or failure.
 On Linux, [file tasks on a TCP stream](../../tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)
 shows a sequential task scope combining file operations and relayed
 `core:io` reads and writes on all four backends. Pass `--scratch-files`
-for a fresh per-session directory. The Wasm backends still use the
-standard stream relay and cannot import `core:net`.
+for a fresh per-session directory. The example uses the standard stream
+relay on all four backends.

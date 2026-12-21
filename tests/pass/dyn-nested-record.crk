@@ -1,0 +1,83 @@
+type Mark { z: i32, a: bool }
+type Range { start: Mark, step: i64, end: Mark }
+type Change { interval: Range, scale: f64 }
+type Counter { count: i64 }
+error Update { Disabled }
+
+trait Preview {
+    fn preview(self: ref Self, c: Change, bias: i32) -> i64
+}
+
+trait Apply: Preview {
+    fn apply(self: mut Self, c: Change) -> Update!void
+}
+
+impl Preview for Counter {
+    fn preview(self: ref Self, c: Change, bias: i32) -> i64 {
+        let span = c.interval.end.z - c.interval.start.z
+        return self.count + (span as i64) * c.interval.step + (c.scale as i64) + (bias as i64)
+    }
+}
+
+impl Apply for Counter {
+    fn apply(self: mut Self, c: Change) -> Update!void {
+        if !c.interval.start.a or c.interval.end.a { fail Update.Disabled }
+        self.count = Preview.preview(self, c, 0)
+    }
+}
+
+fn change(n: i32, enabled: bool) -> Change {
+    let first = Mark { a: enabled, z: n }
+    let last = Mark { a: false, z: 9 }
+    let interval = Range { end: last, step: 4, start: first }
+    return Change { scale: 3.0, interval: interval }
+}
+
+fn apply(s: mut dyn Apply, enabled: bool) -> Update!i64 {
+    let c = change(2, enabled)
+    try Apply.apply(mut s, c)
+    return Preview.preview(s, c, 5)
+}
+
+fn main() {
+    mut counter = Counter { count: 6 }
+    print(apply(dyn(Apply, mut counter), true) catch -1)
+    print(apply(dyn(Apply, mut counter), false) catch -1)
+    print(counter.count, live_allocations())
+}
+
+test "nested records cross inherited and mutable slots with typed errors" {
+    mut counter = Counter { count: 6 }
+    assert_equal(try apply(dyn(Apply, mut counter), true), 73)
+    assert_equal(apply(dyn(Apply, mut counter), false) catch -1, -1)
+    assert_equal(counter.count, 37)
+}
+
+trait Check {
+    fn digits(self: ref Self, before: Change, middle: i32, after: Change) -> i32
+}
+impl Check for Counter {
+    fn digits(self: ref Self, before: Change, middle: i32, after: Change) -> i32 {
+        return before.interval.start.z * 100 + middle * 10 + after.interval.start.z
+    }
+}
+
+fn edit(c: mut Change) -> i32 {
+    c.interval.start.z = 3
+    return 2
+}
+
+fn next(n: mut i32) -> Change {
+    n += 1
+    return change(n, true)
+}
+
+test "the caller snapshots each tree once in source order" {
+    let counter = Counter { count: 0 }
+    let item: ref dyn Check = dyn(Check, ref counter)
+    mut c = change(1, true)
+    assert_equal(Check.digits(item, c, edit(mut c), c), 123)
+    mut n: i32 = 0
+    assert_equal(Check.digits(item, next(mut n), 4, next(mut n)), 142)
+    assert_equal(n, 2)
+}

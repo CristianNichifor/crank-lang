@@ -1429,8 +1429,13 @@ class Interpreter:
     def dispatch_call(self, n):
         if n.attrs.get("indirect"):
             fn = self.checker.functions[self.expr(n.children[0]).name]
-            bindings = {p.value: Cell(self.adapt(self.expr(arg), arg.attrs["resolved"], p.attrs["type"], arg))
-                        for p, arg in zip(fn.attrs["params"], n.children[1:])}
+            bindings = {}
+            for p, arg in zip(fn.attrs["params"], n.children[1:]):
+                # Copy records before later arguments run, preserving the
+                # identity of any erased environment pointer.
+                ty = p.attrs["type"]
+                value = self.snapshot(arg) if ty.name in self.checker.records else self.expr(arg)
+                bindings[p.value] = Cell(self.adapt(value, arg.attrs["resolved"], ty, arg))
             return self.invoke(fn, bindings)
         name, args = self.checker.call_parts(n)
         if name == "system_allocator": return SystemAllocator()

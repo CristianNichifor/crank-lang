@@ -82,24 +82,32 @@ def other_files(path):
     return [file for name in TARGETS if name != own and (file := target_file(plain, name)).is_file()]
 
 
-# Modules that require a native runtime. Wasm and WASI have no matching host adapter.
-NATIVE_ONLY_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
+# These modules require host adapters that depend on the target and build options.
+TARGET_RESTRICTED_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
 
 
-def require_native_modules(checker, target):
-    """E209 for a Wasm build of a program that imports a module only native builds have."""
+def require_target_modules(checker, target, *, wasi=False, profile="hosted", component=False):
+    """Report E209 at the import when this target lacks the required host adapter."""
     if target == "native": return
-    for module_name, token in (getattr(checker, "native_only_imports", None) or {}).items():
+    for module_name, token in (getattr(checker, "target_restricted_imports", None) or {}).items():
         if module_name == "core:net":
-            raise Fault("E209", "core:net is not available on Wasm: connected streams require a native host grant", token,
-                        "Use core:net_address for portable numeric addresses.")
+            if wasi:
+                host = "WASI"
+            elif profile == "freestanding":
+                host = "freestanding Wasm"
+            elif component:
+                host = "Wasm components"
+            else:
+                continue
+            raise Fault("E209", f"core:net is not available on {host}: connected streams require a host grant", token,
+                        "Use a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 
 
-def require_target(checker, target):
+def require_target(checker, target, *, wasi=False, profile="hosted", component=False):
     """Refuse to emit for a target that other files were selected for, or that a module cannot run on."""
-    require_native_modules(checker, target)
+    require_target_modules(checker, target, wasi=wasi, profile=profile, component=component)
     selected = getattr(checker, "target_files", None)
     if selected is None or selected[0] == target: return
     built, names = selected

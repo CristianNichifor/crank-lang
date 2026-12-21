@@ -14,6 +14,10 @@ IMPORTS = {
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
     "random_fill": (("i32", "i32"), "i32"),
+    "net_take": ((), "i32"),
+    "net_read": (("i32", "i32"), "i32"),
+    "net_write": (("i32", "i32"), "i32"),
+    "net_close": (("i32",), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
     "monotonic_ns": ((), "i64"),
     "wall_ns": ((), "i64"),
@@ -38,8 +42,12 @@ IMPORTS = {
     "env": (("i32", "i32", "i32", "i32"), "i32"),
 }
 OS_QUERIES = {"os.args": "args", "os.env": "env"}
-# The env import behind each handle primitive of core.fs, core.dir and core.io.
+# The env import behind each handle primitive of core.fs, core.dir, core.io and core.net.
 FILE_IMPORTS = {
+    "host_net_take": "net_take",
+    "host_net_read": "net_read",
+    "host_net_write": "net_write",
+    "host_net_close": "net_close",
     "host_path_open": "path_open",
     "host_file_read": "file_read",
     "host_file_read_at": "file_read_at",
@@ -485,6 +493,14 @@ def allocator_token(emitter, target):
 def emit_file(emitter, name, args):
     """One handle primitive: its env import, whose i32 status is the value."""
     request = call(emitter.backend.io_imports[FILE_IMPORTS[name]])
+    if name == "host_net_take":
+        return request
+    if name in {"host_net_read", "host_net_write"}:
+        # The host owns the single connection. Each call transfers at most
+        # 64 KiB, even when the caller supplied a larger slice.
+        view = args[0].children[0] if name == "host_net_read" else args[0]
+        code, data = emit_bytes(emitter, view, limit=65536)
+        return code + data + request
     if name == "host_stdin_read":
         code, into = emit_into(emitter, args[0].children[0])
         return code + into + request
@@ -493,7 +509,7 @@ def emit_file(emitter, name, args):
         part, directory = emitter.capture(emitter.expr(args[1]), Ty("i32"))
         return code + part + path + local_get(directory) + request
     code, handle = emitter.capture(emitter.expr(args[0]), Ty("i32"))
-    if name in {"host_file_close", "host_file_sync", "host_file_size", "host_file_kind"}:
+    if name in {"host_net_close", "host_file_close", "host_file_sync", "host_file_size", "host_file_kind"}:
         return code + local_get(handle) + request
     if name in {"host_file_read", "host_dir_list"}:
         part, into = emit_into(emitter, args[1].children[0])
@@ -518,20 +534,19 @@ def emit_file(emitter, name, args):
     return code + part + local_get(handle) + data + last + request
 
 
-def emit_bytes(emitter, node):
-    """The code that evaluates a []u8 argument, and its i32 pointer and length."""
+def emit_bytes(emitter, node, *, limit=None):
+    """Evaluate a []u8 once and pass its pointer and bounded length as i32s."""
     ty = node.attrs["resolved"]
     code, value = emitter.capture(emitter.expr(node), ty)
-    return code, emitter.data(local_get(value), ty) + emitter.length(local_get(value), ty) + OP["i32.wrap_i64"]
+    length = emitter.length(local_get(value), ty)
+    if limit is not None:
+        cap = const(limit, "i64")
+        length += cap + length + cap + OP["i64.lt_u"] + OP["select"]
+    return code, emitter.data(local_get(value), ty) + length + OP["i32.wrap_i64"]
 
 
 def emit_into(emitter, place):
-    """As emit_bytes for the caller's view, with a length of at most 2^30."""
-    ty = place.attrs["resolved"]
-    code, into = emitter.capture(emitter.expr(place), ty)
-    length = emitter.length(local_get(into), ty)
-    capped = const(1 << 30, "i64") + length + const(1 << 30, "i64") + OP["i64.lt_u"] + OP["select"]
-    return code, emitter.data(local_get(into), ty) + length + capped + OP["i32.wrap_i64"]
+    return emit_bytes(emitter, place, limit=1 << 30)
 
 
 def emit_read_all(emitter, name, node, args, result, ty):

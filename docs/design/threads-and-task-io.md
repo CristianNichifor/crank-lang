@@ -555,9 +555,9 @@ suspend) shows it in the signature.
 ### 3.3 Capability flow into tasks (proposal)
 
 The current [guest network API](../../tools/connected_stream/README.md)
-lets an interpreter or native program claim one preconnected stream via
-an explicit `--network` grant. The connectors, listeners and task transfers
-below are proposed extensions.
+lets all four backends claim a preconnected stream, request a single
+connection or use ordered grants via `--network`. The reusable connectors,
+listeners and task transfers below are proposed extensions.
 
 A task sees only its arguments (no inheritance, concurrency-design section 3). So:
 
@@ -705,9 +705,9 @@ emits today, has files and `poll_oneoff` but no socket that can connect. So:
 - File I/O in tasks lands on preview 1 first (blocking, on threads where the host has
   them), then moves to WASI 0.2 with the phase D slice; the preview 1 path is deleted
   then.
-- Guest socket support on Wasm is planned for WASI 0.2. A preview 1 build of a program that uses
-  `core:net` is a compile error that names the target, never a stub that fails at run
-  time.
+- Hosted Wasm uses an [`env` channel](../../HOST-ABI.md#network-channel) for
+  launcher-granted connections. Preview 1 rejects `core:net` with E209.
+  Direct socket resources are proposed for WASI 0.2.
 - WASI 0.3 adds component-model async (`future`, `stream`) (unverified). When it is
   stable, the suspension loop of 3.2 maps a suspending primitive to a component async
   call instead of a pollable; the source does not change.

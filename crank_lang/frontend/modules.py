@@ -15,7 +15,7 @@ SOURCE_SUFFIX = ".crk"
 _BASE_ATOMIC = (Path(__file__).parents[2] / "base" / "atomic.crk").resolve()
 from crank_lang.frontend.frontend import RAW_POINTER_TYPES, PTR_INTRINSIC_PREFIX, PTR_OPERATIONS
 from crank_lang.frontend.c_interop import C_INTRINSIC_PREFIX, C_MODULE_TYPES, C_OPERATIONS
-from crank_lang.frontend.target_files import NATIVE_ONLY_MODULES, PLATFORMS, TARGETS, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
+from crank_lang.frontend.target_files import TARGET_RESTRICTED_MODULES, PLATFORMS, TARGETS, require_platform_module, compare_interfaces, file_target, has_module, module_stem, other_files, select_file
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import BOOL, Parser, Checker, construct_unit, Node, Ty, Fault, Diagnostic, Token, TYPES, RESERVED_DECLARATIONS, TYPE_OPERAND_POSITIONS, type_operand, FIXED_SYMBOL_COUNT, replace_constant_names, substitute_constant_sizes, NUMERIC_INTRINSICS
 
@@ -477,7 +477,7 @@ class ModuleLoader:
         self.exported_aliases = {}
         self.active = []
         self.followed_imports = []  # (module spelling, token) of the imports that lead to the file being read
-        self.native_only_imports = {}  # module spelling: the import in the program's own source that led to it (E209)
+        self.target_restricted_imports = {}  # module spelling: the import in the program's own source that led to it (E209)
         self.units = []
         self.sources = {}
         self.module_identities = {}
@@ -694,8 +694,8 @@ class ModuleLoader:
         # There is no import token then, so report at its module declaration.
         if entry and path.parent == BUNDLED_CORE:
             require_platform_module(f"core:{path.stem}", self.platform, program.token)
-            if path.stem in NATIVE_ONLY_MODULES:
-                self.native_only_imports[NATIVE_ONLY_MODULES[path.stem]] = program.token
+            if path.stem in TARGET_RESTRICTED_MODULES:
+                self.target_restricted_imports[TARGET_RESTRICTED_MODULES[path.stem]] = program.token
         if in_core and Path(path).stem == "host":
             # Host tokens are affine without owning storage (ownership.affine).
             for n in decls.values():
@@ -739,8 +739,8 @@ class ModuleLoader:
                 if own is None or path.parent not in _BUNDLED_FOLDERS: require_platform_module(module_name, self.platform, n.token)
                 else: require_platform_module(module_name, self.platform, own[1],
                                               [name for name, _ in self.followed_imports[self.followed_imports.index(own):]])
-                if module_name in NATIVE_ONLY_MODULES.values():
-                    self.native_only_imports.setdefault(module_name, n.token if own is None or path.parent not in _BUNDLED_FOLDERS else own[1])
+                if module_name in TARGET_RESTRICTED_MODULES.values():
+                    self.target_restricted_imports.setdefault(module_name, n.token if own is None or path.parent not in _BUNDLED_FOLDERS else own[1])
                 target = self.resolve_import(path, module_name, n.token)
                 if module_name.startswith(("core.", "base.")) and not target.is_file():
                     if has_module(Path(__file__).parents[2].joinpath(*module_name.split(".")).with_suffix(SOURCE_SUFFIX)):
@@ -1294,7 +1294,7 @@ class ModuleLoader:
         checker.lock_sha256 = self.lock_sha256
         checker.module_scopes = self.scopes
         # What the backends compare with the target they emit for (target_files.require_target).
-        checker.native_only_imports = dict(self.native_only_imports)
+        checker.target_restricted_imports = dict(self.target_restricted_imports)
         checker.target_files = (self.target, tuple(sorted({module_stem(path) for path in self.target_files}))) if self.target_files else None
         with phase("checking"):
             try:
