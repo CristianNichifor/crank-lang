@@ -44,10 +44,17 @@ class _Socket:
     def close(self):
         self.stream.close()
 
+    def socket_active(self):
+        return True
+
     def send(self, data):
+        if self.nonblocking:
+            return self._nonblocking_transfer(self.stream.send, data)
         return self.stream.send(data)
 
     def recv(self, size):
+        if self.nonblocking:
+            return self._nonblocking_transfer(self.stream.recv, size)
         return self.stream.recv(size)
 
     def _nonblocking_transfer(self, operation, value):
@@ -64,7 +71,7 @@ class _Socket:
     def set_flags(self, caller, fd, flags):
         if not self.valid(fd):
             return BADF
-        if flags & ~NONBLOCK or self.stream is None:
+        if flags & ~NONBLOCK or not self.socket_active():
             return INVAL
         self.nonblocking = bool(flags & NONBLOCK)
         return 0
@@ -102,7 +109,7 @@ class _Socket:
                 clocks.append((user, now, deadline if flags else now() + deadline))
             elif kind in (1, 2):
                 fd, = struct.unpack_from('<I', sub, 16)
-                if not self.valid(fd) or self.stream is None:
+                if not self.valid(fd) or not self.socket_active():
                     events.append((user, BADF, kind))
                 else:
                     sockets.append((user, kind))
@@ -166,18 +173,12 @@ class _Socket:
         try:
             if recv_flags is None:
                 payload = memory.read(caller, data, data + size)
-                if self.nonblocking and size:
-                    n = self._nonblocking_transfer(self.stream.send, payload)
-                else:
-                    n = self.send(payload) if size else 0
+                n = self.send(payload) if size else 0
             else:
                 recv_flags = _region(memory, caller, recv_flags, 2)
                 if recv_flags is None:
                     return FAULT
-                if self.nonblocking and size:
-                    chunk = self._nonblocking_transfer(self.stream.recv, size)
-                else:
-                    chunk = self.recv(size) if size else b''
+                chunk = self.recv(size) if size else b''
                 n = len(chunk)
                 if n:
                     memory.write(caller, chunk, data)
@@ -227,6 +228,9 @@ class _Request(_Socket):
     def valid(self, fd):
         return fd == 4 and not self.closed
 
+    def socket_active(self):
+        return self.stream is not None and self.status is None
+
     def close(self):
         self.closed = True
         self.resources.close()
@@ -235,7 +239,7 @@ class _Request(_Socket):
         if self.status is not None:
             raise OSError('guest must consume setup status before sending')
         if self.stream is not None:
-            return self.stream.send(data)
+            return super().send(data)
         if self.frame is None:
             raise OSError('endpoint grant consumed')
         if len(self.frame) + len(data) > len(self.expected):
@@ -266,7 +270,7 @@ class _Request(_Socket):
             return status
         if self.stream is None:
             raise OSError('no active connection')
-        return self.stream.recv(size)
+        return super().recv(size)
 
 
 def run(module: Path, stream: socket.socket | None = None, *, peer: bytes | None = None,

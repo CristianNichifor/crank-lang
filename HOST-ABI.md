@@ -629,7 +629,8 @@ If the transfer returns `AGAIN`, the adapter polls against the original
 deadline again. The adapter returns expiry before initiating a transfer
 when the deadline has passed and preserves any successful byte count.
 The embedder must keep exclusive use of the socket during the guest call.
-This contract applies to application transfers after the grant is active.
+For a request grant, socket polling and changes to descriptor flags
+become available after the guest consumes the successful setup status.
 Request negotiation uses the separate setup timeout.
 
 ### WASI files

@@ -41,10 +41,13 @@ class WasiGuestEndpoints(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.folder = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
 
-    def build(self, backend, peer, local=None):
+    def build(self, backend, peer, local=None, *, source=None):
         path = self.folder / "main.crk"
         output = self.folder / backend
-        guest(path, peer, local)
+        if source is None:
+            guest(path, peer, local)
+        else:
+            path.write_text(source, encoding="utf-8")
         process = subprocess.run([sys.executable, ROOT / "crank", "build", path, "--target", "wasm",
                                   "--wasi", "--wasi-requests", "--wasm-backend", backend, "-o", output],
                                  capture_output=True, timeout=90)
@@ -87,6 +90,35 @@ class WasiGuestEndpoints(unittest.TestCase):
                     ok = subprocess.run([*args, "--guest-dial", "--peer", peer], cwd=ROOT, capture_output=True, timeout=30)
                     self.assertEqual(ok.returncode, 0, ok.stderr)
                     self.assertEqual(response.result(), b"\0\xff\r\n")
+
+    def test_dial_then_stalled_read_can_resume_after_the_deadline(self):
+        template = (ROOT / "tests/fixtures/stream-net-wait.crk").read_text(encoding="utf-8")
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                server, peer = bound(self.stack)
+                server.listen(1)
+                source = template.replace('import "core:net"', 'import "core:net"\nimport "core:net_address"')
+                source = source.replace(
+                    "    mut conn = net.take(move system) catch return 1",
+                    f'    let peer = net_address.parse_endpoint("{peer}") catch return 1\n'
+                    "    mut conn = net.dial(move system, peer) catch return 1",
+                )
+                module = self.build(backend, peer, source=source)
+
+                def stall_and_resume():
+                    with server.accept()[0] as stream:
+                        stream.settimeout(10)
+                        with stream.makefile("rb") as reply:
+                            stream.sendall(b"!ab")
+                            prefix = reply.read(2)
+                            stream.sendall(b"cd")
+                            stream.shutdown(socket.SHUT_WR)
+                            return prefix, reply.read()
+
+                with ThreadPoolExecutor(1) as pool:
+                    response = pool.submit(stall_and_resume)
+                    self.assertEqual(main([module, "--guest-dial", "--peer", peer]), 0)
+                    self.assertEqual(response.result(), (b"ab", b"abcd"))
 
     def test_accept_once_on_exact_listener(self):
         for backend in BACKENDS:
