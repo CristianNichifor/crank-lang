@@ -33,9 +33,20 @@ existing examples before stabilizing any new form.
 
 ## Scoped teams
 
-Current Crank already has scoped tasks, an executor capability, runtime-sized
-work batches, host teams and opt-in Node workers. The proposed addition is
-a reusable team that a Crank function can borrow inside a task scope.
+**Current implementation.** [Scoped teams](../reference/work.md#reusing-a-scoped-team)
+reuse an executor and a checked submission lifetime. The caller constructs
+a batch before moving the team, binds the pending value inside the scope,
+spawns named workers, joins them and recovers the team. The
+[two-submission fixture](../../tests/fixtures/work-team.crk) also exercises
+caller-owned ordered output. A worker borrows the batch and its own output
+slice. The task scope supplies execution authority.
+
+**Remaining distinction.** A task failure is reported in spawn order under
+`join_all`. Ordering failures by input index within a chunk requires
+caller-owned result slots. The library does not automatically initialize
+unstarted slots or select an error across those slots.
+
+**Target behavior for the full batch API**
 
 - Create a team from the enclosing executor and caller-owned storage. The
   budget comes from the executor and host configuration, including the
@@ -57,10 +68,6 @@ a reusable team that a Crank function can borrow inside a task scope.
   A command explicitly requesting workers must diagnose an unsupported
   program or host instead of reporting unobserved concurrency.
 
-First implement the team as a library operation over `task_scope`,
-`spawn`, `task.join` and `core:work`. Its added property is reuse with
-a checked submission lifetime. If the existing batch API meets the same
-two-submission test, extend that API instead of shipping two ways to do it.
 The host supplies the readiness loop, and the caller lends storage for
 in-flight operations. Ordinary blocking calls do not silently acquire a
 suspending ABI.
@@ -199,7 +206,10 @@ is reached indirectly, preserve its checks inside the implementation.
 
 ### Effect limits
 
-Current [effect reports](../reference/function-effects.md) are conservative
+**Current implementation.** [Module API output](../guides/module-api.md)
+accepts `--effects` for inferred summaries. Both Wasm worker compilers
+check compute tasks and report the origin of rejected effects.
+The [effect reports](../reference/function-effects.md) are conservative
 observations. Keep source signatures unchanged in the first version.
 Expose inferred summaries beside the signature in editor and API output.
 At a restricted boundary such as a worker entry or a no-trap build, check
@@ -268,6 +278,12 @@ maps and cache metadata. Compare normalized executable content and imports
 when testing zero runtime cost.
 
 ## IR semantics and verification
+
+**Current implementation.** [Compiler verification](../guides/compiler-guide.md)
+with `crank build --verify-ir` checks call targets, task joins, cleanup
+insertion, slab proofs and selected backend rewrites. The table below
+defines the broader target. Full cleanup coverage on every exit edge and
+independent validation of backend bounds elision remain open.
 
 Current [lowering](../../crank_lang/ir/ir.py) already invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory
