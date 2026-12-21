@@ -28,6 +28,15 @@ class MacOSWorkflowTests(unittest.TestCase):
         self.assertTrue(all(halves))
         self.assertEqual(Counter(whole), Counter(halves[0] + halves[1]))
 
+    def test_directory_adapter_is_loaded_before_enabling_tests(self):
+        compile_at = WORKFLOW.index('runtime/js/wasm-node-dir.c')
+        load_at = WORKFLOW.index("node -e 'require(process.argv[1])'")
+        enable_at = WORKFLOW.index('echo "CRANK_NODE_DIR_ADDON=$ADDON" >> "$GITHUB_ENV"')
+        self.assertLess(WORKFLOW.index('actions/setup-node@'), compile_at)
+        self.assertLess(compile_at, load_at)
+        self.assertLess(load_at, enable_at)
+        self.assertLess(enable_at, WORKFLOW.index('python -m pytest'))
+
     def test_unit_failure_still_allows_corpus_and_upload(self):
         self.assertIn('fail-fast: false', WORKFLOW)
         self.assertIn('timeout-minutes: 60', WORKFLOW)

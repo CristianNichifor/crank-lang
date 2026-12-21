@@ -380,11 +380,13 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 - Native binaries built in different folders can still differ. Staged links
   now record published object paths in Mach-O debug maps, so a first build
   and a rebuild in the same folder can use the same debug information.
-- Both Wasm backends use the Node host, whose descriptor-relative directory
-  operations require Linux's `/proc/self/fd`. On macOS the Node adapter can
-  open, create and delete single file names under `Host.files`, as in the
-  embedded KV tests. Nested paths and operations on held directory handles
-  remain unavailable because Node has no `openat`.
+- Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos)
+  with Apple Clang and the headers from the selected Node installation.
+  They load the binary before setting `CRANK_NODE_DIR_ADDON` for the
+  remaining steps. This enables descriptor-relative directory tests on
+  both Wasm backends. Without the adapter, the Node host on macOS supports
+  single file names under `Host.files` and lacks nested path and held
+  directory operations.
 - Some tests require Linux interfaces such as `linux/perf_event.h` and
   `os.sched_getaffinity`. Others need GNU GCC (the macOS `gcc` command runs
   Apple Clang), Go or Zig.
