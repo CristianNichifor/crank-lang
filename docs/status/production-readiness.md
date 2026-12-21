@@ -89,8 +89,8 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
   mutable slice parameters when the checker proves disjointness.
 - [Block channels](../reference/sync.md#fixed-width-blocks) copy a fixed
-  number of integers or booleans per message. The one-sender, one-receiver
-  rule still applies to blocks. Scalar rings can have up to eight senders.
+  number of integers or booleans per message. Scalar, record and block rings
+  support one to eight senders and one receiver.
   A contended operation returns `Busy`. [Ordered map removal](../reference/map.md#removal) preserves
   iteration order. [UTF-8 validation](../reference/utf8.md#validate-a-stream-and-count-scalar-values) tracks byte
   offsets across chunk boundaries.
@@ -102,7 +102,10 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 ### Execution and host access
 
 - Exact socket transfers check cancellation between host calls and report
-  partial progress. The WASI 0.2 adapter also accepts `--cancel-stdin`
+  partial progress. With `crank-stream --network --clock`, a live deadline
+  bounds blocked transfers on supported hosts. Windows Node and blocking
+  WASI reject live deadlines. A copied token cannot observe later changes
+  to the issuing scope. The WASI 0.2 adapter also accepts `--cancel-stdin`
   for preopened transfers. A blocking host call can delay cancellation.
 - Direct Wasm distributes surplus compute tasks across workers and the caller.
   This scheduling applies only to the experimental worker runner.
@@ -182,8 +185,8 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 
 - The [SIMD lane test](../../tests/test_simd_lane_parity.py) checks mixed
   integer and floating-point operations against scalar expectations, including
-  signed zero and last-lane failures. The 51 proposed weights still need
-  review. Emulation cannot establish performance on AArch64 hardware.
+  signed zero and last-lane failures. The opt-in `--simd-model simd-v1` covers 74 opcodes.
+  Compare only runs using the same model. Emulation cannot establish performance on AArch64 hardware.
 - [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) adds eligible tagged
   enums, fixed arrays and stable aliases of mutable slice elements.
   [C binding checks](../../tests/test_c_module_alignment.py) verify imported

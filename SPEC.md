@@ -4499,6 +4499,15 @@ on contention. FIFO order follows publication. Dropping a sender or calling
 slots close it drains the ring before reporting `Closed`. Dropping the
 receiver or calling `sync.close_multi_receiver` abandons the queue.
 
+`sync.multi_record_channel(A, B, C, D, capacity, senders, mut allocator)` and
+`sync.multi_block_channel(T, width, capacity, senders, mut allocator)` use
+the same indexed sender lifecycle, FIFO order and closure rules. Their
+payload restrictions and capacity units match the corresponding single-sender
+channels below. The sender holds its own lease and the shared publication
+gate until all four fields or the entire block have been stored and the tail
+has advanced. A contending sender returns `Busy` without publishing a prefix.
+The receiver sees only complete messages.
+
 `sync.record_channel(A, B, C, D, capacity, mut allocator)` constructs a
 `sync.RecordChannel(A, B, C, D)`. Each field type independently takes one of
 the scalar types accepted by `channel_of`. A `sync.Record(A, B, C, D)`

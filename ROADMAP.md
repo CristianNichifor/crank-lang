@@ -27,7 +27,7 @@ target. It leaves the rest of that prerequisite open.
 | --- | --- |
 | A2 · SIMD | Review Wasm instruction prices and validate packed lowering across targets before changing defaults. |
 | B · Language | Extend task I/O and cancellation across hosts, validate Direct Wasm workers and extend checked borrowing for dynamic dispatch. |
-| C · Libraries | Verify TCP requests on each target host, extend multi-sender support beyond scalars and close filesystem differences. |
+| C · Libraries | Verify TCP requests on each target host, test cancellation during blocked transfers and close filesystem differences. |
 | D · Tooling | Extend WASI 0.2 integration and track debugger locations across reassignments. |
 | E · Portability | Replace platform exclusions with equivalent passing tests on Windows and macOS. |
 | A · Performance | Meet the C target on each workload for both instruction count and elapsed time. |
@@ -43,7 +43,7 @@ features merged through #264, nightly additions and private experiments.
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
   default. The [Wasm price audit](tools/profiling/simd_pricing_probe/pricing.md)
-  leaves 51 proposed weights pending review.
+  covers 74 packed opcodes in the opt-in `simd-v1` profiler model.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
@@ -82,11 +82,10 @@ features merged through #264, nightly additions and private experiments.
 - [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on
   POSIX and Windows submit bounded batches to a Crank export, cancel
   unclaimed jobs and join in input order.
-- [Bounded channels](docs/reference/sync.md) support one sender and one
+- [Bounded channels](docs/reference/sync.md) support one to eight senders and one
   receiver. Messages can be integers, booleans or a four-field `sync.Record`
   of those types. Nightly adds fixed-width blocks of one scalar type.
-  Scalar rings can instead use up to eight separately owned senders with
-  one receiver. The caller supplies capacity and storage.
+  Each sender owns a separate slot. The caller supplies capacity and storage.
   A full or empty channel returns a checked error without blocking.
 - [TCP streams](tools/connected_stream/README.md) require explicit grants.
   Windows and POSIX support outbound connections, inherited connections and
@@ -164,7 +163,7 @@ The latest merged changes on `dev` include the following.
 - [#247](https://github.com/CristianNichifor/crank-lang/pull/247) added
   opt-in Direct Wasm floating-point vector lowering, module feature
   metadata and a checksum workload. Scalar builds remain the default.
-  The 51 experimental instruction prices still require review.
+  The original price proposal covered 51 instructions.
 - [#248](https://github.com/CristianNichifor/crank-lang/pull/248) added
   private tests for guarded native file reads, cancellation and deadlines.
   The [Wasm worker probe](tools/checks/wasm_thread_probe/README.md) exercises
