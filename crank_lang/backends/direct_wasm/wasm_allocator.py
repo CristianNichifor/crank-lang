@@ -72,7 +72,7 @@ class AllocatorHandles:
         self.live_bytes = live_bytes  # counted only under --memory-limit
 
 
-def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None):
+def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None, owner_guard=b""):
     """Install allocate(i64)->i32, release(i32)->void and a live-count global.
 
     The heads of the free lists take the FREE_LIST_BYTES at heap_base, which
@@ -99,7 +99,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     if arena_table is not None:
         from crank_lang.backends.direct_wasm.wasm_arena import install_arena
         install_arena(module, handles, arena_table)
-    code = bytearray()
+    code = bytearray(owner_guard)
     # Null release is a no-op.
     code += local_get(0) + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + OP["return"] + OP["end"]
     # Header occupies the 16 bytes immediately before the returned pointer.
@@ -121,7 +121,7 @@ def install_allocator(module, heap_base, *, arena_table=None, memory_limit=None)
     module.define_function(release, (("i32", "i32") if arena_table is not None else ("i32",)), bytes(code))
     # Validate the full i64 request before narrowing it.
     end, capacity, node, link, required_pages, current_pages, index, near, rest = range(1, 10)
-    c = bytearray()
+    c = bytearray(owner_guard)
     c += local_get(0) + OP["i64.eqz"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     c += local_get(0) + const(CAP, "i64") + OP["i64.gt_u"] + OP["if"] + BLOCK_VOID + const(0, "i32") + OP["return"] + OP["end"]
     c += local_get(0) + const(15, "i64") + OP["i64.add"] + const(-16, "i64") + OP["i64.and"] + local_set(capacity)

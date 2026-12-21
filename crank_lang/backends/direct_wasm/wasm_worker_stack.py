@@ -3,7 +3,7 @@
 One instance claims one fixed 64 KiB page in fresh, zeroed shared memory.
 The first word is the claim flag. An optional passive image initializes
 the rest of page zero's header once, before other pages can be claimed.
-No allocator uses this layout. Discard trapped
+Optional static bytes and the owner heap follow all stack pages. Discard trapped
 instances and never recycle a slot in live memory.
 """
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, align
@@ -19,7 +19,7 @@ def _i32(value):
 class WorkerStacks:
     """Install after function imports. Only a successful claim enables frames."""
 
-    def __init__(self, module, slots, *, initial=b''):
+    def __init__(self, module, slots, *, initial=b'', static=b'', heap_pages=0):
         """With initial bytes, own the module's one passive segment.
 
         Claim page zero first. Its flag advances from 0 to 1 (initializing)
@@ -29,9 +29,13 @@ class WorkerStacks:
         # Even the last exclusive top must fit the i32 stack pointer.
         if type(slots) is not int or slots < 1 or slots * STACK_TOP >= 1 << 32:
             raise ValueError('Worker stacks must fit the wasm32 address space')
+        if static and not initial:
+            raise ValueError('Worker static data requires an initializing claim')
         if not isinstance(initial, bytes) or len(initial) > STACK_BOTTOM - 4:
             raise ValueError('Worker image must be bytes that fit the first page header')
-        module.declare_memory(slots, slots, experimental_shared_import=True)
+        static_base = slots * STACK_TOP
+        self.pages = slots + (len(static) + STACK_TOP - 1) // STACK_TOP + heap_pages
+        module.declare_memory(self.pages, self.pages, experimental_shared_import=True)
         self.pointer = module.declare_global('i32', 0)
         self.bottom = module.declare_global('i32', 0)
         claim = module.declare_function(('i32',), 'i32', export='claim_stack')
@@ -49,9 +53,12 @@ class WorkerStacks:
         # observe a previous value of zero, even when workers race to start.
         code += _i32(0) + _i32(1) + b'\xfe\x48\x02\x00' + reject
         if initial:
-            module.set_passive_data(initial)
+            module.set_passive_data(initial + static)
             code += local_get(0) + OP['i32.eqz'] + OP['if'] + BLOCK_VOID
             code += _i32(4) + _i32(0) + _i32(len(initial)) + memory_init(module.passive_segment())
+            if static:
+                code += _i32(static_base) + _i32(len(initial)) + _i32(len(static))
+                code += memory_init(module.passive_segment())
             # Publish only after memory.init, with i32.atomic.store.
             code += _i32(0) + _i32(2) + b'\xfe\x17\x02\x00' + OP['end']
         code += local_get(1) + _i32(STACK_BOTTOM) + OP['i32.add'] + global_set(self.bottom)

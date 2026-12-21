@@ -44,6 +44,8 @@ from crank_lang.ir.monotone_offsets import module_monotone_offsets
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
                  "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                  "host_net_read_cancel", "host_net_write_cancel",
+                 "host_file_read_cancel", "host_file_read_at_cancel", "host_file_write_cancel",
+                 "host_stdin_read_cancel", "host_stream_write_cancel",
                  "allocator_read_stdin", "allocator_read_file", "host_random_fill",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
@@ -156,6 +158,9 @@ class DirectWasmBackend:
     # globals during validation. Its ticketed entry replaces C wrappers,
     # whose fixed stack reset would put every instance on page zero.
     worker_stacks = None
+
+    def install_worker_storage(self):
+        pass
     worker_emitter = None
     worker_targets = frozenset()
 
@@ -448,13 +453,17 @@ class DirectWasmBackend:
         from crank_lang.frontend.field_alignment import heap_alignment
         return heap_alignment(buffer_ty.elem, self.ir.records)
 
+    def allocator_owner_guard(self):
+        return b""
+
     def install_allocator(self):
         """Install the shared allocator after static data has fixed its heap base."""
         from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_enlarge, install_region_allocator
         arena_table = self.arena_table if self.arena_enabled else None
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
                           else install_allocator(self.module, self.free_lists, arena_table=arena_table,
-                                                 memory_limit=self.memory_limit))
+                                                 memory_limit=self.memory_limit,
+                                                 owner_guard=self.allocator_owner_guard()))
         if self.needs_enlarge:
             buffer = self.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
             self.allocator.aligned_enlarge = {}
@@ -637,6 +646,7 @@ class DirectWasmBackend:
         if self.memory_limit is not None:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
+        self.install_worker_storage()
         # WASI preview 1 hosts read and write through the exported "memory".
         if self.worker_stacks is None and (
                 self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports):
@@ -671,7 +681,7 @@ class DirectWasmBackend:
             if self.internal_results:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
             for data, offset in self.strings.items():
-                if data:
+                if data and self.worker_stacks is None:
                     self.module.add_data(offset, data)
             for offset, data in self.tables.values():
                 if data:

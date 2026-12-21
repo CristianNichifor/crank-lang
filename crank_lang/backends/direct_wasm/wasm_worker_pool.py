@@ -1,4 +1,4 @@
-"""Opt-in Direct Wasm lowering for bounded, compute-only task_scope groups.
+"""Opt-in Direct Wasm lowering for bounded, task_scope groups.
 
 The host owns scheduling and waits. The guest owns the call ABI, frame
 allocation, ticket claims and result publication. Only the experimental
@@ -14,7 +14,7 @@ from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.direct_wasm_memory import MemoryEmitter, load
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_BOTTOM, STACK_TOP, value_type
 from crank_lang.backends.direct_wasm.wasm_binary import (
-    BLOCK_VOID, OP, call, const, global_get, global_set, local_get, local_set,
+    BLOCK_VOID, OP, VALTYPE, call, const, global_get, global_set, local_get, local_set,
     local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
@@ -22,6 +22,7 @@ from crank_lang.backends.shared.wasm_work import work_batch
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
+from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
 
@@ -33,20 +34,41 @@ def i32(n):
     return const(n, 'i32')
 
 
-def validate_groups(ir, graph):
+def validate_groups(ir, graph, *, io=False):
     """Use only the groups the loan, effects and eligibility passes approved."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
     if ir.foreign_functions or ir.native_providers or ir.exports or ir.tests:
         raise ValueError('foreign functions, providers, C exports and tests are unsupported')
     live = graph.reachable(['main'])
+    groups = {}
+    grouped_entries = Counter()
+    io_spawns = set()
+    if io:
+        from crank_lang.semantics.task_io import worker_io_groups, worker_io_site
+        for name in live:
+            selected = worker_io_groups(ir.functions[name].children, ir, cancellation=True, streams=True)
+            groups.update(selected)
+            grouped_entries.update((name, spawn.token.line, spawn.value)
+                                   for group in selected.values() for spawn in group[1:])
+        io_spawns.update(id(spawn.children[0]) for group in groups.values() for spawn in group[1:]
+                         if worker_io_site(spawn, ir)[0] != 'compute')
     effects, spawned = set(), []
+    io_effects = {'files', 'anywhere', 'input', 'output', 'clock'} if io else set()
     for name in sorted(live):
         uses, edges = graph.direct(name)
         effects.update(uses)
-        spawned.extend(edge.target for edge in edges if edge.node.attrs.get('task_spawn'))
-    if effects - {'threads'}:
-        raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - {'threads'})))
+        for edge in edges:
+            if not edge.node.attrs.get('task_spawn'):
+                continue
+            spawned.append(edge.target)
+            if io and id(edge.node) not in io_spawns:
+                for reached in graph.reachable([edge.target]):
+                    if graph.direct(reached)[0].keys() & io_effects:
+                        raise ValueError('worker I/O operations require a complete group of independent direct I/O tasks')
+    unsupported = effects - {'threads'} - io_effects
+    if unsupported:
+        raise ValueError('unsupported host effects: ' + ', '.join(sorted(unsupported)))
     if 'threads' not in effects:
         raise ValueError('main must reach task.parallel(host)')
     tasks = [entry for entry in report(ir) if entry['function'] in live]
@@ -56,10 +78,21 @@ def validate_groups(ir, graph):
     if worker_functions & {entry['function'] for entry in tasks}:
         raise ValueError('nested task groups are unsupported')
     widths = Counter()
+    for group in groups.values():
+        widths[len(group) - 1] += len(group) - 1
     for task in tasks:
+        key = (task['function'], task['line'], task['task'])
+        if grouped_entries[key]:
+            grouped_entries[key] -= 1
+            continue
         if task.get('runs') != 'pool' or not task['beside']:
             raise ValueError('expected at least two adjacent pool-eligible spawns')
         widths[len(task['beside']) + 1] += 1
+
+    if sum(widths.values()) != len(tasks):
+        raise ValueError('all spawned file operations require independent loans and implicit joins')
+    if io:
+        return {name: index for index, name in enumerate(sorted(set(spawned)), 1)}, widths, groups
 
     def check_type(ty, worker):
         if ty is None or ty.name in NUMBERS or ty.name in {'bool', 'void'}:
@@ -104,7 +137,7 @@ def validate_groups(ir, graph):
             pending.extend(expression_children(node))
             for key in ('body', 'else'):
                 pending.extend(node.attrs.get(key, ()))
-    return {name: index for index, name in enumerate(sorted(set(spawned)), 1)}, widths
+    return {name: index for index, name in enumerate(sorted(set(spawned)), 1)}, widths, groups
 
 
 def invoke(backend, name, frame):
@@ -124,6 +157,7 @@ class TaskEmitter(MemoryEmitter):
                 raise ValueError(f'no shared atomic lowering for {self.fn.value}')
             return code
         self.pending_tasks = {}
+        self.worker_spawn = None
         code = super().generate()
         if self.pending_tasks:
             raise ValueError('task frames left unjoined')
@@ -132,27 +166,41 @@ class TaskEmitter(MemoryEmitter):
     def statement(self, node):
         # Wait before *any* work on the next statement, including cached
         # element addresses or an argument that can leave through try.
+        file_group = self.backend.io_spawns.get(id(node))
+        if file_group:
+            code = self.spawn(node, file_group[0].value)
+            if node is file_group[-1]:
+                code += self.group([spawn.value for spawn in file_group[1:]], file_group=file_group)
+            return code
         waited = node.attrs.get('task_wait')
+        if waited and self.backend.worker_io:
+            waited = [handle for handle in waited if handle in self.pending_tasks]
         before = self.group(waited) if waited else b''
         return before + super().statement(node)
 
     def statement_body(self, node):
         if node.kind != 'bind' or not node.attrs.get('task_parallel'):
             return super().statement_body(node)
+        return self.spawn(node, node.attrs['task_parallel'])
+
+    def spawn(self, node, executor):
         source = node.children[0]
         if not source.attrs.get('task_spawn') or node.attrs['resolved'].name != 'error':
             raise ValueError('expected an error-valued task spawn')
-        executor = node.attrs['task_parallel']
         if self.pending_tasks and self.executor != executor:
             raise ValueError('inconsistent task group executors')
         self.executor = executor
         result = self.slot(node.attrs['resolved'])
-        code = self.invoke_call(source, into=result)
+        self.worker_spawn = source
+        try:
+            code = self.invoke_call(source, into=result)
+        finally:
+            self.worker_spawn = None
         self.env[node.value] = result
         return code
 
     def plain_call(self, n, name, parts, into):
-        if not n.attrs.get('task_spawn'):
+        if n is not self.worker_spawn:
             return super().plain_call(n, name, parts, into)
         # Each argument is evaluated once, at its spawn. Keep the existing
         # snapshots of aggregates and the actual addresses of borrowed data.
@@ -179,7 +227,7 @@ class TaskEmitter(MemoryEmitter):
         return b''.join(local_get(param) + self.backend.load(ty) + local_set(cache)
                         for cache, (param, ty) in self.param_caches.items())
 
-    def group(self, handles):
+    def group(self, handles, *, file_group=None):
         if list(self.pending_tasks) != list(handles) or len(handles) < 2:
             raise ValueError('mismatched task wait')
         tasks = [self.pending_tasks.pop(handle) for handle in handles]
@@ -195,8 +243,33 @@ class TaskEmitter(MemoryEmitter):
         for i, (_, frame) in enumerate(tasks[-width:][::-1] + queued):
             code += frames + frame + memory_op('i32.store', offset=4 * i)
         active = self.local(Ty('u32'))
-        code += i32(width) + global_get(self.backend.stack_global) + frames + i32(len(queued))
-        code += call(self.backend.begin) + local_set(active)
+        begin = i32(width) + global_get(self.backend.stack_global) + frames + i32(len(queued))
+        begin += call(self.backend.begin)
+        file_tasks = []
+        if file_group:
+            from crank_lang.semantics.task_io import worker_io_right, worker_io_site
+            for (name, frame), spawn in zip(tasks, file_group[1:], strict=True):
+                _, file_arg = worker_io_site(spawn, self.backend.ir)
+                if file_arg is not None:
+                    file_tasks.append((name, frame, file_arg, worker_io_right(spawn, self.backend.ir)))
+        if file_tasks:
+            fds = self.slot(Ty('array', Ty('i32'), len(file_tasks)))
+            allowed = self.local(Ty('bool'))
+            code += i32(1) + local_set(allowed)
+            for index, (name, frame, file_arg, right) in enumerate(file_tasks):
+                file_type = self.backend.ir.functions[name].attrs['params'][file_arg].attrs['type']
+                layout = self.layout(file_type)
+                file = frame + memory_op('i32.load', offset=8 * (file_arg + 2))
+                code += fds + file + memory_op('i32.load', offset=layout.offset('f_handle'))
+                code += memory_op('i32.store', offset=4 * index)
+                code += file + memory_op('i32.load', offset=layout.offset('f_rights'))
+                code += i32(right) + OP['i32.and']
+                code += OP['i32.eqz'] + OP['i32.eqz'] + local_get(allowed) + OP['i32.and'] + local_set(allowed)
+            code += local_get(allowed) + fds + i32(len(file_tasks)) + call(self.backend.file_group_safe) + OP['i32.and']
+            code += OP['if'] + VALTYPE['i32'] + begin + OP['else'] + i32(0) + OP['end']
+        else:
+            code += begin
+        code += local_set(active)
         code += invoke(self.backend, *tasks[0])
         code += local_get(active) + OP['if'] + BLOCK_VOID
         if queued:
@@ -239,32 +312,55 @@ class TaskEmitter(MemoryEmitter):
 class DirectTaskBackend(DirectWasmBackend):
     """Compile the private group ABI only for trusted, admitted programs."""
 
-    def __init__(self, checker, workers):
+    def __init__(self, checker, workers, *, io=False):
         if type(workers) is not int or not 1 <= workers <= 8:
             raise ValueError('expected 1 to 8 Direct Wasm workers')
         # The dispatch function calls the task bodies after language emission.
         # Keep their indices stable and their complete bodies available.
         super().__init__(checker, inline_calls=False)
         self.workers = workers
+        self.worker_io = io
 
     def validate(self):
         if self.left_out is not None:
             return super().validate()  # Keep the ordinary, unshared diagnostic module.
         # Report disallowed effects even when the scalar backend cannot
         # lower the corresponding host intrinsic.
-        self.worker_targets, self.expected = validate_groups(self.program, self.graph)
-        super().validate()
-        # Do not reserve pages for workers no checked group can ever use.
+        self.worker_targets, self.expected, groups = validate_groups(self.ir, HostUses(self.ir), io=self.worker_io)
+        self.io_spawns = {id(spawn): group for group in groups.values() for spawn in group[1:]}
         self.workers = min(self.workers, max(self.expected) - 1)
-        if (not self.memory or self.needs_allocator or self.arena_enabled or self.region_enabled
-                or self.strings or self.tables or self.dyn_tables or self.identity_global is not None
-                or self.io_calls):
+        self.static_base = (self.workers + 1) * STACK_TOP
+        self.pool_end = self.static_base
+        super().validate()
+        if (not self.memory or self.arena_enabled or self.region_enabled
+                or self.tables or self.dyn_tables or self.identity_global is not None
+                or (not self.worker_io and (self.strings or self.io_calls or self.needs_allocator))):
             raise ValueError('Direct task groups require stack storage only')
         self.begin = self.module.import_function('env', 'begin_group', ('i32',) * 4, 'i32')
         self.join = self.module.import_function('env', 'join_group', (), None)
-        self.worker_stacks = WorkerStacks(self.module, self.workers + 1, initial=self.workers.to_bytes(4, 'little'))
+        if groups:
+            self.file_group_safe = self.module.import_function('env', 'file_group_safe', ('i32', 'i32'), 'i32')
         self.worker_emitter = TaskEmitter
         self.emitted = Counter()
+
+    def install_worker_storage(self):
+        if self.left_out is not None:
+            return
+        static = bytearray(self.pool_end - self.static_base)
+        for data, offset in self.strings.items():
+            start = offset - self.static_base
+            static[start:start + len(data)] = data
+        slots = self.workers + 1
+        self.worker_stacks = WorkerStacks(
+            self.module, slots, initial=self.workers.to_bytes(4, 'little'),
+            static=bytes(static), heap_pages=int(self.needs_allocator))
+        self.static_pages = self.worker_stacks.pages - slots
+
+    def allocator_owner_guard(self):
+        if self.worker_stacks is None:
+            return b''
+        return (global_get(self.worker_stacks.bottom) + i32(STACK_BOTTOM) + OP['i32.ne']
+                + OP['if'] + BLOCK_VOID + OP['unreachable'] + OP['end'])
 
     def generate(self):
         super().generate()
@@ -273,7 +369,10 @@ class DirectTaskBackend(DirectWasmBackend):
         if self.expected != self.emitted:
             raise ValueError('emitted task groups differ from the checked groups')
         self.define_entries()
-        return self.module.encode(), self.manifest
+        from crank_lang.backends.direct_wasm.wasm_binary import uleb
+        name = b'crank.worker.static-pages'
+        metadata = uleb(len(name)) + name + self.static_pages.to_bytes(4, 'little')
+        return self.module.encode() + b'\0' + uleb(len(metadata)) + metadata, self.manifest
 
     def define_entries(self):
         """No entry can reset an existing stack, reuse a trapped frame or run main twice."""
@@ -347,10 +446,10 @@ class DirectTaskBackend(DirectWasmBackend):
             self.module.define_function(self.drain, ('i32', 'i32'), code)
 
 
-def build(checker, *, workers=1):
+def build(checker, *, workers=1, io=False):
     """Return one admitted module and its fixed number of peer pages."""
     checker.include_tests = False
-    backend = DirectTaskBackend(checker, workers)
+    backend = DirectTaskBackend(checker, workers, io=io)
     binary, _ = backend.generate()
     return binary, backend.workers
 
