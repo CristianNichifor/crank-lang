@@ -15,8 +15,8 @@ or an embedder implementing the [descriptor contract](../../HOST-ABI.md#wasi-soc
 | `--wasi-socket` | `net.take` | `--connect` or `--connected-fd N`, plus `--peer PEER` |
 | `--wasi-requests` | `net.dial` | `--guest-dial --peer PEER` |
 | `--wasi-requests` | `net.accept_once` | `--guest-listen LOCAL --peer PEER` |
+| `--wasi-batch` | `net.batch` | `--guest-dial` or `--guest-listen LOCAL`, plus `--peer FIRST --also-peer NEXT` |
 
-WASI grants cover one connection. Batch requests fail with `NotGranted`.
 Ordinary `--wasi` builds still reject `core:net` with E209.
 
 If a project has a permissions table, allow `network` for the library
@@ -54,11 +54,12 @@ host returns the guest exit code when the guest handles an error.
 ## Ordered batches
 
 [One guest on POSIX or Windows](../../tools/connected_stream/README.md#several-connections-in-one-guest)
-can claim an ordered batch of two to eight grants using
-`net.batch(move system) -> Error!Batch`. The launcher takes `--peer FIRST`
-and one to seven `--also-peer PEER` arguments, together with `--network`
-and either `--guest-dial` or `--guest-listen LOCAL`. All endpoint values
-come from `core:net_address`. The two launcher modes cannot be mixed.
+and a WASI Preview 1 command built with `--wasi-batch` can claim an ordered
+batch of two to eight grants using
+`net.batch(move system) -> Error!Batch`. Both launchers take `--peer FIRST`
+and one to seven `--also-peer PEER` arguments with either `--guest-dial`
+or `--guest-listen LOCAL`. Parse guest endpoints with `core:net_address`.
+With `crank-stream`, also pass `--network`.
 
 | Operation | Behavior |
 | --- | --- |
@@ -69,9 +70,9 @@ come from `core:net_address`. The two launcher modes cannot be mixed.
 | `net.disconnect(mut group)` | Close the current socket. The next grant is then available. |
 | `net.discard_batch(move group)` | Consume the batch and release its channel. Unused grants expire. |
 
-The launcher requires a first request. Releasing a batch without requesting
-any endpoint closes the channel and exits the launcher with status 1. Once
-the first request succeeds, the guest may leave later slots unused.
+`crank-stream` exits with status 1 if the guest releases a batch before
+requesting its first endpoint. The WASI runner returns the guest exit code.
+The guest may leave later slots unused.
 
 Opening and disconnecting return `Error!void`. Transfers return `Error!usize`
 and can be short. Loop on the unprocessed suffix. An empty slice returns
@@ -79,8 +80,8 @@ zero locally. One socket can be active at a time. Every request must match
 the next slot exactly. A request out of order or a socket failure terminates
 the batch. A failed transfer can have visible effects. Never resend it
 automatically. Use `defer net.discard_batch(move group)` immediately after
-the claim to cover early exits. The single session deadline includes guest
-execution, connection setup and all transfers.
+the claim to cover early exits. The session deadline bounds connection
+setup and all transfers. The WASI runner checks it at each command.
 
 ## Transfers
 

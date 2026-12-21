@@ -596,6 +596,8 @@ def run_command(folders):
     network = s.add_mutually_exclusive_group()
     network.add_argument("--wasi-requests", dest="wasi_socket", action="store_const", const="requests", default=False,
                          help="With --wasi, request one TCP dial or accept on descriptor 4")
+    network.add_argument("--wasi-batch", dest="wasi_socket", action="store_const", const="batch", default=False,
+                         help="With --wasi, request an ordered TCP batch on descriptor 5")
     network.add_argument("--wasi-socket", action="store_true",
                    help="With --wasi, let core:net claim a preconnected stream on descriptor 3")
     s.add_argument("--component", action="store_true",

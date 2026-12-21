@@ -616,8 +616,8 @@ The host checks the entire frame against one exact grant before dialing
 or listening. It returns one status byte. On success the same descriptor
 carries application bytes. The setup frame and status stay local. A failed
 request consumes the grant. Each build uses just its designated descriptor
-and never probes the other. The two build options are mutually exclusive.
-Neither option can share the descriptor table with the WASI file adapter.
+and never probes the other. Each socket mode is mutually exclusive and requires a separate descriptor
+table from the WASI file adapter.
 
 Both emitters use only `wasi_snapshot_preview1` imports. The first claim
 attempt consumes the grant. `fd_fdstat_get` must succeed and report
@@ -641,6 +641,14 @@ The embedder must keep exclusive use of the socket during the guest call.
 For a request grant, socket polling and changes to descriptor flags
 become available after the guest consumes the successful setup status.
 Request negotiation uses the separate setup timeout.
+
+Build with `--wasi --wasi-batch` for an ordered request grant on descriptor
+5. The guest claims mode 2 and uses the existing [batch protocol](#network-channel).
+The embedder checks each complete command against the next exact grant, and
+holds at most one open TCP stream. Replies stay within the command channel.
+Each transfer carries up to 65,535 bytes. Denial, expiry or socket failure
+ends the batch and closes its sockets. A single monotonic deadline bounds
+all socket operations in the batch.
 
 ### WASI files
 

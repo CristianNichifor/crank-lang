@@ -1963,7 +1963,7 @@ native builds are **P001**.
   whole connection can be closed. The one-shot host grant prevents a
   guest from holding halves from different connections at the same time.
 
-On POSIX and Windows, [ordered batches](docs/reference/net.md#ordered-batches) allow
+On POSIX, Windows and WASI Preview 1, [ordered batches](docs/reference/net.md#ordered-batches) allow
 two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
 `MustConsume` token requires a distinct launch grant. Single-connection

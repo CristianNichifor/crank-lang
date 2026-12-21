@@ -65,9 +65,27 @@ and nonblocking I/O. Other transfers block. Use a supervising process to
 limit total runtime. An embedder supplying a connected socket to the
 Python runner must give the guest exclusive access during execution.
 
+## Ordered guest requests
+
+Build with `--wasi --wasi-batch` to use `net.batch` on descriptor 5.
+Supply two to eight ordered peer grants. For example, with a guest that
+dials each peer in sequence:
+
+```sh
+./crank build client.crk -o outputs/client --target wasm --wasi --wasi-batch
+python3 -m tools.wasi_socket.run outputs/client/module.wasm --guest-dial --peer 127.0.0.1:8080 --also-peer 127.0.0.1:8081
+```
+
+With `--guest-listen LOCAL`, the runner keeps one listener at the exact
+local address and verifies each client's source endpoint against the next
+grant. The guest closes each connection with `net.disconnect` before
+requesting another. One `--timeout` budget bounds all socket operations
+in the batch. A failed operation closes the batch immediately. Guest
+exit also releases any remaining sockets.
+
 ## Host limits
 
-Neither mode supports batches or simultaneous WASI filesystem access.
+The socket modes require a descriptor table without WASI filesystem access.
 The host supplies Preview 1 socket operations, socket polling and clocks
 through the Wasmtime linker. There are no preopened directories.
 Standard input, output and error are inherited separately. This runner

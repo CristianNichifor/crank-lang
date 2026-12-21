@@ -214,6 +214,32 @@ class EndpointGrant:
         return stream, resume
 
 
+def accept_batch_peer(grant, server, scope, active, remaining):
+    """Open or reuse the batch listener and verify the accepted peer."""
+    policy = _NetworkPolicy(local=[grant.local], peers=[grant.peer])
+    local = policy.bind(grant.local)
+    if server is None:
+        family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
+        server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
+        if family == socket.AF_INET6:
+            server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
+        policy.listener(local, wire(server, server.getsockname()))
+        server.listen(1)
+    listener = policy.listener(local, wire(server, server.getsockname()))
+    server.settimeout(remaining())
+    stream, address = server.accept()
+    active.enter_context(stream)
+    check_tcp(stream)
+    if wire(stream, stream.getsockname()) != listener.local:
+        raise PermissionError('accepted local endpoint differs')
+    listener.accept(wire(stream, address))
+    listener.accept(wire(stream, stream.getpeername()))
+    return server, stream
+
+
 class EndpointBatch:
     """One bounded guest session, one live TCP stream, a fixed grant order."""
 
@@ -290,30 +316,6 @@ class EndpointBatch:
                 frame.extend(chunk)
             return bytes(frame)
 
-        def accept(grant, server, scope, active):
-            policy = _NetworkPolicy(local=[grant.local], peers=[grant.peer])
-            local = policy.bind(grant.local)
-            if server is None:
-                family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
-                server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
-                if family == socket.AF_INET6:
-                    server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
-                    server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
-                policy.listener(local, wire(server, server.getsockname()))
-                server.listen(1)
-            listener = policy.listener(local, wire(server, server.getsockname()))
-            server.settimeout(remaining())
-            stream, address = server.accept()
-            active.enter_context(stream)
-            check_tcp(stream)
-            if wire(stream, stream.getsockname()) != listener.local:
-                raise PermissionError('accepted local endpoint differs')
-            listener.accept(wire(stream, address))
-            listener.accept(wire(stream, stream.getpeername()))
-            return server, stream
-
         def run(scope, active):
             nonlocal requested
             server = stream = None
@@ -337,7 +339,7 @@ class EndpointBatch:
                     index += 1
                     remaining()
                     if grant.local:
-                        server, stream = accept(grant, server, scope, active)
+                        server, stream = accept_batch_peer(grant, server, scope, active, remaining)
                         if index == len(self.grants):
                             server.close()
                     else:

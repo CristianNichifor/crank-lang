@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from tempfile import TemporaryDirectory
+from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
                       error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS)
@@ -4116,7 +4117,7 @@ class CBackend(NativeBoundsFacts):
                 if self._network_request:
                     header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
             if getattr(self, "wasi_socket", False):
-                mode = int(self.wasi_socket == "requests")
+                mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
             else:
                 network = self.runtime_text("c_network_runtime.h")
@@ -4680,11 +4681,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         source = stack_watch_source() + source
     if wasi:
         if wasi_socket and getattr(emitter, "uses_files", False):
-            if wasi_socket == "requests":
-                raise ValueError("E214 --wasi-requests cannot share the WASI filesystem descriptor table")
+            if wasi_socket is not True:
+                _, flag = WASI_SOCKET_MODES[wasi_socket]
+                raise ValueError(f"E214 {flag} cannot share the WASI filesystem descriptor table")
             raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
         if not wasi_socket and getattr(emitter, "uses_network", False):
-            raise ValueError("E209 core:net on WASI requires --wasi-socket or --wasi-requests")
+            raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests or --wasi-batch")
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
         if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source
