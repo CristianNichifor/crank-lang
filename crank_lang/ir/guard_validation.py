@@ -196,3 +196,102 @@ def valid_step(statement, proven, volatile_view):
         if 0 <= largest <= _MAX - delta.value:
             return True
     return False
+
+
+def _covered(proven, shorter, view):
+    """Walk length inequalities from the witness up to the accessed view."""
+    if shorter == view:
+        return True
+    longer = {}
+    for relation, subject, slack, *rest in proven:
+        if (type(relation) is tuple and len(relation) == 2 and relation[0] == "covers"
+                and not rest and slack == 0):
+            longer.setdefault(subject, []).append(relation[1])
+    pending = [shorter]
+    seen = {shorter}
+    while pending:
+        for other in longer.get(pending.pop(), ()):
+            if other == view:
+                return True
+            if other not in seen:
+                pending.append(other)
+                seen.add(other)
+    return False
+
+
+def valid_minimum(proven, view, shorter, length):
+    """A minimum needs a literal lower bound and a path to the actual view."""
+    return (type(length) is int and 0 < length <= _MAX
+            and (("atleast", length), shorter, 0) in proven
+            and _covered(proven, shorter, view))
+
+
+def _has_element(proven, view, largest):
+    return any(type(tag) is tuple and tag[0] == "atleast" and subject == view
+               and largest < tag[1] for tag, subject, *_ in proven)
+
+
+def _below(proven, view, item, delta):
+    """Find a live inequality implying item + delta < view.len.
+
+    As with steps, the fourth entry in a sum fact is nonnegative. This checks
+    only the mathematical upper bound. An actual subtraction also needs a floor.
+    """
+    largest = None
+    for fact in proven:
+        if not _matches_index(item, fact[1]):
+            continue
+        if fact[0] == view and type(fact[2]) is int and fact[2] >= delta:
+            return True
+        limit = _limit(fact)
+        if limit is not None and delta >= 0:
+            upper = limit - 1 + delta
+            largest = upper if largest is None else min(largest, upper)
+    return largest is not None and _has_element(proven, view, largest)
+
+
+def valid_element(proven, view, shorter, index, proposal):
+    """Validate both the bound and the exact operand that Direct Wasm emits."""
+    if type(proposal) is not tuple or len(proposal) != 2 or type(proposal[1]) is not int:
+        return False
+    item, delta = proposal
+    if not _covered(proven, shorter, view):
+        return False
+    if _literal(index):
+        return item is index and delta == 0 and _has_element(proven, shorter, index.value)
+    if not _typed(index, _USIZE):
+        return False
+    if index.kind == "binary":
+        if index.value not in ("+", "-") or len(index.children) != 2:
+            return False
+        left, right = index.children
+        if item is not left or not _typed(right, _USIZE) or not _literal(right):
+            return False
+        if delta != (right.value if index.value == "+" else -right.value):
+            return False
+    elif item is not index or delta != 0:
+        return False
+    if not _typed(item, _USIZE) or item.kind not in ("name", "member"):
+        return False
+    if delta < 0 and not any(type(tag) is tuple and tag[0] == "lower" and tag[1] >= -delta
+                             and _matches_index(item, key) for tag, key, *_ in proven):
+        return False
+    return _below(proven, shorter, item, delta)
+
+
+def valid_range(proven, view, start, end):
+    """Check both inequalities for a half-open range, allowing an empty tail."""
+    if not _typed(end, _USIZE) or not _below(proven, view, end, -1):
+        return False
+    if _literal(start):
+        return start.value == 0
+    if not _typed(start, _USIZE):
+        return False
+    for relation, key, *_ in proven:
+        if not _matches_index(start, key):
+            continue
+        if _matches_index(end, key):
+            return True
+        if type(relation) is tuple and relation[0] == "atmost" and _matches_index(end, relation[1]):
+            return True
+    return False

@@ -1559,6 +1559,15 @@ its address taken in the function holds none, but a read-only record parameter.
   records `(("atleast", L), a, 0)`: a literal index below `L`, or `i + k` with
   `i < L - k`, needs no check. The length of a stable view never changes, so these
   facts end only with the region that learned them.
+- Slice proof validation: for a proposed unchecked element access, the
+  shared validator matches the original index operand and signed literal
+  offset, proves a strict upper bound from live facts and checks a floor
+  before subtraction. If the bound uses a shorter view, the validator
+  follows length inequalities from that view back to the accessed view.
+  The same requirement applies to minimum lengths used for masked indexes.
+  For native range checks, both `start <= end` and `end <= view.len`
+  must hold. An unvalidated proposal leaves the check in place. These
+  checks assume the emitter's live facts and binding identities are sound.
 - Assertions: past `assert(c)` the condition held, since a false one trapped
   (R010). `assert(left.len == out.len)` before `for i in 0..out.len` thus removes
   the check of `left[i]`; the assertion itself stays.
