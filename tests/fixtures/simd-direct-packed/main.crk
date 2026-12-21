@@ -1,0 +1,37 @@
+import "base:simd"
+import "core:simd_int" as vi
+import "core:simd_float" as vf
+
+fn integer(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), three: T) -> bool {
+    let b = simd.splat(T, N, three)
+    let twice = simd.wrapping_add(a, a)
+    return vi.wrapping_sub(vi.wrapping_mul(a, b), a) == twice
+}
+
+fn real(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> bool where T: vf.Lane {
+    let difference = vf.sub(a, b)
+    if vf.abs(difference) != vf.sub(b, a) { return false }
+    if vf.add(difference, b) != a { return false }
+    if vf.div(vf.mul(a, b), b) != a { return false }
+    if vf.square_root(vf.mul(a, a)) != a { return false }
+    return vf.min(b, a) == a and vf.max(a, b) == b and vf.select_less(b, a) == a
+}
+
+export extern "C" fn verify() -> i32 {
+    let bytes = simd.from_array([16]u8 { 0, 1, 2, 3, 5, 7, 11, 127, 128, 129, 131, 171, 201, 231, 254, 255 })
+    if !integer(bytes, 3 as u8) { return 1 }
+    if !integer(simd.splat(i8, 16, -100), 3 as i8) { return 2 }
+    if !integer(simd.splat(i16, 8, -32767), 3 as i16) { return 3 }
+    if !integer(simd.splat(u16, 8, 65535), 3 as u16) { return 4 }
+    if !integer(simd.splat(i32, 4, -2147483647), 3 as i32) { return 5 }
+    if !integer(simd.splat(u32, 4, 4294967295), 3 as u32) { return 6 }
+    if !integer(simd.splat(i64, 2, -9223372036854775807), 3 as i64) { return 7 }
+    if !integer(simd.splat(u64, 2, 18446744073709551615), 3 as u64) { return 8 }
+    if !real(simd.from_array([4]f32 { 0.5, 1.0, 3.0, 5.0 }), simd.splat(f32, 4, 8.0)) { return 9 }
+    if !real(simd.from_array([2]f64 { 0.25, 7.0 }), simd.splat(f64, 2, 10.0)) { return 10 }
+    return 0
+}
+
+fn main() { assert_equal(verify(), 0) }
+
+test "packed arithmetic" { assert_equal(verify(), 0) }

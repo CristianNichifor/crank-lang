@@ -11,7 +11,8 @@ from crank_lang.backends.c.backend import build as clang_build
 from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
 from crank_lang.frontend.modules import compile_path
-from tools.profiling.simd_pricing_probe.run import body_counts, candidate_prices
+from tools.profiling.simd_pricing_probe.run import body_counts
+from tools.profiling.simd_pricing_probe.accounting import review_prices
 from tools.profiling import wasm_instruction_profile as profile
 
 
@@ -161,17 +162,22 @@ class LaneParityTests(unittest.TestCase):
                 if enabled:
                     # Require every Direct specialization, including signed and unsigned
                     # narrow extracts. Ambient Clang opcodes are a separate inventory.
-                    prices = candidate_prices()
+                    prices = review_prices(packed=True)
                     names = {prices[op][0] for op in seen}
                     required = {'v128.load', 'v128.store', 'v128.any_true'}
                     for shape in ('i8x16', 'i16x8', 'i32x4', 'i64x2', 'f32x4', 'f64x2'):
                         required.update(f'{shape}.{op}' for op in ('splat', 'replace_lane', 'ne'))
                         if shape.startswith('i'):
-                            required.add(shape + '.add')
+                            required.update((shape + '.add', shape + '.sub'))
+                            if shape != 'i8x16':
+                                required.add(shape + '.mul')
+                        else:
+                            required.update(f'{shape}.{op}' for op in ('add', 'min', 'max'))
                         if shape in ('i8x16', 'i16x8'):
                             required.update((shape + '.extract_lane_s', shape + '.extract_lane_u'))
                         else:
                             required.add(shape + '.extract_lane')
+                    required.update(('i16x8.extmul_low_i8x16_u', 'i16x8.extmul_high_i8x16_u', 'i8x16.shuffle'))
                     self.assertEqual(names, required)
                     with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
                         profile.instrument(binary)
