@@ -315,6 +315,21 @@ class DocTests(unittest.TestCase):
                 self.assertEqual((mention["line"], mention["column"], mention["byte_offset"], mention["byte_length"]),
                                  (2, 16, raw.index(b'{LABEL}'), 7))
 
+    def test_checked_item_prose_can_be_checked_without_extracting_examples(self):
+        from crank_lang.tooling.item_docs import check
+
+        path = self.document('const AMOUNT: i32 = 8\n'
+                             '/// [AMOUNT] {AMOUNT}\n'
+                             '/// ```crk test unknown-option\n'
+                             '/// invalid example code\n'
+                             '/// ```\n'
+                             'fn item() {}\n', 'api.crk')
+        items, issues, examples = check(path, collect_examples=False)
+        self.assertEqual((issues, examples), ([], []))
+        link, constant = items[0]["mentions"]
+        self.assertEqual((link["symbol"], constant["rendered"]), ("AMOUNT", "8"))
+        self.assertEqual(items[0]["example_ids"], [])
+
     def test_checked_items_reject_ambiguous_constant_names(self):
         path = self.document('const AMOUNT: i32 = 1\n'
                              'const AMOUNT: i32 = 2\n'

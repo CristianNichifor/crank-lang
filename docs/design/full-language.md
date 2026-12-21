@@ -15,6 +15,19 @@ A host restriction must be visible before a user relies on that operation.
 
 See the [principles review](full-language-spec.md#fit-with-the-language-principles) before adding syntax. Start from library calls and measured examples.
 
+## Implementation and release evidence
+
+| Batch | Implemented | Evidence still needed for release |
+| --- | --- | --- |
+| 0 | The baseline passed in [#268](https://github.com/CristianNichifor/crank-lang/pull/268). | None for that baseline. Run the release checks against the final candidate. |
+| 1 | [#269](https://github.com/CristianNichifor/crank-lang/pull/269) added scoped submissions and compute effect checks. [#270](https://github.com/CristianNichifor/crank-lang/pull/270) adds ordered result slots, editor effect reports and unused-team controls. | Close F23 against the release tree, including actual worker participation, refusal paths and costs when unused. |
+| 2 | Bounded readiness, preconnected worker TCP, held directories and ordered WASI requests are present. #270 adds resumable exact transfers on Linux and Windows. | Check overlap, cancellation, exhaustion and cleanup on each supported host. Record exclusions by operation. |
+| 3 | Checked examples, effect origins, IR audits and per-function budgets are implemented. The contract prototype uses existing assertions. | Complete the ownership, loan and bounds checks listed in the [verification table](full-language-spec.md#ir-semantics-and-verification). Record the decision on signature syntax against the prototype. |
+| 4 | Individual showcase, platform and instruction checks run independently. | Publish one tree with all required results, versions, exclusions and cost reports. |
+
+Passing one batch's tests does not establish parity for the others.
+Keep dedicated optimization and self-hosting behind their respective gates.
+
 ## What the external projects establish
 
 | Evidence | Decision for Crank |

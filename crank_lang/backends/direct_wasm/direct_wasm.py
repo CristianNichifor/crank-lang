@@ -240,6 +240,8 @@ class DirectWasmBackend:
         if self.audit_ir:
             pass_verify.concrete_calls(self.ir, "Direct Wasm input")
             pass_verify.task_handles(self.ir, "Direct Wasm input")
+            from crank_lang.ir.ownership_verify import verify_moves
+            verify_moves(self.ir, "Direct Wasm input ownership replay")
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
         self.memory_limit = memory_limit

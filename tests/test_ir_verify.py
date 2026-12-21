@@ -485,3 +485,130 @@ fn main() {
                 with verification(backend):
                     self.build(backend, output)
                 self.assertEqual({path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}, before)
+
+
+class OwnershipReplayTests(unittest.TestCase):
+    SOURCE = """import "base:mem"
+
+error Error { include mem.Error }
+
+fn discard(data: Buffer(u8)) { assert(data.len == 1) }
+
+fn work(take: bool) -> Error!void {
+    mut heap = system_allocator()
+    let data = try buffer.fill(mut heap, 1, 0 as u8)
+    print(data.len)
+    if take { discard(move data) }
+}
+
+fn borrow_then_read() -> Error!void {
+    mut heap = system_allocator()
+    let owner = try buffer.fill(mut heap, 1, 0 as u8)
+    let bytes = view(owner)
+    print(bytes[0])
+}
+
+fn main() -> Error!void { try work(true) try borrow_then_read() }
+"""
+
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from crank_lang.frontend.modules import compile_path
+
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / "main.crk"
+        self.source.write_text(self.SOURCE)
+        _, self.checker, diagnostics, _ = compile_path(self.source)
+        self.assertEqual(diagnostics, [])
+
+    def check_corruption(self, mutate, reason, *, function="work"):
+        from unittest.mock import patch
+        from crank_lang.ir.pass_verify import verification
+        from crank_lang.semantics import liveness
+
+        analyze = liveness.analyze_liveness
+
+        def corrupt(ir, **options):
+            analyze(ir, **options)
+            mutate(ir.functions[function].children)
+
+        with patch.object(liveness, "analyze_liveness", corrupt), verification("native"):
+            with self.assertRaisesRegex(IRInvariantError, reason) as caught:
+                lower(self.checker)
+        self.assertEqual(caught.exception.diagnostic.code, "I001")
+        self.assertIn(f"function {function}", caught.exception.diagnostic.message)
+        return caught.exception.diagnostic.token
+
+    def test_move_on_one_predecessor_invalidates_a_joined_use(self):
+        def corrupt(body):
+            index = next(i for i, node in enumerate(body) if node.kind == "expr")
+            use = body.pop(index)
+            branch = next(i for i, node in enumerate(body) if node.kind == "if")
+            body.insert(branch + 1, use)
+
+        token = self.check_corruption(corrupt, r"bound ownership replay.*'data' used after a move")
+        self.assertEqual(token.line, 10)
+
+    def test_missing_liveness_cannot_authorize_an_early_drop(self):
+        def corrupt(body):
+            next(node for node in body if node.kind == "bind" and node.value == "data").attrs["live_after"] = []
+
+        token = self.check_corruption(corrupt, r"drop insertion.*automatic cleanup would destroy live binding 'data'")
+        self.assertEqual(token.line, 9)
+
+    def test_move_cannot_invalidate_a_deferred_borrow(self):
+        def corrupt(body):
+            next(node for node in body if node.kind == "expr").kind = "defer"
+
+        token = self.check_corruption(corrupt, r"bound ownership replay.*move invalidates a deferred use of 'data'")
+        self.assertEqual(token.line, 11)
+
+    def test_live_view_keeps_its_owner_even_with_forged_liveness(self):
+        def corrupt(body):
+            next(node for node in body if node.kind == "bind" and node.value == "bytes").attrs["live_after"] = []
+
+        self.check_corruption(corrupt, r"drop insertion.*automatic cleanup would destroy live binding 'owner'",
+                              function="borrow_then_read")
+
+    def test_move_replay_on_reused_ir_rejects_an_extra_move(self):
+        import copy
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.ir.pass_verify import verification
+
+        ir = lower(self.checker)
+        arm = next(node for node in ir.functions["work"].children if node.kind == "if").attrs["body"]
+        arm.insert(1, copy.deepcopy(arm[0]))
+        with verification("direct-wasm"):
+            with self.assertRaisesRegex(IRInvariantError, r"Direct Wasm input ownership replay.*'data' used after a move"):
+                DirectWasmBackend(ir)
+
+    def test_verifier_accepts_nested_error_arguments(self):
+        from pathlib import Path
+        from crank_lang.frontend.modules import compile_path
+        from crank_lang.ir.pass_verify import verification
+
+        path = Path(__file__).resolve().parents[1] / "tests/pass/error-adaptation.crk"
+        _, checker, diagnostics, _ = compile_path(path)
+        self.assertEqual(diagnostics, [])
+        with verification("native"):
+            lower(checker)
+
+    def test_release_artifacts_match_with_ownership_replay(self):
+        import subprocess
+        import sys
+
+        from pathlib import Path
+        crank = Path(__file__).resolve().parents[1] / "crank"
+        for options in (("--emit", "c"), ("--target", "wasm", "--wasm-backend", "direct")):
+            with self.subTest(options=options):
+                output = self.root / ("native" if options[0] == "--emit" else "wasm")
+                command = [sys.executable, crank, "build", self.source, "-o", output, "--release", *options]
+                result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                before = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
+                result = subprocess.run(command + ["--verify-ir"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}, before)

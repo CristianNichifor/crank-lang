@@ -463,21 +463,24 @@ def _same_resolution(before, index, edits, target, new_length):
 
 
 class OverlayLoader(ModuleLoader):
-    def __init__(self, overlay, parse_cache):
-        super().__init__(parse_cache=parse_cache)
+    def __init__(self, overlay, parse_cache, *, item_docs=False):
+        super().__init__(parse_cache=parse_cache, item_docs=item_docs)
         self.overlay = overlay
 
     def read_source(self, path):
         text = self.overlay.get(str(path))
-        return path.read_text() if text is None else text
+        if text is not None:
+            return text
+        return path.read_text(encoding="utf-8" if self.item_docs is not None else None)
 
 
 class Analysis:
-    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None):
+    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None, doc_issues=()):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
+        self.doc_issues = doc_issues  # checked-documentation diagnostics for the entry
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
         self._effect_checker, self._effect_ir = checker, ir
@@ -519,6 +522,7 @@ class Server:
         self.analyses = {}           # entry path -> Analysis
         self.last_good = {}          # entry path -> last Analysis that parsed
         self.encoding = "utf-16"
+        self.check_item_docs = False
         self.shutdown_requested = False
         self.workspace_roots = []    # resolved folders the client opened, from initialize
         self.scanned = {}            # path of an unopened workspace file -> Analysis of it as an entry
@@ -529,7 +533,7 @@ class Server:
         self.output.flush()
 
     def analyse(self, path, *, remember=True):
-        loader = OverlayLoader(self.documents, self.parse_cache)
+        loader = OverlayLoader(self.documents, self.parse_cache, item_docs=remember and self.check_item_docs)
         sources = {}
         index = SymbolIndex(sources)
         program, found = None, []
@@ -556,9 +560,14 @@ class Server:
         for diagnostic in found:
             target = str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path
             grouped.setdefault(target, []).append(diagnostic)
+        doc_issues = ()
+        if checker is not None and not found and loader.item_docs is not None:
+            from crank_lang.tooling.item_docs import overlay_diagnostics
+            doc_issues = overlay_diagnostics(path, sources[path], loader, program, checker)
         if found or not remember:
             checker = ir = None
-        analysis = Analysis(sources, program, index, grouped, checker=checker if ir is None else None, ir=ir)
+        analysis = Analysis(sources, program, index, grouped, checker=checker if ir is None else None,
+                            ir=ir, doc_issues=doc_issues)
         if remember:
             self.analyses[path] = analysis
             if program is not None:
@@ -633,10 +642,21 @@ class Server:
             item["data"] = {"replacement": short_name(suggestion.group(1))}
         return item
 
+    def _doc_diagnostic(self, lines, issue):
+        start = lines.starts[issue["line"] - 1] + issue["column"] - 1
+        item = {"range": self._range(lines, start, start + issue["length"]),
+                "severity": 1, "code": issue["code"], "source": "crank", "message": issue["message"]}
+        if "replacement" in issue:
+            item["data"] = {"replacement": issue["replacement"]}
+        return item
+
     def publish(self, path):
         analysis = self.analyse(path)
         grouped = {target: [self._diagnostic(self.lines_of(analysis, target), d) for d in items]
                    for target, items in analysis.grouped.items()}
+        if analysis.doc_issues:
+            lines = self.lines_of(analysis, path)
+            grouped[path].extend(self._doc_diagnostic(lines, issue) for issue in analysis.doc_issues)
         for stale in self.published.get(path, set()) - set(grouped):
             grouped[stale] = []
         self.published[path] = {p for p, items in grouped.items() if items} | {path}
@@ -1211,6 +1231,8 @@ class Server:
         general = (params.get("capabilities") or {}).get("general") or {}
         offered = general.get("positionEncodings") or []
         self.encoding = "utf-32" if "utf-32" in offered else "utf-16"
+        options = params.get("initializationOptions")
+        self.check_item_docs = isinstance(options, dict) and options.get("checkItemDocs") is True
         folders = [folder.get("uri") for folder in params.get("workspaceFolders") or []] or [params.get("rootUri")]
         self.workspace_roots = [Path(path_from_uri(uri)) for uri in folders if uri]
         capabilities = {

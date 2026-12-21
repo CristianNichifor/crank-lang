@@ -333,6 +333,8 @@ class CBackend(NativeBoundsFacts):
         if audit:
             pass_verify.concrete_calls(ir, "C backend input")
             pass_verify.task_handles(ir, "C backend input")
+            from crank_lang.ir.ownership_verify import verify_moves
+            verify_moves(ir, "C backend input ownership replay")
         self.ir = ir
         self.lock_sha256 = getattr(ir, "lock_sha256", None)
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
