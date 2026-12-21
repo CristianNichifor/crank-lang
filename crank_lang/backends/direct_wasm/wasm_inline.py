@@ -33,7 +33,7 @@ Leaf expansions in one caller never overlap, since a leaf holds no call, so
 they share one pool of locals per caller and value type. A single-call-site
 expansion may enclose later expansions, so it gets fresh locals.
 """
-from crank_lang.backends.direct_wasm.wasm_binary import OP, VALTYPE, const, local_set, uleb, unmarked_size
+from crank_lang.backends.direct_wasm.wasm_binary import OP, VALTYPE, const, is_line_mark, local_set, uleb, unmarked_size
 from crank_lang.backends.direct_wasm.wasm_code import (Unsupported, decode, BLOCK, LOOP, IF, ELSE, END, RETURN, CALL,
                        BR, BR_IF, BR_TABLE, UNREACHABLE, LOCAL_GET, LOCAL_SET, LOCAL_TEE)
 
@@ -156,7 +156,7 @@ def _bare(instructions):
     return True
 
 
-def _expansion(body, mapping, forwarded=None):
+def _expansion(body, mapping, forwarded=None, marks=None):
     """Code replacing one call of body, given the caller locals it uses.
 
     forwarded maps a parameter to the instruction that replaces its reads; the
@@ -176,6 +176,8 @@ def _expansion(body, mapping, forwarded=None):
             instructions = instructions[:-1]
     else:
         parts.append(OP["block"] + (VALTYPE[body.result] if body.result else b"\x40"))
+    if marks:
+        parts.append(marks[0])
     depth = 0
     for op, immediate, raw in instructions:
         if op == LOCAL_GET and immediate in forwarded:
@@ -189,6 +191,8 @@ def _expansion(body, mapping, forwarded=None):
         elif op == END:
             depth -= 1
         parts.append(raw)
+    if marks:
+        parts.append(marks[1])
     if not bare:
         parts.append(OP["end"])
     return b"".join(parts)
@@ -209,7 +213,7 @@ def _called_in_loops(bodies):
     return called
 
 
-def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=()):
+def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOOP_BYTES, compact=(), debug=None):
     """Expand calls in place in {function index: Function}.
 
     keep holds the functions something outside functions refers to (exports,
@@ -271,36 +275,55 @@ def inline_calls(functions, keep=(), limit=MAX_LEAF_BYTES, hot_limit=MAX_HOT_LOO
             reentered = index in decoded.calls or index in repeated
             pool, shared, parts, kinds, done = pools.setdefault(index, {}), {}, [], [], False
             instructions = decoded.instructions
+            line, inline_depth, call_sites = None, 0, {}
             for position, (op, immediate, raw) in enumerate(instructions):
                 if op == BLOCK or op == LOOP or op == IF:
                     kinds.append(op)
                 elif op == END and kinds:
                     kinds.pop()
+                if debug and op == 0x42 and position + 1 < len(instructions) and is_line_mark(raw, instructions[position + 1][2]):
+                    source, depth_change, call_site = debug.marker(raw)
+                    if call_site is not None:
+                        call_sites[position + 2] = call_site
+                    inline_depth += depth_change
+                    if source is not None and not inline_depth:
+                        line = source
                 if op == CALL and immediate in chosen and immediate != index:
                     callee, leaf = chosen[immediate]
                     if leaf == "hot" and not (reentered or LOOP in kinds):
                         parts.append(raw)
                         continue
+                    site = call_sites.get(position)
+                    pushed_at = position - 2 if site is not None else position
                     arguments = [None] * callee.params
                     for slot in range(callee.params):
-                        start = position - callee.params + slot
+                        start = pushed_at - callee.params + slot
                         if start >= 0 and all(instructions[at][0] == LOCAL_GET or instructions[at][0] in CONSTS
-                                              for at in range(start, position)):
+                                              for at in range(start, pushed_at)):
                             arguments[slot] = instructions[start]
                     forwarded = _forwarded(callee, arguments)
                     # Pushes are consecutive, so drop the forwarded ones from
                     # the end and keep the others in order.
-                    tail = parts[len(parts) - callee.params:] if callee.params else []
+                    if site is not None:
+                        del parts[-2:]
                     if forwarded:
-                        del parts[len(parts) - callee.params:]
+                        tail = parts[-callee.params:]
+                        del parts[-callee.params:]
                         parts += [part for slot, part in enumerate(tail) if slot not in forwarded]
-                    if not leaf:
-                        raw = _expansion(callee, _slots(callee, function, None), forwarded)
+                    site = site or line
+                    key = (immediate, tuple(sorted(forwarded.items())))
+                    cached = shared.get(key) if leaf else None
+                    if cached is None:
+                        mapping = _slots(callee, function, pool if leaf else None)
+                        raw = None if debug else _expansion(callee, mapping, forwarded)
+                        if leaf:
+                            shared[key] = mapping, raw
                     else:
-                        key = (immediate, tuple(sorted(forwarded.items())))
-                        if key not in shared:
-                            shared[key] = _expansion(callee, _slots(callee, function, pool), forwarded)
-                        raw = shared[key]
+                        mapping, raw = cached
+                    if debug and site is not None:
+                        raw = debug.expand(callee, immediate, mapping, forwarded, site, _expansion)
+                    elif raw is None:
+                        raw = _expansion(callee, mapping, forwarded)
                     expanded.add(immediate)
                     done = True
                 parts.append(raw)

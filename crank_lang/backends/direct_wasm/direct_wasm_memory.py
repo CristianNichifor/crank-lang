@@ -640,7 +640,8 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[p.value] = cache
                 self.param_caches[cache] = (i, ty)
                 read = self.backend.load(ty)
-                self.setup += local_get(i) + read + local_set(cache)
+                self.setup += (local_get(i) + read + local_set(cache)
+                               + self.backend.location_mark(self.fn, "cache_ready", cache))
                 if self.backend.dwarf_slots is not None:
                     from crank_lang.backends.direct_wasm.wasm_dwarf import CachedScalar
                     self.backend.dwarf_slots[id(p)] = CachedScalar(ty.name, cache, read, local_get(cache) + store(ty))
@@ -1195,12 +1196,13 @@ class MemoryEmitter(FunctionEmitter):
         if self.elide_frame and not self.frame_used:
             # Line marks are no code: the frame is judged without them, and
             # they stay only where the lean code is the same with them.
-            plain = self.backend.without_line_marks(body)
-            lean = without_frame(self.setup + plain, self.saved_sp, self.frame, self.backend.stack_global)
+            marked_body = self.setup + body
+            plain = self.backend.without_line_marks(marked_body)
+            lean = without_frame(plain, self.saved_sp, self.frame, self.backend.stack_global)
             if lean is not None:
                 self.frameless = True
-                if plain is not body:
-                    marked = without_frame(self.setup + body, self.saved_sp, self.frame, self.backend.stack_global)
+                if plain is not marked_body:
+                    marked = without_frame(marked_body, self.saved_sp, self.frame, self.backend.stack_global)
                     if marked is not None and self.backend.without_line_marks(marked) == lean:
                         return marked
                 return lean
@@ -3196,7 +3198,7 @@ class MemoryEmitter(FunctionEmitter):
                 required = fn.attrs.get("using")
                 if required:
                     code += next(address for cap, address in reversed(self.capabilities) if cap == required)
-                code += call(self.backend.functions[name])
+                code += self.backend.debug_call(n, self.backend.functions[name])
                 if into is not None:
                     return code
                 if internal:
@@ -3220,7 +3222,7 @@ class MemoryEmitter(FunctionEmitter):
         required = fn.attrs.get("using")
         if required:
             code += next(address for cap, address in reversed(self.capabilities) if cap == required)
-        code += call(self.backend.functions[name])
+        code += self.backend.debug_call(n, self.backend.functions[name])
         if into is not None:
             return code
         return self.internal_result(n, code, ty) if internal else code + result
