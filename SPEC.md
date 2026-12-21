@@ -4591,7 +4591,10 @@ comment; the search for a C pointer then stops at that record.
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
   operation of `base:atomic` takes `ref AtomicCell(T)`, so any number of tasks and
   the spawner may hold one cell at once, and each access is one atomic
-  operation. A `mut` lend of a cell is still exclusive (E172). `MemoryOrder.acquire`,
+  operation. Cells accept `bool`, integers, `f32` and `f64`. Floating
+  compare-exchange compares IEEE bits, so signed zeros differ and a NaN
+  matches only the same bit pattern. Wrapping addition requires an integer.
+  A `mut` lend of a cell is still exclusive (E172). `MemoryOrder.acquire`,
   `release` and `acquire_release` still need `unsafe` (E763).
 - A loan covers the place that is named: after `mut pair.left` the caller still
   has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
@@ -4634,7 +4637,7 @@ Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
 ## Bounded channels (`core:sync`)
 
 `sync.channel_of(T, capacity, mut allocator)` allocates a fixed-capacity
-FIFO for `bool`, `usize` or signed and unsigned 8-, 16-, 32- or 64-bit integers.
+FIFO for `bool`, `f32`, `f64`, `usize` or signed and unsigned 8-, 16-, 32- or 64-bit integers.
 `sync.channel(capacity, mut allocator)` selects `u64`. Each channel grants
 one sender and one receiver. The endpoints borrow the backing storage.
 Dropping either endpoint closes it. A receiver can drain buffered messages

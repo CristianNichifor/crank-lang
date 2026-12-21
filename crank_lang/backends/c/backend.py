@@ -908,13 +908,25 @@ class CBackend(NativeBoundsFacts):
                 memory_order = "__ATOMIC_SEQ_CST" if variant.value in invalid else _C_MEMORY_ORDERS[variant.value]
                 if memory_order != "__ATOMIC_SEQ_CST": choices.append(f"arg_{name}.tag == {tag} ? {memory_order} : ")
             return f"({''.join(choices)}__ATOMIC_SEQ_CST)"
+        # The generic builtins operate on object representations, including
+        # floating NaN payloads. Avoid pointer punning through integer types.
+        floating = (typed.attrs["type"] if typed else fn.attrs["return"]).name in {"f32", "f64"}
+        if floating:
+            if operation == "load":
+                return f"{value_type} old; __atomic_load({cell}, &old, {order('order')}); return old;"
+            if operation == "store":
+                return f"__atomic_store({cell}, &arg_value, {order('order')});"
+            if operation == "swap":
+                return f"{value_type} old; __atomic_exchange({cell}, &arg_value, &old, {order('order')}); return old;"
         if operation == "load": return f"return __atomic_load_n({cell}, {order('order')});"
         if operation == "store": return f"__atomic_store_n({cell}, arg_value, {order('order')});"
         if operation == "swap": return f"return __atomic_exchange_n({cell}, arg_value, {order('order')});"
         if operation == "wrapping_add": return f"return __atomic_fetch_add({cell}, arg_value, {order('order')});"
         result = self.ctype(fn.attrs["return"])
+        compare = "__atomic_compare_exchange" if floating else "__atomic_compare_exchange_n"
+        desired = "&arg_desired" if floating else "arg_desired"
         return (f"{value_type} observed = arg_expected; "
-                f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
+                f"uni_u8 swapped = {compare}({cell}, &observed, {desired}, 0, "
                 f"{order('success')}, {order('failure')}); "
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
     # Ordinary Wasm has no shared memory. The worker backend also selects

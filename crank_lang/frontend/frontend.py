@@ -338,7 +338,7 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer.reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
-ATOMIC_CELL_TYPES = LANGUAGE_INTEGERS | {"bool"}
+ATOMIC_CELL_TYPES = NUMBERS | {"bool"}
 ATOMIC_ORDERS = frozenset({"relaxed", "sequentially_consistent", "acquire", "release", "acquire_release"})
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "sequentially_consistent"})
 _ATOMIC_OPERATION_NAME = re.compile(r"(load|store|swap|compare_exchange|wrapping_add)$")
@@ -5692,7 +5692,7 @@ class Checker(ViewTypes):
                         and not cell_element(argument_type) and argument_type.name not in self.generics \
                         and argument_type not in self.data.invalid_cells:
                     self.fail("E760", f"atomic.AtomicCell({argument_type}) is not allowed", arg,
-                              "A cell holds bool or an integer of at most 64 bits.")
+                              "A cell holds bool, an integer, f32 or f64.")
                 arg.attrs["comptime_type"] = argument_type
                 mapping[p.value] = argument_type
                 if fn.attrs.get("bounds"):
@@ -5923,7 +5923,7 @@ class Checker(ViewTypes):
                 and not cell_element(value) and value.name not in self.generics \
                 and value not in self.data.invalid_cells:
             self.fail("E760", f"atomic.AtomicCell({value}) is not allowed", arg,
-                      "A cell holds bool or an integer of at most 64 bits.")
+                      "A cell holds bool, an integer, f32 or f64.")
         if fn.attrs.get("bounds"):
             from crank_lang.frontend.traits import bind_associated, check_bound
             check_bound(self, fn, p, value, arg)

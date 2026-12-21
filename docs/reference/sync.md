@@ -28,9 +28,9 @@ test "last message survives the sender" {
 ## Choosing the message type
 
 Use `sync.channel_of(T, capacity, mut allocator)` for a `sync.TypedChannel(T)`.
-The accepted scalar message types are `bool`, `usize`, and the signed and unsigned
+The accepted scalar message types are `bool`, `f32`, `f64`, `usize`, and the signed and unsigned
 8-, 16-, 32- and 64-bit integers. Each message occupies one atomic cell
-of its own width. This scalar constructor rejects floats, records, owners and
+of its own width. This scalar constructor rejects records, owners and
 other unsupported types at compile time. Sending a different type requires
 an explicit conversion.
 
@@ -139,7 +139,7 @@ Use `sync.record_channel(A, B, C, D, capacity, mut allocator)` for a
 selects one of the scalar types above. A message is a
 `sync.Record(A, B, C, D)` with fields `first`, `second`, `third` and `fourth`,
 in that order. The constructor rejects owners, capabilities, borrowed views,
-floats and nested records at compile time. Convert application records to
+and nested records at compile time. Convert application records to
 these four fields explicitly.
 
 ```crk test

@@ -1,0 +1,7 @@
+// expect: E380
+import "base:atomic"
+fn main() -> i32 {
+    let c = atomic.cell(f32, 1.0)
+    let x = atomic.wrapping_add(c, 1.0, atomic.MemoryOrder.relaxed)
+    return 0
+}

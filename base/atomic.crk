@@ -39,6 +39,7 @@ export fn swap(comptime T: Type, target: ref AtomicCell(T), value: T, order: Mem
 export fn compare_exchange(comptime T: Type, target: ref AtomicCell(T), expected: T, desired: T,
     success: MemoryOrder, failure: MemoryOrder) -> Exchanged(T) {
     let observed = target.value
+    // Floating specializations compare both operands by their IEEE bits.
     if observed == expected {
         target.value = desired
         return Exchanged(T) { swapped: true, observed }

@@ -21,7 +21,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
 from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
-from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
+from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.semantics.function_effects import check_compute_worker_effects, check_worker_host_effects
 from crank_lang.semantics.host_uses import HostUses
@@ -149,7 +149,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
                 work_statement = record is not None and work_owner(record, ir.records)
             if node.kind == 'call':
                 target, _ = ir.call_parts(node)
-                if target not in live and target not in {'fail', 'assert', 'assert_equal', 'view', 'int.wrapping_add'}:
+                if target not in live and target not in FLOAT_BITS_INTRINSICS and target not in {'fail', 'assert', 'assert_equal', 'view', 'int.wrapping_add'}:
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if not work_statement and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
@@ -317,19 +317,26 @@ class TaskEmitter(MemoryEmitter):
             raise ValueError(f'unsupported worker atomic layout {target}')
         ty = cell.children[0].attrs['type']
         narrow = ty.name == 'bool' and self.backend.worker_network
-        if (not narrow and ty.name not in WORKER_ATOMICS) or self.layout(target).offset('f_value') != 0:
+        floating = ty.name in {'f32', 'f64'}
+        if (not narrow and not floating and ty.name not in WORKER_ATOMICS) or self.layout(target).offset('f_value') != 0:
             raise ValueError(f'unsupported worker atomic cell {ty}')
         width = value_type(ty)
-        wide = int(width == 'i64')
+        # Wasm has integer atomic instructions only. Reinterpret the bits
+        # at the operation boundary, never compare floating values by ==.
+        integer = {'f32': 'i32', 'f64': 'i64'}.get(width, width)
+        bits = OP[integer + '.reinterpret_' + width] if floating else b''
+        value = OP[width + '.reinterpret_' + integer] if floating else b''
+        wide = int(integer == 'i64')
         op = {'load': 0x10, 'store': 0x17, 'wrapping_add': 0x1e, 'swap': 0x41, 'compare_exchange': 0x48}
         instruction = bytes([0xfe, op[operation] + (2 if narrow else wide),
                              0 if narrow else 2 + wide, 0])
         if operation != 'compare_exchange':
-            return local_get(0) + (local_get(1) if operation != 'load' else b'') + instruction
+            operand = local_get(1) + bits if operation != 'load' else b''
+            return local_get(0) + operand + instruction + (value if operation != 'store' else b'')
         result = self.layout(self.fn.attrs['return'])
         observed = self.local(ty)
-        code = local_get(1) + local_get(2) + local_get(3) + instruction + local_set(observed)
-        code += local_get(0) + local_get(observed) + local_get(2) + OP[width + '.eq']
+        code = local_get(1) + local_get(2) + bits + local_get(3) + bits + instruction + value + local_set(observed)
+        code += local_get(0) + local_get(observed) + bits + local_get(2) + bits + OP[integer + '.eq']
         code += memory_op('i32.store8', offset=result.offset('f_swapped'))
         store = 'i32.store8' if narrow else width + '.store'
         return code + local_get(0) + local_get(observed) + memory_op(store, offset=result.offset('f_observed'))

@@ -399,7 +399,7 @@ the registry is not edited here.
 
 | Code | Rule |
 | --- | --- |
-| E760 | `atomic.AtomicCell(T)` with `T` other than `bool` or an integer type of at most 64 bits |
+| E760 | `atomic.AtomicCell(T)` with `T` other than `bool`, `f32`, `f64` or an integer type of at most 64 bits |
 | E761 | copy or `clone` of a cell, or of a record, array or buffer containing one |
 | E762 | ordering argument is not a compile-time constant `atomic.MemoryOrder` member |
 | E763 | ordering not valid for the operation: `load` with `release`/`acquire_release`, `store` with `acquire`/`acquire_release`, `compare_exchange` failure ordering `release`/`acquire_release`; or `acquire`/`release`/`acquire_release` outside `unsafe` (names the safe orderings) |
@@ -451,7 +451,7 @@ release native build of `tests/pass/atomic-cell.crk` disassembles
 `compare_exchange`. `MemoryOrder` also names `acquire`, `release` and
 `acquire_release`, which need `unsafe`; see the S2 follow-up below for how they
 lower. E760
-(`atomic-cell-float.crk`), E762 (`atomic-order-runtime.crk`), E763
+(`atomic-cell-string.crk`), E762 (`atomic-order-runtime.crk`), E763
 (`atomic-order-unsafe.crk`, `atomic-order-load-release.crk`) and E768
 (`atomic-cell-foreign.crk`) are checked. E765 rejects `Ptr`/`MutPtr` of a
 cell or of storage holding one, in a type, `ptr.null`, `ptr.size_of` and
@@ -479,8 +479,8 @@ reordering the enum cannot change the emitted ordering. `acquire`,
 `sequentially_consistent`; an ordering C11 forbids for an operation (a `release` load, an
 `acquire` store, a `release` compare-exchange failure) is already E763 and
 would fall back to `sequentially_consistent`. E760 now also covers written types: a field,
-local or parameter typed `AtomicCell(f32)` or `AtomicCell(Point)` is rejected wherever
-the concrete cell type is formed (`atomic-cell-field-float.crk`,
+local or parameter typed `AtomicCell(str)` or `AtomicCell(Point)` is rejected wherever
+the concrete cell type is formed (`atomic-cell-field-string.crk`,
 `atomic-cell-param-record.crk`); a generic `AtomicCell(T)` waits for its
 argument. `tests/pass/atomic-orderings.crk` (in the four-backend corpus: `unsafe`
 runs on every backend) cross-compiles with `clang --target=aarch64-linux-gnu

@@ -67,6 +67,8 @@ impl cleanup.Cleanup for ReceiveLease {
 // atomic cells. Only this module can supply an implementation.
 trait Payload { fn empty() -> Self }
 impl Payload for bool { fn empty() -> Self { return false } }
+impl Payload for f32 { fn empty() -> Self { return 0.0 } }
+impl Payload for f64 { fn empty() -> Self { return 0.0 } }
 impl Payload for i8 { fn empty() -> Self { return 0 } }
 impl Payload for u8 { fn empty() -> Self { return 0 } }
 impl Payload for i16 { fn empty() -> Self { return 0 } }

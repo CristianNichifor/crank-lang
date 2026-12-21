@@ -1,0 +1,53 @@
+import "base:atomic"
+
+fn exercise() {
+    let zero = f32_from_bits(2147483648)
+    let cell = atomic.cell(f32, zero)
+    let miss = atomic.compare_exchange(cell, 0.0, 7.0, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)
+    assert(!miss.swapped)
+    assert_equal(f32_to_bits(miss.observed), 2147483648)
+    let nan = f32_from_bits(2143289345)
+    let hit = atomic.compare_exchange(cell, zero, nan, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)
+    assert(hit.swapped)
+    assert_equal(f32_to_bits(atomic.swap(cell, 2.5, atomic.MemoryOrder.relaxed)), 2143289345)
+    atomic.store(cell, 4.0, atomic.MemoryOrder.relaxed)
+    assert_equal(atomic.load(cell, atomic.MemoryOrder.relaxed), 4.0)
+    let payload = f64_from_bits(9221120237041090561)
+    let wide = atomic.cell(f64, payload)
+    let same = atomic.compare_exchange(wide, payload, 3.0, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)
+    assert(same.swapped)
+    assert_equal(f64_to_bits(same.observed), 9221120237041090561)
+    assert_equal(atomic.load(wide, atomic.MemoryOrder.relaxed), 3.0)
+}
+
+fn claim(cell: ref atomic.AtomicCell(f64), value: f64) -> i32 {
+    for i in 0..200 {
+        let seen = atomic.load(cell, atomic.MemoryOrder.relaxed)
+        if seen != 0.0 { return 0 }
+    }
+    let result = atomic.compare_exchange(cell, 0.0, value, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)
+    if result.swapped { return 1 }
+    return 0
+}
+
+fn race(executor: task.Executor) -> task.Error!void {
+    let wide = atomic.cell(f64, 0.0)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, claim(wide, 2.5)
+        let b = try spawn group, claim(wide, 3.5)
+        assert_equal(try task.join(move a) + try task.join(move b), 1)
+    }
+    let final = atomic.load(wide, atomic.MemoryOrder.sequentially_consistent)
+    assert(final == 2.5 or final == 3.5)
+}
+
+fn main(host: Host) -> i32 {
+    race(task.parallel(host)) catch return 1
+    exercise()
+    return 0
+}
+
+test "compare exchange uses IEEE representations" {
+    try race(task.sequential())
+    exercise()
+}

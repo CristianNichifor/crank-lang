@@ -88,6 +88,9 @@ Several tasks can share a `ref atomic.AtomicCell(T)` from `base:atomic`.
 The worker build emits Wasm atomic instructions for load, store, swap,
 compare-exchange and wrapping addition. The usual cell type and memory
 order checks apply. The scalar build keeps single-threaded semantics.
+[Float cells](../../tests/pass/atomic-float.crk) use integer atomic instructions
+on the IEEE bits of `f32` and `f64`. Compare-exchange distinguishes signed
+zeros and matches NaNs only by identical bits. Wrapping addition is integer-only.
 
 Run a shared counter and a single-winner claim across eight groups with
 

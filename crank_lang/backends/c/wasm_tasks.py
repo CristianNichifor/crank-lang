@@ -11,7 +11,7 @@ from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.backend_arena import reached_program
 from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
-from crank_lang.frontend.frontend import NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
+from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.function_effects import (
@@ -286,7 +286,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                 owner_builtin = (owner_io and target in _KNOWN_INTRINSICS
                                  and target not in {'read_stdin', 'allocator_read_file'})
                 if node.attrs.get('indirect') or (
-                        target not in live and target != 'fail' and not scalar_add
+                        target not in live and target not in FLOAT_BITS_INTRINSICS and target != 'fail' and not scalar_add
                         and not builtin and not host_intrinsic and not owner_builtin and not clock_intrinsic
                         and not network_intrinsic):
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
