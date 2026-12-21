@@ -1,18 +1,31 @@
 #include <assert.h>
-#include <pthread.h>
+#include "host_threads.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include "module.h"
 
 static unsigned creates, fail_at;
+#ifdef _WIN32
+static uintptr_t start(void *security, unsigned stack, unsigned (__stdcall *fn)(void *),
+                       void *arg, unsigned flags, unsigned *id) {
+    if (++creates == fail_at) return 0;
+    return _beginthreadex(security, stack, fn, arg, flags, id);
+}
+#define _beginthreadex start
+#else
 static int start(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     if (++creates == fail_at) return 1;
     return pthread_create(thread, attr, fn, arg);
 }
-#define CRANK_TEAM_IMPLEMENTATION
 #define pthread_create start
+#endif
+#define CRANK_TEAM_IMPLEMENTATION
 #include "crank_team.h"
+#ifdef _WIN32
+#undef _beginthreadex
+#else
 #undef pthread_create
+#endif
 
 static atomic_uint calls;
 static crank_team *parent;
@@ -89,16 +102,15 @@ static void repeated(unsigned width) {
 }
 
 /* Hold the only worker after claim. This handshake is independent of timing. */
-static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static crank_team gate;
 static int claimed, released;
 static int32_t held(int32_t value, int64_t *out) {
-    crank_team_detail_check(pthread_mutex_lock(&gate));
+    crank_team_detail_lock(&gate);
     assert(!claimed);
     claimed = 1;
-    crank_team_detail_check(pthread_cond_signal(&changed));
-    while (!released) crank_team_detail_check(pthread_cond_wait(&changed, &gate));
-    crank_team_detail_check(pthread_mutex_unlock(&gate));
+    crank_team_detail_complete(&gate);
+    while (!released) crank_team_detail_wait(&gate, &gate.done);
+    crank_team_detail_unlock(&gate);
     return evaluate(value, out);
 }
 
@@ -107,16 +119,18 @@ static void cancel_during_work(void) {
     crank_team_results results;
     crank_team_ticket ticket;
     int32_t inputs[CRANK_TEAM_CAPACITY] = {11};
+    assert(crank_team_detail_open(&gate, 1, evaluate));
     assert(crank_team_detail_open(&t, 2, held) && t.peers == 1);
-    crank_team_detail_check(pthread_mutex_lock(&gate));
+    crank_team_detail_lock(&gate);
     assert(crank_team_submit(&t, inputs, CRANK_TEAM_CAPACITY, &ticket));
-    while (!claimed) crank_team_detail_check(pthread_cond_wait(&changed, &gate));
+    while (!claimed) crank_team_detail_wait(&gate, &gate.done);
     assert(crank_team_cancel(&t, ticket));
     assert(crank_team_cancel(&t, ticket));
     released = 1;
-    crank_team_detail_check(pthread_cond_signal(&changed));
-    crank_team_detail_check(pthread_mutex_unlock(&gate));
+    crank_team_detail_complete(&gate);
+    crank_team_detail_unlock(&gate);
     assert(crank_team_shutdown(&t, &results));
+    assert(crank_team_shutdown(&gate, &gate.results));
     assert(results.count == CRANK_TEAM_CAPACITY);
     assert(results.slots[0].value == 121 && !results.slots[0].cancelled);
     for (unsigned i = 1; i < CRANK_TEAM_CAPACITY; ++i) assert(results.slots[i].cancelled);
@@ -152,9 +166,9 @@ static int serial_body(crank_team *t, void *context) {
 
 static int finish(crank_team *t, void *context) {
     assert(crank_team_width(t) == *(unsigned *)context);
-    pthread_t thief;
-    assert(!pthread_create(&thief, NULL, wrong_owner, t));
-    assert(!pthread_join(thief, NULL));
+    host_thread thief;
+    host_start(&thief, wrong_owner, t);
+    host_join(thief);
     crank_team_results results;
     int status;
     assert(crank_team_scope(8, evaluate, serial_body, t, &status, &results));
@@ -227,9 +241,9 @@ int main(void) {
     assert(status == 5 && !tail.count);
     crank_team_ticket old = {0};
     for (int i = 0; i < 2; ++i) {
-        pthread_t owner;
-        assert(!pthread_create(&owner, NULL, new_owner, &old));
-        assert(!pthread_join(owner, NULL));
+        host_thread owner;
+        host_start(&owner, new_owner, &old);
+        host_join(owner);
     }
     crank_team_detail_serial = UINT64_MAX;
     assert(crank_team_scope(1, evaluate, exhausted, &value, &status, &tail));
