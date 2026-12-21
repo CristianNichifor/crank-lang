@@ -269,8 +269,8 @@ The supervisor passes its listening socket as descriptor 3.
   --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
 ```
 
-The host validates the entire list before accepting. The default and
-`--parallel-peers` allow up to eight distinct peers, including the first.
+The host validates the entire list before accepting. The default,
+`--parallel-peers` and `--poll-peers` allow up to eight distinct peers, including the first.
 `--peer-workers` allows 32. All peers must match the listener's family. Each
 connection must match the next grant exactly. A later grant never authorizes
 an earlier arrival. The host keeps its private listener copy for the batch
@@ -320,11 +320,37 @@ All four backends support both the standard stream protocol and
 The flag changes scheduling across connections only. Within a guest, task
 execution follows its usual backend rules.
 
+### Multiplex guest pipes and sockets
+
+On POSIX, use `--poll-peers` to run a single readiness loop for two to
+eight isolated guests. As with `--parallel-peers`, the supervisor must have
+queued every connection in grant order before any guest can reply.
+
+```sh
+./crank-stream tools/connected_stream/reply.crk --backend native \
+  --fd 3 --accept-local 127.0.0.1:8080 --poll-peers --idle-timeout 10 \
+  --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
+```
+
+[The scheduler](_readiness.py) waits on sockets, nonblocking pipes and
+monotonic timers. Each ready task gets one turn per poll round. Each relay
+keeps at most 64 KiB of pending data per direction and suspends the
+corresponding read until that buffer drains. A slow reader therefore
+cannot fill an unbounded host queue. The scheduler covers relay I/O only.
+Compilation, ordered admission, guest startup and filesystem operations
+remain synchronous. Each guest still has a separate process.
+
+Guest exit codes are joined in grant order. A host error, a session or idle
+timeout, SIGINT or SIGTERM cancels the group and reaps unfinished guests.
+Previously transferred bytes stay delivered. For example, the command
+above cancels both guests if either has no TCP activity for ten seconds.
+Use `--parallel-peers` for independent relay timeouts.
+
 ### Start guests as peers arrive
 
 Use `--peer-workers N` with an inherited POSIX listener or a Windows
 shared listener and 2–32 exact grants. Set N from 1 to 8. This mode is
-mutually exclusive with `--parallel-peers`. Clients connect in grant order. Each admitted guest
+mutually exclusive with `--parallel-peers` and `--poll-peers`. Clients connect in grant order. Each admitted guest
 can start before the next peer arrives.
 
 ```sh

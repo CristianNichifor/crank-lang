@@ -4032,7 +4032,10 @@ class CBackend(NativeBoundsFacts):
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
                 if self._network_request:
                     header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
-            header += "\n" + self.runtime_text("c_network_runtime.h")
+            if getattr(self, "wasi_socket", False):
+                header += "\n" + self.runtime_text("c_wasi_socket.h")
+            else:
+                header += "\n" + self.runtime_text("c_network_runtime.h")
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
@@ -4328,7 +4331,7 @@ TASK_THUNK_END = "#endif /* uni task thunks */"
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
-          foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False,
+          foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False, wasi_socket=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
@@ -4417,7 +4420,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     if target not in {"both", "native", "wasm"}:
         raise ValueError(f"Unknown build target: {target}")
     from crank_lang.frontend.target_files import require_target
-    require_target(checker, target, wasi=wasi, profile=profile, component=component)
+    require_target(checker, target, wasi=wasi, wasi_socket=wasi_socket, profile=profile, component=component)
     validate_profile(profile, target)
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"
@@ -4506,6 +4509,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
     if _network_pipes is not None:
         if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
@@ -4578,6 +4582,10 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.note_runtime("c_stack_watch.h")
         source = stack_watch_source() + source
     if wasi:
+        if wasi_socket and getattr(emitter, "uses_files", False):
+            raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
+        if not wasi_socket and getattr(emitter, "uses_network", False):
+            raise ValueError("E209 core:net on WASI requires --wasi-socket")
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
         if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source

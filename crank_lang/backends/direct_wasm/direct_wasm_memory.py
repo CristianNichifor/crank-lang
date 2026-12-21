@@ -3179,7 +3179,7 @@ class MemoryEmitter(FunctionEmitter):
         if index.kind == "literal":
             return self.index_value(index)
         # `index + offset < size` holds, so the checked addition cannot overflow.
-        if index.kind == "name":
+        if index.kind in {"name", "member"}:
             return self.index_value(index)
         name, offset = index.children[0], index.children[1].value
         code = self.index_value(name)

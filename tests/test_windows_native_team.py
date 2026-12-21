@@ -1,4 +1,5 @@
 """Run the Windows host team with the SDK on Windows and a pthread model on Linux."""
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -75,9 +76,13 @@ static int CloseHandle(HANDLE t) {
 '''
 
 
-@unittest.skipUnless(sys.platform in ('win32', 'linux') and shutil.which('clang'), 'Windows or Linux Clang')
 class WindowsNativeTeam(unittest.TestCase):
     def test_scoped_jobs_drain_cancel_and_retire_partial_startup(self):
+        require_arm64 = os.environ.get('CRANK_REQUIRE_WINDOWS_ARM64') == '1'
+        if require_arm64:
+            self.assertEqual(sys.platform, 'win32')
+        elif sys.platform not in ('win32', 'linux') or not shutil.which('clang'):
+            self.skipTest('Windows or Linux Clang')
         target = host_target()
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
@@ -92,6 +97,8 @@ class WindowsNativeTeam(unittest.TestCase):
             obj = folder / 'module.o'
             binary = folder / target.program_name
             cc = ['clang', '-std=c11', '-O2']
+            if require_arm64:
+                cc.extend(['--target=aarch64-pc-windows-msvc', '-DCRANK_REQUIRE_WINDOWS_ARM64'])
             subprocess.run([*cc, '-c', folder / 'module.c', '-o', obj], check=True, timeout=60)
             subprocess.run([*cc, '-Wall', '-Wextra', '-Werror', '-I', folder, '-I', ROOT / 'runtime/c',
                             PROBE / 'check_windows.c', obj, *target.link_options(), *target.math_library(),

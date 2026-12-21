@@ -140,7 +140,7 @@ class SharedListenerTests(unittest.TestCase):
                 peers[0].connect(server.getsockname())
                 args = Mock(peer=endpoint(peers[0]), next_peer=[endpoint(peers[1])],
                             shared_socket=mode, accept_local=endpoint(server), timeout=0.1,
-                            peer_workers=None, parallel_peers=False)
+                            peer_workers=None, parallel_peers=False, poll_peers=False)
                 shared = server.dup()
                 copies = []
                 duplicate = socket.socket.dup

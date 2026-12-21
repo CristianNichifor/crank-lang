@@ -1,6 +1,6 @@
 """Run a Crank program over explicitly granted TCP streams, sequentially or in one bounded batch."""
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import errno
 import math
 import os
@@ -24,8 +24,10 @@ from crank_lang.ir.ir import lower
 from crank_lang.semantics.host_uses import HostUses
 
 if __package__:
+    from ._readiness import schedule
     from ._names import endpoint, named_target
 else:  # crank-stream imports run from this directory, independent of any installed tools package.
+    from _readiness import schedule
     from _names import endpoint, named_target
 
 CHUNK = 65536
@@ -630,6 +632,22 @@ class RequestBody:
 
 def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None, cancelled=None):
     """Two independent, bounded queues. Never change the caller's socket mode."""
+    task = relay_steps(stream, child, timeout, idle_timeout, request_bytes, start, cancelled)
+    with closing(task):
+        ready = None
+        while True:
+            try:
+                interests, deadline = task.send(ready)
+            except StopIteration as done:
+                return done.value
+            poll = select.poll()
+            for descriptor, mask in interests:
+                poll.register(descriptor, mask)
+            budget = max(0, deadline - time.monotonic())
+            ready = poll.poll(min(1000, math.ceil(budget * 1000)))
+
+
+def relay_steps(stream, child, timeout, idle_timeout, request_bytes, start, cancelled, *, multiplex=False):
     start = time.monotonic() if start is None else start
     end = start + timeout
     idle_end = end if idle_timeout is None else start + idle_timeout
@@ -657,25 +675,33 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
     while True:
         budget = remaining()
         if child.stdout.closed and not outgoing:
+            if multiplex:
+                status = child.poll()
+                if status is not None:
+                    return status
+                # Process exit need not coincide with pipe EOF. Never block
+                # another guest waiting for this child to terminate.
+                yield [], min(end, idle_end, time.monotonic() + 0.01)
+                continue
             try:
                 return child.wait(timeout=budget if cancelled is None else min(budget, 0.25))
             except subprocess.TimeoutExpired:
                 if cancelled is not None:
                     continue  # check cancellation and the absolute deadline again
                 raise timeout_error() from None
-        poll = select.poll()
+        interests = []
         events = 0
         if not child.stdin.closed and not incoming:
             events |= select.POLLIN
         if outgoing:
             events |= select.POLLOUT
         if events:
-            poll.register(stream, events)
+            interests.append((stream.fileno(), events))
         if not child.stdout.closed and not outgoing:
-            poll.register(source, select.POLLIN)
+            interests.append((source, select.POLLIN))
         if incoming:
-            poll.register(sink, select.POLLOUT)
-        ready = poll.poll(min(1000, math.ceil(budget * 1000)))
+            interests.append((sink, select.POLLOUT))
+        ready = yield interests, min(end, idle_end)
         for fd, flags in ready:
             # A ready descriptor can outlive the session's time budget.
             remaining()
@@ -857,29 +883,42 @@ def prepare_session(args, path, session, request):
     return argv, cwd, pipes
 
 
-def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled=None):
+@contextmanager
+def running_guest(prepared):
     argv, cwd, pipes = prepared
     guest = pipes.launch(argv, cwd) if pipes else subprocess.Popen(
         argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
     with guest as child:
         try:
-            if isinstance(grant, EndpointBatch):
-                status = grant.serve(child, args.timeout)
-                return status if status >= 0 else 128 - status
-            options = {}
-            if cancelled is not None:
-                options['cancelled'] = cancelled
-            if grant is not None:
-                stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
-            status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
-            return status if status >= 0 else 128 - status
+            yield child
         finally:
             if child.poll() is None:
                 child.kill()
 
 
+def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled=None):
+    with running_guest(prepared) as child:
+        if isinstance(grant, EndpointBatch):
+            status = grant.serve(child, args.timeout)
+            return status if status >= 0 else 128 - status
+        options = {}
+        if cancelled is not None:
+            options['cancelled'] = cancelled
+        if grant is not None:
+            stream, options['start'] = grant.open(session, child, args.timeout, args.idle_timeout)
+        status = transfer(stream, child, args.timeout, args.idle_timeout, args.request_bytes, **options)
+        return status if status >= 0 else 128 - status
+
+
 def next_stream(args, listener, peer):
     return granted_stream(None, peer, args.accept_local, args.timeout, args.shared_socket, parent=listener)
+
+
+def polled_guest(args, stream, prepared):
+    with stream, running_guest(prepared) as child:
+        status = yield from relay_steps(stream, child, args.timeout, args.idle_timeout,
+                                        args.request_bytes, None, None, multiplex=True)
+        return status if status >= 0 else 128 - status
 
 
 def serve_parallel(args, path, transfer, listener, peers):
@@ -891,6 +930,10 @@ def serve_parallel(args, path, transfer, listener, peers):
     with ExitStack() as batch:
         prepared = [prepare_session(args, path, batch, False) for _ in peers]
         streams = [batch.enter_context(next_stream(args, listener, peer)) for peer in peers]
+
+        if args.poll_peers:
+            statuses = schedule([polled_guest(args, stream, job) for stream, job in zip(streams, prepared)])
+            return next((code for code in statuses if code), 0)
 
         def run_one(stream, job):
             # Close promptly on completion even while another peer is stalled.
@@ -967,7 +1010,7 @@ def serve_peers(args, path, transfer):
             listener.setblocking(args.shared_socket == 'blocking')
         if args.peer_workers is not None:
             return serve_workers(args, path, transfer, listener, peers)
-        if args.parallel_peers:
+        if args.parallel_peers or args.poll_peers:
             return serve_parallel(args, path, transfer, listener, peers)
         for peer in peers:
             # granted_stream owns and closes this duplicate, restoring the
@@ -1007,6 +1050,8 @@ def main():
     scheduling = parser.add_mutually_exclusive_group()
     scheduling.add_argument('--peer-workers', type=int, metavar='N',
                             help='run 1 to 8 sessions as peers arrive (inherited listener, up to 32 grants)')
+    scheduling.add_argument('--poll-peers', action='store_true',
+                            help='multiplex admitted guests on one POSIX poll loop (2 to 8 grants)')
     scheduling.add_argument('--parallel-peers', action='store_true',
                             help='admit the whole ordered listener grant list and run one guest per peer concurrently')
     parser.add_argument('--next-peer', action='append', metavar='PEER',
@@ -1049,6 +1094,8 @@ def main():
             parser.error('--peer-workers requires 1 to 8 workers')
         if not args.next_peer:
             parser.error('--peer-workers requires --next-peer')
+    if args.poll_peers and (os.name != 'posix' or not args.next_peer):
+        parser.error('--poll-peers requires POSIX and --next-peer')
     if args.parallel_peers and not args.next_peer:
         parser.error('--parallel-peers requires --next-peer')
     if args.next_peer:

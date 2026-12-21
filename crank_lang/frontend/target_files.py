@@ -86,12 +86,14 @@ def other_files(path):
 TARGET_RESTRICTED_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
 
 
-def require_target_modules(checker, target, *, wasi=False, profile="hosted", component=False):
+def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, profile="hosted", component=False):
     """Report E209 at the import when this target lacks the required host adapter."""
+    if type(wasi_socket) is not bool or (wasi_socket and (not wasi or target != "wasm" or profile != "hosted" or component)):
+        raise ValueError("E214 --wasi-socket requires --wasi --target wasm and a hosted core module")
     if target == "native": return
     for module_name, token in (getattr(checker, "target_restricted_imports", None) or {}).items():
         if module_name == "core:net":
-            if wasi:
+            if wasi and not wasi_socket:
                 host = "WASI"
             elif profile == "freestanding":
                 host = "freestanding Wasm"
@@ -100,14 +102,14 @@ def require_target_modules(checker, target, *, wasi=False, profile="hosted", com
             else:
                 continue
             raise Fault("E209", f"core:net is not available on {host}: connected streams require a host grant", token,
-                        "Use a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
+                        "Use --wasi-socket with a preconnected WASI stream, a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 
 
-def require_target(checker, target, *, wasi=False, profile="hosted", component=False):
+def require_target(checker, target, *, wasi=False, wasi_socket=False, profile="hosted", component=False):
     """Refuse to emit for a target that other files were selected for, or that a module cannot run on."""
-    require_target_modules(checker, target, wasi=wasi, profile=profile, component=component)
+    require_target_modules(checker, target, wasi=wasi, wasi_socket=wasi_socket, profile=profile, component=component)
     selected = getattr(checker, "target_files", None)
     if selected is None or selected[0] == target: return
     built, names = selected
