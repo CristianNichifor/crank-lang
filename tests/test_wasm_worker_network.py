@@ -80,13 +80,30 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                     probe = folder / 'observe.mjs'
                     probe.write_text("""
 import fs from 'node:fs';
+import {basename} from 'node:path';
 import {syncBuiltinESMExports} from 'node:module';
 
 const file = fs.statSync('payload', {bigint: true});
-const {readSync} = fs;
+const {readSync, readdirSync} = fs;
 const [prefixEnd, suffixEnd, blocked] = Buffer.from('bdw');
 const pause = new Int32Array(new SharedArrayBuffer(4));
 let announcedWait = false;
+function announceWait() {
+    if (!announcedWait && fs.readFileSync('transfers').includes(prefixEnd)) {
+        announcedWait = true;
+        fs.appendFileSync('transfers', 'w');
+    }
+}
+// The Windows relay checks its private readiness directory before reading
+// fd 0. An empty poll after the prefix is the equivalent of POSIX EAGAIN.
+if (process.platform === 'win32') {
+    fs.readdirSync = function (path, ...args) {
+        const entries = readdirSync(path, ...args);
+        if (!entries.length && typeof path === 'string' && basename(path) === 'network-ready')
+            announceWait();
+        return entries;
+    };
+}
 fs.readSync = function (fd, buffer, ...args) {
     const stat = fs.fstatSync(fd, {bigint: true});
     const payload = buffer.length && stat.isFile() && stat.dev === file.dev && stat.ino === file.ino;
@@ -101,15 +118,13 @@ fs.readSync = function (fd, buffer, ...args) {
     try {
         count = readSync(fd, buffer, ...args);
     } catch (error) {
-        if (!announcedWait && stat.isFIFO() && buffer.length === 2 &&
-            ['EAGAIN', 'EWOULDBLOCK'].includes(error.code) && fs.readFileSync('transfers').includes(prefixEnd)) {
-            announcedWait = true;
-            fs.appendFileSync('transfers', 'w');
-        }
+        if (stat.isFIFO() && buffer.length === 2 && ['EAGAIN', 'EWOULDBLOCK'].includes(error.code))
+            announceWait();
         throw error;
     }
     if (payload && count > 0) fs.appendFileSync('transfers', 'f');
-    if (count > 0 && stat.isFIFO() && [prefixEnd, suffixEnd].includes(buffer[count - 1]))
+    const network = process.platform === 'win32' ? fd === 0 : stat.isFIFO();
+    if (count > 0 && network && [prefixEnd, suffixEnd].includes(buffer[count - 1]))
         fs.appendFileSync('transfers', Buffer.from([buffer[count - 1]]));
     return count;
 };

@@ -33,7 +33,7 @@ class CheckedDocCliTests(unittest.TestCase):
                 with self.subTest(cache=mode):
                     checked = cli(directory, "check", main, "--check-items", "--cache", mode)
                     self.assertEqual(checked.returncode, 1, checked.stderr)
-                    self.assertIn(f"{lib}:1:9: error[E821]", checked.stderr)
+                    self.assertIn(f"{lib.resolve()}:1:9: error[E821]", checked.stderr)
             view = cli(directory, "check", main, "--check-items", "--json")
             self.assertEqual(view.returncode, 1, view.stderr)
             result = json.loads(view.stdout)
@@ -55,7 +55,7 @@ class CheckedDocCliTests(unittest.TestCase):
             before = wasm.stat().st_mtime_ns
             checked = cli(directory, "build", main, *flags, "--check-items")
             self.assertEqual(checked.returncode, 1, checked.stderr)
-            self.assertIn(f"{lib}:1:9: error[E821]", checked.stderr)
+            self.assertIn(f"{lib.resolve()}:1:9: error[E821]", checked.stderr)
             self.assertEqual(checked.stdout, "")
             self.assertEqual(wasm.stat().st_mtime_ns, before)
 
@@ -72,7 +72,7 @@ class CheckedDocCliTests(unittest.TestCase):
             for target in [(), ("--target", "wasm")]:
                 checked = cli(directory, "check", main, "--check-items", *target)
                 self.assertEqual(checked.returncode, 1, checked.stderr)
-                self.assertIn(f"{wasm}:1:9: error[E821]", checked.stderr)
+                self.assertIn(f"{wasm.resolve()}:1:9: error[E821]", checked.stderr)
 
     def test_doc_json_preserves_example_identity_without_running_it(self):
         with tempfile.TemporaryDirectory() as directory:

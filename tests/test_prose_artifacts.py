@@ -121,7 +121,7 @@ class MixedModuleDocsTests(unittest.TestCase):
         self.prices.write_text(PRICES.replace("cents", "amount"), encoding="utf-8")
         stale = report()
         fault, = stale["diagnostics"]
-        self.assertEqual((fault["code"], fault["byte_offset"]), ("E821", ENTRY.index("[Ticket.cents]")))
+        self.assertEqual((fault["code"], fault["byte_offset"]), ("E821", self.entry.read_bytes().index(b"[Ticket.cents]")))
         # Ordinary check still accepts the same source with an invalid doc link.
         ordinary = command([*CRANK, "check", self.entry], cwd=self.root)
         self.assertEqual(ordinary.returncode, 0, ordinary.stderr)
