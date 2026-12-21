@@ -197,6 +197,15 @@ def native_jobs():
 COMPILER_SECONDS = 600
 
 
+def _wait_for_compilers(futures):
+    # A SIGINT delivered on a worker is handled by Python on the main thread.
+    # Bound the condition wait so the main thread can run the signal handler
+    # even when the signal did not interrupt its underlying OS wait.
+    pending = futures
+    while pending:
+        pending = wait(pending, timeout=0.1).not_done
+
+
 @contextmanager
 def compiler_limit(work):
     """Say what the compiler was doing when its time ran out, not how it was started."""
@@ -452,6 +461,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                     link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
                                                "binary": digest_file(linker.resolve())}
             with phase("native tool identity"):
+                _wait_for_compilers((pending_identity,))
                 compiler_identity = pending_identity.result()
         except KeyboardInterrupt:
             stop_all()
@@ -542,7 +552,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                               if future.done() and future.exception() is not None)
                 for future in futures[failed + 1:]:
                     future.cancel()
-            wait(futures)
+            _wait_for_compilers(futures)
             failure = next((index for index, entry in enumerate(entries)
                             if entry["future"] is not None and not entry["future"].cancelled()
                             and entry["future"].exception() is not None), None)
