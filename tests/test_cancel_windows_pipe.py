@@ -182,6 +182,14 @@ int main(void) {
 
 
 class WindowsPipeSetupTests(unittest.TestCase):
+    def test_network_pipe_deadline_and_progress(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / 'net-deadline.exe'
+            subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                            '-I', ROOT / 'runtime/c', ROOT / 'tests/support/net-win-deadline.c',
+                            '-o', exe], check=True, timeout=60)
+            subprocess.run([exe], cwd=folder, check=True, timeout=10)
+
     def test_stop_before_dispatch_and_preserve_progress(self):
         with tempfile.TemporaryDirectory() as folder:
             # The probe defines the small subset of Win32 it exercises.

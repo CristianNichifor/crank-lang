@@ -311,10 +311,12 @@ def install_wasi_io(backend, needed, node):
     imports = backend.wasi_imports
     if needed & {"monotonic_ns", "wall_ns"}:  # before the first declared function
         name, *signature = CLOCK_IMPORT
-        imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
+        if name not in imports:
+            imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
     if "sleep_ns" in needed:
         name, *signature = POLL_IMPORT
-        imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
+        if name not in imports:
+            imports[name] = backend.module.import_function(WASI_MODULE, name, *signature)
         sleep_base, _ = backend.intern_string("\0" * (48 + 32 + 8 + 8) + "uni-wasi-sleep", node)
         sleep_base = (sleep_base + 7) & ~7
 

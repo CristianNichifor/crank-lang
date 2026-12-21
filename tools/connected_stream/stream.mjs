@@ -11,24 +11,41 @@ function write(fd, bytes) {
   return 0;
 }
 
-function networkPipes(mode, reader, writer) {
+function networkPipes(mode, reader, writer, clock, windowsNowait) {
   const valid = fd => Number.isSafeInteger(fd) && fd >= 3 && fd <= 0x7fffffff;
   const privateStdio = process.platform === 'win32' && reader === 0 && writer === 1;
   if (![0, 1, 2].includes(mode) ||
       (!privateStdio && (!valid(reader) || !valid(writer) || reader === writer))) {
     throw new Error('invalid network pipe grant');
   }
-  // The runtime consumes the grant and checks handle identity and byte ranges.
+  if (windowsNowait && (!privateStdio || !clock)) throw new Error('invalid nonblocking pipe grant');
+  // The launcher configures O_NONBLOCK or PIPE_NOWAIT before spawning.
+  const nonblocking = clock && (process.platform !== 'win32' || windowsNowait);
+  const pause = nonblocking && new Int32Array(new SharedArrayBuffer(4));
+  function transfer(bytes, reading, until) {
+    for (;;) {
+      if (until !== undefined && process.hrtime.bigint() >= until) return -2;
+      try {
+        const count = reading ? readSync(reader, bytes) : writeSync(writer, bytes);
+        // A full PIPE_NOWAIT byte pipe can successfully write zero bytes.
+        if (reading || count || !windowsNowait || !bytes.length) return count;
+      }
+      catch (error) {
+        if (reading && error.code === 'EPIPE') return 0;
+        if (error.code === 'EINTR') continue;
+        if (!nonblocking || !['EAGAIN', 'EWOULDBLOCK'].includes(error.code)) return -1;
+      }
+      const remaining = until === undefined ? 1 : Number(until - process.hrtime.bigint()) / 1e6;
+      if (remaining <= 0) return -2;
+      Atomics.wait(pause, 0, 0, Math.min(1, remaining));
+    }
+  }
   return {
     take: () => mode,
-    read(bytes) {
-      try { return readSync(reader, bytes); }
-      catch (error) { return error.code === 'EPIPE' ? 0 : -1; }
-    },
-    write(bytes) {
-      try { return writeSync(writer, bytes); }
-      catch { return -1; }
-    },
+    read: bytes => transfer(bytes, true),
+    write: bytes => transfer(bytes, false),
+    readUntil: nonblocking ? (bytes, until) => transfer(bytes, true, until) : undefined,
+    writeUntil: nonblocking ? (bytes, until) => transfer(bytes, false, until) : undefined,
     close(handle) {
       if (handle !== 1) return -1;
       let status = 0;
@@ -45,7 +62,12 @@ const [runtime, directory, ...options] = process.argv.slice(2);
 let network;
 if (options[0] === '--network') {
   options.shift();
-  network = networkPipes(...options.splice(0, 3).map(Number));
+  const grant = options.splice(0, 3).map(Number);
+  const clock = options[0] === '--clock';
+  if (clock) options.shift();
+  const windowsNowait = options[0] === '--windows-nowait';
+  if (windowsNowait) options.shift();
+  network = networkPipes(...grant, clock, windowsNowait);
 }
 const [fileModule] = options;
 const {instantiate} = await import(runtime);

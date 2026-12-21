@@ -376,7 +376,7 @@ class _FrameTrace:
         elif op == GLOBAL_SET and index == self.stack:
             self.changes.append((pc, pc + length))
 
-    def variables(self, body, arity, bounds, types, bindings, scope_ends):
+    def variables(self, body, arity, bounds, types, bindings, scope_ends, initializers):
         if not bounds or not arity <= self.base < bounds[-1] or types[bisect_right(bounds, self.base)] != 0x7f:
             return {}
         if len(self.changes) < 2 or self.writes != [self.changes[0][0]]:
@@ -395,16 +395,18 @@ class _FrameTrace:
             if (slot.base, slot.stack) != (self.base, self.stack):
                 continue
             name, ty, paths, _ = bindings[slot]
-            # Require both ends of a unique initializer to be instructions
-            # in the very same scope, including the opening PC of each arm.
-            matches = set()
-            for initializer in set(slot.initializers):
-                pos = code.find(initializer, allocated, releases[-1])
-                while pos >= 0:
-                    end = pos + len(initializer)
-                    if pos in self.starts and self.starts[pos] == self.ends.get(end):
-                        matches.add(end)
-                    pos = code.find(initializer, pos + 1, releases[-1])
+            # A recorded initializer must still end at a store. Otherwise,
+            # match both ends of its emitted bytes in the same scope.
+            matches = {pc for pc in initializers.get(slot.offset, ())
+                       if allocated < pc < releases[-1] and pc in self.ends}
+            if not matches:
+                for initializer in set(slot.initializers):
+                    pos = code.find(initializer, allocated, releases[-1])
+                    while pos >= 0:
+                        end = pos + len(initializer)
+                        if pos in self.starts and self.starts[pos] == self.ends.get(end):
+                            matches.add(end)
+                        pos = code.find(initializer, pos + 1, releases[-1])
             if len(matches) != 1:
                 continue
             low = matches.pop()
@@ -460,7 +462,30 @@ def _cache_location(index, slot, low, high, lends):
     return entries
 
 
-def _slots(body, params, names, wasm_locals, bindings, parameters=None):
+def _location_ranges(events, base):
+    """Resolve storage marks to instruction boundaries in the final body."""
+    active, ranges, stacks, initializers = {}, {}, {}, {}
+    for offset, own, event, slot in events:
+        pc = base + offset
+        if event in ('allocate', 'release'):
+            stacks.setdefault(pc, set()).add(own)
+        elif own and event == 'initialize':
+            initializers.setdefault(slot, []).append(pc)
+        elif own and event == 'lend':
+            start, depth = active.get(slot, (pc, 0))
+            active[slot] = start, depth + 1
+        elif own and event == 'reload' and slot in active:
+            start, depth = active[slot]
+            if depth == 1:
+                if start < pc:
+                    ranges.setdefault(slot, []).append((start, pc))
+                del active[slot]
+            else:
+                active[slot] = start, depth - 1
+    return ranges, {pc for pc, owners in stacks.items() if owners == {False}}, initializers
+
+
+def _slots(body, params, names, wasm_locals, bindings, parameters=None, location_events=()):
     # Direct Wasm names source parameters using their actual ABI indices.
     # Hidden result and "using" slots can leave gaps. A named non-parameter
     # local has no lexical scope information, so leave it out.
@@ -479,7 +504,9 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
         bounds.append(total)
         types.append(reader.byte())
     caches, ready, escapes = {}, {}, {}
-    flushed, lends = {}, {}
+    flushed = {}
+    lends, foreign_stack_writes, frame_initializers = _location_ranges(location_events, reader.pos)
+    lend_cursor = dict.fromkeys(lends, 0)
     for i, ty in parameter_types.items():
         if isinstance(ty, CachedScalar) and params[i] == 0x7f and arity <= ty.slot < total:
             source = _source_type(ty.name, types[bisect_right(bounds, ty.slot)])
@@ -496,9 +523,10 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
     trace = _FrameTrace(frames) if frames else None
     try:
         for opcode, index, raw in decode_structure(body[reader.pos:]):
-            if opcode == GLOBAL_SET:
+            foreign_stack_write = opcode == GLOBAL_SET and pc + len(raw) in foreign_stack_writes
+            if opcode == GLOBAL_SET and not foreign_stack_write:
                 global_writes.setdefault(index, []).append(pc)
-            if trace:
+            if trace and not foreign_stack_write:
                 trace.record(pc, opcode, index, len(raw), blocks)
             if wasm_locals and opcode in (LOCAL_GET, LOCAL_SET, LOCAL_TEE) and index >= arity:
                 if index >= total:
@@ -542,15 +570,22 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
                 elif body[after:after + len(ty.flush)] == ty.flush:
                     flushed[index] = after + len(ty.flush)
                 else:
-                    # Only bridge an uninterrupted flush, pointer argument,
-                    # direct call and reload. No branch can enter or leave
-                    # that sequence midway, even on a loop backedge.
-                    reload = _reload_end(body, after, index, initializers) if flushed.get(index) == pc else None
-                    if reload is not None and index in ready:
-                        lends.setdefault(index, []).append((pc, reload))
-                    else:
-                        limit = next((start for op, start in blocks if op == LOOP), pc)
-                        escapes[index] = min(escapes.get(index, limit), limit)
+                    spans = lends.get(index, ())
+                    cursor = lend_cursor.get(index, 0)
+                    while cursor < len(spans) and spans[cursor][1] <= pc:
+                        cursor += 1
+                    lend_cursor[index] = cursor
+                    if cursor >= len(spans) or spans[cursor][0] > pc:
+                        # Without emitter events, only recognize the original
+                        # uninterrupted flush, pointer, direct call and reload.
+                        reload = None
+                        if not location_events and flushed.get(index) == pc:
+                            reload = _reload_end(body, after, index, initializers)
+                        if reload is not None and index in ready:
+                            lends.setdefault(index, []).append((pc, reload))
+                        else:
+                            limit = next((start for op, start in blocks if op == LOOP), pc)
+                            escapes[index] = min(escapes.get(index, limit), limit)
             if opcode in (BLOCK, IF, LOOP):
                 blocks.append((opcode, pc))
             elif opcode in (ELSE, END) and blocks:
@@ -571,7 +606,7 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
                 and low <= loop[1] < index_reads.get((loop, index), 0) < entry < step < scope_ends.get(loop, 0)):
             ranges[index] = entry, step
             scope_ends[loop] = step
-    variables = trace.variables(body, arity, bounds, types, bindings, scope_ends) if trace else {}
+    variables = trace.variables(body, arity, bounds, types, bindings, scope_ends, frame_initializers) if trace else {}
     for index, (low, count, scope) in writes.items():
         name, ty, expected, induction = bindings[index]
         high = scope_ends.get(scope[-1], 0) if scope else pc
@@ -989,9 +1024,10 @@ def _debug_info(subprograms):
     return sections + _custom(b'.debug_info', _unit(info))
 
 
-def append_dwarf(binary, bindings, *, wasm_locals=False):
+def append_dwarf(binary, bindings, *, wasm_locals=False, location_events=None):
     """Append debug sections without moving code or existing metadata."""
     base, code, lines, metadata = _sections(binary)
+    location_events = location_events or {}
     # Minimum instruction length, max ops, default is_stmt, line base/range,
     # opcode base, standard opcode operand counts, empty directory table.
     header = bytearray(struct.pack('<BBBbBB', 1, 1, 1, -5, 14, 13))
@@ -1012,7 +1048,8 @@ def append_dwarf(binary, bindings, *, wasm_locals=False):
         # Match by the emitted name and actual ABI slot, including any
         # hidden result argument. A standalone probe has no source types.
         slots, machine, variables = _slots(code.data[start:end], params, local_names, wasm_locals,
-                                           locals_by_slot, parameters)
+                                           locals_by_slot, parameters,
+                                           location_events.get(name, ()))
         subprograms.append((name, start, end, slots, machine, variables))
     result = binary + _custom(b'.debug_line', _unit(unit))
     return result + _debug_info(subprograms) if subprograms else result

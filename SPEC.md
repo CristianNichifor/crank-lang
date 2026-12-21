@@ -1878,8 +1878,25 @@ native builds are **P001**.
   They return `net.TransferError!void`, including `net.Error` and
   `task.Error`. They reset the counter on entry, check the token immediately
   before each nonempty transfer and keep the count of completed bytes on
-  cancellation or deadline expiry. They do not interrupt a host call or
-  check the token after the final transfer.
+  cancellation or deadline expiry. A live monotonic token also bounds
+  each wait on the guest channel by the original absolute deadline.
+  A completed transfer counts even if the deadline passes during the
+  operation. There is no check after the final transfer. An adapter
+  unable to bound the wait reports `ReadFailed` or `WriteFailed`
+  before attempting the transfer. See [network deadlines](docs/reference/net.md#cancellation-and-deadlines)
+  for host coverage. A copied token cannot observe a later cancellation
+  request in a different task.
+- `net.cancel_signal()` constructs a fresh `net.CancelSignal` that can be shared
+  by reference. `net.request_cancel(ref signal)` sets its atomic flag
+  permanently. `net.read_exact_interruptible` and `net.write_all_interruptible`
+  take the exact transfer arguments followed by `ref signal` and a host
+  `time.Clock`. They return `net.TransferError!void`. For each nonempty
+  transfer they check the signal and bound the host wait with a fresh 10 ms
+  monotonic deadline. A wait deadline triggers another signal check and retry.
+  On observation of the signal, they return `Cancelled` with the transferred
+  prefix counted and the connection still open. An empty slice succeeds
+  with a zero counter. The test clock or an adapter without bounded waits
+  reports `ReadFailed` or `WriteFailed` before any host transfer.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
@@ -2086,7 +2103,8 @@ away while it is open stays open and takes the program along.
   is replaced: a link fails with `SymbolicLink`, a directory with `IsDirectory` and anything else with
   `NotRegularFile`. The new file has the nine permission bits of the old one from the moment it is
   made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
-  WASI can neither tell nor set permission bits, so there every result has the mode of a new file.
+  WASI and Windows have no POSIX permission bits, so each result has the permissions of a new file.
+  On Windows the new file inherits its access list from the folder. A read-only target is refused.
 - `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
   `rename(ref DirectoryAccess, from: ref path.Path, to: ref path.Path)` moves a file or directory
   beneath the same one, over an existing file or empty directory. They act on a link
@@ -2591,8 +2609,7 @@ compilation inside a file.
 - `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
-  `core:` modules, the message names them in order. Today this affects
-  `core:dir`. If the bundled module itself is the entry file, E208 and E209
+  `core:` modules, the message names them in order. If the bundled module itself is the entry file, E208 and E209
   point to its module declaration. Without a platform
   target, `--emit c` leaves platform checks to the C compiler.
 
@@ -4237,17 +4254,25 @@ computations keep their results across executors. The order of competing
 atomic operations can vary, including which task wins a compare-exchange.
 
 The experimental [Wasm worker command](docs/reference/wasm-workers.md)
-runs eligible compute-only groups with the caller and one to eight Node
+runs eligible groups with the caller and one to eight Node
 workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
 Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
-are integers, floats or booleans. The command rejects allocation, nested groups
-and host I/O. Ordinary Wasm builds remain sequential.
+are integers, floats or booleans. The command rejects allocation and nested
+groups. Ordinary Wasm builds remain sequential.
+
+With explicit `--read-file PATH` grants, Clang Wasm on Linux and macOS also
+runs groups of two to eight adjacent, implicitly joined direct `fs.read` or
+`fs.read_at` spawns in a `task.parallel(host)` and `join_all` scope. File
+and output loans must be independent. Each exact path grants one open of a
+distinct stable regular file through `fs.open_path`. The Node runner pins
+read-only descriptors until worker teardown.
 
 Clang excludes recursion. Direct supports guarded recursion on a separate
 64,512-byte stack per participant. The caller initializes fresh fixed shared
-memory once. Workers start on demand and cannot receive host capabilities.
+memory once. Workers start on demand. Only the Clang read groups can pass
+exclusive file loans to workers.
 Cancellation tokens carry their value at spawn. Published work is never
 retried. After 65,535 submissions, later groups run on the caller. A worker
 trap, timeout or invalid completion fails the invocation. Its shared memory
@@ -4492,6 +4517,15 @@ on contention. FIFO order follows publication. Dropping a sender or calling
 `Empty` on an empty open ring while any slot is unclaimed or live. After all
 slots close it drains the ring before reporting `Closed`. Dropping the
 receiver or calling `sync.close_multi_receiver` abandons the queue.
+
+`sync.multi_record_channel(A, B, C, D, capacity, senders, mut allocator)` and
+`sync.multi_block_channel(T, width, capacity, senders, mut allocator)` use
+the same indexed sender lifecycle, FIFO order and closure rules. Their
+payload restrictions and capacity units match the corresponding single-sender
+channels below. The sender holds its own lease and the shared publication
+gate until all four fields or the entire block have been stored and the tail
+has advanced. A contending sender returns `Busy` without publishing a prefix.
+The receiver sees only complete messages.
 
 `sync.record_channel(A, B, C, D, capacity, mut allocator)` constructs a
 `sync.RecordChannel(A, B, C, D)`. Each field type independently takes one of

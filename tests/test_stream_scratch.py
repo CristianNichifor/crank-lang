@@ -79,7 +79,7 @@ class ScratchStreams(unittest.TestCase):
         source = run.ROOT / 'tests/fixtures/stream-net-tasks.crk'
         for engine in ENGINES:
             with self.subTest(engine=engine), tempfile.TemporaryDirectory() as root:
-                with session(root, engine, '--network', source=source) as (peer, child):
+                with session(root, engine, '--network', '--clock', source=source) as (peer, child):
                     # Neither cancelled transfer may touch the socket. The
                     # first live task must run before the second can block.
                     until = time.monotonic() + 25

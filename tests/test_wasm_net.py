@@ -72,7 +72,7 @@ class WasmNetworkTests(unittest.TestCase):
                 if batch:
                     second, other = bound(stack)
                     self.path.write_text(program([peer, other], local))
-                    argv.extend(['--also-peer', other])
+                    argv.extend(['--also-peer', other, '--clock'])
                 else:
                     guest(self.path, peer, local)
 

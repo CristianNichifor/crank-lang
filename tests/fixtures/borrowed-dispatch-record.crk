@@ -1,0 +1,78 @@
+type Mark { value: i32, enabled: bool }
+type Change { first: Mark, step: i32, last: Mark }
+type Counter { value: i32 }
+error Update { Disabled }
+error Check { Skipped }
+
+trait Read {
+    fn read(self: ref Self, before: Change, middle: i32, after: Change) -> i32
+    fn current(self: ref Self) -> ref i32
+    fn checked(self: ref Self, skip: bool) -> Check!ref i32
+}
+impl Read for Counter {
+    fn current(self: ref Self) -> ref i32 { return ref self.value }
+    fn checked(self: ref Self, skip: bool) -> Check!ref i32 {
+        if skip { fail Check.Skipped }
+        return ref self.value
+    }
+    fn read(self: ref Self, before: Change, middle: i32, after: Change) -> i32 {
+        return self.value + before.first.value * 100 + middle * 10 + after.first.value
+    }
+}
+trait Apply: Read {
+    fn apply(self: mut Self, change: Change, skip: bool) -> Check!Update!Mark
+}
+impl Apply for Counter {
+    fn apply(self: mut Self, change: Change, skip: bool) -> Check!Update!Mark {
+        if skip { fail Check.Skipped }
+        if !change.first.enabled { return rejected() }
+        self.value += change.step
+        return Mark { value: self.value, enabled: true }
+    }
+}
+
+fn rejected() -> Update!Mark { fail Update.Disabled }
+
+fn make_change(value: i32, enabled: bool) -> Change {
+    let first = Mark { value: value, enabled: enabled }
+    return Change { first: first, step: 5, last: first }
+}
+
+fn edit(c: mut Change) -> i32 {
+    c.first.value = 3
+    return 2
+}
+
+fn result(c: mut Counter, enabled: bool, skip: bool) -> Check!i32 {
+    let updated = try Apply.apply(mut c, make_change(0, enabled), skip)
+    let mark = updated catch Mark { value: -2, enabled: false }
+    return mark.value
+}
+
+fn main() {
+    mut c = make_change(1, true)
+    mut counter = Counter { value: 0 }
+    print(Read.read(counter, c, edit(mut c), c))
+    print(result(mut counter, true, false) catch -3)
+    print(result(mut counter, false, false) catch -3)
+    print(result(mut counter, true, true) catch -3)
+    print(counter.value)
+    let current = Read.current(counter)
+    print(current)
+    let checked = Read.checked(counter, false) catch { return }
+    print(checked)
+    let failure = Read.checked(counter, true) catch |why| {
+        print(error_name(why))
+        return
+    }
+    print(failure)
+}
+
+test "reference results borrow the original field" {
+    mut counter = Counter { value: 5 }
+    let before = Read.current(counter)
+    assert_equal(before, 5)
+    assert_equal(try result(mut counter, true, false), 10)
+    let after = try Read.checked(counter, false)
+    assert_equal(after, 10)
+}

@@ -1563,7 +1563,7 @@ class Interpreter:
             if self.network_grant is None or self.network_connection is not None: return -1
             self.network_connection, self.network_grant = self.network_grant, None
             return int(self.network_request)
-        if name in {"host_net_close", "host_net_read", "host_net_write"}:
+        if name in {"host_net_close", "host_net_read", "host_net_write", "host_net_read_cancel", "host_net_write_cancel"}:
             if self.network_connection is None: return -1
             reader, writer = self.network_connection
             try:
@@ -1573,11 +1573,25 @@ class Interpreter:
                     try: reader.close()
                     finally: writer.close()
                     return 0
-                if name == "host_net_write":
-                    data = self.expr(args[0])
-                    return writer.write(bytes(islice(data, 65536))) if len(data) else 0
-                into = self.expr(args[0].children[0])
-                raw = reader.read(min(len(into), 65536)) if len(into) else b""
+                writing = name in {"host_net_write", "host_net_write_cancel"}
+                data = self.expr(args[0] if writing else args[0].children[0])
+                cancel = self.expr(args[1]) if name.endswith("_cancel") else 0
+                if not len(data): return 0
+                payload = bytes(islice(data, 65536)) if writing else min(len(data), 65536)
+                # task.check has handled explicit cancellation and expiry.
+                # Only a live monotonic token can change during the wait.
+                if cancel >= 5 and cancel & 1:
+                    from crank_lang.interpreter import _network_wait
+                    result = _network_wait.transfer(writer if writing else reader, payload, writing,
+                                                    cancel // 2 - 2, self.monotonic_ns)
+                    if result is None: return -2
+                    if writing: return result
+                    raw = result
+                elif writing:
+                    return writer.write(payload)
+                else:
+                    raw = reader.read(payload)
+                into = data
                 for index, byte in enumerate(raw): into[index] = byte
                 return len(raw)
             except OSError: return -1

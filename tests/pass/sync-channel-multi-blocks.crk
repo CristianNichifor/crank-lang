@@ -1,0 +1,132 @@
+// expect: 42
+import "base:mem"
+import "core:sync"
+
+error Error { include sync.BlockError, include task.Error, include mem.ArenaError }
+
+fn offer(tx: ref sync.MultiBlockSender(i32), tag: i32) -> Error!bool {
+    let block = [4]i32 { tag, -tag, tag + 1, tag * 2 }
+    sync.send_multi_block(tx, view(block)) catch |why| {
+        if why == sync.BlockError.Busy { return false }
+        fail why
+    }
+    return true
+}
+
+fn read(rx: ref sync.MultiBlockReceiver(i32)) -> Error!i32 {
+    mut block = [4]i32 { repeat 0 }
+    try sync.receive_multi_block(rx, mut block)
+    let tag = block[0]
+    assert_equal(block[1], -tag)
+    assert_equal(block[2], tag + 1)
+    assert_equal(block[3], tag * 2)
+    return tag
+}
+
+fn exercise(executor: task.Executor) -> Error!i32 {
+    mut backing = [512]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try sync.multi_block_channel(i32, 4, 2, 2, mut space)
+    let first = try sync.multi_block_sender(ch, 0)
+    let second = try sync.multi_block_sender(ch, 1)
+    let rx = try sync.multi_block_receiver(ch)
+    mut total: i32 = 0
+    for i in 0..8 {
+        mut sent_first = false
+        mut sent_second = false
+        try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+            let a = try spawn tasks, offer(first, 17)
+            let b = try spawn tasks, offer(second, 25)
+            sent_first = try task.join(move a)
+            sent_second = try task.join(move b)
+        }
+        // Never spin. Only retry after both competing offers have finished.
+        assert(sent_first or sent_second)
+        if !sent_first { assert(try offer(first, 17)) }
+        if !sent_second { assert(try offer(second, 25)) }
+        let x = try read(rx)
+        let y = try read(rx)
+        assert((x == 17 and y == 25) or (x == 25 and y == 17))
+        total = x + y
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void { print(try exercise(task.parallel(host))) }
+
+test "two producers across wraparound publish complete blocks" {
+    assert_equal(try exercise(task.sequential()), 42)
+}
+
+fn refused(result: sync.BlockError!void, expected: sync.BlockError) -> bool {
+    result catch |why| { return why == expected }
+    return false
+}
+
+fn finish(tx: sync.MultiBlockSender(u8)) -> sync.BlockError!void {
+    try sync.send_multi_block(tx, view("hi"))
+}
+
+test "drain after cleanup, spare slot, width checks and FIFO" {
+    mut heap = system_allocator()
+    let ch = try sync.multi_block_channel(u8, 2, 2, 2, mut heap)
+    let first = try sync.multi_block_sender(ch, 0)
+    let rx = try sync.multi_block_receiver(ch)
+    try finish(move first)
+    mut out = [2]u8 { repeat 0 }
+    try sync.receive_multi_block(rx, mut out)
+    assert_equal(out[0], 'h')
+    assert_equal(out[1], 'i')
+    assert(refused(sync.receive_multi_block(rx, mut out), sync.BlockError.Empty))
+    let tx = try sync.multi_block_sender(ch, 1)
+    assert(refused(sync.send_multi_block(tx, view("!")), sync.BlockError.WrongWidth))
+    mut data = [2]u8 { 1, 2 }
+    try sync.send_multi_block(tx, view(data))
+    data[0] = 3
+    try sync.send_multi_block(tx, view(data))
+    assert(refused(sync.send_multi_block(tx, view("no")), sync.BlockError.Full))
+    assert(refused(sync.receive_multi_block(rx, mut out[0..1]), sync.BlockError.WrongWidth))
+    assert_equal(out[0], 'h')
+    try sync.close_multi_block_sender(tx)
+    assert(refused(sync.send_multi_block(tx, view("no")), sync.BlockError.Closed))
+    try sync.receive_multi_block(rx, mut out)
+    assert_equal(out[0], 1)
+    assert_equal(out[1], 2)
+    try sync.receive_multi_block(rx, mut out)
+    assert_equal(out[0], 3)
+    assert(refused(sync.receive_multi_block(rx, mut out), sync.BlockError.Closed))
+    assert_equal(out[0], 3)
+    assert_equal(out[1], 2)
+}
+
+fn invalid(width: usize, capacity: usize, senders: usize) -> bool {
+    mut heap = system_allocator()
+    let ch = sync.multi_block_channel(u8, width, capacity, senders, mut heap) catch |why| {
+        return why == sync.Error.InvalidCapacity
+    }
+    return false
+}
+
+fn denied(ch: ref sync.MultiBlockChannel(u8), index: usize, expected: sync.Error) -> bool {
+    let tx = sync.multi_block_sender(ch, index) catch |why| { return why == expected }
+    sync.close_multi_block_sender(tx) catch return false
+    return false
+}
+
+test "fixed producer leases and early receiver closure" {
+    assert(invalid(0, 1, 1))
+    assert(invalid(1, 0, 1))
+    assert(invalid(1, 1, 0))
+    assert(invalid(1, 1, 9))
+    assert(invalid(2, 9223372036854775807, 1))
+    mut heap = system_allocator()
+    let ch = try sync.multi_block_channel(u8, 2, 1, 8, mut heap)
+    let tx = try sync.multi_block_sender(ch, 7)
+    assert(denied(ch, 8, sync.Error.InvalidCapacity))
+    assert(denied(ch, 7, sync.Error.AlreadyTaken))
+    let rx = try sync.multi_block_receiver(ch)
+    try sync.close_multi_block_receiver(rx)
+    assert(refused(sync.send_multi_block(tx, view("no")), sync.BlockError.Closed))
+    try sync.close_multi_block_sender(tx)
+    assert(denied(ch, 7, sync.Error.AlreadyTaken))
+}

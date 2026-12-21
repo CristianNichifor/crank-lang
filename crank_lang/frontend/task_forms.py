@@ -592,7 +592,10 @@ class _Rewriter:
             if not joins: raise AssertionError("a pending parallel task has no join")
             joins[0].attrs["task_wait"] = scope.parallel
         flag = [Node("bind", token, scope.flag, [Node("literal", token, False)], {"mutable": True, "type": None})] if (scope.updaters() or scope.requests) and not scope.probed_first else []
-        return Node("if", token, children=[Node("literal", token, True)], attrs={"body": [*executor, *flag, *body, *joins], "else": [], "match_scope": True})
+        return Node("if", token, children=[Node("literal", token, True)], attrs={
+            "body": [*executor, *flag, *body, *joins], "else": [], "match_scope": True,
+            "task_join_all": not scope.fail_fast and not scope.requests and not scope.observed,
+        })
 
     def clock(self, token, value):
         name = self.helper(f"__time_clock_{value}", [], TIME_CLOCK, lambda t: [Node("return", t, children=[

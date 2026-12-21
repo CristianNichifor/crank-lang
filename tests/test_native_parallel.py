@@ -74,10 +74,10 @@ class HeldPool:
         else:
             future.set_result(result)
 
-    def wait(self, futures):
+    def wait(self, futures, *, timeout):
         while self.pending:
             self.execute(*self.pending.pop(0))
-        return wait(futures, timeout=0)
+        return wait(futures, timeout=timeout)
 
     def shutdown(self, wait=True, cancel_futures=False):
         assert not self.pending

@@ -204,6 +204,8 @@ def const(value, wasm_type):
 # body is defined, so a pass that looks at neighbouring instructions must
 # look past them, and none may count them as code.
 LINE_MARK = 0x43524B4C << 32
+# Reserve the top bit of the marker ID for storage transitions.
+LOCATION_MARK_BIT = 1 << 31
 LINE_MARK_BYTES = len(const(LINE_MARK, 'i64')) + 1
 LINE_MARK_TAIL = const(LINE_MARK, 'i64')[6:] + OP['drop']
 
@@ -426,7 +428,8 @@ class Module:
             raise ValueError(f'Function {index} is already defined')
         locals = tuple(locals)
         for ty in locals:
-            _type(ty)
+            if ty != "v128":
+                _type(ty)
         if not isinstance(code, bytes):
             raise ValueError('Function code must be bytes')
         params, _ = self._signatures[self._functions[index]]
@@ -438,7 +441,8 @@ class Module:
                 groups[-1] = (groups[-1][0] + 1, ty)
             else:
                 groups.append((1, ty))
-        declarations = _vector([_u32(count) + _type(ty) for count, ty in groups])
+        declarations = _vector([_u32(count) + (b"\x7b" if ty == "v128" else _type(ty))
+                                for count, ty in groups])
         self._bodies[index] = declarations + code + OP['end']
         if lines:
             self._lines[index] = [(len(declarations) + offset, file, line) for offset, file, line in lines]

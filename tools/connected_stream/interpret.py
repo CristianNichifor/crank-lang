@@ -20,10 +20,13 @@ def main(path):
     request = 2 if sys.argv[2:3] == ['--batch'] else sys.argv[2:3] == ['--request']
     args = sys.argv[3 if request else 2:]
     scratch = args[:1] == ['--scratch-files']
-    pipes = tuple(map(int, args[1:] if scratch else args))
+    if scratch:
+        args = args[1:]
+    clock = args[:1] == ['--clock']
+    pipes = tuple(map(int, args[1:] if clock else args))
     if pipes and (len(pipes) != 2 or min(pipes) <= 2 or pipes[0] == pipes[1]):
         raise ValueError('invalid network pipe grant')
-    typed = program(path, 'native', bool(pipes), scratch)
+    typed = program(path, 'native', bool(pipes), scratch, clock)
     vm = Interpreter(typed, lambda text: write((text + '\n').encode()), limit=50_000_000,
                      input_reader=lambda n: os.read(0, n), byte_writer=write)
     with ExitStack() as resources:

@@ -23,6 +23,7 @@ fn extend(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
     try fs.write(mut file, "d")
     assert_equal(try fs.kind(ref file), fs.Kind.Regular)
     try fs.write(mut file, "e")
+    try fs.sync(mut file)
 }
 
 fn read_back(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {

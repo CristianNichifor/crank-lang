@@ -154,7 +154,13 @@ def check_base_modules(ir, base_modules=None):
     resolved = {"": None}
 
     def owner(name):
-        token_file = str(getattr(ir.functions[name].token, "file", "") or "")
+        function = ir.functions[name]
+        # Generated task helpers borrow a diagnostic token from the merged
+        # program. They have no module of their own, but calls from base
+        # modules still carry the caller's ownership through the helper.
+        if function.attrs.get("compiler_helper"):
+            return None
+        token_file = str(getattr(function.token, "file", "") or "")
         if token_file not in resolved:
             resolved[token_file] = names.get(str(Path(token_file).resolve()))
         return resolved[token_file]

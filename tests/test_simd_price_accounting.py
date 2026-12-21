@@ -1,5 +1,8 @@
 """One guest execution should reconcile with isolated per-opcode replay."""
+import json
 from pathlib import Path
+import subprocess
+import sys
 import shutil
 import tempfile
 import unittest
@@ -88,3 +91,55 @@ class ReviewPriceTests(unittest.TestCase):
         self.assertEqual(row["operations"], {})
         self.assertEqual(profile.instrument(scalar), dynamic.candidate_profiler(accounting.review_prices()).instrument(scalar))
         self.assertEqual(profile.OP_WEIGHTS, original)
+
+
+class VersionedPriceTests(unittest.TestCase):
+    def test_exact_v1_prices_and_default_isolation(self):
+        independent = accounting.review_prices(packed=True)
+        self.assertEqual(profile.SIMD_MODEL, "simd-v1")
+        self.assertEqual(profile.SIMD_WEIGHTS, {op: row[2] for op, row in independent.items()})
+        before = profile.OP_WEIGHTS.copy()
+        with self.assertRaisesRegex(ValueError, "Unknown SIMD cost model"):
+            profile.instrument(packed_main(), simd_model="simd-v2")
+        profile.instrument(packed_main(), simd_model="simd-v1")
+        self.assertEqual(profile.OP_WEIGHTS, before)
+        with self.assertRaisesRegex(ValueError, "Unpriced SIMD"):
+            profile.instrument(packed_main())
+        scalar = dynamic._countdown(b"")
+        self.assertEqual(profile.instrument(scalar), profile.instrument(scalar, simd_model="simd-v1"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_per_round_model_is_not_interchangeable(self):
+        binary = dynamic._countdown(b"")
+        low, high = profile.run(binary, "verify", [0, 3])
+        first, second = profile.run(binary, "verify", [0, 3], simd_model="simd-v1")
+        self.assertNotIn("simd_model", low)
+        self.assertEqual(profile.per_iteration(low, high), profile.per_iteration(first, second))
+        with self.assertRaisesRegex(ValueError, "different SIMD cost models"):
+            profile.per_iteration(low, second)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_profile_cli_and_count_agree_with_independent_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            module = Path(folder) / "module.wasm"
+
+            def cli(*options):
+                command = [sys.executable, profile.__file__, str(module), "--json",
+                           "--simd-model", "simd-v1", *options]
+                result = json.loads(subprocess.check_output(command, timeout=60))["module"]
+                self.assertEqual(result["simd_model"], "simd-v1")
+                return result
+
+            module.write_bytes(dynamic.loop_module())
+            row = cli("--rounds", "0", "257")
+            self.assertEqual(row["values"], ["0", "257"])
+            self.assertEqual(row["totals"]["total"], 189)
+            self.assertEqual(row["totals"]["op_weight"], 38)
+            module.write_bytes(packed_main())
+            whole = cli("--main")
+            counted = profile.count(folder, simd_model="simd-v1")
+            review = accounting.account(module.read_bytes(), packed=True)
+            self.assertEqual(counted["simd_model"], "simd-v1")
+            for key in ("status", "consumed", "instructions", "op_weight", "copy_bytes", "fill_bytes"):
+                self.assertEqual(whole[key], counted[key])
+                self.assertEqual(whole[key], review[key])

@@ -1,0 +1,11 @@
+// expect: E160
+import "core:sync"
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.multi_record_channel(u8, u8, bool, i64, 1, 2, mut heap)
+    let tx = try sync.multi_record_sender(ch, 1)
+    let duplicate = tx
+    try sync.close_multi_record_sender(duplicate)
+    try sync.close_multi_record_sender(tx)
+}

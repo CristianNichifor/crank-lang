@@ -1,0 +1,24 @@
+import "core:host"
+import "core:net"
+
+fn bounded(conn: mut net.Connection, clock: time.Clock, sent: mut usize) -> net.TransferError!void {
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(group)
+        time.cancel_after(group, clock, time.from_millis(250))
+        let write = try spawn group, net.write_all_cancellable(mut conn, "abcd", mut sent, cancel)
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    let clock = time.monotonic(system)
+    mut conn = net.take(move system) catch return 1
+    defer net.discard(move conn)
+    mut sent: usize = 0
+    bounded(mut conn, clock, mut sent) catch |why| {
+        if why != net.TransferError.DeadlineExceeded { return 2 }
+        if sent != 2 { return 3 }
+        net.write_all(mut conn, "cd", mut sent) catch return 4
+        return 0
+    }
+    return 5
+}

@@ -914,6 +914,69 @@ export extern "C" fn score(x: i32) -> i32 {
                                    {'3': 14}, {'4': 14}, {'3': 15}, {'4': 15}])
 
     @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_reads_mutable_bindings_after_inlined_and_indirect_calls(self):
+        source = self.root / 'main.crk'
+        fixture = """fn bump(value: mut i32, local: mut i32) -> i32 {
+    let offsets = [2]i32 { 3, 5 }
+    value = int.wrapping_add(value, offsets[0])
+    local = int.wrapping_add(local, offsets[1])
+    return value
+}
+
+fn identity(value: i32) -> i32 { return value }
+fn initialize(value: i32) -> i32 { return value }
+
+fn advance(count: mut i32) -> i32 {
+    while count < 0 { count = 0 }
+    mut local = initialize(count)
+    let invoke = identity
+    let reported = invoke(bump(mut count, mut local))
+    return int.wrapping_add(reported, int.wrapping_add(count, local))
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut n = x
+    return advance(mut n)
+}
+"""
+        for indirect in (False, True):
+            with self.subTest(indirect=indirect):
+                source.write_text(fixture if indirect else fixture.replace('    let invoke = identity\n', '').replace(
+                    'invoke(bump(mut count, mut local))', 'bump(mut count, mut local)'))
+                build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+                subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+                info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                                      text=True, check=True, timeout=20).stdout
+                advance, = [f for f in info.split('DW_TAG_subprogram') if '"advance"' in f]
+                for callee in ("bump", "initialize"):
+                    self.assertEqual(f'DW_AT_name\t("{callee}")' in info, indirect)
+                slots = {}
+                offsets = {}
+                for entry in re.split(r'DW_TAG_(?:formal_parameter|variable)', advance)[1:]:
+                    label = re.search(r'DW_AT_name\s+\("([^"]+)"\)', entry)[1]
+                    rows = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 '
+                                      r'(0x[0-9a-f]+), DW_OP_(stack_value|plus_uconst 0x0)', entry)
+                    if label == 'count':
+                        self.assertEqual([row[-1] for row in rows], ['stack_value', 'plus_uconst 0x0', 'stack_value'])
+                        labels = ['before', 'lent', 'after']
+                    else:
+                        labels = [label]
+                    self.assertEqual(len(labels), len(rows))
+                    for key, (low, high, slot, kind) in zip(labels, rows):
+                        slots[key] = tuple(int(value, 16) for value in (low, high, slot))
+                        if kind == 'plus_uconst 0x0':
+                            offsets[key] = 0
+
+                pcs = [slots['lent'][0], slots['after'][0], slots['reported'][0]]
+                result, stops, visible = self.debugger_values(slots, pcs, [4], offsets)
+                self.assertEqual(result, [23])
+                self.assertEqual(stops, pcs)
+                self.assertEqual(visible, [
+                    {'lent': 4, 'local': 4}, {'after': 7, 'local': 9},
+                    {'after': 7, 'local': 9, 'reported': 7},
+                ])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
     def test_debugger_reads_cached_and_memory_backed_mutable_parameters(self):
         source = self.root / 'main.crk'
         source.write_text("""import "base:ptr"

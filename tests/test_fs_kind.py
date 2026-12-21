@@ -20,7 +20,7 @@ class FileKindTests(unittest.TestCase):
     def run_ok(self, command, folder):
         run = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL,
                              capture_output=True, timeout=300)
-        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        self.assertEqual(run.returncode, 0, (run.stdout + run.stderr).decode(errors="replace"))
         return run.stdout
 
     def build(self, source, out, backend, *flags):
@@ -38,31 +38,33 @@ class FileKindTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), b'\x01\x02')
 
     def test_regular_files_preserve_rights_position_and_contents(self):
-        # The private Node adapter supports Linux and macOS with the addon.
-        # The Windows native target has no core:dir runtime; the interpreter
-        # reports Unavailable. WASI exercises the write and append handles on
-        # that platform, and the path-open test above covers every backend.
-        if sys.platform == 'win32':
-            with tempfile.TemporaryDirectory() as folder:
-                run = subprocess.run([sys.executable, ROOT / 'crank', 'run',
-                                      '--backend', 'interpreter', FIXTURE], cwd=folder,
-                                     capture_output=True, timeout=300)
-                self.assertEqual((run.returncode, run.stdout),
-                                 (1, b'the host gives the program no file access\n'), run.stderr.decode())
-                run = subprocess.run([sys.executable, ROOT / 'crank', 'check',
-                                      '--target', 'windows-msvc', FIXTURE], cwd=folder,
-                                     capture_output=True, timeout=300)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn(b'E208', run.stderr)
-                self.assertEqual(list(Path(folder).iterdir()), [])
-            return
         addon = sys.platform == 'darwin' and os.environ.get('CRANK_NODE_DIR_ADDON')
-        backends = BACKENDS if sys.platform == 'linux' or addon else BACKENDS[:2]
+        if sys.platform == 'win32':
+            backends = ('native',)
+        else:
+            backends = BACKENDS if sys.platform == 'linux' or addon else BACKENDS[:2]
         for backend in backends:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 self.assertEqual(self.run_ok([sys.executable, ROOT / 'crank', 'run',
                                               '--backend', backend, FIXTURE], folder), b'ok\n')
                 self.assertEqual(list(Path(folder).iterdir()), [])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'requires NTFS directory handles')
+    def test_native_directory_operations_do_not_follow_junctions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'root'
+            outside = Path(folder) / 'outside'
+            root.mkdir()
+            outside.mkdir()
+            secret = outside / 'secret'
+            secret.write_bytes(b'outside')
+            junction = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', 'portal', str(outside)],
+                                      cwd=root, capture_output=True, timeout=30)
+            self.assertEqual(junction.returncode, 0, junction.stderr.decode(errors='replace'))
+            self.run_ok([sys.executable, ROOT / 'crank', 'run', '--backend', 'native',
+                         FIXTURE.with_name('dir-windows.crk')], root)
+            self.assertEqual(secret.read_bytes(), b'outside')
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_regular_files_under_wasi(self):
         for backend in ('clang', 'direct'):

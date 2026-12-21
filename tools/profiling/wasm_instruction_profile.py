@@ -28,6 +28,8 @@ host start-up costs, which no round-count export can measure.
     python3 tools/profiling/wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
+--simd-model simd-v1 opts into a fixed set of 74 SIMD128 prices for this
+profile only. It never requests vector code generation.
 Unknown opcodes (including GC and exceptions) and unpriced SIMD instructions
 raise instead of being guessed.
 """
@@ -42,6 +44,7 @@ import tempfile
 from collections import Counter
 from fractions import Fraction
 from pathlib import Path
+from types import MappingProxyType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.backends.direct_wasm.wasm_binary import sleb, uleb
@@ -72,6 +75,26 @@ OP_WEIGHTS = {
     0x11: 4,                                        # call_indirect
     0x40: 100,                                      # memory.grow
 }
+# Opt-in model for standard SIMD128. Keep this table self-contained because
+# the benchmark harness loads this file against earlier compiler trees.
+# A new schedule requires a new identifier. Scalar weights are unchanged.
+SIMD_MODEL = 'simd-v1'
+SIMD_WEIGHTS = MappingProxyType({
+    **dict.fromkeys((
+        0x00, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d,  # memory, constant, shuffle
+        0x0f, 0x10, 0x11, 0x12, 0x13, 0x14,              # splats
+        0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c,  # lane operations
+        0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22,
+        0x23, 0x24, 0x2d, 0x2e, 0x37, 0x38, 0x41, 0x42,  # comparisons, any_true
+        0x47, 0x48, 0x53, 0xd6, 0xd7,
+        0x6e, 0x71, 0x8e, 0x91, 0x95, 0x9e, 0x9f, 0xa9,  # integer arithmetic, extensions
+        0xae, 0xb1, 0xb5, 0xc9, 0xce, 0xd1, 0xd5,
+        0xe0, 0xe4, 0xe5, 0xe6, 0xe8, 0xe9, 0xea,        # f32x4 abs, add/sub/mul, min/max/pmin
+        0xec, 0xf0, 0xf1, 0xf2, 0xf4, 0xf5, 0xf6,        # f64x2 counterparts
+    ), 1),
+    0xe3: 24, 0xe7: 24,  # f32x4.sqrt, div at 4 * 6
+    0xef: 16, 0xf3: 16,  # f64x2.sqrt, div at 2 * 8
+})
 COUNTER_PREFIX = '__profile_block_'
 BYTES_PREFIX = '__profile_copy_bytes_'
 FILL_PREFIX = '__profile_fill_bytes_'
@@ -266,7 +289,7 @@ def _simd_class(subopcode):
     return 'arithmetic'
 
 
-def _instruction(reader, stack_global):
+def _instruction(reader, stack_global, weights=None):
     """Consume one instruction; return (class or None, opcode, immediate)."""
     op = reader.byte()
     if op in (0x02, 0x03, 0x04):
@@ -328,7 +351,7 @@ def _instruction(reader, stack_global):
     if op == 0xfd:
         sub = decode_simd(reader)
         opcode = (op, sub)
-        if opcode not in OP_WEIGHTS:
+        if opcode not in (OP_WEIGHTS if weights is None else weights):
             raise ValueError(f'Unpriced SIMD instruction 0xfd {sub:#x}')
         return _simd_class(sub), opcode, None
     raise ValueError(f'Unsupported Wasm opcode 0x{op:02x}')
@@ -338,7 +361,7 @@ def _bump(index):
     return b'\x23' + uleb(index) + b'\x42\x01\x7c\x24' + uleb(index)
 
 
-def _instrument_body(body, function, params, first_global, bytes_global, fill_global, stack_global, blocks):
+def _instrument_body(body, function, params, first_global, bytes_global, fill_global, stack_global, blocks, weights):
     reader = Reader(body)
     local_count = params
     for _ in range(reader.leb()):
@@ -357,7 +380,7 @@ def _instrument_body(body, function, params, first_global, bytes_global, fill_gl
     frames, setup = [], None
     while reader.position < reader.end:
         begin = reader.position
-        kind, op, immediate = _instruction(reader, stack_global)
+        kind, op, immediate = _instruction(reader, stack_global, weights)
         raw = body[begin:reader.position]
         if setup is None:
             setup = kind == 'sp_get'
@@ -389,7 +412,7 @@ def _instrument_body(body, function, params, first_global, bytes_global, fill_gl
             continue
         if current is not None:
             current['classes']['frame_setup' if setup else kind] += 1
-            current['op_weight'] += OP_WEIGHTS.get(op, 1) - 1
+            current['op_weight'] += weights.get(op, 1) - 1
             if op == 0x10: current['calls'][immediate] += 1
             elif raw[0] == 0xfd:
                 # A priced SIMD instruction can also occur inside frame setup.
@@ -419,8 +442,17 @@ def _instrument_body(body, function, params, first_global, bytes_global, fill_gl
     return bytes(declarations + out)
 
 
-def instrument(binary, stack_global=0):
+def _model_tag(simd_model):
+    return {} if simd_model is None else {'simd_model': simd_model}
+
+
+def instrument(binary, stack_global=0, *, simd_model=None):
     """Return (instrumented module, blocks, defined function indices)."""
+    weights = OP_WEIGHTS
+    if simd_model is not None:
+        if simd_model != SIMD_MODEL:
+            raise ValueError(f'Unknown SIMD cost model {simd_model!r}')
+        weights = {**OP_WEIGHTS, **{(0xfd, op): price for op, price in SIMD_WEIGHTS.items()}}
     parts = sections(binary)
     present = {identifier for identifier, _ in parts}
     imported, imported_globals, types, declared = [], 0, [], []
@@ -445,7 +477,7 @@ def instrument(binary, stack_global=0):
         body = reader.take(reader.leb())
         function = len(imported) + offset
         rewritten = _instrument_body(body, function, types[declared[offset]], first_block,
-                                     bytes_globals + offset, fill_globals + offset, stack_global, blocks)
+                                     bytes_globals + offset, fill_globals + offset, stack_global, blocks, weights)
         bodies.append(uleb(len(rewritten)) + rewritten)
     added = 2 * len(declared) + len(blocks)
     new_globals = uleb(existing + added) + existing_globals + b'\x7e\x01\x42\x00\x0b' * added
@@ -475,11 +507,11 @@ def instrument(binary, stack_global=0):
     return bytes(out), blocks, [len(imported) + i for i in range(len(declared))]
 
 
-def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
+def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None, simd_model=None):
     """Execute symbol(rounds...) on one instance; return one profile per call."""
     node = node or shutil.which('node')
     if not node: raise RuntimeError('Node.js is required')
-    module, blocks, functions = instrument(binary, stack_global)
+    module, blocks, functions = instrument(binary, stack_global, simd_model=simd_model)
     names = {**function_names(binary), **(names or {})}
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'instrumented.wasm'
@@ -489,7 +521,7 @@ def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None):
                               capture_output=True, text=True, timeout=600)
     if done.returncode:
         raise RuntimeError('Instruction profile run failed: ' + done.stderr)
-    return [{'rounds': record['rounds'], 'value': record['value'],
+    return [{**_model_tag(simd_model), 'rounds': record['rounds'], 'value': record['value'],
              'functions': _per_function(blocks, functions, record, names)}
             for record in json.loads(done.stdout)]
 
@@ -518,7 +550,7 @@ def _per_function(blocks, functions, record, names):
     return per_function
 
 
-def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=()):
+def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=(), simd_model=None):
     """Execute uni_run once with DATA on stdin: {'status', 'stdout', 'consumed', 'functions'}.
 
     With args or files, (name, bytes) pairs, the program gets the arguments and
@@ -529,7 +561,7 @@ def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime
     """
     node = node or shutil.which('node')
     if not node: raise RuntimeError('Node.js is required')
-    module, blocks, functions = instrument(binary, stack_global)
+    module, blocks, functions = instrument(binary, stack_global, simd_model=simd_model)
     names = {**function_names(binary), **(names or {})}
     with tempfile.TemporaryDirectory() as directory:
         path, stdin = Path(directory) / 'instrumented.wasm', Path(directory) / 'input'
@@ -546,7 +578,7 @@ def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime
     if done.returncode:
         raise RuntimeError('Instruction profile run failed: ' + done.stderr)
     record = json.loads(done.stdout)
-    return {'status': record['status'], 'stdout': base64.b64decode(record['stdout']), 'consumed': record['consumed'],
+    return {**_model_tag(simd_model), 'status': record['status'], 'stdout': base64.b64decode(record['stdout']), 'consumed': record['consumed'],
             'functions': _per_function(blocks, functions, record, names)}
 
 
@@ -564,6 +596,8 @@ def whole_run(profile):
 
 def per_iteration(low, high):
     """Exact per-round difference of two profiles from run()."""
+    if low.get('simd_model') != high.get('simd_model'):
+        raise ValueError('Cannot compare profiles with different SIMD cost models')
     span = high['rounds'] - low['rounds']
     if span <= 0: raise ValueError('Profiles must be ordered by increasing rounds')
     result = {}
@@ -653,20 +687,28 @@ def clang_module(source, directory):
     return (Path(directory) / 'module.wasm').read_bytes(), json.loads((Path(directory) / 'module.json').read_text())
 
 
-def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=False):
+def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=False, *, simd_model=None):
     result = {}
-    for engine in engines:
-        if engine == 'direct':
-            binary, manifest, names, stack_global = direct_module(source)
+    source = Path(source)
+    prebuilt = source.suffix == '.wasm' or source.is_dir()
+    for engine in (('module',) if prebuilt else engines):
+        if prebuilt:
+            binary, names, stack_global = load_program(source, engine, None)
+            symbol = function
         else:
-            with tempfile.TemporaryDirectory() as directory:
-                binary, manifest = clang_module(source, directory)
-            names, stack_global = None, 0
-        first, second = run(binary, manifest[function]['symbol'], (low, high),
-                            stack_global=stack_global, names=names)
-        result[engine] = {'values': [first['value'], second['value']], 'rows': per_iteration(first, second)}
+            if engine == 'direct':
+                binary, manifest, names, stack_global = direct_module(source)
+            else:
+                with tempfile.TemporaryDirectory() as directory:
+                    binary, manifest = clang_module(source, directory)
+                names, stack_global = None, 0
+            symbol = manifest[function]['symbol']
+        first, second = run(binary, symbol, (low, high), stack_global=stack_global,
+                            names=names, simd_model=simd_model)
+        result[engine] = {**_model_tag(simd_model), 'values': [first['value'], second['value']],
+                          'rows': per_iteration(first, second)}
         if v8:
-            result[engine]['v8'] = v8_summary(binary, manifest[function]['symbol'], names=names)
+            result[engine]['v8'] = v8_summary(binary, symbol, names=names)
     return result
 
 
@@ -686,7 +728,7 @@ def load_program(program, engine, directory):
     return binary, names, stack_global
 
 
-def count(program, data=b'', args=(), engine='direct', timeout=600):
+def count(program, data=b'', args=(), engine='direct', timeout=600, *, simd_model=None):
     """Run PROGRAM's main once with DATA on stdin, like native_instruction_profile.count().
 
     Returns {'status', 'stdout', 'consumed', 'instructions', 'op_weight',
@@ -697,10 +739,10 @@ def count(program, data=b'', args=(), engine='direct', timeout=600):
         raise ValueError('a Wasm main takes no program arguments')
     with tempfile.TemporaryDirectory() as directory:
         binary, names, stack_global = load_program(program, engine, directory)
-    profile = run_main(binary, data, stack_global=stack_global, names=names, timeout=timeout)
+    profile = run_main(binary, data, stack_global=stack_global, names=names, timeout=timeout, simd_model=simd_model)
     rows = whole_run(profile)
     summary = totals(rows)
-    return {'status': profile['status'], 'stdout': profile['stdout'], 'consumed': profile['consumed'],
+    return {**_model_tag(simd_model), 'status': profile['status'], 'stdout': profile['stdout'], 'consumed': profile['consumed'],
             'instructions': int(summary['total']),
             **{key: int(summary[key]) for key in ('op_weight', 'copy_bytes', 'fill_bytes')}, 'rows': rows}
 
@@ -713,7 +755,7 @@ def main_mode(options):
     data = options.input.read_bytes() if options.input else b''
     prebuilt = options.source.suffix == '.wasm' or options.source.is_dir()
     engines = ('module',) if prebuilt else options.engine or ('direct', 'clang')
-    result = {engine: count(options.source, data, options.args, engine) for engine in engines}
+    result = {engine: count(options.source, data, options.args, engine, simd_model=options.simd_model) for engine in engines}
     if options.json:
         print(json.dumps({engine: {**{k: v for k, v in item.items() if k not in ('stdout', 'rows')},
                                    'totals': {k: float(v) for k, v in totals(item['rows']).items()},
@@ -728,12 +770,14 @@ def main_mode(options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('source', nargs='?', type=Path, default=Path('benchmarks/borrowing/main.crk'),
-                        help='.crk source; in --main mode also a .wasm module or a build directory')
+                        help='.crk source, .wasm module or a build directory')
     parser.add_argument('args', nargs='*', help='--main mode: program arguments (a Wasm main takes none)')
     parser.add_argument('--main', action='store_true',
                         help='Run uni_run (main) once instead of an export taking a round count')
     parser.add_argument('--input', type=Path, help='--main mode: file fed to stdin (default: empty); implies --main')
-    parser.add_argument('--function', default='verify')
+    parser.add_argument('--function', default='verify', help='Function name or exact export name for prebuilt Wasm')
+    parser.add_argument('--simd-model', choices=(SIMD_MODEL,),
+                        help='Opt into versioned SIMD instruction prices without changing code generation')
     parser.add_argument('--rounds', nargs=2, type=int, default=(0, 1024), metavar=('LOW', 'HIGH'))
     parser.add_argument('--engine', action='append', choices=('direct', 'clang'))
     parser.add_argument('--limit', type=int, help='Show only the heaviest N functions')
@@ -741,13 +785,16 @@ def main():
                         help='Also report TurboFan tier-up and inlining decisions under default tiering')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
+    if args.simd_model and not args.json:
+        print(f'SIMD cost model: {args.simd_model}')
     if args.main or args.input:
         if args.v8: parser.error('--v8 needs an export taking a round count, not --main')
         return main_mode(args)
     if args.args: parser.error('program arguments need --main')
-    result = profile_source(Path(args.source), args.function, *args.rounds, args.engine or ('direct', 'clang'), args.v8)
+    result = profile_source(Path(args.source), args.function, *args.rounds, args.engine or ('direct', 'clang'),
+                            args.v8, simd_model=args.simd_model)
     if args.json:
-        print(json.dumps({engine: {'values': item['values'], 'v8': item.get('v8'), 'totals': {k: float(v) for k, v in totals(item['rows']).items()},
+        print(json.dumps({engine: {**_model_tag(args.simd_model), 'values': item['values'], 'v8': item.get('v8'), 'totals': {k: float(v) for k, v in totals(item['rows']).items()},
             'functions': _json_rows(item['rows'])} for engine, item in result.items()}, indent=2))
         return
     for engine, item in result.items():

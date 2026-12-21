@@ -27,6 +27,7 @@ class ClangWasmNetworkTests(unittest.TestCase):
                     imports = wasm_imports((out / "module.wasm").read_bytes())
                     self.assertEqual({name for module, name in imports if name.startswith("net_")}, names)
                     self.assertTrue(all(module == "env" for module, name in imports))
+                    self.assertNotIn(("env", "monotonic_ns"), imports)
 
     def test_hosted_stream_abi_and_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:

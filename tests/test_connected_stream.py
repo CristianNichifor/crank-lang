@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -41,11 +42,13 @@ def receive(sock, size):
 
 
 def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None,
-           request_bytes=None, network=False):
+           request_bytes=None, network=False, clock=False):
     fd = stream.fileno()
     cmd = [sys.executable, HOST, source, '--peer', peer, '--backend', backend, '--timeout', str(timeout)]
     if network:
         cmd.append('--network')
+    if clock:
+        cmd.append('--clock')
     if request_bytes is not None:
         cmd.extend(['--request-bytes', str(request_bytes)])
     if accept_local is not None:
@@ -332,6 +335,36 @@ class NetworkGuestTests(unittest.TestCase):
             server.setblocking(False)
             with self.assertRaises(BlockingIOError):
                 server.accept()
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and Path('/proc/self/fd').is_dir(),
+                         'scratch file grants require Linux')
+    def test_mixed_file_write_finishes_while_network_read_is_stalled(self):
+        source = run.ROOT / 'tests/support/parallel-mixed-io.crk'
+        with tempfile.TemporaryDirectory() as tmp, listening() as (server, _, target, _):
+            args = [*outbound_command(target, target, 'native', source), '--network',
+                    '--scratch-files', '--parallel-io', '--threads', '2']
+            with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env={**os.environ, 'TMPDIR': tmp}) as host:
+                try:
+                    server.settimeout(15)
+                    with server.accept()[0] as peer:
+                        deadline = time.monotonic() + 8
+                        written = b''
+                        while time.monotonic() < deadline:
+                            result = next(Path(tmp).glob('crank-stream-*/scratch/result'), None)
+                            if result is not None:
+                                written = result.read_bytes()
+                                if written == b'ready':
+                                    break
+                            time.sleep(0.01)
+                        self.assertEqual(written, b'ready')
+                        peer.sendall(b'A')
+                        peer.shutdown(socket.SHUT_WR)
+                        out, err = host.communicate(timeout=10)
+                        self.assertEqual((host.returncode, out, err), (0, b'65\n', b''))
+                finally:
+                    if host.poll() is None:
+                        host.kill()
 
     def test_denied_held_stream_never_reaches_guest(self):
         with pair() as (stream, peer, name):

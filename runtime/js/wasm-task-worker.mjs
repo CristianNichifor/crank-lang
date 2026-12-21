@@ -1,8 +1,9 @@
 import {workerData, parentPort, threadId} from 'node:worker_threads';
+import {fileImports} from './wasm-task-files.mjs';
 
-const {module, memory, slot, workerStackTop} = workerData;
+const {module, memory, slot, grants, workerStackTop} = workerData;
 const guest = new WebAssembly.Instance(module, {
-    env: {memory, start_worker() { throw new Error('nested task submission'); }},
+    env: {memory, ...fileImports(memory, grants, slot + 1), start_worker() { throw new Error('nested task submission'); }},
 }).exports;
 guest.__stack_pointer.value = workerStackTop;
 const workers = guest.worker_count();

@@ -445,13 +445,14 @@ static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {
    one lock and one broadcast submit all but the first, the caller runs the
    first, then takes back in one pass the tasks no worker has started. Without
    the executor of task.parallel(host) the caller runs them all in order. */
-static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
+#define UNI_TASK_GROUP_ORDERED 1
+static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned n, uni_u8 executor) {
     if (!executor || UNI_THREADS < 2 || n < 2) {
-        for (unsigned i = 0; i < n; i++) tasks[i]->run(tasks[i]);
+        for (unsigned i = 0; i < n; i++) source[i]->run(source[i]);
         return;
     }
     unsigned queued = 0;
-    for (unsigned i = 0; i < n; i++) { tasks[i]->batch = tasks; tasks[i]->index = i; tasks[i]->outer = uni_running; }
+    for (unsigned i = 0; i < n; i++) { source[i]->batch = source; source[i]->index = i; source[i]->outer = uni_running; }
     UNI_POOL_LOCK();
     if (!uni_pool.started) {
         uni_pool.started = -1; /* No queue consumer until a worker starts. */
@@ -482,10 +483,10 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
         if (initialized) pthread_attr_destroy(&guarded);
 #endif
     }
-    if (uni_pool.started < 0) {
+    if (uni_pool.started < 0 || (tasks != source && n - 1 > UNI_TASK_QUEUE - uni_pool.count)) {
         UNI_POOL_UNLOCK();
         /* Preserve the task context for trap ordering and nested batches. */
-        for (unsigned i = 0; i < n; i++) uni_run_task(tasks[i]);
+        for (unsigned i = 0; i < n; i++) uni_run_task(source[i]);
         return;
     }
     unsigned start = uni_pool.head + uni_pool.count;
@@ -528,6 +529,9 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
         uni_run_task(mine);
         finished = mine;
     }
+}
+static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
+    uni_task_group_ordered(tasks, tasks, n, executor);
 }
 /* A debug build reports the first trap in source order, as the caller alone would: a task that
    traps waits for the tasks before it, and runs the ones that nobody has started. A trap of one

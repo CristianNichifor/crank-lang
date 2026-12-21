@@ -1,5 +1,6 @@
 """The opt-in worker command runs once and leaves ordinary Wasm unchanged."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -17,13 +18,14 @@ WIDE = TRIPLE.with_name('spawn_nine.crk')
 ATOMIC = TRIPLE.with_name('spawn_atomic.crk')
 RECORDS = TRIPLE.with_name('spawn_records.crk')
 RECURSIVE = TRIPLE.with_name('spawn_recursive.crk')
+READS = ROOT / 'tests/fixtures/wasm-worker-file-reads.crk'
 TOOLCHAIN = all(shutil.which(name) for name in ('clang', 'wasm-ld', 'node'))
 
 
 class WasmWorkersCliTests(unittest.TestCase):
-    def cli(self, folder, *args):
+    def cli(self, folder, *args, env=None):
         return subprocess.run([sys.executable, ROOT / 'crank', *args], cwd=folder,
-                              capture_output=True, text=True, timeout=60)
+                              capture_output=True, text=True, timeout=60, env=env)
 
     @unittest.skipUnless(shutil.which('node'), 'needs Node')
     def test_direct_is_explicit_and_runs_recursive_groups(self):
@@ -352,6 +354,80 @@ assert.equal(late.exports.run_peer_second(held[1]), 0);
             fresh = self.cli(folder, 'run-wasm-workers', source.name, '--timeout-ms', '30000')
             self.assertEqual(fresh.returncode, 0, fresh.stderr)
             self.assertEqual(json.loads(fresh.stdout)['result'], 0)
+
+    @unittest.skipUnless(TOOLCHAIN and sys.platform in ('linux', 'darwin'), 'needs Clang, Node and POSIX file grants')
+    def test_read_group_runs_on_caller_and_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'left').write_bytes(b'Ax')
+            (root / 'right').write_bytes(b'yB')
+            # Hold each Wasm read import until the other thread enters its
+            # read. Both then call the original host read on their own FD.
+            gate = root / 'read-gate.cjs'
+            gate.write_text("""
+const fs = require('node:fs');
+const {syncBuiltinESMExports} = require('node:module');
+const {isMainThread, getEnvironmentData, setEnvironmentData} = require('node:worker_threads');
+if (isMainThread) setEnvironmentData('read gate', new SharedArrayBuffer(4));
+const arrived = new Int32Array(getEnvironmentData('read gate'));
+const read = fs.readSync;
+fs.readSync = function(fd, buffer, ...args) {
+    if (buffer?.buffer instanceof SharedArrayBuffer) {
+        Atomics.add(arrived, 0, 1);
+        Atomics.notify(arrived, 0);
+        if (Atomics.wait(arrived, 0, 1, 2000) === 'timed-out')
+            throw new Error('the other read did not run concurrently');
+    }
+    return read.call(this, fd, buffer, ...args);
+};
+syncBuiltinESMExports();
+""")
+            run = self.cli(folder, 'run-wasm-workers', READS, '--read-file', 'left', '--read-file', 'right',
+                           env={**os.environ, 'NODE_OPTIONS': '--require "./read-gate.cjs"'})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            row = json.loads(run.stdout)
+            self.assertEqual((row['result'], row['submissions']), (131, 1))
+            self.assertGreater(row['threadId'], 0)
+            self.assertEqual(row['fileReadsByLane'], [1, 1])
+
+            (root / 'right').unlink()
+            (root / 'right').hardlink_to(root / 'left')
+            duplicate = self.cli(folder, 'run-wasm-workers', READS, '--read-file', 'left', '--read-file', 'right')
+            self.assertEqual(duplicate.returncode, 1)
+            self.assertIn('duplicate --read-file identity', duplicate.stderr)
+            self.assertEqual(duplicate.stdout, '')
+
+            ungranted = self.cli(folder, 'run-wasm-workers', READS, '--read-file', 'left')
+            self.assertEqual(ungranted.returncode, 1)
+            self.assertIn('no parallel group executed', ungranted.stderr)
+            self.assertEqual(ungranted.stdout, '')
+
+    def test_read_group_refuses_unsupported_modes_and_loans(self):
+        with tempfile.TemporaryDirectory() as folder:
+            direct = self.cli(folder, 'run-wasm-workers', READS, '--read-file', 'left', '--wasm-backend', 'direct')
+            self.assertEqual(direct.returncode, 1)
+            self.assertIn('--read-file requires the Clang', direct.stderr)
+
+            no_grant = self.cli(folder, 'run-wasm-workers', READS)
+            self.assertEqual(no_grant.returncode, 1)
+            self.assertIn('unsupported host effects: anywhere, files', no_grant.stderr)
+
+            source = Path(folder) / 'invalid.crk'
+            source.write_text(READS.read_text().replace('mut right, mut b', 'mut right, mut a'))
+            alias = self.cli(folder, 'run-wasm-workers', source, '--read-file', 'left')
+            self.assertEqual(alias.returncode, 1)
+            self.assertIn('E172', alias.stderr)
+
+            source.write_text(READS.read_text().replace('task.Policy.join_all', 'task.Policy.fail_fast'))
+            policy = self.cli(folder, 'run-wasm-workers', source, '--read-file', 'left')
+            self.assertEqual(policy.returncode, 1)
+            self.assertIn('E311', policy.stderr)
+
+            source.write_text(READS.read_text().replace('mut right, mut b, 1)\n',
+                                                       'mut right, mut b, 1)\n        let count = try task.join(move second)\n'))
+            explicit = self.cli(folder, 'run-wasm-workers', source, '--read-file', 'left')
+            self.assertEqual(explicit.returncode, 1)
+            self.assertIn('complete parallel join_all scope', explicit.stderr)
 
     def test_bad_deadline_rejected_before_build(self):
         from crank_lang.backends.c import wasm_tasks

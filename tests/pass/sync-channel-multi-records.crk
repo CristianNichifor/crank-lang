@@ -1,0 +1,161 @@
+// expect: 2016
+import "base:mem"
+import "core:sync"
+
+type Reading = sync.Record(u32, u32, i16, bool)
+type Ring = sync.MultiRecordChannel(u32, u32, i16, bool)
+type Writer = sync.MultiRecordSender(u32, u32, i16, bool)
+type Reader = sync.MultiRecordReceiver(u32, u32, i16, bool)
+
+error Error { include sync.Error, include task.Error, include mem.ArenaError }
+
+fn reading(index: u32) -> Reading {
+    return sync.Record(u32, u32, i16, bool) {
+        first: index, second: ~index, third: (index as i32 - 32768) as i16, fourth: index % 2 == 1
+    }
+}
+
+fn verify(value: Reading, expected: u32) {
+    assert_equal(value.first, expected)
+    assert_equal(value.second, ~expected)
+    assert_equal(value.third as i32, expected as i32 - 32768)
+    assert_equal(value.fourth, expected % 2 == 1)
+}
+
+fn refused(result: sync.Error!void, expected: sync.Error) -> bool {
+    result catch |why| { return why == expected }
+    return false
+}
+
+fn unavailable(rx: ref Reader, expected: sync.Error) -> bool {
+    let extra = sync.receive_multi_record(rx) catch |why| { return why == expected }
+    return false
+}
+
+// Each writer produces one parity in sequence. A task returns the first
+// unsent index on contention. Only the caller retries, after both joins.
+fn offer(tx: ref Writer, start: u32) -> sync.Error!u32 {
+    mut index = start
+    while index < 64 {
+        sync.send_multi_record(tx, reading(index)) catch |why| {
+            if why == sync.Error.Busy { return index }
+            fail why
+        }
+        index += 2
+    }
+    return index
+}
+
+fn exercise(executor: task.Executor) -> Error!u32 {
+    mut backing = [2048]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try sync.multi_record_channel(u32, u32, i16, bool, 64, 2, mut space)
+    let remaining = arena_remaining(mut space)
+    let first = try sync.multi_record_sender(ch, 0)
+    let second = try sync.multi_record_sender(ch, 1)
+    let rx = try sync.multi_record_receiver(ch)
+    mut a: u32 = 0
+    mut b: u32 = 1
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let left = try spawn tasks, offer(first, 0)
+        let right = try spawn tasks, offer(second, 1)
+        a = try task.join(move left)
+        b = try task.join(move right)
+    }
+    assert(a != 0 or b != 1)
+    assert_equal(try offer(first, a), 64)
+    assert_equal(try offer(second, b), 65)
+    assert(refused(sync.send_multi_record(first, reading(64)), sync.Error.Full))
+    try sync.close_multi_record_sender(first)
+    try sync.close_multi_record_sender(second)
+    mut even: u32 = 0
+    mut odd: u32 = 1
+    mut total: u32 = 0
+    for i in 0..64 {
+        let next = try sync.receive_multi_record(rx)
+        if next.fourth {
+            verify(next, odd)
+            odd += 2
+        } else {
+            verify(next, even)
+            even += 2
+        }
+        total += next.first
+    }
+    assert_equal(even, 64)
+    assert_equal(odd, 65)
+    assert(unavailable(rx, sync.Error.Closed))
+    assert_equal(arena_remaining(mut space), remaining)
+    return total
+}
+
+fn main(host: Host) -> Error!void { print(try exercise(task.parallel(host))) }
+
+test "two producers preserve each sequence and publish every field together" {
+    assert_equal(try exercise(task.sequential()), 2016)
+}
+
+fn publish_last(tx: Writer) -> sync.Error!void {
+    try sync.send_multi_record(tx, reading(5))
+}
+
+test "sender cleanup closes just one lease and the final record drains" {
+    mut heap = system_allocator()
+    let ch = try sync.multi_record_channel(u32, u32, i16, bool, 1, 2, mut heap)
+    let first = try sync.multi_record_sender(ch, 0)
+    let rx = try sync.multi_record_receiver(ch)
+    try publish_last(move first)
+    verify(try sync.receive_multi_record(rx), 5)
+    assert(unavailable(rx, sync.Error.Empty))
+    let second = try sync.multi_record_sender(ch, 1)
+    for i in 0 as u32..12 {
+        try sync.send_multi_record(second, reading(i))
+        verify(try sync.receive_multi_record(rx), i)
+    }
+    try publish_last(move second)
+    verify(try sync.receive_multi_record(rx), 5)
+    assert(unavailable(rx, sync.Error.Closed))
+}
+
+fn invalid(count: usize) -> bool {
+    mut heap = system_allocator()
+    let extra = sync.multi_record_channel(u32, u32, i16, bool, 1, count, mut heap) catch |why| {
+        return why == sync.Error.InvalidCapacity
+    }
+    return false
+}
+
+fn denied(ch: ref Ring, index: usize, expected: sync.Error) -> bool {
+    let extra = sync.multi_record_sender(ch, index) catch |why| { return why == expected }
+    sync.close_multi_record_sender(extra) catch return false
+    return false
+}
+
+fn receiver_taken(ch: ref Ring) -> bool {
+    let extra = sync.multi_record_receiver(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_multi_record_receiver(extra) catch return false
+    return false
+}
+
+test "sender slots cannot be reclaimed and receiver close abandons the FIFO" {
+    assert(invalid(0))
+    assert(invalid(9))
+    mut heap = system_allocator()
+    let ch = try sync.multi_record_channel(u32, u32, i16, bool, 2, 8, mut heap)
+    assert(denied(ch, 8, sync.Error.InvalidCapacity))
+    let tx = try sync.multi_record_sender(ch, 7)
+    let other = try sync.multi_record_sender(ch, 3)
+    let rx = try sync.multi_record_receiver(ch)
+    assert(receiver_taken(ch))
+    assert(denied(ch, 7, sync.Error.AlreadyTaken))
+    try sync.send_multi_record(tx, reading(3))
+    try sync.send_multi_record(other, reading(4))
+    try sync.close_multi_record_sender(tx)
+    assert(denied(ch, 7, sync.Error.AlreadyTaken))
+    assert(refused(sync.send_multi_record(tx, reading(1)), sync.Error.Closed))
+    verify(try sync.receive_multi_record(rx), 3)
+    try sync.close_multi_record_receiver(rx)
+    assert(refused(sync.send_multi_record(other, reading(2)), sync.Error.Closed))
+    assert(unavailable(rx, sync.Error.Closed))
+    assert(receiver_taken(ch))
+}

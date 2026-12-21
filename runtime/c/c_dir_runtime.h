@@ -17,7 +17,7 @@ extern int uni_host_dir_rename(int, const uni_u8 *, uni_u32, const uni_u8 *, uni
 __attribute__((import_module("env"), import_name("dir_mode")))
 extern int uni_host_dir_mode(int, const uni_u8 *, uni_u32);
 #elif defined(_WIN32)
-#error "core:dir is not supported on Windows: it needs openat"
+#include "c_dir_windows.h"
 #else
 #include <dirent.h>
 #include <sys/stat.h>

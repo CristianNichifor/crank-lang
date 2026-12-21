@@ -1,20 +1,9 @@
 # Windows target: core:dir and a target in the checker
 
-Status: **proposal; step 1 of "Order" is built** (`--target windows-msvc`, E208
-for `core:dir`, `HOST_MODULE_PLATFORMS` in `crank_lang/frontend/target_files.py`). Written 2026-12-16 on branch
-`fix/msvc-emitted-c`. The Win32 mapping below is a plan from the API
-documentation; none of it has been compiled or run on Windows.
-
-## Where it stands
-
-The emitted C compiles its runtime under MSVC through the guarded block at the
-top of `runtime/c/c_runtime.h` (checked only with GCC standing in for MSVC,
-`tests/test_msvc_emitted_c.py`). Files use `<io.h>`. A program that calls
-`core:dir` still stops at `#error` in `runtime/c/c_dir_runtime.h`, at C
-compile time, long after `crank check` accepted it.
-
-Two things are missing: an implementation, and a way for the checker to say
-"this target has no `core:dir`" before any C exists.
+Status: implemented for native Windows. `--target windows-msvc` accepts
+`core:dir`. The implementation is in `runtime/c/c_dir_windows.h` and uses
+CRT file descriptors to carry native handles. The proposal below records the
+original design.
 
 ## What core:dir promises
 

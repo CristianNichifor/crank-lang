@@ -54,7 +54,7 @@ change. The Python compiler remains authoritative.
 | [#262](https://github.com/CristianNichifor/crank-lang/pull/262) · merged as `e23101f5` | Windows worker teams, hosted Wasm network grants, nested record arguments in borrowed methods, record-valued function calls and checked guard normalization |
 | [#263](https://github.com/CristianNichifor/crank-lang/pull/263) · merged as `5f53196e` | Windows ARM64 worker tests, POSIX socket and pipe polling, preconnected WASI sockets, fixed-array and integer step validation |
 | [#264](https://github.com/CristianNichifor/crank-lang/pull/264) · merged as `208c51d7` | Windows IOCP peer scheduling, WASI guest dial and accept, slice element and range proof validation |
-| [Nightly](docs/status/production-readiness.md#nightly) | Multi-sender scalar channels, generic equality, enum ordering and hashing, record results from borrowed methods, cancellable transfers and opt-in SIMD extensions |
+| [Nightly](docs/status/production-readiness.md#nightly) | Multi-sender scalar, record and block channels, generic equality, enum ordering and hashing, record results from borrowed methods, deadline-aware socket transfers and opt-in SIMD profiling |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
 for backend coverage, opt-in features and remaining limits. All 35 checks
@@ -67,7 +67,7 @@ passed on each of #263 and #264. Nightly changes have separate tests.
 | Understand a diagnostic | [`./crank --explain E172`](docs/reference/diagnostic-explanations.md) | Add `--json` for editor integration. Some codes have several meanings. |
 | Find a retained bounds check | `./crank --explain-checks FILE --json` | Reports native element accesses. The [source-shape inventory](tools/checks/rule_inventory/README.md) compares equivalent programs across spellings. |
 | Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
-| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Scalar rings also support up to eight senders. Capacity is fixed. |
+| Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One to eight senders and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
 | Mix reads, writes and syncs on independent files | [Parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io) | Use `--parallel-io --threads 2` for groups of 2 to 32 on hosted native Linux or macOS. Check file stability, exclusive output access and independent storage budgets first. |
 | Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. |
 | Write to independent files | [Guarded writes](docs/design/threads-and-task-io.md#guarded-writes) | Use `--parallel-file-writes --threads 2` for eligible literal writes only when storage and failure budgets are independent. |
@@ -107,12 +107,13 @@ For example, build the integer checksum workload with
 ./crank build benchmarks/simd-int/main.crk --target native --native-simd -o outputs/simd-int
 ```
 
-For compute-only programs with parallel task groups, the experimental
+For programs with parallel task groups, the experimental
 [`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
 with one to eight Node workers. It defaults to Clang Wasm. Select Direct
 Wasm with `--wasm-backend direct`. Try a shared atomic counter
 and a single-winner claim. The JSON result should show `"result":0` and
-`"submissions":8`.
+`"submissions":8`. Clang Wasm on Linux and macOS also accepts explicit
+`--read-file` grants for independent parallel file reads.
 
 ```sh
 ./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_atomic.crk --workers 3
