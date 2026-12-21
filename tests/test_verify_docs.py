@@ -161,7 +161,7 @@ fn api() {}
             report = doc_tests.checked_report([self.source], interpreter, compile_path, root=ROOT)
         example, = report["examples"]
         self.assertIn("check failed [wasm]", example["reason"])
-        self.assertIn(str(self.folder / "target.wasm.crk"), example["reason"])
+        self.assertIn(str((self.folder / "target.wasm.crk").resolve()), example["reason"])
         self.assertEqual(example["actions"], ["check"])
         interpreter.assert_not_called()
         child.assert_not_called()
