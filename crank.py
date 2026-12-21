@@ -474,7 +474,7 @@ def run_command(folders):
                            help="Run the `crk test` examples of FILE instead: a .md document, the /// comments of a "
                                 ".crk file, or every such file in a folder")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
-                           help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
+                           help="Link a trusted native ELF or Mach-O .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("run-wasi-filter", help="Build and run a byte filter on explicitly granted WASI 0.2 streams",
@@ -533,7 +533,7 @@ def run_command(folders):
                    help="Start the C names of exported error enums with NAME (default: the name of the source file); "
                         "two libraries in one program need different names")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
-                   help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+                   help="Link a trusted native ELF or Mach-O .o or regular .a archive (repeatable, ordered, native only)")
     s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                    help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, native only)")
     s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",

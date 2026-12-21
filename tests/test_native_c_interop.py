@@ -460,7 +460,10 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         self.assertIsNone(self.snapshot())
         valid = self.object('int32_t foreign_value(int32_t x) {return x;}')
         wrong_machine = bytearray(valid.read_bytes())
-        wrong_machine[18:20] = b'\x00\x00'
+        if sys.platform == 'darwin':
+            wrong_machine[4:8] = bytes(4)  # Mach-O cputype
+        else:
+            wrong_machine[18:20] = bytes(2)  # ELF e_machine
         invalid = {
             'text.o': b'not ELF',
             'archive.o': b'!<arch>\n',

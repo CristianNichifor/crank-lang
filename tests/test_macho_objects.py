@@ -1,9 +1,12 @@
-"""Experimental Darwin relocatable validation, archive framing and staged input identity."""
+"""Darwin relocatable validation, archive framing and staged input identity."""
 from hashlib import sha256
+import json
 from pathlib import Path
+import platform
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -18,7 +21,7 @@ class MachOObjects(unittest.TestCase):
 
     def compile(self, target):
         obj = self.root / (target + ".o")
-        subprocess.run(["clang", "--target=" + target, "-O2", "-g", "-c", "-x", "c", "-", "-o", obj],
+        subprocess.run(["clang", "--target=" + target, "-O2", "-g", "-fPIC", "-c", "-x", "c", "-", "-o", obj],
                        input=b"int table[1024]; int sample(int i) { return table[i] + 42; }",
                        timeout=30, check=True)
         return obj
@@ -33,8 +36,11 @@ class MachOObjects(unittest.TestCase):
                 native_build._macho_object_inputs([obj], other)
             with self.assertRaisesRegex(ValueError, "Unsupported Mach-O target"):
                 native_build._macho_object_inputs([obj], "arm64e")
-            with patch("sys.platform", "darwin"), self.assertRaisesRegex(ValueError, "Linux native ELF"):
-                native_build.foreign_object_inputs([obj])
+            with patch("sys.platform", "darwin"), patch("platform.machine", return_value=arch):
+                self.assertEqual(native_build.foreign_object_inputs([obj]), inputs)
+            with patch("sys.platform", "linux"), patch("platform.machine", return_value="x86_64"):
+                with self.assertRaisesRegex(ValueError, "ELF ET_REL"):
+                    native_build.foreign_object_inputs([obj])
             for bad in (b"\xca\xfe\xba\xbe" + data[4:], data[:12] + struct.pack("<I", 6) + data[16:],
                         data[:8] + struct.pack("<I", 2) + data[12:], data[:31], data[:-20]):
                 with self.subTest(arch=arch, length=len(bad)), self.assertRaisesRegex(ValueError, "Mach-O"):
@@ -43,6 +49,59 @@ class MachOObjects(unittest.TestCase):
         ios = self.compile("arm64-apple-ios14")
         with self.assertRaisesRegex(ValueError, "macOS platform"):
             native_build._macho_object_inputs([ios], "arm64")
+
+    def test_empty_intel_translation_unit_has_no_symbols(self):
+        obj = self.root / "empty.o"
+        subprocess.run(["clang", "--target=x86_64-apple-macos11", "-c", "-x", "c", "-", "-o", obj],
+                       input=b"", timeout=30, check=True)
+        native_build._macho_object_inputs([obj], "x86_64")
+        # A nonempty section still requires a symbol table.
+        data = bytearray(obj.read_bytes())
+        struct.pack_into("<Q", data, 32 + 72 + 40, 4)
+        struct.pack_into("<I", data, 32 + 72 + 64, 1)  # S_ZEROFILL
+        obj.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "symbol table"):
+            native_build._macho_object_inputs([obj], "x86_64")
+
+    @patch("sys.platform", "darwin")
+    @patch("platform.machine", return_value="arm64")
+    def test_native_dispatch_rejects_mismatched_cpu_platform_and_format(self, machine):
+        for target, reason in (("x86_64-apple-macos11", "target or object type"),
+                               ("arm64-apple-ios14", "macOS platform"),
+                               ("aarch64-linux-gnu", "Mach-O 64-bit header")):
+            obj = self.compile(target)
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, reason):
+                native_build.foreign_object_inputs([obj])
+        machine.return_value = "arm64e"
+        with self.assertRaisesRegex(ValueError, "Unsupported Mach-O target"):
+            native_build.foreign_object_inputs([obj])
+        self.assertEqual(native_build.foreign_object_inputs([]), [])
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("ar"), "requires native macOS linker and ar")
+    def test_native_build_runs_with_object_and_archive(self):
+        obj = self.compile(platform.machine() + "-apple-macos11")
+        archive = self.root / "library.a"
+        subprocess.run(["ar", "rcs", archive, obj], check=True, timeout=30)
+        source = self.root / "client.crk"
+        source.write_text('''extern "C" fn sample(i: i32) -> i32;
+
+fn main() -> i32 {
+    unsafe { return sample(0) }
+}
+''')
+        driver = Path(__file__).resolve().parents[1] / "crank.py"
+        for path in (obj, archive):
+            with self.subTest(path=path):
+                output = self.root / ("out-" + path.suffix[1:])
+                result = subprocess.run([sys.executable, driver, "build", source, "--target", "native",
+                                         "--foreign-object", path, "-o", output],
+                                        capture_output=True, text=True, timeout=90)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                receipt = json.loads((output / "module.native.json").read_text())
+                self.assertEqual(receipt["foreign_objects"], native_build.foreign_object_inputs([path]))
+                self.assertTrue((output / "module.so").is_file())
+                run = subprocess.run([output / "program"], capture_output=True, timeout=10)
+                self.assertEqual(run.returncode, 42, run.stderr)
 
     def test_truncated_commands_sections_and_tables(self):
         obj = self.compile("arm64-apple-macos11")
@@ -75,5 +134,6 @@ class MachOObjects(unittest.TestCase):
         subprocess.run(["llvm-ar", "--format=darwin", "r", archive, x64], check=True, timeout=30)
         with self.assertRaisesRegex(ValueError, "changed during build"):
             native_build.verify_foreign_inputs(inputs)
-        with self.assertRaisesRegex(ValueError, "target or object type"):
-            native_build._macho_object_inputs([archive], "arm64")
+        with patch("sys.platform", "darwin"), patch("platform.machine", return_value="arm64"):
+            with self.assertRaisesRegex(ValueError, "target or object type"):
+                native_build.foreign_object_inputs([archive])

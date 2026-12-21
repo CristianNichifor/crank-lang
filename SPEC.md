@@ -3131,15 +3131,18 @@ Reserved C/generated identifiers are rejected. The unsafe author must supply a
 matching C definition and honor its behavioral preconditions.
 
 This feature requires native-only compilation and an explicit input: ordered
-trusted Linux ELF `.o` files or regular `.a` archives (`--foreign-object`),
+trusted native `.o` files or regular `.a` archives (`--foreign-object`),
 preserving CLI link order, or system libraries. `--link-library NAME` (repeatable,
 ordered, native only) links `libNAME.so`, or `libNAME.a` without one, as `-lNAME`
 after all objects; `c` is libc. `module.native.json` records its name, path and
 SHA-256 under `link_libraries`. The file is not copied: the loader reads the
 system's own one. With a `[permissions]` table, `--foreign-object`,
 `--foreign-bitcode` and `--link-library` need `extern` for `project` (E410), called
-or not, because native code can run as it loads. Archive object members must match the native ELF target; thin
-archives, bitcode and malformed archives are rejected. Unsupported engines reject declarations and
+or not, because native code can run as it loads. Each object, including every
+archive object member, must match the native target. Linux accepts ELF
+relocatables. macOS accepts thin arm64 or x86_64 Mach-O relocatables with
+a macOS build version. Thin archives, bitcode and malformed archives are
+rejected as `--foreign-object` inputs. Unsupported engines reject declarations and
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted
 for the whole process, including constructors and interposition. Same-runtime

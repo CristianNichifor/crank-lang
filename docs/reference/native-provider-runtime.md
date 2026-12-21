@@ -57,7 +57,7 @@ The generated `module.imports.h` declares the exact typed descriptor and include
 an emitted ABI header. Runtime emission and that copy use the same header
 snapshot. `module.native.json` records ABI version, descriptor symbols, ABI-header
 hash, ordered object inputs/hashes and actual link commands. Inputs use validated
-ELF-object staging and change checks; there is no dynamic symbol lookup or
+native object staging and change checks; there is no dynamic symbol lookup or
 implicit object discovery. Changed provider objects change the link receipt;
 unchanged generated units can still reuse their content-addressed native cache.
 

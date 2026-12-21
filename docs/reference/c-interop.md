@@ -8,7 +8,8 @@ guarantees to C.
 
 ## Build the example
 
-From the repository root on a supported Linux native ELF host, with Clang:
+Run these commands from the repository root with Clang on Linux or on an
+arm64 or x86_64 Mac.
 
 ```sh
 mkdir -p outputs/native-c-interop-inputs
@@ -41,7 +42,7 @@ ar rcs outputs/native-c-buffers-inputs/libbytes.a \
 
 It prints `510` and `258`. The archive is passed as one ordered link input and
 staged whole; its members are not extracted or reordered by the compiler. Every
-nonmetadata member must be a matching native Linux ELF relocatable object.
+nonmetadata member must be a relocatable object for the native target.
 Regular GNU and BSD archives are supported; thin archives are rejected. Every
 member is format-checked, including members the linker may not select. The
 archive is trusted native input; constructors in selected members execute as
@@ -285,13 +286,21 @@ Worked examples, with `qsort`: `tests/test_c_types.py`.
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports
 require at least one explicit native input or system library. The Python build API takes the same
-ordered inputs through `foreign_objects=`. Paths are object/archive inputs, not
-linker flags. Accepted inputs are regular `.o` files with a matching native Linux
-ELF relocatable (`ET_REL`) header, class, machine and byte order, or regular GNU
-and BSD `.a` archives whose nonmetadata members all satisfy that ELF check. Thin
-archives, shared libraries, LLVM bitcode and cross-architecture objects are
-unsupported. Shared outputs normally require position-independent C objects
-(`-fPIC`).
+ordered inputs through `foreign_objects=`. Supply regular `.o` files or regular
+GNU or BSD `.a` archives. Every object must match the host, including each
+nonmetadata archive member.
+
+- Linux requires an ELF relocatable (`ET_REL`) with matching class, machine
+  and byte order.
+- macOS accepts thin 64-bit little-endian Mach-O relocatables (`MH_OBJECT`)
+  for the host CPU (arm64 or x86_64). Use Clang C objects with a macOS
+  `LC_BUILD_VERSION` command. The compiler checks the load commands and
+  section and table bounds. The linker resolves symbols and relocations.
+  Universal binaries, iOS objects and other CPU subtypes are rejected.
+
+Thin archives, shared libraries, LLVM bitcode and cross-architecture objects
+are unsupported as `--foreign-object` inputs. Use position-independent C
+objects (`-fPIC`) for shared outputs.
 
 The build resolves each input path, hashes its bytes with SHA-256, copies it into
 private staging, verifies the staged hash and links the staged copy. It rechecks

@@ -369,10 +369,11 @@ runs as four shards (`PLATFORM_UNIT_SHARD`).
 Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 "possible bug" still need a look):
 
-- The native back end links for Linux ELF: foreign objects, `--link-library c`
-  (looks for `libc.so`), `clang -shared -nostdlib` and
-  Mach-O symbol names all differ, and `bindgen` knows integer sizes only for
-  64-bit Linux.
+- Native macOS builds accept matching arm64 or x86_64 Mach-O objects and
+  regular archives. `tests/test_macho_objects.py` builds and runs a native
+  executable with each input and checks its link receipt. `--link-library c`
+  uses the SDK's `libSystem.tbd`. Linux-specific ELF symbol and linker checks
+  still require a Linux host.
 - Explicit `--native-lto thin` and `--native-lto full` use `ld64.lld` on macOS.
   Automatic release builds keep the system linker and compile one C unit.
   Tests specific to the ELF linker still need an ELF host.

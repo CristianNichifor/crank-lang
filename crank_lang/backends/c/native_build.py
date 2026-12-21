@@ -604,15 +604,17 @@ def foreign_object_inputs(paths):
     """
     import platform
     import sys
+    if paths and sys.platform == "darwin":
+        return _macho_object_inputs(paths, platform.machine())
     machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
                 "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
     if paths and (not sys.platform.startswith("linux") or platform.machine() not in machines):
-        raise ValueError("Foreign objects require a supported Linux native ELF target")
+        raise ValueError("Foreign objects require a supported Linux native ELF or macOS Mach-O target")
     return _object_inputs(paths, machines.get(platform.machine()), _validate_native_elf)
 
 
 def _macho_object_inputs(paths, arch):
-    """Experimental Darwin client path. Do not select by host until native parity is verified."""
+    """A native Darwin link accepts only thin objects matching the host CPU."""
     from crank_lang.backends.c.macho_objects import validate
     cpus = {"x86_64": (0x01000007, 3), "arm64": (0x0100000c, 0)}
     if arch not in cpus:
