@@ -261,7 +261,8 @@ class ModuleStoreTests(unittest.TestCase):
 
     def test_typed_channels_need_no_whole_program_fallback(self):
         self.assertEqual(alone(ROOT / "tests/pass/sync-channel-typed.crk"), "ok")
-        for suffix, code in (("record", "E223"), ("float", "E223"), ("type", "E361")):
+        self.assertEqual(alone(ROOT / "tests/pass/sync-float.crk"), "ok")
+        for suffix, code in (("record", "E223"), ("string", "E223"), ("type", "E361")):
             with self.subTest(suffix):
                 path = ROOT / f"tests/reject/sync-channel-{suffix}.crk"
                 expected = whole(path)[0]

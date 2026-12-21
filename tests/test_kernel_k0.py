@@ -25,7 +25,8 @@ SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz clzll constant_p ctz ctzll frame_address memchr memcpy memmove
     mul_overflow offsetof popcount popcountll sqrt sqrtf sub_overflow trap trunc unreachable""".split())
 # Named only behind __has_builtin, __clang__ or __wasm__.
-GUARDED_BUILTINS = frozenset("assume elementwise_sqrt reduce_and rotate shufflevector wasm_memory_grow wasm_memory_size".split())
+GUARDED_BUILTINS = frozenset("""assume elementwise_add_sat elementwise_sub_sat elementwise_sqrt reduce_and rotate
+    shufflevector wasm_memory_grow wasm_memory_size""".split())
 
 
 def build(source, output, *extra, target="native"):
@@ -487,8 +488,23 @@ class PortableBuiltinTests(unittest.TestCase):
                 names -= {"wasm_memory_atomic_wait", "wasm_memory_atomic_notify"}
             named |= names
         self.assertEqual(named - GCC_BUILTINS - GUARDED_BUILTINS, set(), "GCC has no such builtin, or its name is missing here")
-        for name in ("assume", "elementwise_sqrt", "reduce_and", "rotate", "shufflevector"):
+        for name in GUARDED_BUILTINS:
             self.assertNotIn(name, GCC_BUILTINS)
+
+    def test_saturating_vectors_have_a_plain_c_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = ROOT / "tests/pass/simd-saturating.crk"
+            result = subprocess.run([sys.executable, ROOT / "crank", "build", source, "--target", "native",
+                                     "--native-simd", "-o", folder], capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            module = Path(folder) / "module.c"
+            emitted = module.read_text()
+            plain = subprocess.run(["clang", "-E", "-P", "-U__clang__", module], check=True,
+                                   capture_output=True, text=True, timeout=60).stdout
+            for op in ("add", "sub"):
+                builtin = f"__builtin_elementwise_{op}_sat"
+                self.assertIn(f"#if __has_builtin({builtin})", emitted)
+                self.assertNotIn(builtin, plain)
 
     def test_worker_atomics_are_only_visible_to_threaded_wasm32(self):
         header = ROOT / "runtime/c/c_wasm_tasks.h"
