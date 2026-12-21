@@ -60,8 +60,9 @@ class MainWorkloadTests(unittest.TestCase):
             self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
 
     def test_worker_programs_select_both_wasm_suites(self):
-        for name in ('spawn_batch', 'spawn_float'):
-            path = f'tools/checks/wasm_thread_probe/{name}.crk'
+        for path in ('tools/checks/wasm_thread_probe/spawn_batch.crk',
+                     'tools/checks/wasm_thread_probe/spawn_float.crk',
+                     'tests/fixtures/work-team.crk'):
             with self.subTest(path=path):
                 self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
 
