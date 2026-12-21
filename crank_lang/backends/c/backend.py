@@ -272,6 +272,7 @@ class CBackend(NativeBoundsFacts):
     _native_vector_compare_widths = ()
     _native_simd_int = False
     _native_simd = False
+    _native_vectors_emitted = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, borrowed_dispatch=None, whole=False, experimental_narrow_add=False,
@@ -1477,6 +1478,7 @@ class CBackend(NativeBoundsFacts):
 
     def native_vector_inputs(self, ctype, *inputs, select_lanes=None):
         # Keep the aggregate ABI. Never alias lane storage through a vector pointer.
+        self._native_vectors_emitted = True
         vector = self.fresh("vector")
         # Clang's per-lane conditional operator requires an extended vector.
         layout = f"ext_vector_type({select_lanes})" if select_lanes else "vector_size(16)"
@@ -4472,6 +4474,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("native_simd must be a bool")
     experimental = (experimental_simd or experimental_narrow_compare or experimental_wide_compare
                     or experimental_add32 or experimental_add64 or experimental_simd_int)
+    explicit_native_simd = native_simd is True
     if target == "native" and emit is None and profile == "hosted":
         machine = platform.machine().lower()
         supported_simd = machine in {"x86_64", "amd64", "aarch64", "arm64"}
@@ -4588,6 +4591,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    emitter._explicit_native_simd = explicit_native_simd
     emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
     if _network_pipes is not None:
@@ -5023,10 +5027,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The flag is part of every object's compile command, so it is part of
     # every object cache key; the default stays a portable build.
     native_common += target_cpu_option(target_cpu, target, optimize)
-    # Record the public mode or the individual probe switches in every
-    # object key, including units whose generated C happens to be identical.
+    # Keep explicit SIMD selections and probes in the compile facts and cache
+    # keys. Automatic selection with no vector emission can share scalar objects.
     if emitter._native_simd:
-        native_common.append("-DUNI_NATIVE_SIMD=1")
+        if emitter._explicit_native_simd or emitter._native_vectors_emitted:
+            native_common.append("-DUNI_NATIVE_SIMD=1")
     else:
         if 8 in emitter._native_vector_add_widths:
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")

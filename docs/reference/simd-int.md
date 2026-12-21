@@ -69,8 +69,8 @@ Use `--scalar` or `--no-native-simd` to select scalar lowering.
 `--target native` build on x86-64 or AArch64 without `--emit c`.
 Both modes work in debug and release builds and can share an output
 directory because their native object cache keys are distinct.
-The compile flags in `build.json` record `-DUNI_NATIVE_SIMD=1` for
-native SIMD lowering.
+The compile flags in `build.json` record `-DUNI_NATIVE_SIMD=1` when
+the build emits native vectors or explicitly requests native SIMD.
 
 ## Direct Wasm SIMD
 
