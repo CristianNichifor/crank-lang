@@ -1,6 +1,7 @@
 module core.work
 
 import "base:atomic"
+import "base:cleanup"
 
 // The low 32 bits count claimed indices. Setting bit 32 closes admission
 // without losing the exact prefix length, even when count is the largest u32.
@@ -55,6 +56,35 @@ export fn claimed(jobs: ref Batch) -> u32 {
     let n = atomic.load(jobs.cursor, atomic.MemoryOrder.sequentially_consistent)
     if n >= 4294967296 { return (n - 4294967296) as u32 }
     return n as u32
+}
+
+/// Reusable authority for batches scheduled by an existing executor.
+pub type Team { private executor: task.Executor }
+impl cleanup.Cleanup for Team {
+    fn cleanup(self: mut Self) {}
+}
+
+/// One generation of a team. Workers may borrow its jobs until they join.
+pub type Pending { jobs: Batch, private owner: Team }
+
+export fn team(scheduling: task.Executor) -> Team {
+    return Team { executor: scheduling }
+}
+
+export fn executor(owner: ref Team) -> task.Executor {
+    return owner.executor
+}
+
+/// Move a fresh, validated batch and the team into the current task scope.
+export fn submit(owner: Team, plan: Batch) -> Pending {
+    let jobs = Batch { cursor: atomic.cell(u64, 0), count: plan.count, grain: plan.grain }
+    return Pending { jobs: move jobs, owner: move owner }
+}
+
+/// Recover the team after all workers borrowing this submission have joined.
+export fn finish(pending: Pending) -> Team {
+    let Pending { jobs, owner } = move pending
+    return move owner
 }
 
 fn refused() -> bool {

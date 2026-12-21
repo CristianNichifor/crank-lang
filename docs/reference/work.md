@@ -68,3 +68,35 @@ sizes, run the [worker fixture](../../tools/checks/wasm_thread_probe/spawn_batch
 ./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_batch.crk --workers 8
 ./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_batch.crk --workers 8 --wasm-backend direct
 ```
+
+## Reusing a scoped team
+
+Create a team with `work.team(executor)` and pass `work.executor(ref team)`
+to the task scope. Prepare a batch with `work.batch(count, grain)` before
+moving the team or lending outputs. Invalid grain leaves the team and
+caller-owned storage available.
+
+Inside the scope, bind `let pending = work.submit(move team, move plan)`.
+The team has one active submission because submission moves its owner.
+Workers borrow `ref pending.jobs` and take ordinary task loans on
+caller-owned inputs and outputs. A new submission starts with a fresh
+claim cursor. The team and pending submission stay on the caller.
+
+Cancel admission with `work.cancel(ref pending.jobs)`. Workers finish any
+chunks they already hold. Join their ordinary task handles before reading
+their output or recovering the team with `work.finish(move pending)`.
+The task checker rejects recovery while any worker still borrows the
+submission. Use the recovered team for a new plan in the same scope.
+If a submission stays pending at scope exit, the ordinary task scope
+drains its workers before releasing local storage.
+
+Use disjoint slices or other independently proven outputs. A claim
+reserves work indices and the ordinary borrow checker determines which
+output storage each worker can write. With `join_all`, scope exit drains
+all workers and reports unhandled task failures in spawn order. Keep
+per-input failures in caller-owned slots if a worker processes several
+inputs and the first failing input matters.
+
+The [team fixture](../../tests/fixtures/work-team.crk) cancels and drains
+one runtime-sized submission, then reuses that team for a second
+submission in the same scope.

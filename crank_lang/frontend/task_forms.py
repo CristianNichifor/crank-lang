@@ -12,7 +12,8 @@ from copy import deepcopy
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.closures import is_ref_fn_param
 from crank_lang.frontend.error_handlers import _bundled_module
-from crank_lang.frontend.frontend import BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host
+from crank_lang.frontend.traits import source_name
+from crank_lang.frontend.frontend import core_module_path, BOOL, NUMBERS, TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, VOID, Fault, Node, Ty, is_host
 
 CANCELLED = "task cancelled"
 DEADLINE = "deadline exceeded"
@@ -192,6 +193,7 @@ def _requests(statement):
 class _Scope:
     def __init__(self, name, fail_fast, flag, outer):
         self.name, self.fail_fast, self.flag, self.outer = name, fail_fast, flag, outer
+        self.submissions = set()  # scoped core:work submissions
         self.numbers = {}  # handle name -> the number of its spawn in the program
         self.handles = {}  # handle name -> joined explicitly; insertion order is spawn order
         self.fallible = []  # per top-level spawn, in order: whether its callee can fail
@@ -223,6 +225,10 @@ class _Scope:
             scope = scope.outer
         return names
 
+    def submission_scope(self, name):
+        if name in self.submissions: return self
+        return self.outer.submission_scope(name) if self.outer is not None else None
+
     def owns(self, name):
         """Whether name is a scope or a handle of this block or of one around it."""
         return name == self.name or name in self.handles or (self.outer is not None and self.outer.owns(name))
@@ -242,6 +248,10 @@ class _Rewriter:
     def __init__(self, program):
         self.program = program
         self.functions = {n.value: n for n in program.children if n.kind == "fn"}
+        self.team_operations = {
+            name: source_name(name) for name, function in self.functions.items()
+            if source_name(name) in {"submit", "finish"} and core_module_path(function.token) == "work"
+        }
         self.methods = {}  # name of a trait method -> its bodies: the type that picks one is not known yet
         for name, function in self.functions.items():
             if "trait_impl" in function.attrs: self.methods.setdefault(name.rsplit("__", 1)[-1], []).append(function)
@@ -302,6 +312,14 @@ class _Rewriter:
             if top and scope is not None and scope.parallel and not spawn_bind:
                 statement.attrs["task_wait"] = scope.parallel  # every pending task ends before any later statement can exit
                 scope.parallel = []
+            if statement.kind == "bind" and self.team_operation(statement.children[0]) == "submit":
+                if scope is None or not top or statement.attrs["mutable"]:
+                    raise Fault("E303", "work.submit requires a let binding at the top level of a task_scope", statement.token)
+                call = statement.children[0]
+                call.children[1:] = [self.expression(arg, scope, top) for arg in call.children[1:]]
+                scope.submissions.add(statement.value)
+                call.attrs["team_scope_checked"] = True
+                continue
             if statement.kind == "expr" and _task_call(statement.children[0], "request_cancel", 1):
                 body[index], after[index] = self.request_cancel(statement, scope)
                 if "task_wait" in statement.attrs: body[index].attrs["task_wait"] = statement.attrs["task_wait"]
@@ -511,7 +529,32 @@ class _Rewriter:
         name = self.helper("__task_live_deadline", [("clock", TIME_CLOCK), ("deadline", Ty("i64"))], TASK_CANCEL, body)
         return Node("call", token, children=[Node("name", token, name), clock, deadline])
 
+    def team_operation(self, node):
+        if node.kind != "call" or node.attrs.get("team_scope_checked") or node.children[0].kind != "name": return None
+        return self.team_operations.get(node.children[0].value)
+
     def expression(self, node, scope, top):
+        if node.attrs.get("team_scope_checked"): return node  # The IR cleanup pass checks the lowered program again.
+        if self.team_operation(node) == "finish":
+            operand = node.children[1] if len(node.children) == 2 else None
+            pending = operand.children[0] if operand is not None and operand.kind == "prefix" and operand.value == "move" else None
+            if (scope is None or not top or self.conditional or pending is None
+                    or pending.kind != "name" or pending.value not in scope.submissions):
+                raise Fault("E303", "work.finish consumes a submission in its enclosing task_scope", node.token)
+            node.attrs["team_scope_checked"] = True
+            return node
+        if self.team_operations and node.kind == "name" and node.value in self.team_operations:
+            raise Fault("E303", "Use work.submit and work.finish on a named submission in its task_scope", node.token)
+        if scope is not None:
+            if node.kind == "prefix" and node.value == "ref":
+                field = node.children[0]
+                if (field.kind == "member" and field.value == "jobs" and field.children[0].kind == "name"
+                        and scope.submission_scope(field.children[0].value) is not None):
+                    return node  # The ordinary origins pass checks every worker loan of the field.
+            if node.kind == "name" and scope.submission_scope(node.value) is not None:
+                raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
+                            "Borrow its jobs by ref or restore the team with work.finish(move submission).")
+
         if _task_call(node, "never_cancelled", 0): return self.never_cancelled(node.token)
         if _task_call(node, "sequential", 0): return self.sequential(node.token)
         if _task_call(node, "parallel", 1): return self.parallel(node.token, self.expression(node.children[1], scope, top))

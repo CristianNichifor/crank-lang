@@ -1,0 +1,11 @@
+// expect: E304
+import "core:work"
+
+fn process(owner: ref work.Team) {}
+
+fn main() -> task.Error!void {
+    let owner = work.team(task.sequential())
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let worker = try spawn group, process(ref owner)
+    }
+}
