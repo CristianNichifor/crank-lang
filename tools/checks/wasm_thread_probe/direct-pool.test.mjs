@@ -74,7 +74,7 @@ test('only the claimed caller can enter main and each peer must match the publis
 
 // Controlled endpoints take real instance and stack claims, then withhold
 // work or corrupt the completion. Leave the production caller unchanged.
-async function withHeldPeers(mode, check) {
+async function withHeldPeers(mode, check, expected = 8) {
     const original = threads.Worker;
     const peers = [];
     let memory;
@@ -107,7 +107,7 @@ async function withHeldPeers(mode, check) {
     syncBuiltinESMExports();
     try {
         await check(() => new Int32Array(memory.buffer));
-        assert.equal(peers.length, 8);
+        assert.equal(peers.length, expected);
         assert(peers.every(worker => worker.threadId === -1));
     } finally {
         threads.Worker = original;
@@ -132,6 +132,15 @@ test('caller trap cancels every pending ticket, then joins actual thread exits',
             assert.equal(ticket & 7, 3);
         }
     }));
+
+test('a caller trap in the queue closes outstanding claims and cancels the peer', () =>
+    withHeldPeers('hold', async snapshot => {
+        await assert.rejects(execute(load('queued-trap'), 1), WebAssembly.RuntimeError);
+        const words = snapshot();
+        assert.equal(words[page / 4 + 1] & 7, 3);
+        assert(words[4] > 0 && words[4] <= page);
+        assert.equal(words[3], page);
+    }, 1));
 
 test('completion from a different generation never releases the group', () =>
     withHeldPeers('stale', async snapshot => {
