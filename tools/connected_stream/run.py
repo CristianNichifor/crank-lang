@@ -908,6 +908,12 @@ def prepare_session(args, path, session, request):
     if args.network:
         if os.name == 'nt' and args.backend in ('wasm', 'direct-wasm'):
             handles = (0, 1)
+            if clock:
+                if __package__:
+                    from ._node_pipes import NodeNetworkPipes
+                else:
+                    from _node_pipes import NodeNetworkPipes
+                pipes = NodeNetworkPipes(session, overlapped=args.poll_peers)
         else:
             pipes = NetworkPipes(session, overlapped=os.name == 'nt' and args.poll_peers)
             handles = pipes.handles

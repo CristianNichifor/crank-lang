@@ -48,6 +48,7 @@ class NetworkAdapterTests(unittest.TestCase):
             assert.equal(plain.write_cancel(0, 4, 26n), 4);  // deterministic clock
             assert.equal(plain.write_cancel(0, 4, 25n), -2); // deadline now
             assert.equal(plain.write_cancel(0, 4, 27n), -1); // no timed provider
+            assert.equal(plain.read_cancel(0, 4, 27n), -1);
             const guest = await load({monotonic_ns: clock, network: {...grant,
                 readUntil(data, until) {
                     assert.equal(until, 11n);

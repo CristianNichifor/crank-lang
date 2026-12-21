@@ -186,9 +186,8 @@ stream callbacks supply no network authority.
 Live deadlines use additional synchronous `readUntil(bytes, until)` and
 `writeUntil(bytes, until)` callbacks. The absolute deadline `until` is a
 BigInt in the same clock domain as `monotonic_ns()`. Missing callbacks
-fail that operation. On POSIX, `crank-stream --network --clock` provides
-both callbacks using nonblocking private pipes. The Windows pipe
-launcher currently supports ordinary and test-clock transfers only.
+fail that operation. On POSIX and Windows, `crank-stream --network --clock`
+provides both callbacks using nonblocking private pipes.
 
 The adapter validates the guest range and passes a temporary
 `Uint8Array` to each transfer callback. A read fills the array and

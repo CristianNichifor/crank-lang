@@ -70,7 +70,9 @@ Add `--clock` with `--network` to grant the guest the clock effect,
 including clock reads and sleep. This lets a guest set a monotonic
 [task deadline](../../docs/reference/net.md#cancellation-and-deadlines)
 on an exact socket transfer. A project with a permissions table must
-also allow `clock`. The launcher keeps its separate session timeout.
+also allow `clock`. On Windows, both Node-hosted Wasm engines use private
+nonblocking byte pipes when the launcher grants the clock. The launcher
+keeps its separate session timeout.
 
 ## Several connections in one guest
 

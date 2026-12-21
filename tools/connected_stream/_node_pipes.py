@@ -1,0 +1,78 @@
+"""Private byte pipes with synchronous, nonblocking stdio on the Node ends."""
+import _winapi
+from asyncio.windows_utils import PipeHandle
+from contextlib import ExitStack
+import msvcrt
+import os
+import subprocess
+from uuid import uuid4
+
+
+PIPE_ACCESS_OUTBOUND = 2
+PIPE_NOWAIT = 1
+PIPE_REJECT_REMOTE_CLIENTS = 8
+FILE_WRITE_ATTRIBUTES = 0x100
+
+
+def _file(resources, handle, mode):
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_NOINHERIT)
+    except BaseException:
+        _winapi.CloseHandle(handle)
+        raise
+    try:
+        return resources.enter_context(os.fdopen(fd, mode, buffering=0))
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _pipe(resources, *, guest_reads, overlapped):
+    # Use the client end for the guest so its access rights and wait mode
+    # can be set independently of the relay's server end.
+    direction = PIPE_ACCESS_OUTBOUND if guest_reads else _winapi.PIPE_ACCESS_INBOUND
+    access = (_winapi.GENERIC_READ | FILE_WRITE_ATTRIBUTES if guest_reads
+              else _winapi.GENERIC_WRITE)
+    flags = _winapi.FILE_FLAG_FIRST_PIPE_INSTANCE
+    if overlapped:
+        flags |= _winapi.FILE_FLAG_OVERLAPPED
+    name = rf'\\.\pipe\crank-stream-{uuid4()}'
+    with ExitStack() as raw:
+        host = _winapi.CreateNamedPipe(name, direction | flags, PIPE_REJECT_REMOTE_CLIENTS,
+                                       1, 8192, 8192, 0, _winapi.NULL)
+        raw.callback(_winapi.CloseHandle, host)
+        guest = _winapi.CreateFile(name, access, 0, _winapi.NULL, _winapi.OPEN_EXISTING, 0, _winapi.NULL)
+        raw.callback(_winapi.CloseHandle, guest)
+        # As in asyncio.windows_utils.pipe, connect after opening the client.
+        _winapi.ConnectNamedPipe(host, overlapped=True).GetOverlappedResult(True)
+        _winapi.SetNamedPipeHandleState(guest, PIPE_NOWAIT, None, None)
+
+        # Duplicate into each owning wrapper so setup failure always closes
+        # the original and any already converted handle.
+        process = _winapi.GetCurrentProcess()
+
+        def duplicate(handle):
+            return _winapi.DuplicateHandle(process, handle, process, 0, False,
+                                           _winapi.DUPLICATE_SAME_ACCESS)
+
+        guest_file = _file(resources, duplicate(guest), 'rb' if guest_reads else 'wb')
+        host_copy = duplicate(host)
+        if overlapped:
+            host_file = resources.enter_context(PipeHandle(host_copy))
+        else:
+            host_file = _file(resources, host_copy, 'wb' if guest_reads else 'rb')
+        return host_file, guest_file
+
+
+class NodeNetworkPipes:
+    def __init__(self, resources, *, overlapped):
+        self.into_guest, self.reader = _pipe(resources, guest_reads=True, overlapped=overlapped)
+        self.from_guest, self.writer = _pipe(resources, guest_reads=False, overlapped=overlapped)
+
+    def launch(self, argv, folder):
+        child = subprocess.Popen([*argv, '--windows-nowait'], cwd=folder,
+                                 stdin=self.reader, stdout=self.writer, close_fds=True)
+        self.reader.close()
+        self.writer.close()
+        child.stdin, child.stdout = self.into_guest, self.from_guest
+        return child

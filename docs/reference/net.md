@@ -132,7 +132,7 @@ later `task.request_cancel` in another task.
 | Launcher or adapter | Live monotonic deadline |
 | --- | --- |
 | POSIX `crank-stream` | All four engines bound the wait. |
-| Windows `crank-stream` | Native and interpreter bound the wait. Hosted Wasm returns `ReadFailed` or `WriteFailed` before transfer. |
+| Windows `crank-stream` | All four engines bound the wait. |
 | WASI Preview 1 socket | Both Wasm backends bound the wait with the Wasmtime socket runner or a host that supports socket polling and nonblocking transfers. |
 
 See the [stalled frame fixture](../../tests/fixtures/stream-net-wait.crk)
