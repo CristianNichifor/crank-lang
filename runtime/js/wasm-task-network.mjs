@@ -1,4 +1,5 @@
-import {closeSync, fstatSync, readSync, writeSync} from 'node:fs';
+import {join} from 'node:path';
+import {closeSync, fstatSync, readdirSync, rmdirSync, readSync, writeSync} from 'node:fs';
 import {operationCancellation} from './wasm-task-cancel.mjs';
 
 const available = 0, claimed = 1, closed = 2;
@@ -6,15 +7,17 @@ const state = 0, readBusy = 1, writeBusy = 2;
 const invalid = -1;
 const transferLimit = 65536;
 
-export function openNetwork(reader, writer, windowsNowait) {
+export function openNetwork(reader, writer, windowsNowait, ready) {
     const windows = process.platform === 'win32';
     const privateFd = fd => Number.isInteger(fd) && fd >= 3 && fd <= 0x7fffffff;
-    const valid = windows ? windowsNowait && reader === 0 && writer === 1
-        : !windowsNowait && privateFd(reader) && privateFd(writer) && reader !== writer;
-    if (!valid || ![reader, writer].every(fd => fstatSync(fd).isFIFO()))
+    // The Windows launcher supplies private PIPE_NOWAIT stdio handles.
+    // Node does not classify these named pipes as POSIX FIFOs.
+    const valid = windows ? windowsNowait && ready && reader === 0 && writer === 1
+        : !windowsNowait && !ready && privateFd(reader) && privateFd(writer) && reader !== writer;
+    if (!valid || (!windows && ![reader, writer].every(fd => fstatSync(fd).isFIFO())))
         throw new Error('invalid preconnected worker pipe grant');
     const words = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
-    const network = {reader, writer, words, windowsNowait};
+    const network = {reader, writer, words, windowsNowait, ready};
     return {network, dispose: () => close(network)};
 }
 
@@ -31,7 +34,7 @@ function close({words, reader, writer}) {
 export function networkImports(memory, network, laneCancelled) {
     // All instances in one invocation share the claim and one operation
     // slot per direction. The launcher owns the socket and passes its pipe ends.
-    const {words, reader, writer, windowsNowait} = network ?? {};
+    const {words, reader, writer, windowsNowait, ready} = network ?? {};
 
     function transfer(pointer, count, reading, token) {
         if (!words || Atomics.load(words, state) !== claimed) return invalid;
@@ -53,8 +56,24 @@ export function networkImports(memory, network, laneCancelled) {
                 const stopped = cancellation.status();
                 if (stopped) return stopped === -2 ? -2 : invalid;
                 try {
-                    const result = reading ? readSync(reader, bytes) : writeSync(writer, bytes);
-                    if (reading || result || !windowsNowait) return result;
+                    if (reading && ready) {
+                        // Only the holder of readBusy can consume a published
+                        // count. A timeout leaves the entry for the next read.
+                        const [entry] = readdirSync(ready);
+                        if (entry !== undefined) {
+                            const available = Number(entry);
+                            if (!Number.isSafeInteger(available) || available < 0) return invalid;
+                            if (!available) return 0;
+                            const status = cancellation.status();
+                            if (status) return status === -2 ? -2 : invalid;
+                            const received = readSync(reader, bytes.subarray(0, available));
+                            rmdirSync(join(ready, entry));
+                            return received;
+                        }
+                    } else {
+                        const result = reading ? readSync(reader, bytes) : writeSync(writer, bytes);
+                        if (reading || result || !windowsNowait) return result;
+                    }
                 } catch (error) {
                     if (reading && error.code === 'EPIPE') return 0;
                     if (error.code === 'EINTR') continue;

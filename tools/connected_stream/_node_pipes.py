@@ -65,14 +65,56 @@ def _pipe(resources, *, guest_reads, overlapped):
 
 
 class NodeNetworkPipes:
-    def __init__(self, resources, *, overlapped):
+    def __init__(self, resources, *, overlapped, readiness=None):
+        self.readiness = readiness
+        self.resources = resources
         self.into_guest, self.reader = _pipe(resources, guest_reads=True, overlapped=overlapped)
         self.from_guest, self.writer = _pipe(resources, guest_reads=False, overlapped=overlapped)
 
     def launch(self, argv, folder):
+        if self.readiness is not None:
+            self.readiness.mkdir()
+            argv = [*argv, '--windows-network-ready', self.readiness]
         child = subprocess.Popen([*argv, '--windows-nowait'], cwd=folder,
                                  stdin=self.reader, stdout=self.writer, close_fds=True)
-        self.reader.close()
+        if self.readiness is None:
+            self.reader.close()
+        else:
+            # Node workers can block on synchronous stdio reads even on a
+            # PIPE_NOWAIT handle. Only peek here. The guest owns every byte.
+            from threading import Thread
+            import time
+
+            def monitor():
+                try:
+                    handle = msvcrt.get_osfhandle(self.reader.fileno())
+                    while child.poll() is None:
+                        # Publish one stable count ahead of a read. No other
+                        # consumer drains this pipe, and the guest removes
+                        # the entry only after consuming the advertised data.
+                        if not any(self.readiness.iterdir()):
+                            try:
+                                available, _ = _winapi.PeekNamedPipe(handle, 0)
+                            except OSError as error:
+                                available = 0 if error.winerror in (109, 232, 233) else -1
+                            else:
+                                if not available:
+                                    time.sleep(0.001)
+                                    continue
+                            (self.readiness / str(available)).mkdir()
+                        time.sleep(0.001)
+                finally:
+                    # Unblock the relay if it is still writing at guest exit.
+                    self.reader.close()
+
+            watcher = Thread(target=monitor)
+            try:
+                watcher.start()
+            except BaseException:
+                child.kill()
+                child.wait()
+                raise
+            self.resources.callback(watcher.join)
         self.writer.close()
         child.stdin, child.stdout = self.into_guest, self.from_guest
         return child

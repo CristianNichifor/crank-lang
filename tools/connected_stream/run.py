@@ -991,7 +991,8 @@ def prepare_session(args, path, session, request):
                     from ._node_pipes import NodeNetworkPipes
                 else:
                     from _node_pipes import NodeNetworkPipes
-                pipes = NodeNetworkPipes(session, overlapped=args.poll_peers)
+                pipes = NodeNetworkPipes(session, overlapped=args.poll_peers,
+                                         readiness=Path(tmp) / 'network-ready' if workers is not None else None)
         else:
             pipes = NetworkPipes(session, overlapped=os.name == 'nt' and args.poll_peers)
             handles = pipes.handles

@@ -1,5 +1,5 @@
 """A worker TCP grant is affine and a timed transfer can resume in the caller."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import os
 import shutil
@@ -24,6 +24,26 @@ def command(backend, peer, *grants, source=SOURCE):
             '--workers', '2', '--connect', peer, '--peer', peer, '--timeout', '15', *grants]
 
 
+@contextmanager
+def worker_host(cmd, *, cwd=None):
+    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
+        try:
+            yield host
+        except Exception as exc:
+            # Early EOF can mask an error raised by the guest launcher.
+            try:
+                _, err = host.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                host.kill()
+                _, err = host.communicate()
+            if err:
+                exc.add_note(err.decode(errors='replace'))
+            raise
+        finally:
+            if host.poll() is None:
+                host.kill()
+
+
 @unittest.skipUnless(NODE and sys.platform in ('linux', 'darwin', 'win32'), 'requires a supported Node host')
 class WasmWorkerNetworkTests(unittest.TestCase):
     def test_deadline_reports_prefix_and_preserves_connection_and_sibling(self):
@@ -34,23 +54,19 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                 server.listen(1)
                 server.settimeout(35)
                 cmd = command(backend, peer, '--network', '--clock', '--read-file', 'payload')
-                with subprocess.Popen(cmd, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
-                    try:
-                        with server.accept()[0] as client:
-                            client.settimeout(15)
-                            client.sendall(b'!ab')
-                            # Hold the last two bytes until the timed worker
-                            # receive reports its prefix and file sibling result.
-                            self.assertEqual(receive(client, 3), b'abf')
-                            client.sendall(b'cd')
-                            client.shutdown(socket.SHUT_WR)
-                            self.assertEqual(receive(client, 4), b'abcd')
-                            self.assertEqual(client.recv(1), b'')
-                        out, err = host.communicate(timeout=15)
-                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
-                    finally:
-                        if host.poll() is None:
-                            host.kill()
+                with worker_host(cmd, cwd=folder) as host:
+                    with server.accept()[0] as client:
+                        client.settimeout(15)
+                        client.sendall(b'!ab')
+                        # Hold the last two bytes until the timed worker
+                        # receive reports its prefix and file sibling result.
+                        self.assertEqual(receive(client, 3), b'abf')
+                        client.sendall(b'cd')
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertEqual(receive(client, 4), b'abcd')
+                        self.assertEqual(client.recv(1), b'')
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
 
     def test_write_half_progresses_while_read_half_waits(self):
         self.check_duplex_recovery(deadline=True)
@@ -66,25 +82,21 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                 server.settimeout(35)
                 cmd = command(backend, peer, '--network', '--clock',
                               source=SOURCE.with_name('stream-net-duplex-wait.crk'))
-                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
-                    try:
-                        with server.accept()[0] as client:
-                            client.settimeout(15)
-                            # In cancellation mode, have the prefix queued
-                            # when the worker enters the interruptible read.
-                            client.sendall(b'd' if deadline else b'cab')
-                            self.assertEqual(receive(client, 5), b'ready')
-                            if deadline:
-                                client.sendall(b'ab')
-                            self.assertEqual(receive(client, 2), b'ab')
-                            client.sendall(b'cd')
-                            client.shutdown(socket.SHUT_WR)
-                            self.assertEqual(receive(client, 4), b'abcd')
-                        out, err = host.communicate(timeout=15)
-                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
-                    finally:
-                        if host.poll() is None:
-                            host.kill()
+                with worker_host(cmd) as host:
+                    with server.accept()[0] as client:
+                        client.settimeout(15)
+                        # In cancellation mode, have the prefix queued
+                        # when the worker enters the interruptible read.
+                        client.sendall(b'd' if deadline else b'cab')
+                        self.assertEqual(receive(client, 5), b'ready')
+                        if deadline:
+                            client.sendall(b'ab')
+                        self.assertEqual(receive(client, 2), b'ab')
+                        client.sendall(b'cd')
+                        client.shutdown(socket.SHUT_WR)
+                        self.assertEqual(receive(client, 4), b'abcd')
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
 
     def test_missing_explicit_grants_do_not_reach_peer(self):
         for backend in BACKENDS:
