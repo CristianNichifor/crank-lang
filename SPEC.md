@@ -4521,9 +4521,15 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Protocols must allow that fallback or provide bounded waits.
 - Both Node Wasm worker backends support [independent TCP grants](docs/reference/wasm-workers.md#independent-tcp-grants)
   through the connected stream launcher. Each validated slot has one
-  claim across all instances and stays retired after close. A waiting
-  operation retains its execution lane. A group using these grants
-  requires a worker for every task beyond the caller.
+  claim across all instances and stays retired after close. A group
+  with more tasks than lanes can rotate direct spawns of
+  `net.read_grant_suspending`, `net.write_grant_suspending`,
+  `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
+  Each parked frame retains its loans, deadline and partial progress.
+  Completed transfers are never repeated. All other groups require one
+  lane per task including the caller. A mixed group may read explicitly
+  granted regular files with `fs.read` or `fs.read_at`. A synchronous
+  file read may finish after a socket deadline.
 - On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
   direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
   in an eligible parallel I/O group can release their execution slot while

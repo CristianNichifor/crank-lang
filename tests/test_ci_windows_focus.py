@@ -18,7 +18,7 @@ class WindowsFocusTests(unittest.TestCase):
         baseline, smoke = self.plan('README.md')
         self.assertEqual(smoke, [focus.SMOKE])
         for name in ('windows_native_team', 'windows_new', 'iocp_peers', 'task_file_windows_identity',
-                     'connected_stream', 'net_wait', 'wasm_grant_slots', 'wasm_worker_network'):
+                     'connected_stream', 'net_wait', 'wasm_grant_slots', 'wasm_grants_file', 'wasm_worker_network'):
             self.assertIn(f'tests/test_{name}.py', baseline)
         self.assertNotIn('tests/test_run_folders.py', baseline)
         selected, fixtures = self.plan('tests/test_run_folders.py', 'tests/pass/changed.crk',
@@ -48,13 +48,15 @@ class WindowsFocusTests(unittest.TestCase):
     def test_probe_must_run_even_if_other_tests_pass(self):
         names = ('test_scoped_jobs_drain_cancel_and_retire_partial_startup',
                  'test_two_stalls_and_one_ready_peer',
+                 'test_single_worker_rotates_stalled_grants',
+                 'test_file_and_ready_write_progress_beside_stalled_read',
                  'test_alias_and_wrong_peer_are_rejected',
                  'test_two_instances_cannot_consume_the_same_grant')
         cases = [f'<testcase name="{name}"></testcase>' for name in names]
-        report = ('<testsuite tests="4" failures="0" errors="0" skipped="0">'
+        report = ('<testsuite tests="6" failures="0" errors="0" skipped="0">'
                   + ''.join(cases) + '</testsuite>')
         focus.check_units(report)
-        focus.check_units(report.replace('tests="4"', 'tests="5"'))  # one passing subtest
+        focus.check_units(report.replace('tests="6"', 'tests="7"'))  # one passing subtest
         with self.assertRaisesRegex(ValueError, 'failed'):
             focus.check_units(report.replace('failures="0"', 'failures="1"'))
         for name, case in zip(names, cases):

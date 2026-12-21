@@ -13,10 +13,13 @@ OUT = ROOT / 'outputs/platform'
 ALWAYS = {'test_windows_native_team.py', 'test_iocp_peers.py', 'test_shared_socket_peers.py',
           'test_msvc_emitted_c.py', 'test_net_batch_windows.py', 'test_windows_lto.py',
           'test_parallel_file_reads_cli.py', 'test_parallel_io_cli.py', 'test_connected_stream.py',
-          'test_net_wait.py', 'test_wasm_grant_slots.py', 'test_wasm_worker_network.py'}
+          'test_net_wait.py', 'test_wasm_grant_slots.py', 'test_wasm_grants_file.py',
+          'test_wasm_worker_network.py'}
 REQUIRED_PROBES = (
     'test_scoped_jobs_drain_cancel_and_retire_partial_startup',
     'test_two_stalls_and_one_ready_peer',
+    'test_single_worker_rotates_stalled_grants',
+    'test_file_and_ready_write_progress_beside_stalled_read',
     'test_alias_and_wrong_peer_are_rejected',
     'test_two_instances_cannot_consume_the_same_grant',
 )
