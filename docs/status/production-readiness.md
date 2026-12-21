@@ -51,6 +51,17 @@ for the scope of each criterion.
   workflows passed at `bbb8c6fe`. macOS needs a host run at the same revision.
   Cross-compilation cannot establish platform parity.
 
+## Candidate #273 release evidence
+
+[PR #273](https://github.com/CristianNichifor/crank-lang/pull/273) merged as
+`bbc82361`. Its Git tree `94e3eebc68eca8ccdc246b5d6a627b9f85340423` matches
+nightly `c022f3a1`. All 31 PR checks passed. The supplemental
+[Windows](https://github.com/CristianNichifor/crank-lang/actions/runs/50890333747)
+and [macOS](https://github.com/CristianNichifor/crank-lang/actions/runs/50890339319)
+runs passed all seven jobs. The release checker matched the six PR workflow
+checkout trees and verified the platform reports. These results cover that
+tree only. Subsequent worker and compiler changes require a fresh matrix.
+
 ## Candidate #271 release evidence
 
 [PR #271](https://github.com/CristianNichifor/crank-lang/pull/271) at

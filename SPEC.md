@@ -972,12 +972,16 @@ integer literals, immutable integer bindings and the base's own length.
 It supports addition, subtraction, negation and constant multiplication.
 Within its proof budget it minimizes the endpoint difference over the full
 integer range of each symbol. Inside either branch of an `if` comparing
-two immutable integer names with `<`, `<=`, `>` or `>=`, the checker may
-also use the ordering established on that branch. For example, `i < j`
+two immutable integers with `<`, `<=`, `>` or `>=`, the checker may
+use the ordering established on that branch. Each operand may include a
+checked constant displacement from one immutable integer. Equality on
+the true edge of `==` or the false edge of `!=` supplies both directions
+when the displacements match. Only nonnegative separations contribute
+facts. Logical negation exchanges the two edges. For example, `i < j`
 proves `i + 1 <= j` for checked endpoints. The fact applies to those
 bindings only and expires at the end of the branch. Direct `let` copies
 of the same immutable integer share its value for this proof. Up to 32
-active comparisons may compose across nested guards, the true branch
+active ordering facts may compose across nested guards, the true branch
 of `and` and the false branch of `or`. Each strict step contributes one
 unit of separation, so `a < b and b < c` proves `a + 2 <= c`.
 Bounds and arithmetic still execute in source
