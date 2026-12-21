@@ -484,7 +484,8 @@ fn main(host: Host) {
 
     def test_bounded_channel_ends_run_as_one_pool_batch(self):
         for name in ("sync-channel-tasks.crk", "sync-channel-typed.crk", "sync-channel-blocks.crk",
-                     "sync-channel-multi.crk", "sync-channel-multi-records.crk", "sync-channel-multi-blocks.crk"):
+                     "sync-channel-multi.crk", "sync-channel-shared.crk",
+                     "sync-channel-multi-records.crk", "sync-channel-multi-blocks.crk"):
             with self.subTest(name):
                 fixture = ROOT / "tests" / "pass" / name
                 self.assertEqual(self.batches(fixture), [2])

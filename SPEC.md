@@ -4642,6 +4642,18 @@ on contention. FIFO order follows publication. Dropping a sender or calling
 slots close it drains the ring before reporting `Closed`. Dropping the
 receiver or calling `sync.close_multi_receiver` abandons the queue.
 
+`sync.shared_channel(T, capacity, senders, receivers, mut allocator)`
+extends the scalar FIFO to one through eight receivers. Both counts
+and both zero-based indices follow the same limits and one-time claims
+as `multi_channel`. `sync.shared_sender(ch, index)` returns a
+`MultiSender(T)`. `sync.shared_receiver(ch, index)` returns an independent
+`SharedReceiver(T)` lease. `sync.receive_shared(rx)` removes one message
+in FIFO order or returns `Busy` on lease or read-gate contention, `Empty`
+while empty with a potential writer, or `Closed` after draining all closed
+writers or closing this lease. Dropping a receiver or calling
+`sync.close_shared_receiver(rx)` retires only that index. The last receiver
+closure abandons the queue. Unclaimed indices count as open.
+
 `sync.multi_record_channel(A, B, C, D, capacity, senders, mut allocator)` and
 `sync.multi_block_channel(T, width, capacity, senders, mut allocator)` use
 the same indexed sender lifecycle, FIFO order and closure rules. Their

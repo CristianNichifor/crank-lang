@@ -1,0 +1,94 @@
+// expect: 42
+import "core:sync"
+
+error Error { include sync.Error, include task.Error }
+
+fn take(rx: ref sync.SharedReceiver(i32)) -> Error!i32 {
+    let value = sync.receive_shared(rx) catch |why| {
+        if why == sync.Error.Busy { return 0 }
+        fail why
+    }
+    return value
+}
+
+fn exercise(executor: task.Executor) -> Error!i32 {
+    mut heap = system_allocator()
+    let ch = try sync.shared_channel(i32, 2, 2, 2, mut heap)
+    let tx = try sync.shared_sender(ch, 0)
+    let other = try sync.shared_sender(ch, 1)
+    let first = try sync.shared_receiver(ch, 0)
+    let second = try sync.shared_receiver(ch, 1)
+    try sync.send_multi(tx, 17)
+    try sync.send_multi(other, 25)
+    try sync.close_multi_sender(tx)
+    try sync.close_multi_sender(other)
+    mut x = 0
+    mut y = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, take(first)
+        let b = try spawn group, take(second)
+        x = try task.join(move a)
+        y = try task.join(move b)
+    }
+    assert(x != 0 or y != 0)
+    if x == 0 { x = try sync.receive_shared(first) }
+    if y == 0 { y = try sync.receive_shared(second) }
+    assert(x != y)
+    assert(closed(first))
+    assert(closed(second))
+    return x + y
+}
+
+fn closed(rx: ref sync.SharedReceiver(i32)) -> bool {
+    let value = sync.receive_shared(rx) catch |why| { return why == sync.Error.Closed }
+    return false
+}
+
+fn main(host: Host) -> Error!void {
+    print(try exercise(task.parallel(host)))
+}
+
+test "two consumers drain one queue without duplicate delivery" {
+    assert_equal(try exercise(task.sequential()), 42)
+}
+
+fn retire(rx: sync.SharedReceiver(i32)) {}
+
+fn refused(result: sync.Error!void, expected: sync.Error) -> bool {
+    result catch |why| { return why == expected }
+    return false
+}
+
+fn denied(ch: ref sync.SharedChannel(i32), index: usize, expected: sync.Error) -> bool {
+    let extra = sync.shared_receiver(ch, index) catch |why| { return why == expected }
+    retire(move extra)
+    return false
+}
+
+fn invalid(count: usize) -> bool {
+    mut heap = system_allocator()
+    let ch = sync.shared_channel(i32, 1, 1, count, mut heap) catch |why| { return why == sync.Error.InvalidCapacity }
+    return false
+}
+
+test "closing one reader preserves queued data until the last reader drops" {
+    assert(invalid(0))
+    assert(invalid(9))
+    mut heap = system_allocator()
+    let ch = try sync.shared_channel(i32, 1, 1, 2, mut heap)
+    let tx = try sync.shared_sender(ch, 0)
+    let a = try sync.shared_receiver(ch, 0)
+    assert(denied(ch, 0, sync.Error.AlreadyTaken))
+    assert(denied(ch, 2, sync.Error.InvalidCapacity))
+    try sync.close_shared_receiver(a)
+    assert(closed(a))
+    assert(denied(ch, 0, sync.Error.AlreadyTaken))
+    try sync.send_multi(tx, 7)
+    assert(refused(sync.send_multi(tx, 8), sync.Error.Full))
+    let b = try sync.shared_receiver(ch, 1)
+    assert_equal(try sync.receive_shared(b), 7)
+    try sync.send_multi(tx, 9)
+    retire(move b)
+    assert(refused(sync.send_multi(tx, 10), sync.Error.Closed))
+    assert(denied(ch, 1, sync.Error.AlreadyTaken))
+}

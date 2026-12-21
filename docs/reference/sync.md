@@ -1,6 +1,7 @@
 # Bounded channels
 
-`core:sync` provides typed FIFOs with one receiver and one to eight senders.
+`core:sync` provides typed FIFOs with one to eight senders. Scalar queues
+can also have one to eight receivers.
 Both single-sender and multi-sender rings support scalars, records and
 fixed-width blocks. Operations return immediately with a value, success or
 a typed error. They never wait for another task. The same calls work in
@@ -93,6 +94,43 @@ publish in gate order. Scheduling can change the order across producers.
 The receiver scans at most eight leases before checking the ring.
 No operation waits for another endpoint. The [two-task example](../../tests/pass/sync-channel-multi.crk)
 retries a contested send after joining both producers.
+
+## Multiple receivers
+
+Use `sync.shared_channel(T, capacity, senders, receivers, mut allocator)`
+for a scalar work queue. Each item goes to exactly one successful reader.
+Both endpoint counts must be between one and eight. The queue holds one
+ring and two inline arrays of eight atomic lease words. Creating another
+endpoint never allocates a ring or copies buffered messages.
+
+```crk test
+import "core:sync"
+
+test "distribute work and retire a reader" {
+    mut heap = system_allocator()
+    let ch = try sync.shared_channel(u16, 2, 1, 2, mut heap)
+    let tx = try sync.shared_sender(ch, 0)
+    let first = try sync.shared_receiver(ch, 0)
+    let second = try sync.shared_receiver(ch, 1)
+    try sync.send_multi(tx, 17)
+    try sync.send_multi(tx, 25)
+    assert_equal(try sync.receive_shared(first), 17)
+    try sync.close_shared_receiver(first)
+    assert_equal(try sync.receive_shared(second), 25)
+}
+```
+
+`shared_sender` returns the existing `MultiSender(T)`. Claim each
+`SharedReceiver(T)` by zero-based index once. Unclaimed indices count
+as open. Claim and close unused indices on both sides. Closing or dropping
+the final receiver abandons the queue. Closing the final sender allows
+receivers to drain the queue before they observe `Closed`.
+
+A receive tries its own lease and the shared read gate once each.
+A contending reader gets `Busy` without removing an item. The
+[two-consumer example](../../tests/pass/sync-channel-shared.crk) retries
+after the join. The queue preserves FIFO order but makes no fairness
+promise about which reader wins.
 
 ## Four-field records
 

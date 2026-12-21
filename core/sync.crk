@@ -296,7 +296,7 @@ where A: Payload, B: Payload, C: Payload, D: Payload {
     if senders == 0 or senders > 8 { fail Error.InvalidCapacity }
     let ring = try record_channel(A, B, C, D, capacity, mut allocator)
     try claim(view(ring.control), TX)
-    return MultiRecordChannel(A, B, C, D) { ring: move ring, states: producer_states(), count: senders }
+    return MultiRecordChannel(A, B, C, D) { ring: move ring, states: endpoint_states(), count: senders }
 }
 
 export fn multi_record_sender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
@@ -337,7 +337,7 @@ export fn send_multi_record(comptime A: Type, comptime B: Type, comptime C: Type
 
 export fn receive_multi_record(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
     rx: ref MultiRecordReceiver(A, B, C, D)) -> Error!Record(A, B, C, D) {
-    let closed = producers_closed(rx.states)
+    let closed = all_closed(rx.states)
     let value = receive_record(rx.end) catch |why| {
         if why == Error.Empty and closed { fail Error.Closed }
         fail why
@@ -566,7 +566,7 @@ export fn send_multi_block(comptime T: Type, tx: ref MultiBlockSender(T), values
 }
 
 export fn receive_multi_block(comptime T: Type, rx: ref MultiBlockReceiver(T), values: mut []T) -> BlockError!void {
-    let closed = producers_closed(rx.states)
+    let closed = all_closed(rx.states)
     receive_block(rx.end, mut values) catch |why| {
         if why == BlockError.Empty and closed { fail BlockError.Closed }
         fail why
@@ -672,7 +672,7 @@ pub type MultiReceiver(comptime T: Type) {
     private states: []atomic.AtomicCell(u64)
 }
 
-fn producer_states() -> [8]atomic.AtomicCell(u64) {
+fn endpoint_states() -> [8]atomic.AtomicCell(u64) {
     return [8]atomic.AtomicCell(u64) {
         atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0),
         atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
@@ -684,7 +684,7 @@ where T: Payload {
     if senders == 0 or senders > 8 { fail Error.InvalidCapacity }
     let ring = try channel_of(T, capacity, mut allocator)
     try claim(view(ring.control), TX)
-    let states = producer_states()
+    let states = endpoint_states()
     return MultiChannel(T) { ring: move ring, states: move states, count: senders }
 }
 
@@ -717,7 +717,7 @@ export fn send_multi(comptime T: Type, tx: ref MultiSender(T), value: T) -> Erro
 
 // Observe closure before the tail so no final publication can be missed.
 // Unclaimed slots still count as open.
-fn producers_closed(states: []atomic.AtomicCell(u64)) -> bool {
+fn all_closed(states: []atomic.AtomicCell(u64)) -> bool {
     for i in 0..states.len {
         if load(states, i) != CLOSED { return false }
     }
@@ -725,7 +725,7 @@ fn producers_closed(states: []atomic.AtomicCell(u64)) -> bool {
 }
 
 export fn receive_multi(comptime T: Type, rx: ref MultiReceiver(T)) -> Error!T {
-    let closed = producers_closed(rx.states)
+    let closed = all_closed(rx.states)
     let value = receive(rx.end) catch |why| {
         if why == Error.Empty and closed { fail Error.Closed }
         fail why
@@ -758,4 +758,104 @@ test "a contested publication releases its own lease without unlocking another s
     store(first.lease.states, first.lease.index, LIVE)
     try send_multi(first, 1)
     assert_equal(try receive_multi(rx), 1)
+}
+
+// The scalar ring has two independent gates. Writers own TX until the
+// tail advances. Readers own RX until they have loaded and retired a slot.
+pub type SharedChannel(comptime T: Type) {
+    private queue: MultiChannel(T),
+    private readers: [8]atomic.AtomicCell(u64),
+    private count: usize
+}
+
+type ConsumerLease {
+    readers: []atomic.AtomicCell(u64),
+    index: usize,
+    cells: []atomic.AtomicCell(u64)
+}
+
+pub type SharedReceiver(comptime T: Type) {
+    private lease: ConsumerLease,
+    private writers: []atomic.AtomicCell(u64),
+    private slots: []atomic.AtomicCell(T)
+}
+
+// A reader releases RX before releasing its lease. Thus once every lease
+// is closed nobody can be using RX or subsequently restore it to LIVE.
+fn finish_reader(readers: []atomic.AtomicCell(u64), cells: []atomic.AtomicCell(u64)) {
+    if all_closed(readers) { store(cells, RX, CLOSED) }
+}
+
+impl cleanup.Cleanup for ConsumerLease {
+    fn cleanup(self: mut Self) {
+        store(self.readers, self.index, CLOSED)
+        finish_reader(self.readers, self.cells)
+    }
+}
+
+export fn shared_channel(comptime T: Type, capacity: usize, senders: usize, receivers: usize,
+    allocator: mut Allocator) -> Error!SharedChannel(T) where T: Payload {
+    if receivers == 0 or receivers > 8 { fail Error.InvalidCapacity }
+    let queue = try multi_channel(T, capacity, senders, mut allocator)
+    try claim(view(queue.ring.control), RX)
+    return SharedChannel(T) { queue: move queue, readers: endpoint_states(), count: receivers }
+}
+
+export fn shared_sender(comptime T: Type, ch: ref SharedChannel(T), index: usize) -> Error!MultiSender(T) {
+    return multi_sender(ch.queue, index)
+}
+
+export fn shared_receiver(comptime T: Type, ch: ref SharedChannel(T), index: usize) -> Error!SharedReceiver(T) {
+    if index >= ch.count { fail Error.InvalidCapacity }
+    let readers = ch.readers[0..ch.count]
+    let writers = ch.queue.states[0..ch.queue.count]
+    let cells = view(ch.queue.ring.control)
+    let slots = view(ch.queue.ring.slots)
+    try claim(readers, index)
+    return SharedReceiver(T) { lease: ConsumerLease { readers, index, cells }, writers, slots }
+}
+
+export fn receive_shared(comptime T: Type, rx: ref SharedReceiver(T)) -> Error!T {
+    try enter(rx.lease.readers, rx.lease.index, BUSY)
+    defer store(rx.lease.readers, rx.lease.index, LIVE)
+    try enter(rx.lease.cells, RX, BUSY)
+    defer store(rx.lease.cells, RX, LIVE)
+    // Check producer closure before reading the tail, under the read gate.
+    let closed = all_closed(rx.writers)
+    let head = load(rx.lease.cells, HEAD) as usize
+    if head == load(rx.lease.cells, TAIL) as usize {
+        if closed { fail Error.Closed }
+        fail Error.Empty
+    }
+    let value = atomic.load(T, rx.slots[head], atomic.MemoryOrder.sequentially_consistent)
+    store(rx.lease.cells, HEAD, next(head, rx.slots.len) as u64)
+    return value
+}
+
+export fn close_shared_receiver(comptime T: Type, rx: ref SharedReceiver(T)) -> Error!void {
+    try enter(rx.lease.readers, rx.lease.index, CLOSED)
+    finish_reader(rx.lease.readers, rx.lease.cells)
+}
+
+test "a contested receive preserves the head and releases only its own lease" {
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try shared_channel(i32, 1, 1, 2, mut space)
+    let tx = try shared_sender(ch, 0)
+    let first = try shared_receiver(ch, 0)
+    let second = try shared_receiver(ch, 1)
+    try send_multi(tx, 7)
+    try enter(first.lease.readers, first.lease.index, BUSY)
+    try enter(first.lease.cells, RX, BUSY)
+    expect_busy(close_shared_receiver(first))
+    let value = receive_shared(second) catch |why| {
+        assert(why == Error.Busy)
+        try close_shared_receiver(second)
+        assert_equal(load(first.lease.cells, RX), BUSY)
+        store(first.lease.cells, RX, LIVE)
+        store(first.lease.readers, first.lease.index, LIVE)
+        assert_equal(try receive_shared(first), 7)
+        return
+    }
+    assert(false)
 }

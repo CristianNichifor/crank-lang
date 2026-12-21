@@ -68,7 +68,7 @@ class MainWorkloadTests(unittest.TestCase):
 
     def test_channel_and_dispatch_paths_select_both_wasm_suites(self):
         for path in ('sync-channel-tasks', 'sync-channel-records', 'sync-channel-blocks', 'sync-channel-multi',
-                     'sync-channel-multi-records', 'sync-channel-multi-blocks',
+                     'sync-channel-shared', 'sync-channel-multi-records', 'sync-channel-multi-blocks',
                      'dyn-mutable', 'dyn-fallible', 'dyn-record-result', 'dyn-nested-record', 'generic-data-bounds',
                      'traits-derived-generic-equal', 'traits-derived-generic-enum', 'support/derived_generic_enum',
                      'traits-derived-describe', 'traits-derived-generic-order', 'support/derived_generic_order'):

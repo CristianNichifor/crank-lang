@@ -103,7 +103,8 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
 - [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on
   POSIX and Windows submit bounded batches to a Crank export, cancel
   unclaimed jobs and join in input order.
-- [Bounded channels](docs/reference/sync.md) support one to eight senders and one
+- [Bounded channels](docs/reference/sync.md) support one to eight senders.
+  Scalar work queues support one to eight receivers. Other queues have one
   receiver. Messages can be integers, booleans or a four-field `sync.Record`
   of those types. Nightly adds fixed-width blocks of one scalar type.
   Each sender owns a separate slot. The caller supplies capacity and storage.
