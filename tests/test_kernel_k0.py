@@ -499,12 +499,18 @@ class PortableBuiltinTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             module = Path(folder) / "module.c"
             emitted = module.read_text()
-            plain = subprocess.run(["clang", "-E", "-P", "-U__clang__", module], check=True,
-                                   capture_output=True, text=True, timeout=60).stdout
+            # Simulate Clang without these two builtins. Rewrite only the
+            # generated source. Windows SDK headers may use the real names.
+            fallback = emitted
             for op in ("add", "sub"):
                 builtin = f"__builtin_elementwise_{op}_sat"
                 self.assertIn(f"#if __has_builtin({builtin})", emitted)
-                self.assertNotIn(builtin, plain)
+                self.assertIn(f"{builtin}(", emitted)
+                fallback = fallback.replace(builtin, f"__builtin_unavailable_{op}_sat")
+            plain = Path(folder) / "plain.c"
+            plain.write_text(fallback)
+            subprocess.run(["clang", "-std=c11", "-Werror=implicit-function-declaration",
+                            "-fsyntax-only", plain], check=True, capture_output=True, timeout=60)
 
     def test_worker_atomics_are_only_visible_to_threaded_wasm32(self):
         header = ROOT / "runtime/c/c_wasm_tasks.h"
