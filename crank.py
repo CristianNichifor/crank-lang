@@ -577,7 +577,10 @@ def run_command(folders):
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasi", action="store_true",
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
-    s.add_argument("--wasi-socket", action="store_true",
+    network = s.add_mutually_exclusive_group()
+    network.add_argument("--wasi-requests", dest="wasi_socket", action="store_const", const="requests", default=False,
+                         help="With --wasi, request one TCP dial or accept on descriptor 4")
+    network.add_argument("--wasi-socket", action="store_true",
                    help="With --wasi, let core:net claim a preconnected stream on descriptor 3")
     s.add_argument("--component", action="store_true",
                    help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")

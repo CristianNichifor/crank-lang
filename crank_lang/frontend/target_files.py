@@ -86,10 +86,19 @@ def other_files(path):
 TARGET_RESTRICTED_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
 
 
+def require_wasi_socket(wasi_socket, *, wasi, target="wasm", profile="hosted", component=False):
+    """False disables sockets. True grants fd 3. Only 'requests' selects fd 4."""
+    requests = type(wasi_socket) is str and wasi_socket == "requests"
+    if not requests and type(wasi_socket) is not bool:
+        raise ValueError("E214 expected a boolean WASI socket grant or 'requests'")
+    if wasi_socket and (not wasi or target != "wasm" or profile != "hosted" or component):
+        flag = "--wasi-requests" if requests else "--wasi-socket"
+        raise ValueError(f"E214 {flag} requires --wasi --target wasm and a hosted core module")
+
+
 def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, profile="hosted", component=False):
     """Report E209 at the import when this target lacks the required host adapter."""
-    if type(wasi_socket) is not bool or (wasi_socket and (not wasi or target != "wasm" or profile != "hosted" or component)):
-        raise ValueError("E214 --wasi-socket requires --wasi --target wasm and a hosted core module")
+    require_wasi_socket(wasi_socket, wasi=wasi, target=target, profile=profile, component=component)
     if target == "native": return
     for module_name, token in (getattr(checker, "target_restricted_imports", None) or {}).items():
         if module_name == "core:net":
@@ -102,7 +111,7 @@ def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, pr
             else:
                 continue
             raise Fault("E209", f"core:net is not available on {host}: connected streams require a host grant", token,
-                        "Use --wasi-socket with a preconnected WASI stream, a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
+                        "Use --wasi-socket for a preconnected stream, --wasi-requests for a guest request, a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 
