@@ -129,6 +129,38 @@ class WindowsReuseTests(unittest.TestCase):
             self.assertEqual(row['issues'], [])
             self.assertEqual(row['claimed_commit'], self.tested)
 
+    def test_full_platform_runs_are_auditable_but_not_reusable(self):
+        for event in ('schedule', 'workflow_dispatch'):
+            with self.subTest(event=event):
+                self.evidence['prior']['run'].update(event=event, head_branch='dev')
+                result = self.audit(self.audit_responses(fingerprints=False))
+                self.assertFalse(result['reuse_authorized'])
+                self.assertEqual(set(result['jobs']), set(reuse.JOBS))
+                for row in result['jobs'].values():
+                    self.assertTrue(row['digest_verified'] and row['report_verified'])
+                    self.assertEqual(row['issues'], ['missing fingerprint.json'])
+                self.verdict(False, 'unsupported event')
+                prior = self.evidence['prior']
+                responses = self.audit_responses()
+                artifact = responses['repos/owner/repo/actions/runs/1/artifacts?per_page=100']['artifacts'][0]
+                data = responses['repos/owner/repo/actions/artifacts/1/zip']
+                with self.assertRaisesRegex(ValueError, 'unsupported event'):
+                    reuse.artifact_receipt(prior['run'], prior['jobs']['jobs'][0], artifact, data, self.tested, 42)
+
+    def test_audit_keeps_identity_and_inventory_checks(self):
+        run = self.evidence['prior']['run']
+        run.update(event='schedule', head_branch='dev')
+        for change, reason in (({'run_attempt': 2}, 'reruns'), ({'path': 'other'}, 'workflow'),
+                               ({'head_repository': {'id': 99}}, 'repository'),
+                               ({'event': 'pull_request_target'}, 'unsupported event')):
+            with self.subTest(change=change), patch.dict(run, change):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.audit(self.audit_responses())
+        run.update(event='pull_request')
+        self.evidence['prior']['jobs'] = dict(total_count=1, jobs=[dict(name='focused (windows-latest)')])
+        with self.assertRaisesRegex(ValueError, 'job inventory'):
+            self.audit(self.audit_responses())
+
     def test_audit_reports_missing_stamp_and_bad_totals_together(self):
         self.evidence['prior']['receipts'][self.unit_name]['report'] = (
             '<testsuite tests="3" errors="0" failures="0"><testcase/></testsuite>')

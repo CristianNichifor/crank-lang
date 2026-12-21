@@ -31,7 +31,7 @@ def inspect(run, job, artifact, repo_id, base, result):
     reuse.require(0 < artifact['size_in_bytes'] <= 65 * 1024 * 1024, 'invalid artifact size')
     result.update(artifact_id=aid, digest_verified=False)
     archive = get(f'{base}/actions/artifacts/{aid}/zip')
-    reuse.check_archive(run, job, artifact, archive, repo_id)
+    reuse.check_archive(run, job, artifact, archive, repo_id, audit_only=True)
     result.update(digest_verified=True, digest=artifact['digest'])
     report = 'junit.xml' if name.startswith('units ') else 'corpus.log'
     with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
@@ -63,7 +63,7 @@ def audit(repo, run_id):
     path = f'{base}/actions/runs/{run_id}'
     run = json.loads(get(path))
     reuse.require(run['id'] == run_id, 'run ID differs')
-    reuse.check_run(run, repo_id)
+    reuse.check_run(run, repo_id, audit_only=True)
     jobs = json.loads(get(path + '/jobs?per_page=100'))
     reuse.check_job_inventory(jobs)
     page = json.loads(get(path + '/artifacts?per_page=100'))
