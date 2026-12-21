@@ -55,8 +55,9 @@ change. The Python compiler remains authoritative.
 | [#263](https://github.com/CristianNichifor/crank-lang/pull/263) · merged as `5f53196e` | Windows ARM64 worker tests, POSIX socket and pipe polling, preconnected WASI sockets, fixed-array and integer step validation |
 | [#264](https://github.com/CristianNichifor/crank-lang/pull/264) · merged as `208c51d7` | Windows IOCP peer scheduling, WASI guest dial and accept, slice element and range proof validation |
 | [#265](https://github.com/CristianNichifor/crank-lang/pull/265) · merged as `54d657bc` | Experimental Direct Wasm compute workers, generic derivation, native platform fixes and concurrent I/O improvements |
-| [#266](https://github.com/CristianNichifor/crank-lang/pull/266) · open | Clang Wasm parallel file reads, deadline-aware TCP transfers, mixed native scheduling, Windows native directory support and an opt-in SIMD cost model |
-| [Staged P0](docs/status/production-readiness.md#staged-concurrency) | Granted I/O groups on both Wasm worker backends, native full-duplex groups, and default SIMD on supported hosted targets |
+| [#266](https://github.com/CristianNichifor/crank-lang/pull/266) · merged as `46813bf7` | Clang Wasm parallel file reads, deadline-aware TCP transfers, mixed native scheduling, Windows native directory support and an opt-in SIMD cost model |
+| [#267](https://github.com/CristianNichifor/crank-lang/pull/267) · merged as `04df6091` | Granted I/O groups on both Wasm worker backends, native full-duplex groups, and default SIMD on supported hosted targets |
+| [#268](https://github.com/CristianNichifor/crank-lang/pull/268) · candidate | Split TCP cancellation, Windows worker reads, WASI setup ordering, borrowed slice results, Direct Wasm inline frames and native four-lane float extrema |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
 for backend coverage, opt-in features and remaining limits. All 35 checks
@@ -115,7 +116,7 @@ For programs with parallel task groups, the experimental
 with one to eight Node workers. It defaults to Clang Wasm. Select Direct
 Wasm with `--wasm-backend direct`. Try a shared atomic counter
 and a single-winner claim. The JSON result should show `"result":0` and
-`"submissions":8`. In the staged tree, both backends accept explicit
+`"submissions":8`. Since #267, both backends accept explicit
 file and directory grants on Linux and macOS. Their eligible groups can
 run file reads, writes, syncs and metadata queries. Stream grants have
 separate host and deadline requirements.

@@ -1,17 +1,19 @@
-"""Run a trusted Crank WASI command with one explicitly granted TCP peer."""
+"""Run a trusted Crank WASI command with explicitly granted TCP peers."""
 import argparse
 import os
 from pathlib import Path
 import sys
 
-from tools.connected_stream.run import EndpointGrant, endpoint, granted_stream, outbound_stream, peer_grant
+from tools.connected_stream.run import EndpointBatch, EndpointGrant, endpoint, granted_stream, outbound_stream, peer_grant
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("module", type=Path)
     parser.add_argument("--peer", required=True, help="numeric ADDRESS:PORT or [IPv6]:PORT")
-    parser.add_argument("--timeout", type=float, default=10, help="socket setup deadline in seconds (default 10)")
+    parser.add_argument("--also-peer", action="append", default=[], metavar="PEER",
+                        help="grant the next peer for a --wasi-batch command (up to seven)")
+    parser.add_argument("--timeout", type=float, default=10, help="socket setup or batch deadline in seconds (default 10)")
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument("--connect", action="store_true", help="connect to the exact peer before starting")
     transport.add_argument("--connected-fd", type=int, help="inherited blocking TCP socket (POSIX, fd >= 3)")
@@ -24,7 +26,11 @@ def main(argv=None):
         parser.error("expected a WASI command module")
     try:
         request = args.guest_dial or args.guest_listen is not None
-        if request:
+        if args.also_peer:
+            if not request:
+                parser.error("--also-peer requires --guest-dial or --guest-listen")
+            grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen)
+        elif request:
             grant = EndpointGrant(args.peer, args.guest_listen)
         elif args.connect:
             grant = outbound_stream(endpoint(args.peer), peer_grant(args.peer), timeout=args.timeout)
@@ -41,6 +47,8 @@ def main(argv=None):
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     try:
+        if args.also_peer:
+            return run(args.module, batch=grant, timeout=args.timeout)
         if request:
             return run(args.module, peer=grant.peer, local=grant.local or None, timeout=args.timeout)
         with grant as stream:

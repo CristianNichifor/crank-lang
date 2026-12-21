@@ -13,8 +13,10 @@ merged as `5f53196e` and [#264](https://github.com/CristianNichifor/crank-lang/p
 merged as `208c51d7`. Each passed 35 checks.
 [#265](https://github.com/CristianNichifor/crank-lang/pull/265) merged as
 `54d657bc`, including experimental Direct Wasm compute workers.
-The [open #266 promotion and staged P0 work](#nightly) have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
-remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
+[#266](https://github.com/CristianNichifor/crank-lang/pull/266) and
+[#267](https://github.com/CristianNichifor/crank-lang/pull/267) merged as
+`46813bf7` and `04df6091`. See the [F22–F25 review](completeness.md#scope-of-the-review)
+for the scope of each criterion.
 
 | Capability | Merged through #258 | Added in #259 | Limit at #259 |
 | --- | --- | --- | --- |
@@ -51,17 +53,20 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-This section covers merged work through #265, the open
-[#266 promotion](https://github.com/CristianNichifor/crank-lang/pull/266)
-and subsequent staged work. Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
+[Candidate #268](https://github.com/CristianNichifor/crank-lang/pull/268)
+adds Windows worker file reads, TCP half cancellation, WASI request ordering,
+shared slice results in borrowed dispatch, inline debugger frames and native
+four-lane floating-point extrema. The following history covers merged work.
+
+Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
 has exercised scoped teams on a native runner. #264 extends the POSIX scheduler to Windows,
 adds guest requests to the WASI adapter and validates more slice proofs.
 #266 adds Linux and macOS Clang worker file reads, deadline-aware TCP,
 mixed native scheduling and Windows native directory support.
 
-### Staged concurrency
+### Concurrency in #267
 
-The P0 tree at `d43f6097` adds the following beyond #266:
+The merged tree at `04df6091` supports these operations.
 
 - Both [Wasm worker backends](../reference/wasm-workers.md) support complete
   groups of granted regular-file reads, positioned reads, writes, syncs and
@@ -84,9 +89,10 @@ listing and metadata submissions on both backends. The
 writes and grant confinement. [Cancellation tests](../../tests/test_wasm_worker_io_cancel.py)
 exercise expired operations and supported pipes. The
 [native duplex test](../../tests/test_connected_stream.py) checks that a
-send and file write finish while receive stalls. Linux runtime evidence
-and Windows cross-builds cover different checks. Native macOS and Windows
-runtime validation of the staged tree remains a separate requirement.
+send and file write finish while receive stalls. See the [Linux](https://github.com/CristianNichifor/crank-lang/actions/runs/50817933808),
+[Windows](https://github.com/CristianNichifor/crank-lang/actions/runs/50817920300)
+and [macOS](https://github.com/CristianNichifor/crank-lang/actions/runs/50817926182)
+run reports for the tested subsets.
 
 ### Other changes
 

@@ -77,7 +77,7 @@ class Interface(PlainData):
 
     target selects the files of the modules that it imports, as in compile_path."""
 
-    def __init__(self, path, target=None):
+    def __init__(self, path, target=None, *, include_may_effects=False):
         loader = ModuleLoader(target=target)
         program = loader.discover(path)
         entry = loader.real(loader._entry)
@@ -105,6 +105,11 @@ class Interface(PlainData):
             raise Fault(first.code, first.message, first.token, first.hint)
         facts = ModuleFacts(checker, tasks, bodies)
         self._infer(facts, analysed)
+        self.may_effects = None
+        if include_may_effects:
+            self.may_effects = {self.stable(name): facts.effects.get(name)
+                                for name, node in self.nodes.items()
+                                if node.kind == "fn" and self.stable(name) in self.items}
 
     def _body(self, node):
         self.placed.clear()

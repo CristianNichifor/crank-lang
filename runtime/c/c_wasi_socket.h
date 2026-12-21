@@ -1,4 +1,4 @@
-/* WASI Preview 1. One blocking stream on fd 3 or a request channel on fd 4.
+/* WASI Preview 1. One blocking stream on fd 3 or a request channel on fd 4 or 5.
    fdstat cannot identify peers. The host must enforce the peer grant. */
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("fd_fdstat_get")))
 extern int uni_socket_stat(int, void *);

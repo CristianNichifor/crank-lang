@@ -10,6 +10,7 @@ from crank_lang.semantics.ownership import owns
 
 class IRInvariantError(Fault):
     def __init__(self, message, node):
+        self.node = node
         super().__init__('I001', 'Compiler IR invariant: ' + message, node.token)
 
 

@@ -8,7 +8,7 @@ import struct
 import sys
 import threading
 from crank_lang.frontend.error_handlers import failure_code, shown_name
-from crank_lang.frontend.frontend import HOST_CANCELLABLE_IO
+from crank_lang.frontend.frontend import HOST_CANCELLABLE_IO, HOST_NETWORK_GRANT_INTRINSICS
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -1576,6 +1576,8 @@ class Interpreter:
             if len(raw) != len(into): return -1
             for index, byte in enumerate(raw): into[index] = byte
             return 0
+        if name in HOST_NETWORK_GRANT_INTRINSICS:
+            return -1
         if name == "host_net_take":
             if self.network_grant is None or self.network_connection is not None: return -1
             self.network_connection, self.network_grant = self.network_grant, None

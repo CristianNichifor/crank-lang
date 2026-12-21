@@ -1,11 +1,17 @@
 import {workerData, parentPort, threadId} from 'node:worker_threads';
 import {fileImports} from './wasm-task-files.mjs';
+import {networkImports} from './wasm-task-network.mjs';
 import {taskLaneCancelled} from './wasm-tasks.mjs';
 
 const {module, memory, slot, grants, workerStackTop} = workerData;
 let join;
+const laneCancelled = () => join && taskLaneCancelled(join);
 const guest = new WebAssembly.Instance(module, {
-    env: {memory, ...fileImports(memory, grants, slot + 1, () => join && taskLaneCancelled(join)), start_worker() { throw new Error('nested task submission'); }},
+    env: {
+        memory, ...fileImports(memory, grants, slot + 1, laneCancelled),
+        ...networkImports(memory, grants?.network, laneCancelled),
+        start_worker() { throw new Error('nested task submission'); },
+    },
 }).exports;
 guest.__stack_pointer.value = workerStackTop;
 const workers = guest.worker_count();

@@ -1,0 +1,8 @@
+// expect: E303
+import "core:work" as crew
+
+fn main() -> crew.Error!void {
+    let owner = crew.team(task.sequential())
+    let plan = try crew.batch(5, 1)
+    let submission = crew.submit(move owner, move plan)
+}

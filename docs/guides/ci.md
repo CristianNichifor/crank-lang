@@ -380,7 +380,7 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 - Native binaries built in different folders can still differ. Staged links
   now record published object paths in Mach-O debug maps, so a first build
   and a rebuild in the same folder can use the same debug information.
-- Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos)
+- Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos-and-windows)
   with Apple Clang and the headers from the selected Node installation.
   They load the binary before setting `CRANK_NODE_DIR_ADDON` for the
   remaining steps. This enables descriptor-relative directory tests on

@@ -74,6 +74,20 @@ also allow `clock`. On Windows, both Node-hosted Wasm engines use private
 nonblocking byte pipes when the launcher grants the clock. The launcher
 keeps its separate session timeout.
 
+## Node Wasm workers
+
+Use `--workers N` with `--backend wasm` or `--backend direct-wasm` and
+`--network` to run a worker program on a preconnected stream. Use
+`--connect`, `--connect-name`, or the platform's inherited-socket grant
+to supply the connection. The guest claims it with `net.take`. A worker
+budget is 1 to 8. Repeat `--read-file PATH` for the regular files the
+program reads. Relative paths resolve in the launcher's working directory.
+
+Add `--clock` when the program uses monotonic task deadlines. A timed
+transfer can report a partial prefix and resume on the same connection.
+The [worker network example](../../tests/fixtures/wasm-worker-network.crk)
+pairs a receive with an independent file read.
+
 ## Several connections in one guest
 
 On POSIX and Windows, all four backends can keep one program running
@@ -589,3 +603,17 @@ by a signal yields 128 plus the signal number.
 
 Run the integration tests with
 `python3 -m unittest discover -s tests -p test_connected_stream.py`.
+
+
+### Independent native TCP grants
+
+On Linux, add up to seven `--grant-fd FD,PEER` arguments to a native
+`--network --fd FD --peer PEER` invocation. Every descriptor must be an
+inherited connected TCP socket and match its exact numeric peer. Each slot
+names a different socket. The guest uses
+[`net.take_grants` and `net.claim_grant`](../../docs/reference/net.md#independent-native-grants)
+to access its table and manages readiness explicitly. The launcher passes the
+checked sockets directly to the guest. Use `--clock` for interruptible
+readiness waits and `--parallel-io --threads N` for supported native task
+groups. The session timeout covers the guest process. This mode does not
+relay stdio or combine with the pipe-based network modes.

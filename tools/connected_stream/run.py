@@ -214,6 +214,32 @@ class EndpointGrant:
         return stream, resume
 
 
+def accept_batch_peer(grant, server, scope, active, remaining):
+    """Open or reuse the batch listener and verify the accepted peer."""
+    policy = _NetworkPolicy(local=[grant.local], peers=[grant.peer])
+    local = policy.bind(grant.local)
+    if server is None:
+        family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
+        server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
+        if family == socket.AF_INET6:
+            server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
+        policy.listener(local, wire(server, server.getsockname()))
+        server.listen(1)
+    listener = policy.listener(local, wire(server, server.getsockname()))
+    server.settimeout(remaining())
+    stream, address = server.accept()
+    active.enter_context(stream)
+    check_tcp(stream)
+    if wire(stream, stream.getsockname()) != listener.local:
+        raise PermissionError('accepted local endpoint differs')
+    listener.accept(wire(stream, address))
+    listener.accept(wire(stream, stream.getpeername()))
+    return server, stream
+
+
 class EndpointBatch:
     """One bounded guest session, one live TCP stream, a fixed grant order."""
 
@@ -290,30 +316,6 @@ class EndpointBatch:
                 frame.extend(chunk)
             return bytes(frame)
 
-        def accept(grant, server, scope, active):
-            policy = _NetworkPolicy(local=[grant.local], peers=[grant.peer])
-            local = policy.bind(grant.local)
-            if server is None:
-                family = socket.AF_INET if len(local) == 6 else socket.AF_INET6
-                server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
-                if family == socket.AF_INET6:
-                    server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
-                    server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
-                policy.listener(local, wire(server, server.getsockname()))
-                server.listen(1)
-            listener = policy.listener(local, wire(server, server.getsockname()))
-            server.settimeout(remaining())
-            stream, address = server.accept()
-            active.enter_context(stream)
-            check_tcp(stream)
-            if wire(stream, stream.getsockname()) != listener.local:
-                raise PermissionError('accepted local endpoint differs')
-            listener.accept(wire(stream, address))
-            listener.accept(wire(stream, stream.getpeername()))
-            return server, stream
-
         def run(scope, active):
             nonlocal requested
             server = stream = None
@@ -337,7 +339,7 @@ class EndpointBatch:
                     index += 1
                     remaining()
                     if grant.local:
-                        server, stream = accept(grant, server, scope, active)
+                        server, stream = accept_batch_peer(grant, server, scope, active, remaining)
                         if index == len(self.grants):
                             server.close()
                     else:
@@ -511,7 +513,8 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None, *, parent=
             yield accepted
 
 
-def program(path, target, network=False, scratch=False, clock=False, parallel_io=False):
+def program(path, target, network=False, scratch=False, clock=False, parallel_io=False, *,
+            worker_file_reads=False):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
@@ -531,15 +534,22 @@ def program(path, target, network=False, scratch=False, clock=False, parallel_io
         denied.discard('threads')
     if clock and network:
         denied.discard('clock')
-    if scratch:
+    if scratch or worker_file_reads:
         denied.discard('files')
+    if worker_file_reads:
+        denied.discard('anywhere')
     if denied or typed.source_native_only_token is not None:
         raise PermissionError('stream program has forbidden effects: ' +
                               ', '.join(sorted(denied) or ['native-only feature']))
     return typed
 
 
-def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False, *, parallel_io_threads=None):
+def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False, *,
+            parallel_io_threads=None, workers=None, read_files=()):
+    if workers is not None and (backend not in ('wasm', 'direct-wasm') or pipes is None or request or scratch):
+        raise ValueError('Wasm workers require a preconnected network grant')
+    if read_files and workers is None:
+        raise ValueError('--read-file requires --workers')
     if backend == 'interpreter':
         mode = ['--batch'] if request == 2 else ['--request'] if request else []
         if scratch:
@@ -548,7 +558,10 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
             mode.append('--clock')
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
-    typed = program(path, target, pipes is not None, scratch, clock, parallel_io_threads is not None)
+    typed = program(path, target, pipes is not None, scratch, clock,
+                    parallel_io_threads is not None or workers is not None, worker_file_reads=bool(read_files))
+    if workers is not None:
+        return worker_command(typed, backend, folder, pipes, workers, read_files)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder, wasm_simd=False)
@@ -568,6 +581,26 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
     if scratch:
         argv.append((ROOT / 'runtime/js/wasm-node-files.mjs').as_uri())
     return argv
+
+
+def worker_command(typed, backend, folder, pipes, workers, read_files):
+    from crank_lang.backends.shared.wasm_worker_launch import grant_arguments
+
+    if backend == 'wasm':
+        from crank_lang.backends.c.wasm_tasks import build
+        build(typed, folder, workers=workers, file_reads=bool(read_files), cancellation=True, network=True)
+        module = folder
+        slots = workers
+    elif backend == 'direct-wasm':
+        from crank_lang.backends.direct_wasm.wasm_worker_pool import build
+        binary, slots = build(typed, workers=workers, io=bool(read_files), network=True)
+        module = folder / 'module.wasm'
+        module.write_bytes(binary)
+    else:
+        raise ValueError('expected a Wasm worker backend')
+    grants = grant_arguments(read_files=read_files, read_dirs=(), write_dirs=(),
+                             stdin=False, stdout=False, stderr=False)
+    return ['node', HERE / 'worker-stream.mjs', backend, module, str(slots), *map(str, pipes), *grants]
 
 
 class NetworkPipes:
@@ -875,6 +908,47 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
     return exchange(args, transfer, session, prepared, stream, grant)
 
 
+def run_granted_slots(args, path):
+    """Launch a Linux guest with only explicitly validated connected sockets."""
+    typed = program(path, 'native', network=True, clock=args.clock, parallel_io=args.parallel_io)
+    descriptors = []
+    streams = []
+    grants = [(args.fd, args.peer)]
+    for grant in args.grant_fd:
+        raw_fd, separator, peer = grant.partition(',')
+        if not separator:
+            raise ValueError('use --grant-fd FD,PEER')
+        grants.append((int(raw_fd), peer))
+    identities = set()
+    with ExitStack() as session:
+        for fd, peer in grants:
+            if not 3 <= fd <= 2147483647 or fd in descriptors:
+                raise ValueError('network grant descriptors must be distinct and at least 3')
+            identity = os.fstat(fd)
+            key = identity.st_dev, identity.st_ino
+            if key in identities:
+                raise ValueError('network grant slots must refer to distinct sockets')
+            identities.add(key)
+            stream = session.enter_context(granted_stream(fd, peer, None, args.timeout))
+            streams.append(stream)
+            descriptors.append(stream.fileno())
+        folder = Path(session.enter_context(guest_directory()))
+        from crank_lang.backends.c.backend import build
+        from crank_lang.backends.c.native_build import host_target
+        build(typed, folder, target='native', _network_grants=tuple(descriptors),
+              parallel_io_threads=args.threads if args.parallel_io else None)
+        with subprocess.Popen([folder / host_target().program_name], cwd=folder,
+                              stdin=subprocess.DEVNULL, pass_fds=tuple(descriptors)) as child:
+            try:
+                for stream in streams:
+                    stream.close()
+                status = child.wait(timeout=args.timeout)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        return status if status >= 0 else 128 - status
+
+
 @contextmanager
 def guest_directory():
     folder = tempfile.TemporaryDirectory(prefix='crank-stream-')
@@ -901,6 +975,7 @@ def prepare_session(args, path, session, request):
     # an outbound connection or relaying any inherited peer bytes.
     scratch = getattr(args, 'scratch_files', False)
     clock = getattr(args, 'clock', False)
+    workers = getattr(args, 'workers', None)
     if args.backend == 'interpreter':
         program(path, 'native', args.network, scratch, clock)
     tmp = session.enter_context(guest_directory())
@@ -911,24 +986,27 @@ def prepare_session(args, path, session, request):
     if args.network:
         if os.name == 'nt' and args.backend in ('wasm', 'direct-wasm'):
             handles = (0, 1)
-            if clock:
+            if clock or workers is not None:
                 if __package__:
                     from ._node_pipes import NodeNetworkPipes
                 else:
                     from _node_pipes import NodeNetworkPipes
-                pipes = NodeNetworkPipes(session, overlapped=args.poll_peers)
+                pipes = NodeNetworkPipes(session, overlapped=args.poll_peers,
+                                         readiness=Path(tmp) / 'network-ready' if workers is not None else None)
         else:
             pipes = NetworkPipes(session, overlapped=os.name == 'nt' and args.poll_peers)
             handles = pipes.handles
-            if clock and os.name == 'posix' and args.backend in ('wasm', 'direct-wasm'):
+            if (clock or workers is not None) and os.name == 'posix' and args.backend in ('wasm', 'direct-wasm'):
                 # Node must be able to retry a short pipe transfer without
                 # entering an unbounded synchronous read or write.
                 for fd in handles:
                     os.set_blocking(fd, False)
     options = {'parallel_io_threads': args.threads} if getattr(args, 'parallel_io', False) else {}
+    if workers is not None:
+        options.update(workers=workers, read_files=args.read_file)
     argv = command(path, args.backend, Path(tmp), handles, request, scratch, clock, **options)
     # Never make the compiler outputs accessible via the guest directory token.
-    cwd = tmp
+    cwd = Path.cwd() if workers is not None else tmp
     if scratch:
         cwd = Path(tmp) / 'scratch'
         cwd.mkdir(mode=0o700)
@@ -1098,6 +1176,8 @@ def main():
                            help='allow net.dial once to --peer (requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (requires --network)')
+    parser.add_argument('--grant-fd', action='append', metavar='FD,PEER',
+                        help='grant another independently connected socket (Linux native, up to 7)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
@@ -1120,12 +1200,21 @@ def main():
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
     parser.add_argument('--parallel-io', action='store_true', help='schedule independent native guest I/O')
     parser.add_argument('--threads', type=int, help='native guest caller and worker thread budget')
+    parser.add_argument('--workers', type=int, metavar='N', help='Node Wasm workers for a preconnected grant (1 to 8)')
+    parser.add_argument('--read-file', action='append', default=[], metavar='PATH',
+                        help='allow a regular file to be opened for reading by a Node Wasm worker guest')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--request-bytes', type=int, metavar='N',
                         help='send exactly N guest bytes, then half-close TCP output and keep receiving')
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.grant_fd:
+        if (len(args.grant_fd) > 7 or sys.platform != 'linux' or args.backend != 'native'
+                or not args.network or args.fd is None or args.accept_local is not None
+                or args.request_bytes is not None or args.idle_timeout is not None
+                or args.scratch_files or args.next_peer or args.also_peer):
+            parser.error('--grant-fd requires Linux native --network with distinct inherited TCP sockets')
     if args.parallel_io:
         if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin', 'win32'):
             parser.error('--parallel-io requires --backend native and --network on Linux, macOS or Windows')
@@ -1160,6 +1249,15 @@ def main():
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     request = args.guest_dial or args.guest_listen is not None
+    if args.workers is not None:
+        if not (args.network and not request and not args.scratch_files and args.backend in ('wasm', 'direct-wasm')):
+            parser.error('--workers requires a preconnected --network grant and a Wasm backend without --scratch-files')
+        if not 1 <= args.workers <= 8:
+            parser.error('--workers must be between 1 and 8')
+        if len(args.read_file) > 32:
+            parser.error('expected at most 32 --read-file grants')
+    elif args.read_file:
+        parser.error('--read-file requires --workers')
     if request and not args.network:
         parser.error('guest endpoint requests require --network')
     if args.accept_local is not None and (request or args.connect is not None):
@@ -1200,6 +1298,8 @@ def main():
     signal.signal(signal.SIGINT, stop)
     try:
         path = args.source.resolve()
+        if args.grant_fd:
+            return run_granted_slots(args, path)
         if args.next_peer:
             return serve_peers(args, path, transfer)
         with ExitStack() as session:

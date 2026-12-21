@@ -1,0 +1,168 @@
+"""Check code generation budgets in explicitly selected Crank test fixtures."""
+import argparse
+from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
+import re
+import sys
+
+from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import Fault
+from crank_lang.frontend.modules import compile_path
+from tools.profiling.wasm_instruction_profile import Reader, _imports, sections
+
+
+# These counts use compiler output directly and require no LLVM or assembler.
+PROFILE = "hosted"
+BACKENDS = {"native": ("native", "bounds"), "direct-wasm": ("wasm", "locals")}
+DIRECTIVE = re.compile(r"\s*//\s*codegen\b")
+BUDGET = re.compile(r"\s*//\s*codegen:[ \t]+([a-z-]+)[ \t]+function=([A-Za-z_][A-Za-z_0-9]*)"
+                    r"[ \t]+([a-z_]+)(==|<=)([0-9]+)[ \t]*")
+
+
+@dataclass(frozen=True)
+class Budget:
+    line: int
+    backend: str
+    function: str
+    metric: str
+    comparison: str
+    limit: int
+
+
+class BudgetError(ValueError):
+    pass
+
+
+def parse_budgets(source):
+    budgets = []
+    seen = set()
+    for line, text in enumerate(source.splitlines(), 1):
+        if not DIRECTIVE.match(text):
+            continue
+        match = BUDGET.fullmatch(text)
+        if not match:
+            raise BudgetError(f"line {line}: malformed codegen budget")
+        backend, function, metric, comparison, limit = match.groups()
+        if backend not in BACKENDS:
+            raise BudgetError(f"line {line}: unknown backend {backend}")
+        if metric != BACKENDS[backend][1]:
+            raise BudgetError(f"line {line}: unsupported metric {metric} for {backend}")
+        key = backend, function, metric
+        if key in seen:
+            raise BudgetError(f"line {line}: duplicate budget for {backend} {function} {metric}")
+        seen.add(key)
+        budgets.append(Budget(line, backend, function, metric, comparison, int(limit)))
+    if not budgets:
+        raise BudgetError("fixture has no codegen budgets")
+    return budgets
+
+
+def resolve_function(functions, fixture, name):
+    """Match the fixture's source function and require one concrete instance."""
+    matches = [
+        key for key, fn in functions.items()
+        if fn.token.file and Path(fn.token.file).resolve() == fixture
+        and (key.rsplit("__ct_", 1)[0] if fn.attrs.get("specialization_identity") else key) == name
+    ]
+    if len(matches) != 1:
+        raise BudgetError(f"function {name} has {len(matches)} specializations in {fixture.name}, expected one")
+    return matches[0]
+
+
+class NativeBounds(CBackend):
+    """Count sites when native lowering emits them, per concrete body."""
+
+    def __init__(self, checker):
+        super().__init__(checker, profile=PROFILE)
+        self.counts = {}
+        self.current_function = None
+
+    def reset_bounds_facts(self, fn):
+        self.current_function = fn.value
+        self.counts[fn.value] = 0
+        super().reset_bounds_facts(fn)
+
+    def note_kept_check(self, node, base, index):
+        self.counts[self.current_function] += 1
+        super().note_kept_check(node, base, index)
+
+    def line(self, text):
+        if text.startswith("uni_range("):
+            self.counts[self.current_function] += 1
+        super().line(text)
+
+    def trap(self, code, message):
+        if code == "R004":
+            self.counts[self.current_function] += 1
+        return super().trap(code, message)
+
+
+def declared_locals(binary):
+    """Read final code-section declarations. Parameters live in type entries."""
+    module = dict(sections(binary))
+    if 10 not in module:
+        raise BudgetError("Direct Wasm module lacks a code section")
+    imported, _ = _imports(module.get(2, b"\x00"))
+    code = Reader(module[10])
+    counts = {}
+    for index in range(code.leb()):
+        body = Reader(code.take(code.leb()))
+        count = 0
+        for _ in range(body.leb()):
+            count += body.leb()
+            body.byte()
+        counts[len(imported) + index] = count
+    return counts
+
+
+def check_fixture(fixture):
+    fixture = Path(fixture).resolve()
+    budgets = parse_budgets(fixture.read_text(encoding="utf-8"))
+    results = []
+    for backend in dict.fromkeys(budget.backend for budget in budgets):
+        try:
+            target, _ = BACKENDS[backend]
+            _, checker, diagnostics, _ = compile_path(fixture, target=target)
+            if diagnostics:
+                raise BudgetError(f"fixture failed to compile: {diagnostics[0].code} {diagnostics[0].message}")
+            emitter = NativeBounds(checker) if backend == "native" else DirectWasmBackend(checker, profile=PROFILE)
+            selected = {
+                budget: resolve_function(emitter.ir.functions, fixture, budget.function)
+                for budget in budgets if budget.backend == backend
+            }
+            artifact, _ = emitter.generate()
+            if backend == "native":
+                counts = emitter.counts
+            else:
+                slots = declared_locals(artifact)
+                counts = {name: slots[index] for name, index in emitter.functions.items() if index in slots}
+            for budget, name in selected.items():
+                if name not in counts:
+                    raise BudgetError(f"no {budget.metric} metric for emitted function {budget.function}")
+                actual = counts[name]
+                passed = actual == budget.limit if budget.comparison == "==" else actual <= budget.limit
+                results.append(dict(asdict(budget), profile=PROFILE, target=target,
+                                    specialization=name, actual=actual, passed=passed))
+        except (Fault, ValueError, NotImplementedError) as error:
+            raise BudgetError(f"{fixture}: {backend} ({PROFILE}, {target}): {error}") from error
+    return sorted(results, key=lambda row: row["line"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fixtures", type=Path, nargs="+")
+    args = parser.parse_args(argv)
+    try:
+        results = [dict(result, fixture=str(fixture))
+                   for fixture in args.fixtures for result in check_fixture(fixture)]
+    except (OSError, BudgetError) as error:
+        print(error, file=sys.stderr)
+        return 2
+    print(json.dumps(results, indent=2))
+    return int(any(not row["passed"] for row in results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

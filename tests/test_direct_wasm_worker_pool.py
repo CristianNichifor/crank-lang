@@ -101,7 +101,8 @@ fn main(host: Host) -> i32 { return weighted(task.parallel(host), 2) catch -1 }
             (PROGRAM.replace('return sum', 'effect(limit) return sum', 1)
              + '\nfn effect(n: i32) { if n > 100 { print(n) } }', 'unsupported host effects: output'),
             (PROGRAM.replace('return compute', 'print("effect") return compute'), 'host effects'),
-            (PROGRAM.replace('return sum', 'mut heap = system_allocator() return sum', 1), 'unsupported task program type'),
+            (PROGRAM.replace('return sum', 'mut heap = system_allocator() return sum', 1),
+             'compute-only worker forbids allocate.*system_allocator'),
             (MULTI.replace('scaled(n, 3)', 'nested(executor, n)') +
              '\nfn nested(ex: task.Executor, n: i32) -> i32 { return compute(ex, n) catch -1 }', 'nested task groups'),
             (RECORDS.read_text().replace('ticket: u32 }', 'ticket: u32, nested: Message }')

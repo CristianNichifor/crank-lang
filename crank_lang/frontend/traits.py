@@ -982,6 +982,8 @@ def task_property_breaker(checker, property, ty):
                        if task_property(checker, fn.attrs["trait_impl"][0]) == name} for name in TASK_PROPERTIES}
     records = {name: node for name, node in checker.records.items() if getattr(node, "kind", None) in {"type", "enum"}}
     types = TaskTypes(records, {}, givable=declared["Givable"])
+    owner = types.holds(ty, TaskTypes.team_owner)
+    if owner is not None: return f"{spelled(owner)} stays on the team caller"
     pointer = types.holds(ty, TaskTypes.pointer)
     if pointer is not None: return not_givable(types, ty, pointer)
     if property == "Givable": return None

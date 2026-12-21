@@ -14,9 +14,10 @@ import subprocess
 import sys
 import threading
 from tempfile import TemporaryDirectory
+from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
-                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS)
+                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
@@ -312,18 +313,26 @@ class CBackend(NativeBoundsFacts):
                 raise ValueError("borrowed dispatch needs a checker and uncached emission")
             ir = lower(checker, borrowed_dispatch=borrowed_dispatch)
         elif hasattr(checker, "exports"):
-            from crank_lang.ir.ir_verify import verify_ir
+            from crank_lang.ir.pass_verify import structural
             ir = checker
-            verify_ir(ir)
+            structural(ir, "C backend reused IR")
         else:
             # Owned lowering consumes the checker's function ASTs.
             ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse, whole=whole)
 
+    def emission_program(self, ir):
+        return ir
+
     def _initialize(self, ir, *, profile, _function_emission_reuse, _producer_owned=False, whole=False):
         # Called after verification by the public constructor and by the
         # private session factory that still owns its freshly verified IR.
         self._function_emission_reuse = _function_emission_reuse
+        from crank_lang.ir import pass_verify
+        audit = pass_verify.enabled()
+        if audit:
+            pass_verify.concrete_calls(ir, "C backend input")
+            pass_verify.task_handles(ir, "C backend input")
         self.ir = ir
         self.lock_sha256 = getattr(ir, "lock_sha256", None)
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
@@ -338,12 +347,16 @@ class CBackend(NativeBoundsFacts):
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.program = self.ir  # whole keeps its functions that no entry reaches
+        if not whole:
+            self.ir = self.emission_program(self.ir)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
             used = without_unused_arena(self.ir)
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
             self.ir = without_unused_random(self.ir)
+        if audit:
+            pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.
@@ -1457,10 +1470,10 @@ class CBackend(NativeBoundsFacts):
             stop = self.env.get(("@read_stop", id(n)))
             if stop: return f"({stop} ? {stop} : {mapped})"
         return mapped
-    def filled_array(self, n, ty):
+    def filled_array(self, n, ty, *, destination=None):
         """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
         value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
-        name, index = self.fresh(), self.fresh("fill")
+        name, index = destination or self.fresh(), self.fresh("fill")
         self.line(f"{self.ctype(ty)} {name};")
         self.line(f"for (uni_u64 {index} = 0; {index} < {ty.size}ULL; ++{index}) {name}.data[{index}] = {value};")
         return name
@@ -2391,6 +2404,17 @@ class CBackend(NativeBoundsFacts):
             into=self.expr(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
+        if name in HOST_NETWORK_GRANT_INTRINSICS:
+            self.uses_network = self._body_uses_network = True
+            handle = self.expr(args[0])
+            params = handle
+            if name == "host_net_grant_wait":
+                params += f",{self.expr(args[1])}"
+            elif len(args) == 2:
+                data = args[1].children[0] if name.endswith("_read") else args[1]
+                value = self.expr(data)
+                params += f",{value}.data,{self.length(value, self.ty(data))}"
+            return self.temporary(ty, f"uni_{name[5:]}({params})")
         if name in {"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
             self.uses_network = self._body_uses_network = True
             if name == "host_net_take":
@@ -3376,10 +3400,13 @@ class CBackend(NativeBoundsFacts):
         network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
-            from crank_lang.semantics.task_io import io_operation
+            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, io_operation
             operations = [io_operation(spawn, self.ir) for spawn in spawns]
             network_mask = sum(1 << i for i, operation in enumerate(operations)
-                               if operation.startswith("net."))
+                               if operation.startswith("net.") and operation not in NETWORK_GRANT_STEPS)
+            if not network_mask:
+                first_step = next((i for i, operation in enumerate(operations) if operation in NETWORK_GRANT_STEPS), None)
+                if first_step is not None: network_mask = 1 << first_step
             file_sites = [site for site, operation in zip(file_sites, operations, strict=True)
                           if operation != "compute" and not operation.startswith("net.")]
         files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle")
@@ -3490,6 +3517,17 @@ class CBackend(NativeBoundsFacts):
                 # Fields are read through the element in place: the shared
                 # slice cannot change during this call, so no copy is needed.
                 self.env[n.value] = self.capture_place(self.place(n.children[0]), ty, n.value, readonly=True)
+                return
+            initializer = n.children[0]
+            if (initializer.kind == "array" and initializer.attrs.get("filled")
+                    and not n.attrs.get("arena_backing_storage") and self.ty(initializer) == ty
+                    and not owns(ty, self.ir.records)):
+                # Construct large repetitions in their final local. Keeping
+                # a second array live can exhaust a fixed worker stack.
+                name = self.fresh(n.value)
+                self.filled_array(initializer, ty, destination=name)
+                self.env[n.value] = name
+                record_binding(n, self.nonnegative_bindings)
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
@@ -4115,8 +4153,12 @@ class CBackend(NativeBoundsFacts):
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
                 if self._network_request:
                     header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
+            if getattr(self, "_network_grants", None) is not None:
+                descriptors = ", ".join(map(str, self._network_grants))
+                header += f"\n#define UNI_NET_GRANTS {descriptors}\n"
+            header += "\n" + self.runtime_text("c_network_grants.h")
             if getattr(self, "wasi_socket", False):
-                mode = int(self.wasi_socket == "requests")
+                mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
             else:
                 network = self.runtime_text("c_network_runtime.h")
@@ -4424,7 +4466,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False, wasi_socket=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=None, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
+          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4606,6 +4648,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter._explicit_native_simd = explicit_native_simd
     emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
+    if _network_grants is not None:
+        if (target != "native" or profile != "hosted" or sys.platform != "linux" or emit or native_artifact
+                or _network_pipes is not None or not 1 <= len(_network_grants) <= 8
+                or any(type(fd) is not int or not 2 < fd <= 2147483647 for fd in _network_grants)
+                or len(set(_network_grants)) != len(_network_grants)):
+            raise ValueError("network grant table requires distinct private Linux TCP descriptors")
+        emitter._network_grants = _network_grants
     if _network_pipes is not None:
         if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
                 or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
@@ -4680,11 +4729,12 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         source = stack_watch_source() + source
     if wasi:
         if wasi_socket and getattr(emitter, "uses_files", False):
-            if wasi_socket == "requests":
-                raise ValueError("E214 --wasi-requests cannot share the WASI filesystem descriptor table")
+            if wasi_socket is not True:
+                _, flag = WASI_SOCKET_MODES[wasi_socket]
+                raise ValueError(f"E214 {flag} cannot share the WASI filesystem descriptor table")
             raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
         if not wasi_socket and getattr(emitter, "uses_network", False):
-            raise ValueError("E209 core:net on WASI requires --wasi-socket or --wasi-requests")
+            raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests or --wasi-batch")
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
         if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source

@@ -8,7 +8,8 @@ at each read and write, with the roots and the field path it has found.
 from collections import namedtuple
 
 from crank_lang.frontend.c_interop import is_c_function, is_c_pointer
-from crank_lang.frontend.frontend import Fault, Ty, borrowed_type, expression_children
+from crank_lang.frontend.frontend import Fault, Ty, borrowed_type, core_module_path, expression_children
+from crank_lang.frontend.traits import source_name
 
 CONTEXT, UNSAFE_BLOCK, STATIC = -2, -4, -5  # origins.py
 
@@ -49,6 +50,11 @@ class TaskTypes:
     def declared_givable(self, ty):
         record = self.records.get(ty.name)
         return ty.name in self.givable or record is not None and bool(record.attrs.get("givable"))
+
+    def team_owner(self, ty):
+        record = self.records.get(ty.name)
+        return (record is not None and source_name(record.value) in {"Team", "Pending"}
+                and core_module_path(record.token) == "work")
 
     def pointer(self, ty):
         return is_c_pointer(ty) or is_c_function(ty)
@@ -114,7 +120,7 @@ def every(roots):
 
 
 def refuse_pointers(checker):
-    """E304 for an argument that holds a C pointer. Lowering turns pointers into plain words, so this comes before it."""
+    """E304 for a caller-owned team or a C pointer, before pointers become plain words."""
     from crank_lang.frontend.task_forms import FLAG
     records = {node.value: node for node in checker.program.children if node.kind in {"type", "enum"}}
     types = TaskTypes(records, checker.program.attrs.get("closure_environments", {}))
@@ -125,6 +131,10 @@ def refuse_pointers(checker):
             if callee is None: continue
             for parameter, argument in zip(callee.attrs["params"], call.children[1:]):
                 ty = parameter.attrs["type"]
+                owner = types.holds(ty, TaskTypes.team_owner)
+                if owner is not None:
+                    raise Fault("E304", f"{spelled(owner)} stays on the team caller", argument.token,
+                                "Give workers a shared borrow of the submission's jobs.")
                 pointer = types.holds(ty, TaskTypes.pointer)
                 if pointer is None: continue
                 raise Fault("E304", f"{not_givable(types, ty, pointer)}, and nothing says "

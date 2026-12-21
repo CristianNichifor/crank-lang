@@ -430,6 +430,7 @@ static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {
     for (;;) {
         while (!uni_pool.count) UNI_POOL_WAIT(work);
         uni_task *task = uni_pool.queue[uni_pool.head];
+        uni_pool.queue[uni_pool.head] = 0;
         uni_pool.head = (uni_pool.head + 1) % UNI_TASK_QUEUE; uni_pool.count--;
         if (!task) continue;
         task->state = 1;

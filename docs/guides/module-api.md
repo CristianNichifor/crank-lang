@@ -5,6 +5,7 @@
 ./crank api core/pool.crk > pool.txt          # keep a copy
 ./crank api core/pool.crk --check pool.txt    # print the difference; exit 1 when there is one
 ./crank api core/pool.crk --json              # the whole interface, with hashes
+./crank api core/text.crk --effects           # add inferred may-effects
 ./crank api core/pool.crk --declared          # without what the compiler infers
 ```
 
@@ -50,6 +51,21 @@ A generic function has no such comments: the facts depend on its type arguments.
 - Line breaks inside a declaration stay as written, so moving one is a difference.
 - Bodies are not shown. An edit of a generic body, which importers compile
   themselves, is a difference only with `--json`.
+
+## Inferred effects
+
+`crank api FILE --effects` lists the inferred may-effect categories by
+each function signature and implementation method. It uses the same
+conservative summaries as [`crank effects`](../reference/function-effects.md).
+`none tracked` means every tracked flag is clear. `unavailable` means the
+interface has no corresponding lowered body, as with a generic signature
+that importers specialize.
+
+With `--json --effects`, the top-level `inferred_effects` map uses the same
+function names as `items`. Each value is the full may-effect summary or
+`null` for an unavailable summary. The extra map is outside the canonical
+interface hash. Use `--check` with the same options used to save a report.
+`--effects` and `--declared` are mutually exclusive.
 
 ## A file per target
 

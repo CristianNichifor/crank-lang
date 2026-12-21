@@ -92,6 +92,10 @@ class FunctionEffectsTests(unittest.TestCase):
         for name in ('soft', 'reads', 'lends'):
             self.assertFalse(summaries[name]['may_io'], name)
         self.assertIn('callee:cleanup__Cleanup__Noisy__cleanup', summaries['nested']['reasons'])
+        origin = summaries['caller']['origins']['may_io']
+        self.assertEqual(origin['call_chain'],
+                         ['caller', 'nested', 'cleanup__Cleanup__Noisy__cleanup', 'report'])
+        self.assertEqual((origin['operation'], origin['line']), ('io:print', 7))
 
     def test_every_system_allocation_is_known(self):
         summaries = self.effects('''

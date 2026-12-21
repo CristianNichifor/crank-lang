@@ -473,6 +473,8 @@ def run_command(folders):
             s.add_argument("--docs", action="store_true",
                            help="Run the `crk test` examples of FILE instead: a .md document, the /// comments of a "
                                 ".crk file, or every such file in a folder")
+            s.add_argument("--check-items", action="store_true",
+                           help="With --docs, also validate /// attachments, symbol links and constants in selected .crk files")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                            help="Link a trusted native ELF or Mach-O .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
@@ -550,6 +552,8 @@ def run_command(folders):
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--verify-ir", action="store_true",
+                   help="check compiler invariants at concrete transformation boundaries")
     s.add_argument("--build-facts", action="store_true",
                    help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--reproduce-check", action="store_true",
@@ -596,6 +600,8 @@ def run_command(folders):
     network = s.add_mutually_exclusive_group()
     network.add_argument("--wasi-requests", dest="wasi_socket", action="store_const", const="requests", default=False,
                          help="With --wasi, request one TCP dial or accept on descriptor 4")
+    network.add_argument("--wasi-batch", dest="wasi_socket", action="store_const", const="batch", default=False,
+                         help="With --wasi, request an ordered TCP batch on descriptor 5")
     network.add_argument("--wasi-socket", action="store_true",
                    help="With --wasi, let core:net claim a preconnected stream on descriptor 3")
     s.add_argument("--component", action="store_true",
@@ -674,7 +680,9 @@ def run_command(folders):
     s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
-    s.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
+    api_view = s.add_mutually_exclusive_group()
+    api_view.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
+    api_view.add_argument("--effects", action="store_true", help="Show inferred may-effects beside function signatures")
     s.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
@@ -786,10 +794,13 @@ def run_command(folders):
                 p.error("--native-coverage requires --backend native without --docs")
             from crank_lang.tooling import native_coverage
             native_lines = native_coverage.NativeLines(args.file)
+        if args.command == "test" and args.check_items and not args.docs:
+            p.error("--check-items requires --docs")
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
             return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json,
-                                 backend=args.backend, text=args.filter, timeout_ms=args.compiled_timeout_ms)
+                                 backend=args.backend, text=args.filter, timeout_ms=args.compiled_timeout_ms,
+                                 check_items=args.check_items)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":
@@ -890,7 +901,8 @@ def run_command(folders):
             return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api
-            return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
+            return api(args.file, as_json=args.json, declared=args.declared, check=args.check,
+                       target=args.target, effects=args.effects)
         if args.command == "report":
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
@@ -963,7 +975,7 @@ def run_command(folders):
                     # Known from checking: lower and emit once, with the formatter in.
                     from crank_lang.backends.direct_wasm.direct_wasm import FLOAT_FORMATTER_MODULE
                     checker = recompile((FLOAT_FORMATTER_MODULE,))
-                if args.reuse_direct and not quiet:
+                if args.reuse_direct and not quiet and not args.verify_ir:
                     from crank_lang.backends.direct_wasm import artifact_reuse
                     reuse_key = artifact_reuse.identity(args, checker)
                     found = artifact_reuse.lookup(args.output, reuse_key)
@@ -1003,20 +1015,32 @@ def run_command(folders):
                                      build_facts=args.release or args.build_facts)
             return artifacts
 
+        def verified_build(args, *, quiet=False):
+            if not args.verify_ir:
+                return build_once(args, quiet=quiet)
+            from crank_lang.ir.pass_verify import verification
+            target = args.target
+            if args.wasm_backend == "direct":
+                target = "direct-wasm"
+            elif args.emit or args.native_artifact == "static":
+                target = "native"
+            with verification(target):
+                return build_once(args, quiet=quiet)
+
         if args.command == "build":
             if args.reproduce_check:
                 args.build_facts = True
                 # build_once resolves the target and output in place. Start both
                 # checks from the same user options, including implicit targets.
                 repeat = argparse.Namespace(**vars(args))
-            artifacts = build_once(args)
+            artifacts = verified_build(args)
             if artifacts is None: return 1
             if args.reproduce_check:
                 from tempfile import TemporaryDirectory
                 from crank_lang.backends.c.build_facts import check_reproduction
                 with TemporaryDirectory(prefix="crank-reproduce-") as folder:
                     repeat.output = Path(folder)
-                    second = build_once(repeat, quiet=True)
+                    second = verified_build(repeat, quiet=True)
                     if second is None: return 1
                     check_reproduction(artifacts, second)
             for path in artifacts: print(path)

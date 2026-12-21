@@ -1,6 +1,6 @@
 """Private direct-Wasm helpers for synchronous host IO."""
 from crank_lang.frontend.error_handlers import failure_code, shown_name
-from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, Ty, VOID
+from crank_lang.frontend.frontend import HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS, Ty, VOID
 from crank_lang.backends.direct_wasm.wasm_abi import SCALARS
 from crank_lang.backends.shared.backend_layouts import niche_tag
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
@@ -641,6 +641,8 @@ def emit_io(emitter, node, into=None):
 
     if name in CANCEL_IMPORTS:
         return emit_cancel(emitter, name, args)
+    if name in HOST_NETWORK_GRANT_INTRINSICS:
+        return const(-1, "i32")
     if name in HOST_FILE_INTRINSICS:
         return emit_file(emitter, name, args)
     ty = node.attrs["resolved"]

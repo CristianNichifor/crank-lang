@@ -1,7 +1,9 @@
 import "core:work"
 
-// The worker that claims the first chunk may close admission. Other workers
-// finish any chunks they already hold. Every result is local until join.
+// The worker that claims the first chunk closes admission in a stop round.
+// Limit each participant to one claim in those rounds so the first claimant
+// can cancel even if all other participants run first. Every result is local
+// until join.
 fn total(jobs: ref work.Batch, stop: bool) -> u64 {
     mut sum: u64 = 0
     while true {
@@ -11,6 +13,7 @@ fn total(jobs: ref work.Batch, stop: bool) -> u64 {
             let first = work.cancel(jobs)
         }
         for i in part.start..part.end { sum += (i as u64) + 1 }
+        if stop { break }
     }
     return sum
 }
@@ -42,8 +45,9 @@ fn check(executor: task.Executor, rounds: u32) -> i32 {
         let sum = execute(executor, ref jobs, stop) catch return 2
         let n = work.claimed(ref jobs) as u64
         if n > (count as u64) or sum != n * (n + 1) / 2 { return 3 }
-        if work.cancelled(ref jobs) {
-            if !stop or n == 0 or n >= (count as u64) { return 4 }
+        if work.cancelled(ref jobs) != stop { return 4 }
+        if stop {
+            if n == 0 or n >= (count as u64) { return 4 }
         } else {
             if n != (count as u64) { return 5 }
         }

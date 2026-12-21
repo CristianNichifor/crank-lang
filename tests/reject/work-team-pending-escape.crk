@@ -1,0 +1,14 @@
+// expect: E303
+import "core:work" as crew
+
+error Error { include crew.Error, include task.Error }
+
+fn escape() -> Error!crew.Pending {
+    let owner = crew.team(task.sequential())
+    let plan = try crew.batch(5, 1)
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let submission = crew.submit(move owner, move plan)
+        let escaped = move submission
+    }
+    fail crew.Error.ZeroGrain
+}

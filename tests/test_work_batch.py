@@ -13,12 +13,83 @@ from crank_lang.backends.c.native_build import host_target
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / 'tools/checks/wasm_thread_probe/spawn_batch.crk'
+TEAM = ROOT / 'tests/fixtures/work-team.crk'
+
+
+# Test-only hooks on the compiler output. The caller yields the first queued
+# frame to the worker before running its own frame, so participation does not
+# depend on which thread the OS schedules first.
+POOL_OBSERVATION = (
+    ('static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {',
+     'static int refuse_start, startup_attempts, worker_starts, worker_batches;\n'
+     'static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {\n'
+     '    worker_starts++;'),
+    ('    if (!uni_pool.started) {',
+     '    if (!uni_pool.started) {\n'
+     '        startup_attempts++;'),
+    ('CreateThread(0, UNI_WORKER_STACK, uni_pool_worker, 0, UNI_STACK_RESERVATION, 0)',
+     '(refuse_start ? 0 : CreateThread(0, UNI_WORKER_STACK, uni_pool_worker, 0, UNI_STACK_RESERVATION, 0))'),
+    ('pthread_create(&thread, &guarded, uni_pool_worker, 0)',
+     '(refuse_start || pthread_create(&thread, &guarded, uni_pool_worker, 0))'),
+    ('pthread_create(&thread, 0, uni_pool_worker, 0)',
+     '(refuse_start || pthread_create(&thread, 0, uni_pool_worker, 0))'),
+    ('        task->state = 1;\n        UNI_POOL_UNLOCK();\n        uni_run_task(task);',
+     '        task->state = 1;\n'
+     '        UNI_POOL_WAKE_ALL(done);\n'
+     '        UNI_POOL_UNLOCK();\n'
+     '        uni_run_task(task);'),
+    ('    UNI_POOL_UNLOCK();\n    uni_run_task(tasks[0]);',
+     '    if (queued) {\n'
+     '        while (!tasks[1]->state) UNI_POOL_WAIT(done);\n'
+     '        worker_batches++;\n'
+     '    }\n'
+     '    UNI_POOL_UNLOCK();\n'
+     '    uni_run_task(tasks[0]);'),
+    ('int main(void) { UNI_WATCH_MAIN(0);', 'static int run_guest(void) { UNI_WATCH_MAIN(0);'),
+)
+
+POOL_CHECK = r"""
+int main(int argc, char **argv) {
+    (void)argv;
+    refuse_start = argc == 2;
+    int result = run_guest();
+    if (result) return result;
+    UNI_POOL_LOCK();
+    int observed = refuse_start
+        ? worker_starts == 0 && worker_batches == 0 && uni_pool.started < 0
+        : worker_starts == 1 && worker_batches == EXPECTED_BATCHES && uni_pool.started > 0;
+    int drained = uni_pool.count == 0 && !uni_running;
+    for (unsigned i = 0; i < UNI_TASK_QUEUE; i++) drained &= !uni_pool.queue[i];
+    UNI_POOL_UNLOCK();
+    if (!observed || !drained || startup_attempts != 1) {
+        fprintf(stderr, "starts=%d workers=%d batches=%d drained=%d\n",
+                startup_attempts, worker_starts, worker_batches, drained);
+        return 99;
+    }
+    return 0;
+}
+"""
 
 
 class WorkBatchTests(unittest.TestCase):
     def cli(self, cwd, *args):
         return subprocess.run([sys.executable, ROOT / 'crank', *args], cwd=cwd,
                               capture_output=True, text=True, timeout=120)
+
+    def test_clang_worker_emits_only_reachable_task_thunks(self):
+        from crank_lang.backends.c.wasm_tasks import WasmTaskBackend, validate
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(TEAM, target='wasm')
+        self.assertEqual(diagnostics, [])
+        checker.include_tests = False
+        backend = WasmTaskBackend(checker)
+        self.assertIn('ordered', backend.program.task_functions)
+        self.assertNotIn('ordered', backend.ir.functions)
+        sites = validate(backend.ir, cancellation=True, effect_ir=backend.program)
+        self.assertEqual(sites, {2: 2})
+        source, _ = backend.generate()
+        self.assertEqual(source.count('static void uni_task_run_'), 4)
 
     def test_batch_is_never_copied_out_of_a_borrow(self):
         for body in [
@@ -45,6 +116,32 @@ class WorkBatchTests(unittest.TestCase):
             self.assertIn('__atomic_compare_exchange_n', code)
             for _ in range(4):
                 subprocess.run([out / host_target().program_name], timeout=30, check=True)
+
+    def assert_native_pool(self, fixture, groups):
+        target = host_target()
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'out'
+            result = self.cli(folder, 'build', fixture, '--release', '--target', 'native',
+                              '--threads', '2', '--native-lto', 'none', '-o', out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            source = (out / 'module.c').read_text(encoding='utf-8')
+            for before, after in POOL_OBSERVATION:
+                self.assertEqual(source.count(before), 1, before)
+                source = source.replace(before, after)
+            traced = Path(folder) / 'trace.c'
+            traced.write_text(f'#define EXPECTED_BATCHES {groups}\n' + source + POOL_CHECK, encoding='utf-8')
+            exe = Path(folder) / target.program_name
+            command = ['clang', '-std=c11', '-O2', *target.thread_options(2), traced, '-o', exe,
+                       *target.link_options(), *target.math_library()]
+            subprocess.run(command, cwd=folder, check=True, timeout=60)
+            for args in ([], ['refuse-workers']):
+                with self.subTest(args=args):
+                    done = subprocess.run([exe, *args], cwd=folder, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+
+    @unittest.skipUnless(shutil.which('clang'), 'needs Clang and its native toolchain')
+    def test_native_pool_participates_drains_and_reuses_or_falls_back(self):
+        self.assert_native_pool(TEAM, 2)
 
     def workers(self, backend):
         with tempfile.TemporaryDirectory() as folder:
