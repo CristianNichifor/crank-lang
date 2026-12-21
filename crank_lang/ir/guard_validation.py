@@ -365,3 +365,29 @@ def validated_invariants(loop, entry, body_end, candidates):
                     supported[fact[:2]] = claim
         claims = supported
     return frozenset(claims.values())
+
+
+def direct_length_bound(condition, holds):
+    """Reconstruct a named index's bound from a single comparison with v.len.
+
+    Return None for a different expression form. The third tuple member is
+    None when this polarity supplies no upper bound for the index.
+    """
+    if not (_typed(condition, BOOL) and condition.kind == "binary"
+            and len(condition.children) == 2 and condition.value in _RELATIONS):
+        return None
+    left, right = condition.children
+    for index, length in ((left, right), (right, left)):
+        if not (_typed(index, _USIZE) and _binding(index, index.attrs.get("binding"))
+                and _typed(length, _USIZE) and length.kind == "member"
+                and length.value == "len" and len(length.children) == 1):
+            continue
+        base = length.children[0]
+        if not _node(base) or not _binding(base, base.attrs.get("binding")):
+            continue
+        relation = _RELATIONS[condition.value]
+        accepted = [value for value in (0, 1, 2)
+                    if (relation(value, 1) if index is left else relation(1, value)) is holds]
+        slack = None if 2 in accepted else -1 if 1 in accepted else 0
+        return base.attrs["binding"], index.attrs["binding"], slack
+    return None

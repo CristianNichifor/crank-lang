@@ -12,6 +12,7 @@ from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS,
 from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.frontend.range_loops import continues_loop
 from crank_lang.semantics.liveness import expression_children
+from crank_lang.ir import bounds_audit
 from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard_aliases, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, minimum_view_length, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
@@ -3285,6 +3286,8 @@ class MemoryEmitter(FunctionEmitter):
         written = self.may_write_index
         # An upper bound survives a statement that only lowers its index.
         self.proven = {fact for fact in self.proven if fact_survives(fact, n, written, self.fact_blockers)}
+        if self.backend.audit_ir:
+            bounds_audit.retained(self.fn.value, (n,), self.proven, target="direct-wasm")
         self.bound_aliases = retained_guard_aliases(self.bound_aliases, n, written)
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not written(n, key[1])}
@@ -3302,8 +3305,10 @@ class MemoryEmitter(FunctionEmitter):
         self.sure_indexes, self.learned = outer_sure, outer_learned
         self.pending_loop_facts, self.element_addresses = None, saved_addresses
         results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
-        self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
-                                                self.bound_aliases, written))
+        input_facts = saved | learned | stepped | results
+        self.proven = set(facts_after_statement(n, input_facts, self.slice_fields, self.bound_aliases, written))
+        if self.backend.audit_ir:
+            bounds_audit.learned(self.fn.value, n, input_facts, self.proven, target="direct-wasm")
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
@@ -3332,6 +3337,8 @@ class MemoryEmitter(FunctionEmitter):
         parsed = view_index_proven(self.proven, view, index)
         if parsed is None:
             return None
+        if self.backend.audit_ir:
+            bounds_audit.element(self.fn.value, index, view, self.proven, parsed, target="direct-wasm")
         # `index + offset < len` holds, so the checked addition cannot overflow;
         # a negative offset comes with a floor that rules out the wrap.
         name, offset = parsed
