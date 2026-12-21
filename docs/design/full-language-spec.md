@@ -123,6 +123,42 @@ entry guard using existing syntax and improve its analysis. For a recoverable
 bad index use the existing typed error path. Do not change failure policy to
 make the optimizer happy.
 
+The [guarded copy benchmark](../../tools/bench/guarded_slice_copy.crk)
+stores `source.len` in an immutable `count`. It returns `false` if
+`into.len < count` and copies bytes under `i < source.len`. The two
+lengths stay stable. The ordinary entry guard proves the whole loop safe
+in both compiled emitters, including when written with the local length
+snapshot. Native code generation retains zero element checks in the copy
+function, compared with one at `6c852d9e`. A clause would add no bounds
+proof here. A reusable API obligation would need a separate reason to
+prefer a clause over the explicit `false` result.
+
+The benchmark copies 8,192 bytes 200,000 times and prints `9399737 101`.
+Each iteration changes the first source byte, calls the guarded loop and
+samples the destination. All implementations used this same workload
+and produced the same checksum. The first run of each executable was
+discarded. The table shows medians and ranges from seven measured rounds
+with alternating execution order on one x86-64 AMD EPYC-Rome CPU.
+
+| Native executable | Release build | Median ms | Range ms |
+| --- | --- | ---: | ---: |
+| Crank at `6c852d9e` | `--target native --release --native-lto none --scalar` | 20.889 | 19.110–27.489 |
+| Crank with length snapshots | Same flags | 20.896 | 19.216–42.657 |
+| C, Clang 22.1.8 | `-std=c11 -O3 -fstack-protector-strong -fPIC` | 20.782 | 19.359–48.343 |
+| Rust 1.99.0 | `-C opt-level=3 -C overflow-checks=yes` | 2.400 | 1.994–6.199 |
+| Go 1.27.4 | `go build -trimpath` | 1,214.670 | 1,197.587–1,268.882 |
+| Zig 0.17.1 | `-O ReleaseSafe -lc` | 27.022 | 25.410–29.544 |
+
+Native timings include process startup and output. A separate Direct Wasm
+run used `--target wasm --wasm-backend direct --release` and Node 24.11.1
+with the [benchmark driver](../../tools/bench/benchmark_programs_wasm.mjs).
+Median guest time went from 1,242.387 ms (1,202.696–1,318.461) to 1,147.317
+ms (1,135.645–1,177.930). The guest interval starts after instantiation
+and covers the call to `uni_run`, including entry guards and copy loops.
+The two native Crank medians differed by 0.007 ms. Cross-language
+numbers are whole-program observations, and release compilers may
+specialize the loop.
+
 These words are contextual here. Existing identifiers and declarations
 without suffixes retain their current meaning. For the first implementation
 accept matching integer types, boolean literals, immutable scalar parameters,

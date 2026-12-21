@@ -1608,6 +1608,16 @@ its address taken in the function holds none, but a read-only record parameter.
   records `(("atleast", L), a, 0)`: a literal index below `L`, or `i + k` with
   `i < L - k`, needs no check. The length of a stable view never changes, so these
   facts end only with the region that learned them.
+  An immutable usize binding initialized by `let n = a.len` or copied from
+  such a binding can stand for `a.len` in a guard. The binding is tracked by
+  identity from its declaration and must be neither a borrow alias nor
+  address-taken. The slice descriptor must itself be stable. Hence the
+  copied value still equals that exact slice's length when the guard runs.
+  For example, reaching the loop after `if b.len < n { return false }`
+  establishes `a.len <= b.len`. In a loop dominated by `i < a.len`, it
+  follows that `i < b.len`. A changed scalar or descriptor cannot supply
+  this equality, and a snapshot of a different slice proves a relation
+  only for that slice. The entry guard and loop condition still execute.
 - Slice proof validation: for a proposed unchecked element access, the
   shared validator matches the original index operand and signed literal
   offset, proves a strict upper bound from live facts and checks a floor

@@ -12,7 +12,7 @@ from crank_lang.frontend.frontend import Ty, VOID, BOOL, INT_CHECKED_INTRINSICS,
 from crank_lang.frontend.error_handlers import failure_code
 from crank_lang.frontend.range_loops import continues_loop
 from crank_lang.semantics.liveness import expression_children
-from crank_lang.ir.bounds_facts import (bound_facts, remaining_alias, sure_indexes, refuted_indexes, may_write,
+from crank_lang.ir.bounds_facts import (bound_facts, guard_alias, retained_guard_aliases, sure_indexes, refuted_indexes, may_write,
                           may_write_index, view_index_proven, minimum_view_length, array_index_proven, exact_step,
                           stepped_facts, branch_facts, facts_after_statement,
                           call_result_facts, callee_result_bounds, call_index_proven, fact_survives, fact_written,
@@ -591,7 +591,7 @@ class MemoryEmitter(FunctionEmitter):
         self.slice_fields = {}
         # (slice, index, k) triples with `index + k` known below the length,
         # and lets bound to `slice.len - index`.
-        self.proven, self.pending_loop_facts, self.remaining = set(), None, {}
+        self.proven, self.pending_loop_facts, self.bound_aliases = set(), None, {}
         # (array, index, k) binding triples whose element address is held in a
         # local: the index is proven in range and unwritten since.
         self.element_addresses = {}
@@ -1727,7 +1727,7 @@ class MemoryEmitter(FunctionEmitter):
             code = self.expr(left) + OP["if"] + VALTYPE["i32"]
             self.labels.append(None)
             saved = self.proven
-            self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.remaining)
+            self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.bound_aliases)
                                            | transitive_facts(left, saved)
                                    if not fact_written(fact, right, may_write)}
             # Its temporaries exist only when the left was true, so they end here.
@@ -1746,7 +1746,7 @@ class MemoryEmitter(FunctionEmitter):
             self.labels.append(None)
             saved = self.proven
             self.proven = (saved | refuted_indexes(left, n, self.slice_fields)
-                           | {fact for fact in bound_facts(left, self.slice_fields, self.remaining, holds=False)
+                           | {fact for fact in bound_facts(left, self.slice_fields, self.bound_aliases, holds=False)
                               if not fact_written(fact, right, may_write)})
             self.cleanup.push()
             code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
@@ -3252,7 +3252,7 @@ class MemoryEmitter(FunctionEmitter):
         """Add the facts of the then-branch (holds) or else-branch of the if `n`."""
         saved = self.proven
         if not n.attrs.get("match_scope"):
-            self.proven = saved | branch_facts(n, self.slice_fields, self.remaining, holds)
+            self.proven = saved | branch_facts(n, self.slice_fields, self.bound_aliases, holds)
             if holds: self.proven = self.proven | transitive_facts(n.children[0], saved)
         return saved
 
@@ -3270,21 +3270,21 @@ class MemoryEmitter(FunctionEmitter):
         entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
         if self.slice_fields and self.proven:
-            stepped = stepped | guarded_step_facts(n, self.proven, self.slice_fields, self.remaining, self.fact_blockers)
+            stepped = stepped | guarded_step_facts(n, self.proven, self.slice_fields, self.bound_aliases, self.fact_blockers)
         outer_sure, outer_learned = self.__dict__.get("sure_indexes", set()), self.__dict__.get("learned", set())
         self.sure_indexes = sure_indexes(n)
         self.learned = set()
         written = self.may_write_index
         # An upper bound survives a statement that only lowers its index.
         self.proven = {fact for fact in self.proven if fact_survives(fact, n, written, self.fact_blockers)}
-        self.remaining = {key: span for key, span in self.remaining.items() if not written(n, span[1])}
+        self.bound_aliases = retained_guard_aliases(self.bound_aliases, n, written)
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not written(n, key[1])}
         code = self.cache_element_addresses(n)
         # Facts found inside a nested body never outlive it.
         saved, saved_addresses = self.proven, self.element_addresses
         if n.kind == "while":
-            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.remaining)
+            self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.bound_aliases)
                                        | transitive_facts(n.children[0], self.proven))
         code += self.statement_body(n)
         # An index that was checked on every path through the statement stays
@@ -3295,7 +3295,7 @@ class MemoryEmitter(FunctionEmitter):
         self.pending_loop_facts, self.element_addresses = None, saved_addresses
         results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
         self.proven = set(facts_after_statement(n, saved | learned | stepped | results, self.slice_fields,
-                                                self.remaining, written))
+                                                self.bound_aliases, written))
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
@@ -3309,9 +3309,9 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "while" and end is not None and end[0] is n:
             self.proven |= loop_invariant_facts(n, entry, end[1], written)
         self.loop_end_facts = None
-        alias = remaining_alias(n, self.slice_fields)
+        alias = guard_alias(n, self.slice_fields, self.bound_aliases, self.address_taken)
         if alias is not None:
-            self.remaining[n.attrs["binding"]] = alias
+            self.bound_aliases[n.attrs["binding"]] = alias
         return code
 
     def proven_index(self, source, index):
