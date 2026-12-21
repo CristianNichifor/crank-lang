@@ -1,0 +1,129 @@
+"""Corrupt lowered lifetime metadata without changing the source-level oracle."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from crank_lang.frontend.frontend import Node
+from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import lower
+from crank_lang.ir.ir_verify import IRInvariantError
+from crank_lang.ir.pass_verify import nodes, structural, verification
+from crank_lang.semantics import origins
+
+
+SOURCE = """import "core:host"
+import "base:mem"
+
+fn count(data: []u8) -> usize { return data.len }
+
+fn view_cleanup() -> mem.Error!void {
+    mut heap = system_allocator()
+    let owner = try buffer.fill(mut heap, 4, 17 as u8)
+    let decoy = try buffer.fill(mut heap, 4, 29 as u8)
+    let bytes = view(owner)
+    print(bytes[0])
+    print(decoy[0])
+}
+
+fn task_cleanup(executor: task.Executor) -> Error!void {
+    mut heap = system_allocator()
+    let owner = try buffer.fill(mut heap, 4, 17 as u8)
+    let bytes = view(owner)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let handle = try spawn group, count(bytes)
+        let result = try task.join(move handle)
+        assert_equal(result, 4)
+    }
+}
+
+error Error { include mem.Error, include task.Error }
+
+fn main(system: host.Host) -> Error!void {
+    try view_cleanup()
+    try task_cleanup(task.parallel(system))
+}
+"""
+
+
+def let(function, name):
+    return next(node for node in nodes(function.children) if node.kind == "bind" and node.value == name)
+
+
+class OriginReplayTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        source = Path(folder.name) / "main.crk"
+        source.write_text(SOURCE, encoding="utf-8")
+        _, self.checker, diagnostics, _ = compile_path(source)
+        self.assertEqual(diagnostics, [])
+
+    def check_forgery(self, mutate, reason):
+        analyze = origins.analyze_origins
+
+        def corrupt(ir, **options):
+            analyze(ir, **options)
+            mutate(ir)
+
+        with patch.object(origins, "analyze_origins", corrupt), verification("native"):
+            with self.assertRaisesRegex(IRInvariantError, reason):
+                lower(self.checker)
+
+    def test_correct_origins_survive_cleanup_and_join(self):
+        with verification("native"):
+            lower(self.checker)
+
+    def test_wrong_live_view_origin_cannot_license_cleanup(self):
+        def corrupt(ir):
+            fn = ir.functions["view_cleanup"]
+            view = let(fn, "bytes").attrs["binding"]
+            wrong = let(fn, "decoy").attrs["binding"]
+            ir.binding_info[view]["origins"] = {wrong}
+
+        self.check_forgery(corrupt, r"origin replay.*binding 'bytes' origin omits backing storage 'owner'")
+
+    def test_matching_but_stale_task_and_handle_metadata_are_rejected(self):
+        def corrupt(ir):
+            fn = ir.functions["task_cleanup"]
+            handle = let(fn, "handle")
+            stale = let(fn, "bytes").attrs["binding"]
+            handle.children[0].attrs["task_holds"] = [stale]
+            ir.binding_info[handle.attrs["binding"]]["origins"] = {stale}
+
+        self.check_forgery(corrupt, r"origin replay.*task 'handle' loan omits backing storage 'owner'")
+
+    def test_only_the_actual_join_releases_the_loan(self):
+        ir = lower(self.checker)
+        fn = ir.functions["task_cleanup"]
+        owner = let(fn, "owner").attrs["binding"]
+        drop = next(node for node in nodes(fn.children) if node.kind == "drop" and node.attrs["binding"] == owner)
+        scope = next(node for node in fn.children if node.kind == "if" and node.attrs.get("task_join_all"))
+        body = scope.attrs["body"]
+        spawn = body.index(let(fn, "handle"))
+        body.insert(spawn + 1, deepcopy(drop))
+        with verification("direct-wasm"):
+            with self.assertRaisesRegex(IRInvariantError, r"cleanup would invalidate outstanding loan of 'owner'"):
+                structural(ir, "Direct Wasm reused IR")
+
+    def test_a_join_after_a_forged_exit_cannot_release_an_outstanding_loan(self):
+        ir = lower(self.checker)
+        fn = ir.functions["task_cleanup"]
+        scope = next(node for node in fn.children if node.kind == "if" and node.attrs.get("task_join_all"))
+        body = scope.attrs["body"]
+        spawn = let(fn, "handle")
+        body.insert(body.index(spawn) + 1, Node("return", spawn.token))
+        with verification("direct-wasm"):
+            with self.assertRaisesRegex(IRInvariantError, r"scope exits before concrete join of 'handle'"):
+                structural(ir, "Direct Wasm reused IR")
+
+    def test_reused_ir_rejects_cleanup_that_strands_a_live_view(self):
+        ir = lower(self.checker)
+        fn = ir.functions["view_cleanup"]
+        owner = let(fn, "owner").attrs["binding"]
+        drop = next(node for node in fn.children if node.kind == "drop" and node.attrs["binding"] == owner)
+        fn.children.insert(fn.children.index(let(fn, "bytes")) + 1, deepcopy(drop))
+        with verification("native"):
+            with self.assertRaisesRegex(IRInvariantError, r"cleanup would destroy live backing storage 'owner'"):
+                structural(ir, "C backend reused IR")
