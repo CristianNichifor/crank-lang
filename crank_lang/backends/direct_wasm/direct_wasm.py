@@ -810,7 +810,10 @@ class DirectWasmBackend:
                 name = names[index]
                 pass_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
                                       len(function.params) + len(locals_), self.module, lines=lines)
-            self.module.define_function(index, locals_, code, lines=lines)
+            if self.line_ids or self.location_marks:
+                self.module.define_function(index, locals_, code, lines=lines)
+            else:
+                self.module.define_function(index, locals_, code)
         if self.ir.exports and self.worker_stacks is None:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
