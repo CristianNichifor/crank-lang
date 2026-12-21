@@ -1,0 +1,32 @@
+name: Windows ARM64 native teams
+on:
+  push: { branches: [nightly, dev] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: windows-arm64-team-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-team:
+    name: Scoped worker runtime (windows-11-arm)
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.14.0'
+          architecture: arm64
+      - name: Run the Windows SDK probe as an ARM64 executable
+        shell: pwsh
+        env:
+          CRANK_REQUIRE_WINDOWS_ARM64: '1'
+          PYTHONPATH: tests
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Unexpected runner architecture $env:RUNNER_ARCH" }
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          clang --version
+          python -m unittest -v test_windows_native_team.WindowsNativeTeam.test_scoped_jobs_drain_cancel_and_retire_partial_startup

@@ -86,6 +86,14 @@ static int batch(crank_team *team, void *arg) {
 }
 
 int main(void) {
+#ifdef CRANK_REQUIRE_WINDOWS_ARM64
+#if !defined(_M_ARM64) || defined(_M_ARM64EC)
+#error The Windows ARM64 probe requires a native ARM64 executable
+#endif
+    SYSTEM_INFO host;
+    GetNativeSystemInfo(&host);
+    assert(host.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64);
+#endif
     for (fail_at = 0; fail_at < CRANK_TEAM_MAX_WIDTH; ++fail_at) {
         attempts = waits = closes = 0;
         claimed = released = 0;

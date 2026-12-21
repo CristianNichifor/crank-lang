@@ -104,3 +104,17 @@ PYTHONPATH=tests python3 -m unittest test_threaded_hosts.ThreadedHosts.test_scop
 On Windows with Clang, run the cancellation and startup regression with
 `python -m unittest discover -s tests -p test_windows_native_team.py`.
 The same test on Linux runs the Windows code against pthread stand-ins.
+
+The [Windows ARM64 workflow](../../../.github/workflows/windows-arm64.yml)
+runs this probe on `windows-11-arm` for pull requests and pushes to nightly
+and dev. It requires a native ARM64 executable and checks the machine
+architecture at runtime before exercising cancellation, ordered results,
+nested teams and partial startup. A missing compiler fails the job.
+
+To reproduce on Windows ARM64 with the Windows SDK, Clang and LLD on PATH,
+run these commands in PowerShell from the repository root.
+
+```powershell
+$env:CRANK_REQUIRE_WINDOWS_ARM64 = '1'
+python -m unittest discover -s tests -p test_windows_native_team.py -v
+```
