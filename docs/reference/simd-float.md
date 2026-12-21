@@ -48,8 +48,10 @@ If either input is NaN, that lane returns a quiet NaN. The vector
 `__builtin_elementwise_sqrt`.
 
 For four `f32` lanes, `reduce_add` computes `a[0] + a[1]` and
-`a[2] + a[3]` in parallel, then adds the two rounded sums. The two-lane
-`f64` sum and both extrema reductions keep their scalar implementations.
+`a[2] + a[3]` in parallel, then adds the two rounded sums. Four-lane
+`reduce_min` and `reduce_max` compare adjacent pairs in parallel and combine
+the results with the same NaN and signed-zero rules. Two-lane `f64`
+reductions use scalar operations.
 Clang may also scalarize vector operations. See the
 [build options](simd-int.md#native-integer-simd) for target restrictions
 and object cache behavior.

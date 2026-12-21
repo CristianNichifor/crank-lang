@@ -1489,6 +1489,21 @@ class CBackend(NativeBoundsFacts):
             self.line(f"__builtin_memcpy(&{value}, &{source}.f_lanes, sizeof {value});")
         return values
 
+    def native_float_extreme(self, name, lane, x, y):
+        # Resolve opposite zeros by sign and quiet every unordered result.
+        bits, ordered = self.fresh("bits"), self.fresh("ordered")
+        compare, sign = ("<", "<") if name == "min" else (">", ">=")
+        # Materialize a quiet NaN without adding compiler-specific builtins.
+        width, pattern = (32, "0x7fc00000u") if lane.name == "f32" else (64, "0x7ff8000000000000ULL")
+        nan = self.fresh("nan")
+        self.line(f"{self.ctype(lane)} {nan};")
+        self.line(f"__builtin_memcpy(&{nan}, &(uni_u{width}){{{pattern}}}, sizeof {nan});")
+        self.line(f"__typeof__({x} == {y}) {bits};")
+        self.line(f"__builtin_memcpy(&{bits}, &{x}, sizeof {bits});")
+        take_left = f"({x} {compare} {y}) | (({x} == {y}) & ({bits} {sign} 0))"
+        self.line(f"__typeof__({x}) {ordered} = ({take_left}) ? {x} : {y};")
+        self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan} : {ordered};')
+
     def native_simd_body(self, fn):
         """Specialize bundled lane operations, keeping the scalar body for Wasm."""
         if not fn.attrs.get("core_module") or not fn.attrs.get("specialization_identity"):
@@ -1501,7 +1516,8 @@ class CBackend(NativeBoundsFacts):
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
         pair_sum = name == "reduce_add"
-        unary = pair_sum or name in {"abs", "square_root"}
+        reduce_extreme = name in {"reduce_min", "reduce_max"}
+        unary = pair_sum or reduce_extreme or name in {"abs", "square_root"}
         mask_select = name == "select"
         if name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
@@ -1527,8 +1543,8 @@ class CBackend(NativeBoundsFacts):
         shape = record.attrs.get("simd_shape") if record else None
         if not shape:
             return False
-        if pair_sum:
-            # Two f64 lanes already need just one scalar add.
+        if pair_sum or reduce_extreme:
+            # Two f64 lanes have only one pair to combine.
             if shape.elem.name != "f32" or shape.size != 4 or result != shape.elem:
                 return False
         elif not comparison and result != vector:
@@ -1558,6 +1574,16 @@ class CBackend(NativeBoundsFacts):
             odd = f"__builtin_shufflevector({x}, {x}, 1, 3)"
             self.line(f"__typeof__({even}) {pairs} = {even} + {odd};")
             self.line(f"return {pairs}[0] + {pairs}[1];")
+        elif reduce_extreme:
+            # NaN propagation and signed-zero order are independent of grouping.
+            x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
+            y = self.fresh("right")
+            self.line(f"__typeof__({x}) {y} = __builtin_shufflevector({x}, {x}, 1, 0, 3, 2);")
+            extreme = name.removeprefix("reduce_")
+            self.native_float_extreme(extreme, shape.elem, x, y)
+            self.line(f"{y} = __builtin_shufflevector({x}, {x}, 2, 3, 0, 1);")
+            self.native_float_extreme(extreme, shape.elem, x, y)
+            self.line(f"return {x}[0];")
         elif comparison:
             # Pack the low bit of each all-ones or zero lane in index order.
             x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
@@ -1595,22 +1621,8 @@ class CBackend(NativeBoundsFacts):
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
                 self.line(f"{x} = {y} < {x} ? {y} : {x};")
             elif name in {"min", "max"}:
-                # A hardware min/max can choose the wrong zero, discard a NaN
-                # or pass a signaling NaN through. Resolve ties by the sign
-                # bit of the left operand, then quiet every unordered lane.
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
-                bits, ordered = self.fresh("bits"), self.fresh("ordered")
-                compare, sign = ("<", "<") if name == "min" else (">", ">=")
-                # Materialize a quiet NaN without adding compiler-specific builtins.
-                width, pattern = (32, "0x7fc00000u") if shape.elem.name == "f32" else (64, "0x7ff8000000000000ULL")
-                nan = self.fresh("nan")
-                self.line(f"{self.ctype(shape.elem)} {nan};")
-                self.line(f"__builtin_memcpy(&{nan}, &(uni_u{width}){{{pattern}}}, sizeof {nan});")
-                self.line(f"__typeof__({x} == {y}) {bits};")
-                self.line(f"__builtin_memcpy(&{bits}, &{x}, sizeof {bits});")
-                take_left = f"({x} {compare} {y}) | (({x} == {y}) & ({bits} {sign} 0))"
-                self.line(f"__typeof__({x}) {ordered} = ({take_left}) ? {x} : {y};")
-                self.line(f'{x} = (({x} != {x}) | ({y} != {y})) ? {nan} : {ordered};')
+                self.native_float_extreme(name, shape.elem, x, y)
             elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.

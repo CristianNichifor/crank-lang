@@ -278,8 +278,9 @@ whole-vector equality and inequality, the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
 bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
 `simd_float.reduce_add` adds the two adjacent pairs in parallel before
-adding their sums. Vector lowering preserves the value representation
-and scalar lane semantics.
+adding their sums. The four-lane extrema reductions compare adjacent pairs
+in parallel, preserving NaN propagation and signed-zero order. Vector
+lowering preserves the value representation and scalar lane semantics.
 
 Hosted core builds with `--target wasm --wasm-backend direct` emit
 standard SIMD128 for supported integer, floating-point, and mask

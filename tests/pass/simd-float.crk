@@ -112,6 +112,23 @@ fn extrema_lanes() {
     let near = simd.from_array([2]f64 { tiny, -tiny })
     assert_equal(simd.to_array(vf.min(near, ends)), [2]f64 { -infinity, -tiny })
     assert_equal(simd.to_array(vf.max(near, ends)), [2]f64 { tiny, infinity })
+    let reduction_zeros = simd.from_array([4]f32 { 0.0, z, z, 0.0 })
+    assert_equal(f32_to_bits(vf.reduce_min(reduction_zeros)), 0x80000000)
+    assert_equal(f32_to_bits(vf.reduce_max(reduction_zeros)), 0)
+    let infinity32 = f32_from_bits(0x7f800000)
+    let ends32 = simd.from_array([4]f32 { infinity32, f32_from_bits(1), -infinity32, -1.0 })
+    assert_equal(vf.reduce_min(ends32), -infinity32)
+    assert_equal(vf.reduce_max(ends32), infinity32)
+    let nan_lanes = [4]simd.Vector(f32, 4) {
+        simd.replace(ends32, 0, n),
+        simd.replace(ends32, 1, n),
+        simd.replace(ends32, 2, n),
+        simd.replace(ends32, 3, n),
+    }
+    for lanes in nan_lanes {
+        assert_equal(f32_to_bits(vf.reduce_min(lanes)) & 0x7fc00000, 0x7fc00000)
+        assert_equal(f32_to_bits(vf.reduce_max(lanes)) & 0x7fc00000, 0x7fc00000)
+    }
 }
 
 fn main() {
@@ -188,8 +205,6 @@ test "min and max propagate NaNs and order signed zeros while select_less keeps 
     assert_equal(selected[1], 7.0)
     assert_equal(f32_to_bits(selected[2]), 0x80000000)
     assert_equal(f32_to_bits(selected[3]), 0)
-    let n = vf.reduce_min(a)
-    assert(n != n)
     let z = simd.splat(f64, 2, f64_from_bits(0x8000000000000000))
     let p = simd.splat(f64, 2, 0.0)
     assert_equal(f64_to_bits(vf.reduce_add(z)), 0x8000000000000000)
