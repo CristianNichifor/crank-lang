@@ -36,10 +36,15 @@ class SlotTests(unittest.TestCase):
                     self.assertIn(b'requires at least 2 Wasm workers', err)
 
     def test_alias_and_wrong_peer_are_rejected(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                self.check_alias_and_wrong_peer(backend)
+
+    def check_alias_and_wrong_peer(self, backend):
         with pair() as first, pair() as second, first[0].dup() as alias:
             for grant, expected in (((alias, first[1], first[2]), b'distinct sockets'),
                                     ((second[0], second[1], first[2]), b'endpoint not granted')):
-                with self.launch('direct-wasm', [first, grant]) as host:
+                with self.launch(backend, [first, grant]) as host:
                     _, err = host.communicate(timeout=15)
                     self.assertEqual(host.returncode, 1)
                     self.assertIn(expected, err)
@@ -73,6 +78,9 @@ class SlotTests(unittest.TestCase):
                 peer.join()
 
     def test_two_stalls_and_one_ready_peer(self):
+        # The Windows probe must exercise both emitters through socket.share.
+        if sys.platform == 'win32':
+            self.assertEqual(set(BACKENDS), {'wasm', 'direct-wasm'})
         for backend in BACKENDS:
             with self.subTest(backend=backend), ExitStack() as stack:
                 sockets = [stack.enter_context(pair()) for _ in range(3)]

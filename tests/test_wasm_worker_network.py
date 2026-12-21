@@ -292,19 +292,28 @@ syncBuiltinESMExports();
                     out, err = host.communicate(timeout=10)
                     self.assertEqual((host.returncode, out, err), (1, b'', b'no parallel group executed\n'))
 
-    @unittest.skipUnless(os.name == 'posix', 'uses inherited private pipe descriptors')
     def test_two_instances_cannot_consume_the_same_grant(self):
         module = (run.ROOT / 'runtime/js/wasm-task-network.mjs').as_uri()
         with ExitStack() as stack:
-            pipes = run.NetworkPipes(stack)
-            for fd in pipes.handles:
-                os.set_blocking(fd, False)
+            if os.name == 'nt':
+                from tools.connected_stream._node_pipes import NodeNetworkPipes
+                pipes = NodeNetworkPipes(stack, overlapped=False)
+                args = [stack.enter_context(tempfile.TemporaryDirectory())]
+                options = dict(stdin=pipes.reader, stdout=pipes.writer)
+            else:
+                pipes = run.NetworkPipes(stack)
+                for fd in pipes.handles:
+                    os.set_blocking(fd, False)
+                args = list(map(str, pipes.handles))
+                options = dict(pass_fds=pipes.handles)
             # Use two independently instantiated import sets and a structured
             # clone of the grant, just as a Worker receives.
             probe = '''
 import assert from 'node:assert/strict';
 const {openNetwork, networkImports} = await import(process.argv[1]);
-const opened = openNetwork(Number(process.argv[2]), Number(process.argv[3]), false);
+const opened = process.platform === 'win32'
+    ? openNetwork(0, 1, true, process.argv[2])
+    : openNetwork(Number(process.argv[2]), Number(process.argv[3]), false);
 const memory = new WebAssembly.Memory({initial: 1, maximum: 1, shared: true});
 const owner = networkImports(memory, opened.network);
 const other = networkImports(memory, structuredClone(opened.network));
@@ -317,7 +326,20 @@ assert.equal(owner.net_close(1), 0);
 assert.equal(other.net_take(), -1);
 assert.equal(owner.net_write(0, 1), -1);
 opened.dispose();
+
+// Independent slots use the Windows stdio bridge and a separate shared
+// claim table. Claims themselves must never call into the bridge.
+const {openSlots} = await import(new URL('./wasm-task-grants.mjs', process.argv[1]));
+const slots = openSlots('stdio', 2);
+const left = networkImports(memory, slots.network);
+const right = networkImports(memory, structuredClone(slots.network));
+assert.equal(left.net_grant_claim(0), 0);
+assert.equal(right.net_grant_claim(0), -1);
+assert.equal(right.net_grant_claim(1), 1);
+assert.equal(left.net_grant_claim(1), -1);
+assert.equal(left.net_grant_claim(2), -1);
+slots.dispose();
 '''
-            script = subprocess.run([NODE, '--input-type=module', '-e', probe, module, *map(str, pipes.handles)],
-                                    pass_fds=pipes.handles, capture_output=True, timeout=5)
+            script = subprocess.run([NODE, '--input-type=module', '-e', probe, module, *args],
+                                    **options, stderr=subprocess.PIPE, timeout=5)
             self.assertEqual(script.returncode, 0, script.stderr)
