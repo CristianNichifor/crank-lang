@@ -83,8 +83,11 @@ class LanguageServerTests(unittest.TestCase):
         finally:
             self.directory.cleanup()
 
-    def open(self, text):
-        reply = self.client.request("initialize", {"processId": None, "capabilities": {}})
+    def open(self, text, *, check_item_docs=False):
+        params = {"processId": None, "capabilities": {}}
+        if check_item_docs:
+            params["initializationOptions"] = {"checkItemDocs": True}
+        reply = self.client.request("initialize", params)
         self.assertTrue(reply["result"]["capabilities"]["definitionProvider"])
         self.client.notify("textDocument/didOpen", {"textDocument": {
             "uri": self.uri, "languageId": "crank", "version": 1, "text": text}})
@@ -108,6 +111,93 @@ class LanguageServerTests(unittest.TestCase):
         self.client.notify("textDocument/didSave", {"textDocument": {"uri": self.uri}})
         self.assertEqual(self.client.diagnostics_for(self.uri), [])
         self.assertEqual(self.client.close(), 0)
+
+    def test_checked_documentation_is_opt_in(self):
+        source = "/// [unresolved] {unresolved}\n\nfn main() {}\n"
+        self.assertEqual(self.open(source), [])
+
+    def test_checked_documentation_ranges_and_quick_fixes_use_utf16_overlay(self):
+        source = (
+            "const LIMIT: i32 = 8\r\n"
+            "fn amount() -> i32 { return LIMIT }\r\n"
+            "/// 🦀 [amout] {LIMT}\r\n"
+            "/// {not\r\n"
+            "/// constant}\r\n"
+            "/// ```crk test unknown-option\r\n"
+            "/// this is not Crank and cannot run\r\n"
+            "/// ```\r\n"
+            "fn main() {}\r\n"
+            "/// detached\r\n"
+        )
+        self.assertNotEqual(self.main.read_text(), source)
+        issues = self.open(source, check_item_docs=True)
+        self.assertEqual([issue["code"] for issue in issues], ["E821", "E822", "E822", "E820"])
+        self.assertEqual([issue["range"] for issue in issues], [
+            {"start": {"line": 2, "character": 7}, "end": {"line": 2, "character": 14}},
+            {"start": {"line": 2, "character": 15}, "end": {"line": 2, "character": 21}},
+            {"start": {"line": 3, "character": 4}, "end": {"line": 4, "character": 13}},
+            {"start": {"line": 9, "character": 0}, "end": {"line": 9, "character": 3}},
+        ])
+        self.assertEqual([issue.get("data") for issue in issues],
+                         [{"replacement": "[amount]"}, {"replacement": "{LIMIT}"}, None, None])
+        document = {"textDocument": {"uri": self.uri}}
+        fixes = self.client.request("textDocument/codeAction", {
+            **document, "range": issues[0]["range"], "context": {"diagnostics": issues}})["result"]
+        self.assertEqual([fix["edit"]["changes"][self.uri][0] for fix in fixes], [
+            {"range": issues[0]["range"], "newText": "[amount]"},
+            {"range": issues[1]["range"], "newText": "{LIMIT}"},
+        ])
+        edits = [fix["edit"]["changes"][self.uri][0] for fix in reversed(fixes)]
+        self.client.notify("textDocument/didChange", {"textDocument": {"uri": self.uri, "version": 2},
+                           "contentChanges": [{"range": edit["range"], "text": edit["newText"]} for edit in edits]})
+        self.assertEqual([issue["code"] for issue in self.client.diagnostics_for(self.uri)], ["E822", "E820"])
+        fixed = source.replace("[amout]", "[amount]").replace("{LIMT}", "{LIMIT}")
+        fixed = fixed.replace("/// {not\r\n/// constant}\r\n", "").replace("/// detached\r\n", "")
+        self.assertEqual(self.change(3, fixed), [])
+
+    def test_checked_documentation_refreshes_after_applying_rename(self):
+        source = ("fn amount() -> i32 { return 7 }\n"
+                  "/// Uses [amount].\n"
+                  "fn main() -> i32 { return amount() }\n")
+        self.assertEqual(self.open(source, check_item_docs=True), [])
+        edit = self.client.request("textDocument/rename", {
+            "textDocument": {"uri": self.uri}, "newName": "total",
+            "position": {"line": 0, "character": 4}})["result"]
+        changes = edit["changes"][self.uri]
+        self.assertEqual(len(changes), 2)
+        lines = LineIndex(source)
+        ranges = [(lines.offset(change["range"]["start"], "utf-16"),
+                   lines.offset(change["range"]["end"], "utf-16"), change["newText"])
+                  for change in changes]
+        for start, end, new in sorted(ranges, reverse=True):
+            source = source[:start] + new + source[end:]
+        issue, = self.change(2, source)
+        self.assertEqual(issue["code"], "E821")
+        self.assertEqual(issue["range"], {
+            "start": {"line": 1, "character": 9}, "end": {"line": 1, "character": 17},
+        })
+        self.assertEqual(self.change(3, source.replace("[amount]", "[total]")), [])
+
+    def test_checked_documentation_rechecks_imported_overlay_constants(self):
+        helper = self.workload / "doc_limits.crk"
+        scalar = "pub const LIMIT: i32 = 8\n"
+        helper.write_text(scalar, encoding="utf-8")
+        self.assertEqual(self.open("import doc_limits.{LIMIT}\n/// {LIMIT}\nfn main() {}\n",
+                                   check_item_docs=True), [])
+        uri = uri_from_path(helper.resolve())
+        self.client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "crank", "version": 1, "text": scalar}})
+        self.assertEqual(self.client.diagnostics_for(uri), [])
+        self.assertEqual(self.client.diagnostics_for(self.uri), [])
+        self.client.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
+                           "contentChanges": [{"text": "pub const LIMIT: [1]i32 = [1]i32 { 4 }\n"}]})
+        self.assertEqual(self.client.diagnostics_for(uri), [])
+        issue, = self.client.diagnostics_for(self.uri)
+        self.assertEqual(issue["code"], "E822")
+        self.assertEqual(helper.read_text(encoding="utf-8"), scalar)
+        self.client.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+        self.assertEqual(self.client.diagnostics_for(uri), [])
+        self.assertEqual(self.client.diagnostics_for(self.uri), [])
 
     def test_syntax_error_reports_one_diagnostic(self):
         clean = self.main.read_text()

@@ -646,7 +646,7 @@ class ModuleLoader:
         from crank_lang.tooling.compiler_profile import phase
         with phase("parse"):
             identity = None
-            if entry and self.item_docs is not None:
+            if entry and self.item_docs is not None and "///" in source:
                 program = _parse_module(path, source, item_docs=self.item_docs)
             elif self.stable_identities and (
                     self.parse_cache is None or not self.parse_cache.collect_identities):

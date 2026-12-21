@@ -34,5 +34,18 @@ test "limit batch" { assert_equal(batch_size(9), 8) }
 - **E822** Put the name of a scalar or string constant inside braces.
   The documentation tool does not evaluate arbitrary expressions.
 
+### Editor diagnostics
+
+To validate item documentation in unsaved buffers, start `crank lsp` with
+`"initializationOptions": {"checkItemDocs": true}` in the LSP initialize
+request. The server reports E820–E822 and offers a quick fix when it finds
+one close, visible spelling for an unresolved name. It rechecks links and
+substitutions after edits to the document or its imports. A symbol rename
+edits code references, and the next diagnostics identify any documentation
+links that still use the old name.
+
+Editor diagnostics check prose and attachment without extracting or running
+examples. Run the documentation test command to check the fences.
+
 Only marked test fences run. Prose and links have no effect on generated
 code. See the [documentation rules](../design/full-language-spec.md#verified-documentation).
