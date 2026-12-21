@@ -5095,9 +5095,9 @@ declaration order, including each occurrence of a repeated record type.
 A method taking or returning records may have at most 998
 scalar arguments after expansion, excluding the receiver (E228). This
 reserves two Wasm parameters for the receiver and a possible result address.
-The result may be a scalar, `void` or a plain scalar-field record as
-admitted for a noncapturing function value. The record is an independent
-copy. It cannot contain a view, owner or nested record. Any of these
+The result may be a scalar, `void` or a nonempty plain record with
+public fields following the same nesting rules as arguments. The record
+is an independent copy. No field may contain a view or owner. Any of these
 results may be wrapped in one or more typed error results. Each layer retains its declared error
 type. A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method
