@@ -11,6 +11,7 @@ from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.wasm_work import work_batch
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
+from crank_lang.frontend.traits import source_name
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES
 from crank_lang.semantics.ownership import affine
@@ -55,15 +56,14 @@ class WasmTaskBackend(CBackend):
         self.line(f"uni_task *{group}[] = {{{tasks}}};")
         executor = frames[0][2]
         if self.worker_file_io:
-            files = [(f"{frame}.a{index}", spawn)
+            files = [(f"{frame}.a{index}", worker_io_right(spawn, self.ir))
                      for (frame, _, _), spawn in zip(frames, spawns, strict=True)
                      if (index := worker_io_site(spawn, self.ir)[1]) is not None]
             if files:
-                rights = " && ".join(f"({file}->f_rights & {worker_io_right(spawn, self.ir)}u)"
-                                     for file, spawn in files)
+                guards = [f"({file}->f_rights & {right}u)" for file, right in files if right]
                 handles = ", ".join(f"{file}->f_handle" for file, _ in files)
-                safe = f"uni_worker_file_group_safe((int[]){{{handles}}}, {len(files)})"
-                executor = f"({executor} && {rights} && {safe})"
+                guards.append(f"uni_worker_file_group_safe((int[]){{{handles}}}, {len(files)})")
+                executor = "(" + " && ".join([executor, *guards]) + ")"
         self.line(f"uni_task_group({group}, {len(frames)}, {executor});")
         for frame, local, _ in frames:
             self.line(f"{local} = {frame}.result;")
@@ -219,6 +219,10 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
             return
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
+        elif (extended and ty.name in ir.records
+              and core_module_path(ir.records[ty.name].token) == 'fs'
+              and source_name(ir.records[ty.name].value) == 'Kind'):
+            return  # fs.kind returns a payload-free metadata tag.
         elif ty.name not in NUMBERS and ty.name not in {'bool', 'void'} and not plain_record(ty):
             raise ValueError(f'unsupported task program type {ty}')
 

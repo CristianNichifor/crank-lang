@@ -187,6 +187,12 @@ uses separate files and buffers. Each handle is checked before dispatch.
 | `--stdout` | Write inherited standard output |
 | `--stderr` | Write inherited standard error |
 
+On Linux and macOS, the caller can list a granted directory with
+`dir.entries`. Files opened beneath the grant can be used in direct
+`fs.size` and `fs.kind` tasks in the same kind of grouped scope. The
+runner dispatches such groups when their handles refer to distinct regular
+files.
+
 The stream flags also accept the spellings `--allow-stdin`,
 `--allow-stdout`, and `--allow-stderr`. When the guest writes to
 stdout, those bytes precede the JSON report on the command's stdout.

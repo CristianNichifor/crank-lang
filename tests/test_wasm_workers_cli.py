@@ -109,6 +109,25 @@ fn main(host: Host) -> i32 {
                 self.assertIn(reason, result.stderr)
                 self.assertNotIn('Traceback', result.stderr)
 
+    @unittest.skipUnless(TOOLCHAIN and sys.platform in {"linux", "darwin"},
+                         'needs Clang, wasm-ld, Node and POSIX directory grants')
+    def test_directory_listing_and_metadata_groups(self):
+        source = ROOT / 'tests/fixtures/wasm-worker-dir.crk'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / 'tree'
+            (root / 'z').mkdir(parents=True)
+            (root / 'a').write_bytes(b'abc')
+            (root / 'z' / 'b').write_bytes(b'd')
+            (root / 'link').symlink_to('z', target_is_directory=True)
+            for backend in ('clang', 'direct'):
+                with self.subTest(backend=backend):
+                    run = self.cli(folder, 'run-wasm-workers', source, '--wasm-backend', backend,
+                                   '--read-dir', 'tree')
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    report = json.loads(run.stdout)
+                    self.assertEqual((report['result'], report['submissions']), (42, 1))
+                    self.assertGreater(report['threadId'], 0)
+
     @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
     def test_worker_result_and_scalar_default(self):
         with tempfile.TemporaryDirectory() as folder:

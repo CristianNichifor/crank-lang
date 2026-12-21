@@ -262,9 +262,10 @@ class TaskEmitter(MemoryEmitter):
                 file = frame + memory_op('i32.load', offset=8 * (file_arg + 2))
                 code += fds + file + memory_op('i32.load', offset=layout.offset('f_handle'))
                 code += memory_op('i32.store', offset=4 * index)
-                code += file + memory_op('i32.load', offset=layout.offset('f_rights'))
-                code += i32(right) + OP['i32.and']
-                code += OP['i32.eqz'] + OP['i32.eqz'] + local_get(allowed) + OP['i32.and'] + local_set(allowed)
+                if right:
+                    code += file + memory_op('i32.load', offset=layout.offset('f_rights'))
+                    code += i32(right) + OP['i32.and']
+                    code += OP['i32.eqz'] + OP['i32.eqz'] + local_get(allowed) + OP['i32.and'] + local_set(allowed)
             code += local_get(allowed) + fds + i32(len(file_tasks)) + call(self.backend.file_group_safe) + OP['i32.and']
             code += OP['if'] + VALTYPE['i32'] + begin + OP['else'] + i32(0) + OP['end']
         else:

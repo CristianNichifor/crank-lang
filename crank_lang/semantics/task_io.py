@@ -15,6 +15,7 @@ _COMPUTE_SCALARS = LANGUAGE_INTEGERS | {"bool"}
 _NETWORK_SINGLE = {"net.read", "net.write", "net.read_half", "net.write_half"}
 _NETWORK = _NETWORK_SINGLE | {"net.read_exact", "net.write_all",
             "net.read_exact_interruptible", "net.write_all_interruptible"}
+_METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
 
 
@@ -151,7 +152,9 @@ def worker_io_site(spawn, ir):
     if module == "io" and (stream := _STREAMS.get(source_name(fn.value))) and len(args) == stream[1]:
         return stream[0], None
     if module != "fs": return None
-    cancellable = _CANCELLABLE.get(source_name(fn.value))
+    name = source_name(fn.value)
+    if name in _METADATA and len(args) == 1: return name, 0
+    cancellable = _CANCELLABLE.get(name)
     if cancellable is None or len(args) != cancellable[1]: return None
     return cancellable[0], 0
 
@@ -234,7 +237,26 @@ def _stream_spawn(spawn, ir, operation):
     return metadata[1], exclusive, shared | token
 
 
-def io_group(scope, ir, *, windows_files=False, worker_cancellation=False, worker_streams=False):
+def _metadata_spawn(spawn, ir):
+    call = spawn.children[0]
+    target, args = ir.call_parts(call)
+    params = ir.functions[target].attrs["params"]
+    metadata = call.attrs["task_spawn"]
+    if (spawn.attrs.get("task_wait") or "task_parallel" in spawn.attrs
+            or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int
+            or not params[0].attrs["readonly"] or not native_file_parameter(params[0], ir)):
+        return None
+    roots = _capture_roots(args[0], ir, "ref")
+    if roots is None: roots = _capture_roots(args[0], ir)
+    if roots is None: return None
+    held = set(call.attrs.get("task_holds") or ())
+    if not held <= roots or ir.binding_info.get(spawn.attrs.get("binding"), {}).get("origins") != held:
+        return None
+    return metadata[1], set(), roots
+
+
+def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
+             worker_streams=False, worker_metadata=False):
     """Select a complete group with independent exclusive and shared roots."""
     if not _file_scope(scope) or scope.attrs.get("latched"): return None
     body = scope.attrs.get("body", ())
@@ -242,9 +264,11 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False, worke
     executor = body[0]
     def operation_of(node):
         operation = io_operation(node, ir)
-        if operation is None and (worker_cancellation or worker_streams) and (site := worker_io_site(node, ir)):
+        if operation is None and (worker_cancellation or worker_streams or worker_metadata) and (site := worker_io_site(node, ir)):
             if site[0] in _STREAM_OPERATIONS:
                 if worker_streams: return site[0]
+            elif site[0] in _METADATA:
+                if worker_metadata: return site[0]
             elif worker_cancellation:
                 return site[0]
         return operation
@@ -285,6 +309,8 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False, worke
         elif operation == "compute":
             if not (network_count or stream_count): return None
             access = _compute_spawn(spawn, ir, executor, worker=bool(stream_count))
+        elif operation in _METADATA:
+            access = _metadata_spawn(spawn, ir)
         elif worker_cancellation and io_operation(spawn, ir) is None:
             access = _cancellable_spawn(spawn, ir, operation)
         elif _RIGHTS[operation] == 1:
@@ -312,10 +338,11 @@ def worker_io_groups(body, ir, *, cancellation=False, streams=False):
     """Select worker groups backed only by independently held regular files."""
     return {
         scope: group for scope, group in placed_file_groups(
-            body, lambda scope: io_group(scope, ir, worker_cancellation=cancellation, worker_streams=streams)).items()
+            body, lambda scope: io_group(scope, ir, worker_cancellation=cancellation, worker_streams=streams, worker_metadata=True)).items()
         if all(worker_io_site(spawn, ir) is not None for spawn in group[1:])
     }
 
 
 def worker_io_right(spawn, ir):
-    return _RIGHTS[worker_io_site(spawn, ir)[0]]
+    operation = worker_io_site(spawn, ir)[0]
+    return 0 if operation in _METADATA else _RIGHTS[operation]
