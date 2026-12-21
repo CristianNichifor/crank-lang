@@ -21,10 +21,17 @@ INTRIN = r"""
 #define UNI_DECLSPEC_noreturn __attribute__((noreturn))
 #define UNI_DECLSPEC_selectany __attribute__((weak))
 #define UNI_DECLSPEC_thread __thread
+/* The MinGW headers express the Win32 calling convention as a GNU
+   attribute. Both GNU spellings pass through the runtime attribute map. */
+#define UNI_DECLSPEC_dllimport __attribute__((dllimport))
+#define UNI_MSVC_ATTRIBUTE_dllimport __attribute__((dllimport))
+#define UNI_MSVC_ATTRIBUTE___stdcall__ __attribute__((__stdcall__))
 #define UNI_DECLSPEC_align(n) __attribute__((aligned(n)))
-static inline unsigned char _BitScanReverse(unsigned long *at, unsigned long x) { *at = 63 - __builtin_clzl(x); return 1; }
+static inline unsigned char _BitScanReverse(unsigned long *at, unsigned long x) { *at = 31 - __builtin_clz((unsigned int)x); return 1; }
 static inline unsigned char _BitScanForward(unsigned long *at, unsigned long x) { *at = __builtin_ctzl(x); return 1; }
+#ifndef __int64
 typedef long long __int64;
+#endif
 #define UNI_INTERLOCKED(suffix, type) \
     static inline type _InterlockedExchange##suffix(volatile void *cell, type value) { return __atomic_exchange_n((type *)cell, value, __ATOMIC_SEQ_CST); } \
     static inline type _InterlockedExchangeAdd##suffix(volatile void *cell, type value) { return __atomic_fetch_add((type *)cell, value, __ATOMIC_SEQ_CST); } \
@@ -41,6 +48,11 @@ static inline void __fastfail(unsigned code) { (void)code; __builtin_trap(); }
 #undef offsetof
 #define offsetof(type, member) ((size_t)&((type *)0)->member)
 #define _alloca __builtin_alloca
+/* MinGW's stdlib.h already declares all three CRT functions. Keep the
+   stand-ins private while the runtime still uses the MSVC spellings. */
+#define _byteswap_ushort probe_byteswap_ushort
+#define _byteswap_ulong probe_byteswap_ulong
+#define _byteswap_uint64 probe_byteswap_uint64
 static inline unsigned short _byteswap_ushort(unsigned short x) { return (unsigned short)(x << 8 | x >> 8); }
 static inline unsigned long _byteswap_ulong(unsigned long x) { return ((x & 0xff) << 24) | ((x & 0xff00) << 8) | ((x >> 8) & 0xff00) | ((x >> 24) & 0xff); }
 static inline unsigned long long _byteswap_uint64(unsigned long long x) { return ((unsigned long long)_byteswap_ulong((unsigned long)(x & 0xffffffffu)) << 32) | _byteswap_ulong((unsigned long)(x >> 32)); }
@@ -158,7 +170,7 @@ class MsvcBlockTests(unittest.TestCase):
             (tmp_path / "intrin.h").write_text(INTRIN)
             source = tmp_path / "check.c"
             source.write_text(PROGRAM_HEAD + msvc_block() + PROGRAM_TAIL)
-            binary = tmp_path / "check"
+            binary = tmp_path / ("check.exe" if sys.platform == "win32" else "check")
             subprocess.run(["gcc", "-std=c11", "-O1", "-w", "-D_MSC_VER=1940",
                             f"-I{tmp_path}", str(source), "-o", str(binary), "-lm"], check=True)
             self.assertEqual(subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout, "ok\n")
@@ -180,9 +192,9 @@ class MsvcBlockTests(unittest.TestCase):
                 msvc = ["-D_MSC_VER=1940", "-D_GNU_SOURCE", "-U__linux__", f"-I{tmp_path}",
                         "-include", "time.h", "-include", "errno.h", "-include", "unistd.h"]
                 for name, flags in (("gnu", []), ("msvc", msvc)):
-                    binary = tmp_path / name
+                    binary = tmp_path / (name + ".exe" if sys.platform == "win32" else name)
                     subprocess.run(["gcc", "-std=c11", "-O1", "-w", *flags, str(out / "module.c"), "-o", str(binary), "-lm"], check=True)
-                    outputs.append(subprocess.run([str(binary)], capture_output=True, text=True).stdout)
+                    outputs.append(subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout)
                 self.assertTrue(outputs[0])
                 self.assertEqual(outputs[0], outputs[1])
 
