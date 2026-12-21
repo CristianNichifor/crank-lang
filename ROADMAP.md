@@ -30,6 +30,7 @@ between four-engine behavior, worker execution and platform coverage.
 ## Finish the language before optimization
 
 The [delivery plan](docs/design/full-language.md) defines the proposed release scope.
+See the [principles review](docs/design/full-language-spec.md#fit-with-the-language-principles) for syntax decisions.
 The [original checklist](docs/status/completeness.md) stays separate. Of its
 25 entries, 24 are recorded as met. F23 still needs a decision about threads
 beyond `task.parallel`. There is no percentage estimate for language completion.
@@ -37,7 +38,7 @@ beyond `task.parallel`. There is no percentage estimate for language completion.
 | Order | Batch | Evidence required to move on |
 | --- | --- | --- |
 | 0 | Stabilize [#268](https://github.com/CristianNichifor/crank-lang/pull/268) | Fix the Windows SIMD test, validate the candidate and record the merged tree. |
-| 1 | Language and execution (B) | A reusable scoped team usable from Crank, a written Wasm execution contract and checked function effect limits. |
+| 1 | Language and execution (B) | A reusable scoped team usable from Crank, a written Wasm execution contract and checked effects at restricted boundaries. |
 | 2 | Host libraries (C) | Exercise cancellation, progress and grant isolation under backpressure. Close the named Windows and Wasm gaps in the plan. |
 | 3 | Compiler and developer tools (D) | Verified documentation, checked contracts, IR diagnostics and reproducible code generation budgets. |
 | 4 | Cross-platform release checks (E) | A single candidate passes the release matrix, all required examples and regression budgets. Record exclusions and close F23 with evidence. |

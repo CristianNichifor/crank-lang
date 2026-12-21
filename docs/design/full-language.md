@@ -13,6 +13,8 @@ results. The release ends at the evidence in batch 4. Additions after scope
 approval go to a subsequent release unless they repair a failed criterion.
 A host restriction must be visible before a user relies on that operation.
 
+See the [principles review](full-language-spec.md#fit-with-the-language-principles) before adding syntax. Start from library calls and measured examples.
+
 ## What the external projects establish
 
 | Evidence | Decision for Crank |
@@ -58,7 +60,7 @@ The next assignments may start locally against the candidate.
 | Task checker | Add the [scoped team operation](full-language-spec.md#scoped-teams) above the existing executor, using `core:work` to claim batches. Keep host authority explicit. | A Crank program submits two runtime-sized batches in one scope. Reject a handle escape, overlapping mutable outputs and use after join. |
 | Native runtime | Reuse the existing pool and thread budget. Preserve progress on failed worker startup. | Observe worker participation on Linux, macOS and Windows. Cancel during batch one, drain, then reuse the team. No stale writes or leaked workers. |
 | Wasm and interpreter | Record the supported Node execution model in the [thread design](threads-and-task-io.md). Map team operations to both worker runners and define sequential execution elsewhere. | Check ordered results on four engines, actual worker IDs on both Node runners, explicit refusal on unsupported hosts and clean shutdown after a trap. |
-| Effects | Build checked effect limits on the existing [summaries](../reference/function-effects.md). Expose requested and inferred sets in reports. | Reject indirect I/O, implicit cleanup allocation and unknown calls under restrictive limits. Prove a safe generic instantiation is accepted. |
+| Effects | Enforce worker and no-trap policies at restricted boundaries using the existing [summaries](../reference/function-effects.md). Expose allowed and inferred effects beside signatures in tools. Keep existing source signatures. | Reject indirect I/O, implicit cleanup allocation and unknown calls under restrictive limits. Prove a safe generic instantiation is accepted. |
 
 **Exit.** Resolve F23 with a documented language-facing operation beyond
 selecting the parallel executor. The proposed team is an extension to existing
@@ -87,7 +89,7 @@ arbitrary blocking foreign code to yield or a general WASI implementation.
 | Owner | Implementation order | Required demonstration |
 | --- | --- | --- |
 | IR | Instrument existing lowering, specialization and backend rewrites with stage-appropriate invariants before allowing new check elimination. | Inject one broken fixture per invariant. Identify the first failing stage. Compare successful artifacts with verification on and off. |
-| Contracts | Implement checked entry and success-return predicates with runtime checks first. Add immutable value and interval facts only after differential tests pass. | On all engines test empty, last valid, first invalid, signed, overflow, early-return and typed-error cases. Show a redundant check disappears while the unproved control keeps its check. |
+| Contracts | Compare ordinary entry guards with candidate clauses on real loops. Keep one spelling for each obligation. Prototype entry and success-return predicates with runtime checks first. Add immutable value and interval facts only after differential tests pass. | On all engines test empty, last valid, first invalid, signed, overflow, early-return and typed-error cases. Show a redundant check disappears while the unproved control keeps its check. |
 | Documentation | Attach opt-in checked blocks, then resolve links and constants, then reuse the existing example runner and add JSON reporting. | Rename a symbol, invalidate a constant and detach a block. Check original spans, formatter round trips, ordinary comments and existing examples. |
 | Code generation | Parse fixture budgets in the test harness and count checks in the specified function and artifact. | Deliberately exceed each budget. Fail on missing metrics, ambiguous functions and unsupported requested targets. Show an unchanged release artifact for prose-only edits after excluding source metadata. |
 | Developer experience | Maintain [ownership](../../skills/ownership/SKILL.md), [bounds](../../skills/bounds/SKILL.md) and [grants](../../skills/grants/SKILL.md) recipes. Wire new diagnostics into CLI and editor results. | Run every recipe against a known fixture. Assert stable JSON codes, suggestions and ranges. No network service is required. |

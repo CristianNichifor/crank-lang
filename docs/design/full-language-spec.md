@@ -6,6 +6,31 @@ Do not teach them as accepted syntax or assign diagnostic numbers until the
 corresponding compiler, tooling and negative tests land together. The
 [delivery plan](full-language.md) defines the order of implementation.
 
+## Fit with the language principles
+
+Review decisions against the [eight owner-approved principles](https://github.com/CristianNichifor/crank-lang/blob/344aa097bcbb68c98ec797359dd0f2f747e9d091/docs/PRINCIPLES.md).
+Use the current SPEC for syntax. The older principles document contains
+historical spellings. Follow [syntax ergonomics](syntax-ergonomics.md) and
+the [quick reference](../reference/agent-quick-reference.md) for examples.
+
+| Principle | Consequence for this proposal |
+| --- | --- |
+| 1. Safety by default | A false enforced contract traps even in release mode. Keep ordinary external input failures as typed errors. No unchecked assumptions from prose or foreign code. |
+| 2. Prove away checks | Put each soundness argument in SPEC before enabling removal. Test the near miss where the guard protects a different slice or an earlier value. |
+| 3. One meaning on four backends | Compare results, traps and cleanup on all engines. Test physical concurrency separately. A sequential executor cannot be used as evidence of worker progress. |
+| 4. Honest performance | Count the entry guard, call and loop together. Moving one check to another site alone is no speedup. Report C, Rust, Go and Zig comparisons with release flags and identical inputs. |
+| 5. Explicit costs and authority | Preserve `move`, `ref`, `mut`, `try`, capability parameters and caller storage. No implicit task heap, extra worker pool or invisible grant. |
+| 6. Zero cost when unused | Compare ordinary programs before and after each feature. Require unchanged executed work and imports. Measure compiler overhead separately. |
+| 7. Standards | Preserve C ABI layouts, IEEE floating-point behavior and Wasm validation. Keep backend-specific target choices out of portable source. |
+| 8. Evidence before decisions | Prototype against real callers. A new source form needs a failing example that existing constructs cannot express as clearly, a measurable benefit and a recorded rejection case. |
+
+**Syntax rule.** Try an ordinary qualified library call first. Keep
+ownership modes visible at the call site. Add compiler syntax only when a
+library cannot express the checking or lifetime rule. No new method syntax,
+attributes, proof operators, lifetime names, detached threads or coroutine
+keywords. Compare the number of declarations, tokens and diagnostics on
+existing examples before stabilizing any new form.
+
 ## Scoped teams
 
 Current Crank already has scoped tasks, an executor capability, runtime-sized
@@ -13,7 +38,8 @@ work batches, host teams and opt-in Node workers. The proposed addition is
 a reusable team that a Crank function can borrow inside a task scope.
 
 - Create a team from the enclosing executor and caller-owned storage. The
-  requested width includes the caller and cannot exceed its budget. No new
+  budget comes from the executor and host configuration, including the
+  caller. Do not introduce a second thread-count argument. No new
   host token, ambient allocator or detached thread is created.
 - Submit a bounded batch of disjoint inputs and result slots. The scope owns
   one affine pending handle at a time per team. A submission failure leaves
@@ -30,6 +56,14 @@ a reusable team that a Crank function can borrow inside a task scope.
   workers. Parallelism changes scheduling, never the required authority.
   A command explicitly requesting workers must diagnose an unsupported
   program or host instead of reporting unobserved concurrency.
+
+First implement the team as a library operation over `task_scope`,
+`spawn`, `task.join` and `core:work`. Its added property is reuse with
+a checked submission lifetime. If the existing batch API meets the same
+two-submission test, extend that API instead of shipping two ways to do it.
+The host supplies the readiness loop, and the caller lends storage for
+in-flight operations. Ordinary blocking calls do not silently acquire a
+suspending ABI.
 
 ### Waiting and host resources
 
@@ -62,11 +96,32 @@ Proposed signature suffixes appear after the existing return, context and
 constraint clauses and before the body, in this order.
 
 ```ebnf
-verification = [effect-limit] {precondition} {postcondition} ;
-effect-limit = "effects" "(" [effect-name {"," effect-name}] ")" ;
+verification = [precondition] [postcondition] ;
 precondition = "requires" "{" predicate "}" ;
 postcondition = "ensures" "{" predicate "}" ;
 ```
+
+Use `where` for existing compile-time constraints. Its unknown obligations
+are rejected at compile time. The proposed `requires` and `ensures`
+describe value checks that can remain at runtime. Use normal `and` inside
+a predicate. Braces delimit a single expression. The only candidate new
+signature words are these two. Example for review, currently unimplemented:
+
+```text
+fn byte_at(buf: []u8, index: usize) -> u8
+    requires { index < buf.len }
+{
+    return buf[index]
+}
+```
+
+This trivial accessor is a negative design control. Ordinary indexing already
+traps. Keep the shorter function unless the boundary expresses a reusable
+obligation. For example, a single length relation protecting every iteration
+of a two-slice loop could justify a clause. First compare the equivalent
+entry guard using existing syntax and improve its analysis. For a recoverable
+bad index use the existing typed error path. Do not change failure policy to
+make the optimizer happy.
 
 These words are contextual here. Existing identifiers and declarations
 without suffixes retain their current meaning. For the first implementation
@@ -109,17 +164,21 @@ is reached indirectly, preserve its checks inside the implementation.
 ### Effect limits
 
 Current [effect reports](../reference/function-effects.md) are conservative
-observations. The proposal treats an explicit list as a maximum permitted
-set. Omission retains inference. An empty list requires proof of absence of
-all tracked effects. Names correspond to the existing state, I/O, allocation,
+observations. Keep source signatures unchanged in the first version.
+Expose inferred summaries beside the signature in editor and API output.
+At a restricted boundary such as a worker entry or a no-trap build, check
+the allowed effects from that boundary's policy. Do not require a function
+to repeat every capability in an `effects(...)` declaration. Revisit
+source limits only with a demonstrated caller that needs a reusable stronger
+promise. An empty allowed set requires proof of absence of all tracked effects. Names correspond to the existing state, I/O, allocation,
 release, allocator mutation, foreign, trap and divergence categories. An
-unknown effect fails a restricted declaration. These checks do not prove
+unknown effect fails a restricted boundary. These checks do not prove
 termination or rule out resource exhaustion.
 
 Compute the transitive union across reachable calls, recursive components,
 implicit cleanup and contract checks. For an indirect call include every
-possible target or report unknown. A generic instance must satisfy its limit
-after specialization. A trait implementation may narrow an allowed set.
+possible target or report unknown. Check generic instances after specialization. Check every possible trait
+implementation against the same boundary.
 A limit cannot create a capability, waive a loan check or authorize a worker
 operation. A possible contract failure counts as a trap. Report the originating
 operation and a call chain in JSON and text. Preserve source permissions and
@@ -132,19 +191,23 @@ already run `crk test` examples in Markdown and `///` comments, including
 `crk test no-run` and expected output. Keep ordinary fragments and legacy
 examples unchanged. A plain fence never gains executable meaning by accident.
 
-**Proposal.** Opt in with `/// @verified` on an item or `//! @verified`
-at module start. A contiguous checked item block must immediately precede
-one top-level declaration, including its modifiers. Reject checked blocks
-on local bindings, empty blocks, dangling blocks, a blank line before the
-item and misplaced module headers. Preserve ordinary `//` handling. No new
-block-comment syntax is required.
+**Proposal.** Keep `///` for items and Markdown for module guides.
+Prototype strict checking through the documentation tool on selected files
+before including those checks in the normal build. A checked item block
+must immediately precede one top-level declaration, including modifiers.
+Diagnose checked blocks on locals, dangling blocks or a blank line before
+the item. Preserve ordinary `//` handling. Defer a separate module
+comment marker until the existing module guides prove insufficient.
 
 | Form outside code spans and fences | Resolution |
 | --- | --- |
 | `[Ticket]` or `[Price.cents]` | Resolve a visible declaration or member in the item's module. A missing, ambiguous or inaccessible name fails at the link. Respect Markdown links and escapes. |
 | `{MAX_BATCH}` | Resolve a named compile-time scalar or string constant. Use deterministic rendering without executing guest code. Reject runtime values and expressions outside this subset. |
 | `\[` and `\{` | Render a literal opening delimiter. |
-| `@requires` or `@ensures` | Optional checked mirror of a signature clause. Resolve the same operand identities and compare normalized predicates. A missing or mismatched clause fails. A comment alone can never constrain a caller or authorize elision. |
+
+Render any contracts directly from the declaration. No `@requires`,
+`@ensures` or `@verified` directives. Comments cannot alter program
+semantics, constrain callers or supply elision evidence.
 
 Capture contiguous comment text and source spans before discarding trivia.
 Keep a side table keyed by declaration identity. Check links after import
@@ -154,7 +217,7 @@ escaped delimiters, refactoring, formatting, duplicate names and stale
 incremental caches. Reserve new diagnostic IDs in the registry. E310–E312
 already classify typed-error diagnostics.
 
-Run link and constant validation in `check` and `build`. Use the existing
+After the compatibility audit, run link and constant validation in `check` and `build` for checked files. Use the existing
 example runner for `test --docs`, including negative cases for permissions.
 Make `verify` collect checked examples once under stable file, declaration
 and ordinal IDs. Feed runnable examples through all four engines. Compile-only
