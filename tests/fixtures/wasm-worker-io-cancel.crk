@@ -32,8 +32,11 @@ fn main(system: Host) -> i32 {
     mut data = [1]u8 { 0 }
     let token = deadline(ref system) catch return -3
     read_group(ref system, system.stdin, token, mut data) catch |why| {
-        if why == io.TransferError.DeadlineExceeded and data[0] == 0 { return 42 }
-        return -1
+        if why != io.TransferError.DeadlineExceeded or data[0] != 0 { return -1 }
+        io.write_stream(system.stderr, view("expired\n")) catch return -4
+        let count = io.read(system.stdin, mut data) catch return -5
+        if count == 1 and data[0] == 'x' { return 42 }
+        return -6
     }
     return -2
 }

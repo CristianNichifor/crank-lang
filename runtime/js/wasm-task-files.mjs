@@ -1,4 +1,5 @@
-import {closeSync, constants, fstatSync, openSync, readSync, writeFileSync, writeSync} from 'node:fs';
+import {closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, writeFileSync, writeSync} from 'node:fs';
+import {join} from 'node:path';
 import {nodeFiles} from './wasm-node-files.mjs';
 import {decodeOutput, formatFloat} from './wasm-runtime.mjs';
 import {operationCancellation} from './wasm-task-cancel.mjs';
@@ -21,7 +22,7 @@ export function parseRunnerArgs(argv) {
         args.pop();
     }
     for (let i = 0; i < args.length; ++i) {
-        if (rightsByFlag.has(args[i])) ++i;
+        if (rightsByFlag.has(args[i]) || ['--nonblocking-stream', '--windows-stdin-ready'].includes(args[i])) ++i;
         else if (!reportFile && args[i] === '--stdout')
             throw new Error('--stdout requires --report-file');
     }
@@ -39,6 +40,8 @@ export function preopen(args, workers) {
         throw new Error('expected 1 to 8 Wasm workers');
     if (!args.length) return undefined;
     const files = [];
+    const nonblocking = new Set();
+    let stdinReady;
     const streams = [-1, -1, -1];
     const pollable = [false, false, false];
     const ownedStreams = [];
@@ -57,6 +60,17 @@ export function preopen(args, workers) {
     try {
         for (let i = 0; i < args.length; ++i) {
             const option = args[i];
+            if (option === '--windows-stdin-ready') {
+                stdinReady = args[++i];
+                if (process.platform !== 'win32' || !stdinReady) throw new Error('invalid stdin readiness grant');
+                continue;
+            }
+            if (option === '--nonblocking-stream') {
+                const fd = args[++i];
+                if (!['0', '1', '2'].includes(fd)) throw new Error('invalid nonblocking stream');
+                nonblocking.add(Number(fd));
+                continue;
+            }
             if (streamByFlag.has(option)) {
                 const stream = streamByFlag.get(option);
                 if (streams[stream] !== -1) throw new Error(`duplicate ${option} grant`);
@@ -96,7 +110,9 @@ export function preopen(args, workers) {
         dispose();
         throw error;
     }
-    return {grants: {files, states, reads, writes, entries, streams, streamLocks, pollable}, dispose};
+    for (const fd of nonblocking) if (streams[fd] === fd) pollable[fd] = true;
+    if (stdinReady && streams[0] === 0) pollable[0] = true;
+    return {grants: {files, states, reads, writes, entries, streams, streamLocks, pollable, windowsNowait: [...nonblocking], stdinReady}, dispose};
 }
 
 function lock(words, offset, cancellation) {
@@ -113,7 +129,7 @@ function unlock(words, offset) {
 }
 
 export function fileImports(memory, grants, lane = 0, laneCancelled) {
-    const {files = [], states, reads, writes, entries, streams, streamLocks, pollable} = grants ?? {};
+    const {files = [], states, reads, writes, entries, streams, streamLocks, pollable, windowsNowait, stdinReady} = grants ?? {};
     const bytes = (pointer, count) => Buffer.from(memory.buffer, pointer >>> 0, count >>> 0);
     const path = (pointer, count) => Buffer.from(bytes(pointer, count));
 
@@ -175,24 +191,57 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         }, cancellation);
     }
 
-    function transfer(fd, buffer, output, cancellation) {
+    function transfer(fd, buffer, output, cancellation, windowsNowait = false) {
         let offset = 0;
+        let chunk = windowsNowait ? 65536 : buffer.length;
         for (;;) {
             const stopped = cancellation.status();
             if (stopped) return stopped;
             if (offset === buffer.length) return 0;
             try {
                 if (!output) return readSync(fd, buffer);
-                const count = writeSync(fd, buffer, offset, buffer.length - offset);
-                if (count <= 0) return invalid;
-                offset += count;
-                if (offset === buffer.length) return 0;
+                const count = writeSync(fd, buffer, offset, Math.min(chunk, buffer.length - offset));
+                if (count > 0) {
+                    offset += count;
+                    continue;
+                }
+                if (!windowsNowait) return invalid;
             } catch (error) {
                 if (error.code === 'EINTR') continue;
-                if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') return invalid;
-                const stopped = cancellation.wait();
-                if (stopped) return stopped;
+                if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK' &&
+                    !(windowsNowait && error.code === 'ENOSPC')) return invalid;
             }
+            if (windowsNowait && chunk > 1) {
+                chunk = Math.floor(chunk / 2);
+                continue;
+            }
+            const waited = cancellation.wait();
+            if (waited) return waited;
+        }
+    }
+
+    function readReady(fd, buffer, cancellation) {
+        if (!buffer.length) return 0;
+        const request = mkdtempSync(join(stdinReady, 'read-'));
+        try {
+            for (;;) {
+                const stopped = cancellation.status();
+                if (stopped) return stopped;
+                const [result] = readdirSync(request);
+                if (result !== undefined) {
+                    // The launcher only peeks. This call owns the read side,
+                    // and consumes no bytes if the deadline has already passed.
+                    const available = Number(result);
+                    return cancellation.status() || (available <= 0 ? available
+                        : transfer(fd, buffer.subarray(0, available), false, cancellation));
+                }
+                const waited = cancellation.wait();
+                if (waited) return waited;
+            }
+        } catch {
+            return invalid;
+        } finally {
+            mkdirSync(join(request, '.done'));
         }
     }
 
@@ -204,7 +253,9 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         if (fd < 0 || (token && !pollable[index])) return invalid;
         if (!lock(streamLocks, index, cancellation)) return cancellation.status() || invalid;
         try {
-            return transfer(fd, buffer, index !== 0, cancellation);
+            if (index === 0 && stdinReady) return readReady(fd, buffer, cancellation);
+            const nowait = process.platform === 'win32' && windowsNowait?.includes(index);
+            return transfer(fd, buffer, index !== 0, cancellation, nowait);
         } finally {
             unlock(streamLocks, index);
         }

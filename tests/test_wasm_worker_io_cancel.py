@@ -40,24 +40,21 @@ assert.equal(operationCancellation().status(), 0);
         )
         self.assertEqual(run.returncode, 0, run.stderr)
 
-    @unittest.skipUnless(sys.platform == "linux", "needs Linux nonblocking pipes")
+    @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "needs supported standard input pipes")
     def test_worker_stdin_deadline_leaves_runner_live(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), subprocess.Popen(
                 [sys.executable, ROOT / 'crank', 'run-wasm-workers', FIXTURES / 'wasm-worker-io-cancel.crk',
-                 '--wasm-backend', backend, '--workers', '1', '--stdin',
+                 '--wasm-backend', backend, '--workers', '1', '--stdin', '--stderr',
                  '--timeout-ms', '5000'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True,
             ) as run:
-                # A writer stays connected and supplies no bytes. EOF would
-                # otherwise complete the read before the deadline.
-                try:
-                    run.wait(timeout=45)
-                except subprocess.TimeoutExpired:
-                    run.kill()
-                    raise
-                stdout, stderr = run.communicate()
+                # Keep the pipe empty until the guest reports its deadline.
+                # A subsequent read must receive the first byte we send.
+                marker = run.stderr.readline()
+                self.assertEqual(marker, 'expired\n')
+                stdout, stderr = run.communicate(input='x', timeout=45)
                 self.assertEqual(run.returncode, 0, stderr)
                 report = json.loads(stdout)
                 self.assertEqual((report['result'], report['submissions']), (42, 1))

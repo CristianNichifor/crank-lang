@@ -246,8 +246,12 @@ respectively, which include `task.Error`.
 
 Each call checks the captured token before starting I/O. Both Node worker
 backends also honor a live monotonic deadline while waiting for a granted
-nonblocking stream on Linux. The wait returns `DeadlineExceeded` to the guest
-and the invocation can continue. For regular files, the host checks the token before
+pipe on Linux or macOS, or on an inherited Windows byte pipe. The Windows
+input pipe must have a single reader. Windows output pipes must allow the
+launcher to query and set the pipe mode. On macOS and Windows the launcher
+restores any inherited stream modes it changes after the invocation exits.
+The wait returns `DeadlineExceeded` to the guest and the invocation can
+continue. For regular files, the host checks the token before
 starting a transfer and between write attempts. A synchronous host call that
 is already in progress may finish. An accepted write prefix remains written.
 
