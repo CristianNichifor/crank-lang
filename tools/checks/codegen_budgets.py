@@ -1,4 +1,11 @@
-"""Check code generation budgets in explicitly selected Crank test fixtures."""
+"""Check code generation budgets in explicitly selected Crank test fixtures.
+
+Use // codegen: native function=NAME bounds==0 for retained bounds checks.
+Direct Wasm accepts locals and body_bytes, for example
+// codegen: direct-wasm function=NAME body_bytes<=95.
+Body size includes local declarations, instructions and the final end opcode.
+It excludes the size prefix, function signature and debug metadata.
+"""
 import argparse
 from dataclasses import asdict, dataclass
 import json
@@ -16,7 +23,7 @@ from tools.profiling.wasm_instruction_profile import Reader, _imports, sections
 
 # These counts use compiler output directly and require no LLVM or assembler.
 PROFILE = "hosted"
-BACKENDS = {"native": ("native", "bounds"), "direct-wasm": ("wasm", "locals")}
+BACKENDS = {"native": ("native", ("bounds",)), "direct-wasm": ("wasm", ("locals", "body_bytes"))}
 DIRECTIVE = re.compile(r"\s*//\s*codegen\b")
 BUDGET = re.compile(r"\s*//\s*codegen:[ \t]+([a-z-]+)[ \t]+function=([A-Za-z_][A-Za-z_0-9]*)"
                     r"[ \t]+([a-z_]+)(==|<=)([0-9]+)[ \t]*")
@@ -48,7 +55,7 @@ def parse_budgets(source):
         backend, function, metric, comparison, limit = match.groups()
         if backend not in BACKENDS:
             raise BudgetError(f"line {line}: unknown backend {backend}")
-        if metric != BACKENDS[backend][1]:
+        if metric not in BACKENDS[backend][1]:
             raise BudgetError(f"line {line}: unsupported metric {metric} for {backend}")
         key = backend, function, metric
         if key in seen:
@@ -104,8 +111,8 @@ class NativeBounds(CBackend):
         return super().trap(code, message)
 
 
-def declared_locals(binary):
-    """Read final code-section declarations. Parameters live in type entries."""
+def wasm_body_metrics(binary):
+    """Measure each final function body, excluding the LEB size prefix."""
     module = {}
     for kind, payload in sections(binary):
         if kind in (2, 3, 10):
@@ -133,10 +140,15 @@ def declared_locals(binary):
                 raise BudgetError("unsupported Direct Wasm local type")
         if body.position == body.end or body.data[-1] != 0x0b:
             raise BudgetError("incomplete Direct Wasm function body")
-        counts[len(imported) + index] = count
+        counts[len(imported) + index] = {"locals": count, "body_bytes": body.end}
     if code.position != code.end:
         raise BudgetError("trailing bytes in Direct Wasm code section")
     return counts
+
+
+def declared_locals(binary):
+    """Count local declarations only. Parameters live in type entries."""
+    return {index: metrics["locals"] for index, metrics in wasm_body_metrics(binary).items()}
 
 
 def check_fixture(fixture):
@@ -156,14 +168,14 @@ def check_fixture(fixture):
             }
             artifact, _ = emitter.generate()
             if backend == "native":
-                counts = emitter.counts
+                counts = {name: {"bounds": n} for name, n in emitter.counts.items()}
             else:
-                slots = declared_locals(artifact)
+                slots = wasm_body_metrics(artifact)
                 counts = {name: slots[index] for name, index in emitter.functions.items() if index in slots}
             for budget, name in selected.items():
-                if name not in counts:
+                if budget.metric not in counts.get(name, {}):
                     raise BudgetError(f"no {budget.metric} metric for emitted function {budget.function}")
-                actual = counts[name]
+                actual = counts[name][budget.metric]
                 passed = actual == budget.limit if budget.comparison == "==" else actual <= budget.limit
                 results.append(dict(asdict(budget), profile=PROFILE, target=target,
                                     specialization=name, actual=actual, passed=passed))

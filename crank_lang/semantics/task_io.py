@@ -361,6 +361,10 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         # The round dispatcher must finish every runnable task before polling.
         # Only suspended grant frames and finite sibling work may enter it.
         allowed = NETWORK_GRANT_SUSPENDING | NETWORK_GRANT_STEPS | {"compute"}
+        # Node reserves a lane per mixed operation. A regular file read
+        # can block its lane without stalling the native round dispatcher.
+        if worker_metadata:
+            allowed |= {"read", "read_at"}
         if any(operation not in allowed for operation in operations): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
@@ -494,7 +498,16 @@ def validate_worker_network(ir, live, mode):
                 raise ValueError(f"Wasm worker net.{source_name(fn.value)} requires a {expected} grant")
 
 
+def worker_grant_rounds(spawns, ir, workers):
+    # Only these direct calls have a resumable ABI. The buffer, explicit
+    # progress counter and deadline all survive in the original spawn frame.
+    return len(spawns) > workers + 1 and all(
+        io_operation(spawn, ir) in NETWORK_GRANT_SUSPENDING for spawn in spawns)
+
+
 def require_worker_network_peers(group, ir, workers):
+    if worker_grant_rounds(group[1:], ir, workers):
+        return
     operations = [worker_io_site(spawn, ir)[0] for spawn in group[1:]]
     # Both I/O directions and any signal-producing task must be able to
     # run while the others wait. Do not leave an operation in a guest queue.

@@ -55,7 +55,7 @@ class AffineSubsliceTests(unittest.TestCase):
         run = subprocess.run([sys.executable, ROOT / "crank", "test", fixture, "--backend", "all"],
                              cwd=ROOT, capture_output=True, text=True, timeout=300)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count("5/5 tests passed"), 4, run.stdout)
+        self.assertEqual(run.stdout.count("7/7 tests passed"), 4, run.stdout)
 
     def test_guard_order_is_local_to_the_edge_and_bindings(self):
         header = "fn split(data: mut []u8, end: usize, start: usize) { "
@@ -98,8 +98,36 @@ class AffineSubsliceTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.rejected(header + body.replace("CALL", call) + " }", "E112")
 
+    def test_checked_offsets_use_only_the_proved_direction_and_distance(self):
+        header = "fn split(data: mut []u8, end: usize, start: usize) { "
+        call = "stamp(mut data[0..end + 2], mut data[start..])"
+        for body in (
+            "if end + 3 <= start + 1 { CALL }",
+            "if end < start - 1 { CALL }",
+            "if start == 2 + end { CALL }",
+            "if start != end + 2 {} else { CALL }",
+            "if !(start <= end + 1) { CALL }",
+            "if end + 2 <= start { let parts = Parts { head: data[0..end + 2], tail: data[start..] } }",
+        ):
+            with self.subTest(body=body):
+                self.compile(header + body.replace("CALL", call) + " }")
+        for body in (
+            "if end + 2 <= start + 1 { CALL }",
+            "if end <= start - 1 { CALL }",
+            "if start + 2 == end { CALL }",
+            "if end + 2 != start { CALL }",
+            "if end + 2 == start {} else { CALL }",
+            "if !(end + 2 > start and end == start) { CALL }",
+            "if end + 2 <= start { let end = start CALL }",
+            "if int.wrapping_add(end, 2) <= start { CALL }",
+            "mut cursor = end if cursor + 2 <= start { cursor = start let end = cursor CALL }",
+        ):
+            with self.subTest(body=body):
+                self.rejected(header + body.replace("CALL", call) + " }", "E112")
+        self.rejected(header + "if end + 2 <= start { let parts = Parts { head: data[0..end + 3], tail: data[start..] } } }", "E172")
+
     def test_transitive_distance_is_valid_in_small_domains(self):
-        for gaps in product((0, 1), repeat=3):
+        for gaps in product((0, 1, 2), repeat=3):
             edges = list(zip("abc", "bcd", gaps))
             orders = transitive_orders(edges[::-1])
             self.assertIn(("a", "d", sum(gaps)), orders)

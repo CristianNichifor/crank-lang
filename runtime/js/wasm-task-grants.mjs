@@ -40,6 +40,9 @@ function exchange(fd, bytes, operation) {
 }
 
 export function slotImports(memory, {slots, states, lock}) {
+    // Private to this guest instance. A ticket runs one thunk at a time.
+    // 0 is outside a turn, 1 parked, 2 complete.
+    let turn = 0;
     function step(index, op, size, timeout = 0, pointer = 0) {
         if (index < 0 || index >= slots.length ||
             Atomics.compareExchange(states, index, claimed, busy) !== claimed) return -1;
@@ -85,6 +88,20 @@ export function slotImports(memory, {slots, states, lock}) {
     }
 
     return {
+        net_grant_turn(command) {
+            if (command === 1 && !turn) return turn = 2;
+            if (command === 0 && turn) {
+                const state = turn;
+                turn = 0;
+                return state;
+            }
+            if (command === 2 && !turn) {
+                // All tickets joined. Bound idle polling without holding any bridge.
+                Atomics.wait(pause, 0, 0, 1);
+                return 0;
+            }
+            throw new Error('invalid TCP grant turn');
+        },
         net_grant_claim(index) {
             return index >= 0 && index < slots.length &&
                 Atomics.compareExchange(states, index, available, claimed) === available ? index : -1;
@@ -99,6 +116,10 @@ export function slotImports(memory, {slots, states, lock}) {
                     return -1;
             }
             if (!requested) return 0;
+            if (turn) {
+                turn = 1;
+                return -2; // grant_wait_step returns to the scheduler
+            }
             const index = 31 - Math.clz32(requested);
             if (!lock) return step(index, 3, mask, timeout);
             const end = performance.now() + timeout;

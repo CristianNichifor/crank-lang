@@ -141,7 +141,10 @@ passes. Preserve one-command local checks in [AGENTS.md](../../AGENTS.md).
 
 ### CI tree check
 
-Capture the PR rollup and both full platform runs as JSON.
+Run the verifier from a clean checkout of the candidate tree with the same
+Python and test dependencies as Linux CI. Keep captured evidence outside the
+checkout or under ignored outputs. Capture the PR rollup and both full
+platform runs as JSON.
 
 ```sh
 gh pr view "$pr" --json headRefOid,statusCheckRollup > pr.json
@@ -149,13 +152,17 @@ gh run view "$windows_run" --json databaseId,headSha,workflowName,event,status,c
 gh run view "$macos_run" --json databaseId,headSha,workflowName,event,status,conclusion,jobs > macos.json
 # Keep the raw log and the original ZIP bytes for every full matrix job.
 mkdir -p reports
-jq -r '.jobs[].databaseId' windows.json macos.json | while read -r job; do
+{
+  jq -r '.jobs[].databaseId' windows.json macos.json
+  jq -r '.statusCheckRollup[] | select(.workflowName == "compiler correctness" and
+    (.name | endswith(" / phase"))) | .detailsUrl | split("/")[-1]' pr.json
+} | while read -r job; do
   gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$job/logs" > "reports/$job.log"
   artifact=$(sed -nE 's/.*successfully finalized[.] Artifact ID ([0-9]+).*/\1/p' "reports/$job.log")
   gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/artifacts/$artifact/zip" > "reports/$artifact.zip"
 done
 python3 scripts/check_release_evidence.py --reports reports --nightly "$nightly_sha" \
-  --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json
+  --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json > evidence.json
 ```
 
 Build `pr-checkouts.json` as a JSON object mapping each successful Actions run
@@ -165,18 +172,29 @@ so the PR head is insufficient to identify their input. Keep those commits
 available in the local repository and preserve the captured JSON with the
 logs. Run the verifier again if the PR head or any cited run changes.
 
-The verifier reports tree mismatches, missing evidence, unsuccessful required
-jobs and optional skipped jobs. With `--reports`, it pairs each platform job
-with its checkout, shard upload and original ZIP digest. It records Clang,
-wasm-ld, Node and Python versions and every reported JUnit skip. On each host
-the required scoped-team tests must pass exactly once and the ordered-results
-example must run on each assigned backend. Download the artifacts before
-their retention window expires. Treat the captured logs as trusted inputs.
+With `--reports`, each platform and Linux phase job needs an exact checkout,
+matching shard upload and original ZIP digest. Linux must supply 12 unit
+shards, four corpus shards and a Wasmtime receipt per architecture from
+one attempt. The verifier repeats CI inventory and source checks. Reused
+phases without fresh artifacts cannot qualify. Each host must run the
+required scoped-team tests exactly once. Both Linux architectures must also
+pass the four WASI TCP batch tests. Platform corpus logs must show
+the ordered-results example on each assigned backend.
+
+The first run fails if any test exclusions need review. Inspect `.issues`
+and save `jq '.skip_review' evidence.json > reviewed.json`. Check each test,
+subtest or fixture against its platform requirements. A missing required
+operation blocks release even when an exclusion has a reason. For each
+legitimate exclusion, fill in the corresponding `justification` with its
+scope and supporting evidence. Preserve the order and all other fields.
+Repeat the command with `--skip-review reviewed.json`. The review must match
+the tree and exact exclusion list. Required scoped-team skips always fail.
 
 Use `--jobs-only` for a preliminary CI tree comparison without artifacts.
-Neither mode certifies the release. Review other skips, files excluded before
-collection, Linux phase reuse, tool compatibility, showcase results and cost
-reports separately before closing the release.
+Neither mode certifies the release. Review optional job skips, files excluded
+before collection, tool compatibility, showcase results and cost reports
+separately. Download the artifacts before retention expires. Treat captured
+logs and the written review as trusted inputs.
 
 ### Batch record
 

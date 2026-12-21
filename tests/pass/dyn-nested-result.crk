@@ -1,0 +1,46 @@
+type Mark { value: i64, valid: bool }
+type Reading { before: Mark, scale: f64, after: Mark }
+type Sensor { n: i64 }
+error Change { Negative }
+
+trait Update {
+    fn step(self: mut Self, delta: i64) -> Change!Reading
+}
+
+impl Update for Sensor {
+    fn step(self: mut Self, delta: i64) -> Change!Reading {
+        if delta < 0 { fail Change.Negative }
+        let first = Mark { value: self.n, valid: true }
+        self.n += delta
+        let last = Mark { value: self.n, valid: false }
+        return Reading { before: first, scale: 2.5, after: last }
+    }
+}
+
+fn advance(s: mut dyn Update, delta: i64) -> Change!Reading {
+    return try Update.step(mut s, delta)
+}
+
+fn main() {
+    mut sensor = Sensor { n: 4294967299 }
+    let empty = Mark { value: 0, valid: false }
+    let result = advance(dyn(Update, mut sensor), 2) catch Reading { before: empty, scale: 0.0, after: empty }
+    print(result.before.value, result.after.value, live_allocations())
+}
+
+test "nested results survive mutation, a failed call and reuse" {
+    mut sensor = Sensor { n: 4294967299 }
+    let s: mut dyn Update = dyn(Update, mut sensor)
+    let first = try advance(mut s, 2)
+    let second = try advance(mut s, 3)
+    let fallback = advance(mut s, -1) catch first
+    assert_equal(first.before.value, 4294967299)
+    assert_equal(first.after.value, 4294967301)
+    assert(first.before.valid)
+    assert(!first.after.valid)
+    assert_equal(second.before.value, first.after.value)
+    assert_equal(second.after.value, 4294967304)
+    assert_equal(fallback.after.value, first.after.value)
+    assert_equal(first.scale, 2.5)
+    assert_equal(sensor.n, second.after.value)
+}

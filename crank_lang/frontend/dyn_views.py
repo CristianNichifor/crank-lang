@@ -41,9 +41,9 @@ def _declare_view(checker, p):
             payload = payload.elem
         widths = [_view_width(checker, a.attrs["type"]) for a in params]
         if (method.attrs["using"] or method.attrs.get("mut_return")
-                or payload != VOID and not checker.function_value_part(payload)
+                or payload != VOID and not checker.function_value_part(payload, nested=True)
                 or not all(widths) or any(a.attrs.get("readonly") or a.attrs["mutable"] for a in params)):
-            checker.fail("E228", "A borrowed trait view requires a method with scalar or plain record arguments and a scalar, plain scalar-field record or void result payload", p)
+            checker.fail("E228", "A borrowed trait view requires a method with scalar or plain record arguments and a scalar, plain record or void result payload", p)
         # The Wasm runner accepts at most 1000 parameters, including the
         # environment and a possible hidden typed-result address.
         if sum(widths) > 998 and (payload.name in checker.records

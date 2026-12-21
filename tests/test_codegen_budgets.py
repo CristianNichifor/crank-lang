@@ -3,12 +3,14 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.direct_wasm.wasm_binary import Module
-from tools.checks.codegen_budgets import BudgetError, check_fixture, declared_locals, main, parse_budgets
+from tools.checks.codegen_budgets import (BudgetError, check_fixture, declared_locals, main,
+                                          parse_budgets, wasm_body_metrics)
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "codegen-budgets" / "lookup.crk"
@@ -57,6 +59,37 @@ class CodegenBudgetTests(unittest.TestCase):
         rows = json.loads(output)
         self.assertEqual([r["passed"] for r in rows], [True, False, False, False, False])
         self.assertEqual([r["actual"] for r in rows], [0, 1, 1, 1, 3])
+
+    def test_call_result_proof_and_independent_slice_control(self):
+        path = FIXTURE.with_name("call-proof.crk")
+        rows = check_fixture(path)
+        self.assertEqual([(r["function"], r["metric"]) for r in rows], [
+            ("clamped", "bounds"), ("independent", "bounds"),
+            ("clamped", "locals"), ("clamped", "body_bytes"), ("independent", "body_bytes"),
+        ])
+        self.assertTrue(all(r["passed"] for r in rows), rows)
+        # Replacing the return proof must restore a native check. A body
+        # budget cannot be satisfied by the local count for that same slot.
+        source = path.read_text().replace("return items.len - 1", "return index")
+        source = re.sub(r"body_bytes<=[0-9]+", "body_bytes<=1", source)
+        status, output, error = self.cli(self.fixture(source))
+        self.assertEqual((status, error), (1, ""))
+        rows = json.loads(output)
+        self.assertEqual([r["actual"] for r in rows[:2]], [1, 1])
+        self.assertEqual([r["passed"] for r in rows], [False, True, True, False, False])
+
+    def test_body_bytes_exclude_imports_and_multibyte_size_prefix(self):
+        module = Module()
+        module.import_function("test", "imported", (), None)
+        first = module.declare_function(("i32",), None)
+        module.define_function(first, (), b"\x01" * 128)
+        second = module.declare_function((), None)
+        module.define_function(second, ("i32", "i32"), b"")
+        # Local group vector, instructions and end opcode.
+        self.assertEqual(wasm_body_metrics(module.encode()), {
+            first: {"locals": 0, "body_bytes": 130},
+            second: {"locals": 2, "body_bytes": 4},
+        })
 
     def test_strict_directive_validation(self):
         examples = {
