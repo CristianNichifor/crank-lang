@@ -5124,16 +5124,30 @@ def _link_reusing(command, output, *, reusable, published=None):
     link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            invocation, cwd = command, None
             if native == COFF and "-Wl,/pdbsourcepath:." in command:
-                # The PDB includes link arguments, even with /pdbaltpath.
-                # Relative generated names keep the staging root out of both
-                # PDB bytes and their identifier embedded in the executable.
+                # The PDB records object names. Cache keys include PATH and
+                # other machine inputs, so use stable aliases in link order
+                # for both new and previously published objects. Keep the
+                # original keys for reuse checks and isolate concurrent links.
                 from crank_lang.backends.c.native_build import coff_published_command
-                invocation = coff_published_command(command, output, Path("."))
-                cwd = output
-            compiler_process.run(invocation, check=True, capture_output=True, text=True,
-                                 timeout=COMPILER_SECONDS, env=link_env, cwd=cwd)
+                with TemporaryDirectory(dir=output, prefix=".coff-") as cwd:
+                    invocation = coff_published_command(command, output, Path(".."))
+                    unit = 0
+                    for index, word in enumerate(command):
+                        if not word.endswith(".o") or Path(word).parent.name != ".native-cache":
+                            continue
+                        alias = Path(cwd) / f"unit-{unit}.o"
+                        unit += 1
+                        try:
+                            os.link(word, alias)
+                        except OSError:
+                            shutil.copyfile(word, alias)
+                        invocation[index] = alias.name
+                    compiler_process.run(invocation, check=True, capture_output=True, text=True,
+                                         timeout=COMPILER_SECONDS, cwd=cwd)
+            else:
+                compiler_process.run(command, check=True, capture_output=True, text=True,
+                                     timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     environment = {name: os.environ.get(name) for name in TOOL_ENV}
@@ -5144,7 +5158,8 @@ def _link_reusing(command, output, *, reusable, published=None):
     if published is not None:
         from crank_lang.backends.c.native_build import coff_published_command
         keyed_command = coff_published_command(command, output, published)
-    key = content_key({"format": "unified.native-link.v1", "command": keyed_command,
+    link_format = "unified.coff-link.v2" if native == COFF else "unified.native-link.v1"
+    key = content_key({"format": link_format, "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
                        "environment": environment})

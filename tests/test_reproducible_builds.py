@@ -111,6 +111,10 @@ class ReproducibleBuilds(unittest.TestCase):
             subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", "-g", "-ffile-compilation-dir=.",
                             "-mno-incremental-linker-compatible", "-x", "c", "-", "-c", "-o", "entry.o"],
                            input="int entry(void) { return 7; }", cwd=obj.parent, text=True, check=True, timeout=30)
+            # Changing PATH changes the object cache key even for identical
+            # object bytes. Such keys must stay out of CodeView records.
+            if not change_time:
+                obj = obj.rename(obj.with_name(f"machine-{i}.o"))
             stamp = 1_500_000_000 + (i * 1000 if change_time else 0)
             os.utime(obj, (stamp, stamp))
             image = root / "program.exe"
@@ -121,9 +125,17 @@ class ReproducibleBuilds(unittest.TestCase):
             data, symbols = image.read_bytes(), image.with_suffix(".pdb").read_bytes()
             self.assertIn(b"program.pdb\0", data)
             self.assertIn(b"entry.o", symbols)
+            self.assertIn(b"unit-0.o", symbols)
+            if not change_time:
+                self.assertNotIn(obj.name.encode(), symbols)
             self.assertNotIn(os.fsencode(root), symbols)
             results.append((data, symbols))
         self.assertEqual(*results)
+
+    @unittest.skipUnless(shutil.which("lld-link"), "requires lld-link")
+    def test_coff_cache_keys_do_not_change_symbols(self):
+        with patch.object(native_build, "host_target", return_value=native_build.COFF):
+            self.check_coff_symbols(False)
 
     def test_macho_debug_map_names_published_objects_even_on_the_first_link(self):
         if native_build.host_target() == native_build.COFF:
