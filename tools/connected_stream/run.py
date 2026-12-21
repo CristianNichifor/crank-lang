@@ -866,13 +866,34 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
     return exchange(args, transfer, session, prepared, stream, grant)
 
 
+@contextmanager
+def guest_directory():
+    folder = tempfile.TemporaryDirectory(prefix='crank-stream-')
+    try:
+        yield folder.name
+    finally:
+        # Windows can briefly retain the executable mapping after the child
+        # has been reaped. Retry only directory cleanup, never the session.
+        original = sys.exc_info()[1]
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, None):
+            try:
+                folder.cleanup()
+                break
+            except OSError as exc:
+                if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33, 145):
+                    if original is not None:
+                        raise OSError(f'{original} (guest directory cleanup failed: {exc})') from exc
+                    raise
+                time.sleep(delay)
+
+
 def prepare_session(args, path, session, request):
     # Reject a missing grant or forbidden effect before initiating
     # an outbound connection or relaying any inherited peer bytes.
     scratch = getattr(args, 'scratch_files', False)
     if args.backend == 'interpreter':
         program(path, 'native', args.network, scratch)
-    tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
+    tmp = session.enter_context(guest_directory())
     # Node on Windows cannot use inherited raw HANDLE values as file descriptors.
     # Give the network adapter exclusive use of the child's two private stdio
     # pipes there. The launcher never connects the guest's ordinary I/O to them.
