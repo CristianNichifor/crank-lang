@@ -42,7 +42,13 @@ static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_
     if (uni_monotonic_ns() >= deadline) return -2;
     void *pipe = (void *)_get_osfhandle(uni_net_output);
     unsigned long mode = 1; /* PIPE_NOWAIT, byte mode */
-    if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) return -1;
+    for (;;) {
+        if (uni_monotonic_ns() >= deadline) return -2;
+        if (SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) break;
+        /* Pending output can prevent switching from wait to nowait mode. */
+        if (GetLastError() != 231 /* ERROR_PIPE_BUSY */) return -1;
+        if (!uni_net_win_wait(deadline)) return -2;
+    }
     unsigned long size = len > 65536 ? 65536 : (unsigned long)len;
     int result = -2;
     while (uni_monotonic_ns() < deadline) {
@@ -51,7 +57,10 @@ static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_
         unsigned long sent = 0;
         if (!WriteFile(pipe, data, size, &sent, NULL)) { result = -1; break; }
         if (sent) { result = (int)sent; break; }
-        if (!uni_net_win_wait(deadline)) break;
+        /* Try smaller chunks before waiting: the request can exceed the
+           pipe's writable quota even when there is room for a prefix. */
+        if (size > 1) size /= 2;
+        else if (!uni_net_win_wait(deadline)) break;
     }
     mode = 0; /* PIPE_WAIT for ordinary writes */
     /* Accepted bytes always count, including a race with shutdown. */

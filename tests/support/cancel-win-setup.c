@@ -39,6 +39,10 @@ static DWORD WaitForSingleObject(HANDLE wake, DWORD delay) {
     }
     return cancelled ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 }
+static void Sleep(DWORD delay) {
+    (void)delay;
+    assert(0); /* Every probe supplies a wake event. */
+}
 static DWORD GetFileType(HANDLE file) {
     assert(file == INPUT);
     if (phase == LOOKUP) stop();

@@ -20,7 +20,7 @@ class FileKindTests(unittest.TestCase):
     def run_ok(self, command, folder):
         run = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL,
                              capture_output=True, timeout=300)
-        self.assertEqual(run.returncode, 0, run.stderr.decode())
+        self.assertEqual(run.returncode, 0, (run.stdout + run.stderr).decode(errors="replace"))
         return run.stdout
 
     def build(self, source, out, backend, *flags):
