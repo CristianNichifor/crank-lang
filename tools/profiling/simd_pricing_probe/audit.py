@@ -54,6 +54,9 @@ def check_candidates(prices, review):
         instruction = prefix + immediate
         module = _isolated(instruction)
         _reject(module, f'Unpriced SIMD instruction 0xfd {opcode:#x}', label, exact=True)
+        if profile.SIMD_WEIGHTS.get(opcode) != weight:
+            raise ValueError(f'{label}: {profile.SIMD_MODEL} disagrees with review price {weight}')
+        profile.instrument(module, simd_model=profile.SIMD_MODEL)
         modules[label] = (module.hex(), True)
         if malformed:
             invalid, diagnostic = malformed

@@ -149,7 +149,9 @@ PR #235 landed the standard SIMD128 binary decoder in the
 [execution-count profiler](../../tools/profiling/wasm_instruction_profile.py).
 Its tests cover immediate decoding, opcode coverage against engine validation,
 and refusal to instrument unpriced instructions even in unreachable code.
-There are no production SIMD prices yet. The profiler decoder is independent
+The [simd-v1 model](../../tools/profiling/simd_pricing_probe/pricing.md#opt-into-simd-v1)
+offers explicit opt-in measurement of 74 standard SIMD128 instructions.
+Default benchmark prices are unchanged. The profiler decoder is independent
 of Direct Wasm lowering.
 
 The internal Python build APIs accept `experimental_simd=True`. Default
@@ -182,8 +184,7 @@ from Direct Wasm. The [narrow checksum](../../benchmarks/simd-checksum/README.md
 adds six more instructions from Clang Wasm. Run
 `python3 tools/profiling/simd_pricing_probe/run.py --include-narrow` on Linux
 to collect all three inventories together. All 51 prices remain experimental.
-The production
-profiler rejects unpriced SIMD instructions.
+The default profiler rejects unpriced SIMD instructions.
 
 An isolated C probe on Linux x86-64 with Clang and LLVM 22.1.8 and Node 25.1.0
 modeled the proposed aligned aggregate and operations for all ten shapes,

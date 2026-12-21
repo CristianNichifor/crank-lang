@@ -1,10 +1,17 @@
 # Reviewing Wasm SIMD prices
 
-All rows in [candidate-prices.tsv](candidate-prices.tsv) are **pending owner approval**.
-The production [instruction profiler](../wasm_instruction_profile.py)
-rejects each unpriced instruction, even in unreachable code. Only a
-private profiler instance loads the proposed prices. The probe leaves
-compiler defaults and production weights unchanged.
+The default benchmark model still requires **owner approval** before it
+can adopt SIMD prices. It rejects unpriced instructions even in unreachable
+code. The [instruction profiler](../wasm_instruction_profile.py) also offers
+an explicit, versioned model for measuring SIMD without changing that default.
+
+## Opt into simd-v1
+
+Pass `--simd-model simd-v1` to the profiler on both arms of a comparison.
+This prices the [51 original instructions](candidate-prices.tsv) and the
+23 packed arithmetic additions listed below. All other SIMD instructions
+remain unpriced. The option only selects costs for the current measurement.
+It never changes the compiler's code generation or enables vectorization.
 
 Run the complete inventory on Linux with Clang, LLD, llvm-objdump and Node.
 
@@ -12,7 +19,24 @@ Run the complete inventory on Linux with Clang, LLD, llvm-objdump and Node.
 python3 tools/profiling/simd_pricing_probe/run.py --include-narrow --require-complete
 ```
 
-Re-run this command after changing emitted instructions, toolchains or
+After that run, measure the synthetic loop from the generated Wasm file.
+For a prebuilt module, `--function` takes the exact export name. For a hosted
+program that exports `uni_run`, use `--main` instead.
+
+```sh
+python3 tools/profiling/wasm_instruction_profile.py outputs/simd-pricing-probe/candidate-loop.wasm --function verify --rounds 0 257 --simd-model simd-v1 --json
+python3 tools/profiling/wasm_instruction_profile.py path/to/module.wasm --main --input data.bin --simd-model simd-v1 --json
+```
+
+The loop reports 189 raw instructions and 38 extra price units per round,
+including scalar control flow. JSON results carry `"simd_model": "simd-v1"`
+when explicitly selected. The Python functions `instrument`, `run`,
+`run_main`, `count` and `profile_source` accept `simd_model="simd-v1"`.
+`per_iteration` rejects a pair recorded with different models. Keep the
+model identifier with stored results. Changing the schedule requires a
+new identifier.
+
+Re-run the complete inventory after changing emitted instructions, toolchains or
 candidate prices. Without `--include-narrow`, the probe omits the separate
 [Clang checksum experiment](../../../benchmarks/simd-checksum/README.md).
 Without `--require-complete`, unseen candidates generate a warning.
@@ -103,4 +127,4 @@ precision and 16 for double. The other 21 additions cost one unit each.
 74 against Node validation, compare the packed additions with LLVM
 disassembly and verify mixed scalar, vector and bulk-memory costs.
 The [SIMD design](../../../docs/design/simd-first-slice.md#wasm-instruction-pricing)
-requires owner approval before any production price is installed.
+requires owner approval before changing the benchmark policy.
