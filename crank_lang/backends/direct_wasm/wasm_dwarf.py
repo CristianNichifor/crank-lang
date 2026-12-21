@@ -9,9 +9,9 @@ from collections import namedtuple
 from dataclasses import dataclass
 import struct
 
-from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_set, local_tee, sleb, uleb
+from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE, local_get, local_set, local_tee, sleb, uleb
 from crank_lang.backends.direct_wasm.wasm_code import (
-    BLOCK, BR_IF, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, MEMORY_FILL, RETURN,
+    BLOCK, BR_IF, CALL, ELSE, END, GLOBAL_SET, IF, LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY, MEMORY_FILL, RETURN,
     Unsupported, decode_structure,
 )
 from crank_lang.backends.shared.resource_profile import _Reader
@@ -423,6 +423,43 @@ class _FrameTrace:
         return result
 
 
+def _reload_end(body, after, index, initializers):
+    """Match a direct call followed immediately by a reload of the same cache."""
+    reader = _Reader(body[after:])
+    if not reader or reader.byte() != CALL:
+        return None
+    try:
+        reader.leb()  # callee index
+    except ValueError:
+        return None
+    start = after + reader.pos
+    for setup in initializers:
+        reload = local_get(index) + setup
+        if body[start:start + len(reload)] == reload:
+            return start + len(reload)
+    return None
+
+
+def _cache_location(index, slot, low, high, lends):
+    """A flushed scalar lives in caller memory until the reload completes."""
+    local = _local_value(slot)
+    entries = []
+    for start, end in lends:
+        if start >= high:
+            break
+        if start < low:
+            continue
+        if low < start:
+            entries.append((low, start, local))
+        entries.append((start, min(end, high), _memory_location(index, 0)))
+        low = end
+    if not entries:
+        return local
+    if low < high:
+        entries.append((low, high, local))
+    return entries
+
+
 def _slots(body, params, names, wasm_locals, bindings, parameters=None):
     # Direct Wasm names source parameters using their actual ABI indices.
     # Hidden result and "using" slots can leave gaps. A named non-parameter
@@ -442,6 +479,7 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
         bounds.append(total)
         types.append(reader.byte())
     caches, ready, escapes = {}, {}, {}
+    flushed, lends = {}, {}
     for i, ty in parameter_types.items():
         if isinstance(ty, CachedScalar) and params[i] == 0x7f and arity <= ty.slot < total:
             source = _source_type(ty.name, types[bisect_right(bounds, ty.slot)])
@@ -501,9 +539,18 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
                             if body[after:after + len(setup)] == setup:
                                 ready.setdefault(index, after + len(setup))
                                 break
-                elif body[after:after + len(ty.flush)] != ty.flush:
-                    limit = next((start for op, start in blocks if op == LOOP), pc)
-                    escapes[index] = min(escapes.get(index, limit), limit)
+                elif body[after:after + len(ty.flush)] == ty.flush:
+                    flushed[index] = after + len(ty.flush)
+                else:
+                    # Only bridge an uninterrupted flush, pointer argument,
+                    # direct call and reload. No branch can enter or leave
+                    # that sequence midway, even on a loop backedge.
+                    reload = _reload_end(body, after, index, initializers) if flushed.get(index) == pc else None
+                    if reload is not None and index in ready:
+                        lends.setdefault(index, []).append((pc, reload))
+                    else:
+                        limit = next((start for op, start in blocks if op == LOOP), pc)
+                        escapes[index] = min(escapes.get(index, limit), limit)
             if opcode in (BLOCK, IF, LOOP):
                 blocks.append((opcode, pc))
             elif opcode in (ELSE, END) and blocks:
@@ -556,7 +603,8 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None):
         cache_end = min(high, escapes.get(i, high))
         if i in ready and ready[i] < cache_end:
             ty, source, _ = caches[i]
-            locations[i] = name, (ready[i], cache_end), source, _local_value(ty.slot)
+            location = _cache_location(i, ty.slot, ready[i], cache_end, lends.get(i, ()))
+            locations[i] = name, (ready[i], cache_end), source, location
         elif high > reader.pos:
             span = (reader.pos, high) if i in limits else None
             locations[i] = _parameter(i, name, span, parameter_types[i], params[i])
@@ -868,11 +916,14 @@ def _debug_info(subprograms):
         info += b'\0'
 
     def location_list(start, location, span):
-        low, high = span
         offset = len(locations)
-        # DWARF 4 location list offsets are relative to the CU low_pc.
-        locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(location)))
-        locations.extend(location + bytes(8))
+        # DWARF 4 offsets are relative to the CU low_pc. Terminate once
+        # per variable, even when it moves between a local and memory.
+        entries = location if isinstance(location, list) else [(*span, location)]
+        for low, high, expression in entries:
+            locations.extend(struct.pack('<IIH', start - base + low, start - base + high, len(expression)))
+            locations.extend(expression)
+        locations.extend(bytes(8))
         return struct.pack('<I', offset)
 
     for name, start, end, slots, machine, variables in subprograms:
