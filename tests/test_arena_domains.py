@@ -121,14 +121,39 @@ fn main() -> Error!void {
     def test_arena_cannot_transfer_or_reset_through_helper(self):
         for source in [
             'fn take(a:Arena) {}',
-            'error Error { Failed }\nfn make()->Error!Arena { mut heap = system_allocator() return arena(mut heap, 128) }',
-            'type Box { a:Arena }',
+            'import "base:mem"\nfn make()->mem.ArenaError!Arena { mut heap = system_allocator() mut a = try arena(mut heap, 128) return move a }',
+            'type Box { a:Allocator }',
             'fn zap(a:mut Arena) { arena_reset(mut a) }',
             'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128) let b=move a return }',
             'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128) let b=mut a arena_reset(mut b) return }',
             'import "base:mem"\nerror Error { include mem.ArenaError }\nfn main()->Error!void { mut heap = system_allocator() mut a=try arena(mut heap, 128) defer arena_reset(mut a) return }',
         ]:
             with self.subTest(source=source): self.reject(source, ("E172", "E122", "E160"))
+
+    def test_hosted_transfer_never_moves_an_active_or_borrowed_authority(self):
+        prefix = '''import "base:mem"
+type Packed { space: Arena }
+fn make() -> mem.ArenaError!Arena {
+    mut heap = system_allocator()
+    return try arena(mut heap, 128)
+}
+fn pack() -> mem.ArenaError!Packed {
+    return Packed { space: try make() }
+}
+'''
+        for body in [
+            'fn leak() -> mem.ArenaError!Arena { mut raw = [64]u8 { repeat 0 } return try arena_from_slice(mut raw) }',
+            'fn leak() -> mem.ArenaError!Packed { mut raw = [64]u8 { repeat 0 } return Packed { space: try arena_from_slice(mut raw) } }',
+            'fn leak() -> mem.ArenaError!Packed { mut a = try make() let b = try buffer.reserve(u8, mut a, 1) return Packed { space: move a } }',
+            'fn leak() -> mem.ArenaError!Buffer(u8) { mut a = try make() return try buffer.reserve(u8, mut a, 1) }',
+            'fn leak() -> mem.ArenaError!Buffer(u8) { let p = try pack() let Packed { space } = move p mut a = move space return try buffer.reserve(u8, mut a, 1) }',
+            'fn leak() -> mem.ArenaError!void { mut p = try pack() let b = try buffer.reserve(u8, mut p.space, 1) let q = move p print(b.len) }',
+            'fn leak() -> mem.ArenaError!void { mut p = try pack() arena_reset(mut p.space) }',
+            'fn leak() -> mem.ArenaError!void { let p = try pack() let Packed { space } = move p mut a = move space mut b = move space }',
+            'fn leak() -> mem.ArenaError!void { let p = try pack() let Packed { space } = move p mut a = move space let b = try buffer.reserve(u8, mut a, 1) arena_reset(mut a) print(b.len) }',
+        ]:
+            with self.subTest(body=body):
+                self.reject(prefix + body, ("E172", "E160"))
 
     def test_rooted_defer_and_hidden_store_rejected(self):
         self.reject('''import "base:mem"

@@ -540,6 +540,8 @@ class ArenaProvenance:
             return Value()
         if kind == 'call': return self.observe(self.call(node, constructor))
         if kind == 'member':
+            if self.enforce and ty == Ty('Arena'):
+                fail(node, 'Unpack a hosted Arena by consuming the whole record')
             base = self.expr(node.children[0])
             return self.observe(Value(project(base.pv, ('field', node.value)))) if self.rooted(ty) else Value()
         if kind == 'index':
@@ -562,7 +564,10 @@ class ArenaProvenance:
             pv = {}
             fields = {f.value: f.attrs['type'] for f in self.ir.records[ty.name].children}
             for name, child in node.attrs['fields'].items():
-                value = self.adapt(self.expr(child), child.attrs['resolved'], fields[name])
+                hosted = fields[name] == Ty('Arena')
+                if hosted and self.enforce and not self.fresh_hosted(child):
+                    fail(child, 'Arena fields require fresh hosted storage')
+                value = self.adapt(self.expr(child, constructor=hosted), child.attrs['resolved'], fields[name])
                 pv = joined(pv, prefix(value.pv, ('field', name)))
             return self.observe(Value(pv))
         if kind == 'variant':
@@ -587,6 +592,17 @@ class ArenaProvenance:
         if self.enforce and (owns(ty, self.ir.records) or ty.name == "slice"):
             fail(node, f"Missing owner transfer rule for expression {kind}")
         return Value()
+
+    def fresh_hosted(self, node):
+        """A successful factory result has no borrower or live allocations."""
+        if node.kind != 'prefix' or node.value != 'try' or node.children[0].kind != 'call':
+            return False
+        call = node.children[0]
+        if call.children[0].value == 'arena':
+            return True
+        fn = self.ir.functions.get(self.ir.call_parts(call)[0])
+        return (fn is not None and fn.attrs['return'].name == 'error'
+                and fn.attrs['return'].elem == Ty('Arena'))
 
     def call(self, node, constructor=False):
         if node.attrs.get('indirect'):
@@ -666,6 +682,9 @@ class ArenaProvenance:
             return Value()
         fn = self.ir.functions.get(name)
         if fn:
+            result = fn.attrs['return']
+            if self.enforce and not constructor and result.name == 'error' and result.elem == Ty('Arena'):
+                fail(node, 'Bind a fresh hosted arena with try or transfer it directly')
             actuals, places, providers = [], [], []
             for param, arg in zip(fn.attrs['params'], args):
                 actual = arg.children[0] if param.attrs['mutable'] else arg
@@ -743,12 +762,24 @@ class ArenaProvenance:
             if node.kind == 'bind':
                 identity, ty, init = node.attrs['binding'], node.attrs['resolved'], node.children[0]
                 if ty.name in {'Arena', 'NativeAllocator'}:
-                    direct = not node.attrs.get('borrow_alias') and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call' and init.children[0].children[0].value in ({'native_allocator'} if ty.name == 'NativeAllocator' else {'arena', 'arena_from_slice', 'arena_from_address'}) and (ty.name != 'NativeAllocator' or node.attrs.get('mutable'))
-                    if self.enforce and not direct: fail(node, 'Arena must be directly constructed with try; aliases and copies are forbidden')
-                    self.expr(init, constructor=direct)
+                    call = (init.children[0] if init.kind == 'prefix' and init.value == 'try'
+                            and init.children[0].kind == 'call' else None)
+                    origin = call.children[0].value if call else None
+                    # A destructured immutable field cannot have made any carves.
+                    # Activate it once, then use the normal local lifetime checks.
+                    unpacked = (ty.name == 'Arena' and init.kind == 'prefix' and init.value == 'move'
+                                and init.children[0].kind == 'name'
+                                and init.children[0].attrs.get('binding') in self.packed_arenas)
+                    region = origin in {'arena_from_slice', 'arena_from_address'}
+                    direct = (region or self.fresh_hosted(init) if ty.name == 'Arena'
+                              else origin == 'native_allocator' and node.attrs.get('mutable'))
+                    if self.enforce and (node.attrs.get('borrow_alias') or not (direct or unpacked)):
+                        fail(node, 'Arena must be directly constructed with try; aliases and copies are forbidden')
+                    if unpacked:
+                        self.expr(init.children[0], arena_operand=True)
+                    else:
+                        self.expr(init, constructor=direct)
                     self.local_arenas.add(identity)
-                    call = init.children[0] if direct else None
-                    region = direct and call.children[0].value in {'arena_from_slice', 'arena_from_address'}
                     self.info[identity]['arena_kind'] = 'region' if region else 'native' if ty.name == 'NativeAllocator' else 'hosted'
                     node.attrs['arena_kind'] = self.info[identity]['arena_kind']
                     if region and call.children[0].value == 'arena_from_address':
@@ -809,10 +840,16 @@ class ArenaProvenance:
             elif node.kind == 'destructure':
                 value = self.expr(node.children[0])
                 for binding in node.attrs['bindings']:
+                    if binding.attrs['type'] == Ty('Arena'):
+                        self.packed_arenas.add(binding.attrs['binding'])
                     field_pv = project(value.pv, ('field', binding.attrs['field']))
                     self.bind(binding.attrs['binding'], Value(field_pv), binding)
             elif node.kind == 'return':
-                value = self.expr(node.children[0]) if node.children else Value()
+                result = self.function_node.attrs['return']
+                hosted = result.name == 'error' and result.elem == Ty('Arena')
+                if hosted and self.enforce and not self.fresh_hosted(node.children[0]):
+                    fail(node, 'Return a fresh hosted arena with try')
+                value = self.expr(node.children[0], constructor=hosted) if node.children else Value()
                 source = node.children[0].attrs['resolved'] if node.children else VOID
                 if self.function_node.attrs['return'].name == 'slice' and node.children:
                     value = Value(prefix(project(value.pv, ELEMENT), ELEMENT), value.backing | self.address(node.children[0]))
@@ -901,6 +938,7 @@ class ArenaProvenance:
         self.function_runs += 1
         self.function_node, self.params = function, function.attrs['params']
         self.parameter_index = {p.attrs['binding']: i for i, p in enumerate(self.params)}
+        self.packed_arenas = set()
         self.values, self.aliases, self.local_arenas = {}, {}, set()
         self.found, self.defer_mode, self.reset_statement = Summary(), False, None
         self.read, self.tick, self.stale = {}, 0, 0
@@ -977,10 +1015,16 @@ class ArenaProvenance:
     def run(self):
         for record in self.ir.records.values():
             for f in record.children:
+                if record.kind == 'type' and f.attrs['type'] == Ty('Arena'):
+                    continue
                 if contains_arena(f.attrs['type'], self.ir.records): fail(f, 'Arena cannot be contained')
         callers, graph = defaultdict(set), {}
         for name, fn in self.ir.functions.items():
-            if contains_arena(fn.attrs['return'], self.ir.records): fail(fn, 'Arena cannot be returned')
+            result = fn.attrs['return']
+            payload = result.elem if result.name == 'error' else result
+            if contains_arena(result, self.ir.records) and not (
+                    result.name == 'error' and payload == Ty('Arena') or payload.name in self.ir.records):
+                fail(fn, 'Arena cannot be returned')
             for p in fn.attrs['params']:
                 if contains_arena(p.attrs['type'], self.ir.records) and (p.attrs['type'].name not in AUTHORITY_TYPES or not p.attrs['mutable']): fail(p, 'Arena parameters must be direct mutable borrows')
             graph[name] = self.callees(fn)
