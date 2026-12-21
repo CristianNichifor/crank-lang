@@ -190,7 +190,11 @@ class NativeBoundsFacts:
     def learn_after_statement(self, n, kept):
         """Facts that hold right after `n`, given `kept` held before it."""
         if self.stable_views:
-            kept = kept | facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
+            results = facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
+            if results and self.bounds_audit_function is not None:
+                from crank_lang.ir import call_bounds_audit
+                call_bounds_audit.bound(self.bounds_audit_function, self.ir, n, self.stable_views, results)
+            kept = kept | results
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.bound_aliases,
                                                         self.may_write_index)
         if self.bounds_audit_function is not None:
@@ -296,6 +300,9 @@ class NativeBoundsFacts:
         view = base.attrs.get("binding") if base.kind == "name" else None
         if view is not None and view in self.stable_views:
             if facts_rules.call_index_proven(view, index, self.result_below_parameters):
+                if self.bounds_audit_function is not None:
+                    from crank_lang.ir import call_bounds_audit
+                    call_bounds_audit.index(self.bounds_audit_function, self.ir, view, index)
                 return True
             return bool(self.proven) and self.element_from_facts(view, index)
         if not self.proven or self.ty(base).name not in {"slice", "buffer"}:

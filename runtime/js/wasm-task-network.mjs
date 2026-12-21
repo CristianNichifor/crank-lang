@@ -1,3 +1,4 @@
+import {slotImports} from './wasm-task-grants.mjs';
 import {join} from 'node:path';
 import {closeSync, fstatSync, readdirSync, rmdirSync, readSync, writeSync} from 'node:fs';
 import {operationCancellation} from './wasm-task-cancel.mjs';
@@ -32,6 +33,7 @@ function close({words, reader, writer}) {
 }
 
 export function networkImports(memory, network, laneCancelled) {
+    if (network?.slots) return slotImports(memory, network);
     // All instances in one invocation share the claim and one operation
     // slot per direction. The launcher owns the socket and passes its pipe ends.
     const {words, reader, writer, windowsNowait, ready} = network ?? {};

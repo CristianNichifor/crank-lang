@@ -1,0 +1,139 @@
+"""Read-only replay of function-value signatures and erased receiver loans."""
+from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, is_function_type
+from crank_lang.frontend._borrowed_dispatch import _borrowed_result
+from crank_lang.ir.ir_verify import addressable
+from crank_lang.ir.pass_verify import failure, nodes
+from crank_lang.semantics.ownership import affine
+
+
+def _signature(ir, stage, name, node, signature):
+    if not isinstance(signature, Ty) or not is_function_type(signature) or not isinstance(signature.elem, Ty):
+        failure(stage, name, node, "indirect callee has no concrete function type")
+    erased = signature.args[:1] == (Ty(ENV_POINTER),)
+    result = signature.elem
+    if erased:
+        while isinstance(result, Ty) and result.name == "error":
+            result = result.elem
+    for index, part in enumerate((*signature.args, result)):
+        output = index == len(signature.args)
+        if not isinstance(part, Ty):
+            failure(stage, name, node, "indirect signature lacks a concrete type")
+        if output and (part == VOID or (erased and _borrowed_result(part))):
+            continue
+        if affine(part, ir.records):
+            failure(stage, name, node, "indirect call would copy an owner")
+        if _borrowed_result(part):
+            failure(stage, name, node, "indirect signature would transfer a loan")
+        if erased and index == 0:
+            continue
+        # Plain function values copy records. Generated dispatch slots may
+        # also pass nested scalar-field records, never descriptors or tokens.
+        pending, seen = [part], set()
+        while pending:
+            ty = pending.pop()
+            if ty in seen:
+                continue
+            seen.add(ty)
+            if (ty.name in NUMBERS or ty.name == "bool") and ty == Ty(ty.name):
+                continue
+            record = ir.records.get(ty.name)
+            if (ty != Ty(ty.name) or not record or record.kind != "type" or not record.children
+                    or any(record.attrs.get(k) for k in ("distinct", "variant_record", "c_layout",
+                                                          "capability", "intrinsic", "base_atomic"))
+                    or (ty != part and (not erased or output)) or any(f.attrs.get("private") for f in record.children)):
+                failure(stage, name, node, "invalid indirect copy type")
+            pending.extend(field.attrs["type"] for field in record.children)
+    return signature
+
+
+def reference(ir, stage, name, node):
+    signature = _signature(ir, stage, name, node, node.attrs.get("resolved"))
+    target = ir.functions.get(node.value)
+    if target is None:
+        if node.value not in ir.imported:
+            failure(stage, name, node, f"unresolved function value {node.value}")
+        return
+    params = target.attrs["params"]
+    if (target.attrs.get("using") or target.attrs.get("foreign") or
+            any(p.attrs.get("mutable") or p.attrs.get("readonly") or p.attrs.get("comptime") for p in params)):
+        failure(stage, name, node, "function value requires a by-value target")
+    if tuple(p.attrs["type"] for p in params) != signature.args or target.attrs["return"] != signature.elem:
+        failure(stage, name, node, "function value disagrees with target signature")
+
+
+def declarations(fn):
+    """Call heads are outside expression_children and often lack a binding ID."""
+    result = {}
+    for p in fn.attrs["params"]:
+        result.setdefault(p.value, set()).add(p.attrs["type"])
+    for node in nodes(fn.children):
+        if node.kind == "bind":
+            result.setdefault(node.value, set()).add(node.attrs.get("type") or node.attrs["resolved"])
+    return result
+
+
+def indirect(ir, stage, fn, node, declared):
+    name = fn.value
+    if node.attrs.get("indirect") is not True or not node.children or node.children[0].kind != "name":
+        failure(stage, name, node, "invalid indirect call target")
+    callee, *args = node.children
+    signature = _signature(ir, stage, name, node, callee.attrs.get("resolved"))
+    if callee.value in declared and signature not in declared[callee.value]:
+        failure(stage, name, node, "indirect signature disagrees with local declaration")
+    if node.attrs.get("callee") != f"fn value {callee.value}":
+        failure(stage, name, node, "indirect call names a different callee")
+    if len(args) != len(signature.args):
+        failure(stage, name, node, "indirect call has the wrong arity")
+    if node.attrs.get("resolved") != signature.elem:
+        failure(stage, name, node, "indirect call disagrees with its result type")
+    for arg, expected in zip(args, signature.args):
+        if arg.kind == "prefix" and arg.value in {"ref", "mut"}:
+            failure(stage, name, arg, "indirect call requires copied arguments")
+        if arg.attrs.get("resolved") != expected:
+            failure(stage, name, arg, "indirect argument disagrees with signature")
+    if _borrowed_result(signature.elem):
+        # Only the generated borrowed-dispatch route returns a loan through
+        # an erased call. Its first two parameters carry code and receiver.
+        params = fn.attrs["params"]
+        if (len(params) < 2 or not args or
+                any(value.kind != "name" or value.attrs.get("binding") is None
+                    or value.attrs["binding"] != param.attrs.get("binding")
+                    for value, param in zip((callee, args[0]), params))):
+            failure(stage, name, node, "indirect result lost its receiver origin")
+
+
+def receiver(ir, stage, name, call, args, binding):
+    """Match the concrete receiver behind an erased code/environment pair."""
+    if len(args) < 2 or args[0].kind != "function_ref" or not _borrowed_result(call.attrs.get("resolved", VOID)):
+        return
+    ref, env = args[:2]
+    signature = ref.attrs.get("resolved")
+    if not isinstance(signature, Ty) or signature.args[:1] != (Ty(ENV_POINTER),):
+        return
+    target = ir.functions.get(ref.value)
+    if target is None or not target.attrs.get("indirect_target") or not target.attrs.get("params"):
+        failure(stage, name, call, "borrowed dispatch lacks a receiver adapter")
+    if (env.kind != "call" or env.attrs.get("callee") != "closure_env_read" or len(env.children) != 2 or
+            env.children[1].kind != "prefix" or env.children[1].value != "ref" or
+            len(env.children[1].children) != 1 or env.attrs.get("mut_place") or
+            not addressable(env.children[1].children[0])):
+        failure(stage, name, call, "borrowed dispatch needs a shared receiver place")
+    loan = env.children[1]
+    receiver_type = loan.children[0].attrs.get("resolved")
+    if not isinstance(receiver_type, Ty) or loan.attrs.get("resolved") != Ty("ref", receiver_type) or loan.attrs.get("mut_place"):
+        failure(stage, name, call, "borrowed dispatch changed the receiver loan")
+    reads = [n for n in nodes(target.children) if n.kind == "call" and n.attrs.get("callee") == "closure_env_read"]
+    if (len(reads) != 1 or reads[0].attrs.get("resolved") != Ty("ref", receiver_type)
+            or reads[0].attrs.get("mut_place") or len(reads[0].children) != 2
+            or reads[0].children[1].attrs.get("binding") != target.attrs["params"][0].attrs.get("binding")):
+        failure(stage, name, call, "borrowed dispatch receiver does not match the adapter")
+
+    # A directly bound reference to an unaliased local must retain that
+    # local. Projections and alias chains require a more general origins pass.
+    place = loan.children[0]
+    if binding is not None and place.kind == "name" and signature.elem.name == "ref":
+        root = place.attrs.get("binding")
+        info = ir.binding_info.get(root, {})
+        if (info.get("kind") == "local" and not info.get("origins")
+                and root not in ir.binding_info.get(binding, {}).get("origins", ())):
+            failure(stage, name, call, "borrowed dispatch result omits the receiver origin")

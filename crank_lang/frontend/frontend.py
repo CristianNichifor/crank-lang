@@ -781,6 +781,28 @@ class SliceBound:
     ranges: dict[str, tuple[int, int]]
 
 
+def transitive_orders(orders):
+    """Compose x + gap <= y edges, adding one per strict comparison."""
+    if len(orders) < 2 or len(orders) > affine.MAX_TERMS:
+        return orders
+    # Bounded longest paths. Zero cycles preserve equality. A positive
+    # cycle means an unreachable edge, so fall back to direct facts.
+    paths = {}
+    for x, y, gap in orders:
+        row = paths.setdefault(x, {})
+        row[y] = max(row.get(y, 0), gap)
+    for via, outgoing in paths.items():
+        for start, row in paths.items():
+            if start == via or via not in row:
+                continue
+            for end, gap in outgoing.items():
+                distance = row[via] + gap
+                if end == start and distance > 0:
+                    return orders
+                row[end] = max(row.get(end, 0), distance)
+    return [(x, y, gap) for x, edges in paths.items() for y, gap in edges.items()]
+
+
 def bound_at_most(low, high, orders=()):
     """Bound high - low using guard facts and stable integer ranges.
 
@@ -2456,6 +2478,8 @@ class Binding:
     literal_start: object = None
     # A local bound with let x = mut to a mut-result call.
     writable_result: bool = False
+    # Shared only by exact let copies of an immutable integer.
+    slice_symbol: str | None = field(default=None, compare=False, repr=False)
 
 # The hint of E316, the string error of !T and fail "text".
 NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
@@ -2562,6 +2586,7 @@ class Checker(ViewTypes):
         self.warnings = []
         self.scopes = [{}]
         self.slice_orders = []
+        self.slice_copies = 0
         self.caps = []
         self.ret = VOID
         self.generics = set()
@@ -4073,7 +4098,16 @@ class Checker(ViewTypes):
             self.reject_cell_copy(init, ty)
             if n.value in self.scopes[-1]: self.fail("E104", f"Duplicate local binding {n.value}", n)
             sources = self.view_sources(init) if self.view_value(want) or self.view_result(want) else None
+            # Resolve the source before introducing a potentially shadowing name.
+            source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
+                      and want.name in LANGUAGE_INTEGERS else None)
             bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if (source is not None and source.ty == want and not source.mutable and not source.borrowed_alias
+                    and not source.loop_index and "loop_index" not in n.attrs):
+                if source.slice_symbol is None:
+                    self.slice_copies += 1
+                    source.slice_symbol = f"@slice-copy:{self.slice_copies}"
+                bound.slice_symbol = source.slice_symbol
             if "loop_index" in n.attrs: bound.loop_index = True
             if "caught" in n.attrs: self.handler_names.add(n.attrs["caught"])
             if self.index_sink is not None and not n.attrs.get("catch_held") and "hidden" not in n.attrs:
@@ -6022,31 +6056,43 @@ class Checker(ViewTypes):
 
     def guarded_block(self, guard, truth, body, iteration_root=None):
         """Keep integer order facts only on the edge that established them."""
-        if not body or guard.kind != "binary" or guard.value not in {"<", "<=", ">", ">="}:
+        if not body or guard.kind != "binary":
             return self.block(body, iteration_root)
-        left, right = guard.children
-        if left.kind != "name" or right.kind != "name":
-            return self.block(body, iteration_root)
-        # Normalize the selected edge to x + gap <= y.
-        op = guard.value if truth else {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}[guard.value]
-        if op in {">", ">="}:
-            left, right = right, left
-        x, y = left.value, right.value
-        a, b = self.slice_binding(x), self.slice_binding(y)
-        if any(v is None or v.mutable or v.borrowed_alias or v.ty.name not in LANGUAGE_INTEGERS for v in (a, b)):
-            return self.block(body, iteration_root)
-        gap = int(op in {"<", ">"})
-        self.slice_orders.append((x, a, y, b, gap))
+        previous = len(self.slice_orders)
+        pending = [guard]
+        # A true conjunction or false disjunction establishes both operands.
+        while pending:
+            test = pending.pop()
+            if test.kind != "binary":
+                continue
+            if test.value == ("and" if truth else "or"):
+                pending.extend(test.children)
+                continue
+            if test.value not in {"<", "<=", ">", ">="}:
+                continue
+            left, right = test.children
+            if left.kind != "name" or right.kind != "name":
+                continue
+            # Normalize the selected edge to x + gap <= y.
+            op = test.value if truth else {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}[test.value]
+            if op in {">", ">="}:
+                left, right = right, left
+            x, y = left.value, right.value
+            a, b = self.slice_binding(x), self.slice_binding(y)
+            if any(v is None or v.mutable or v.borrowed_alias or v.ty.name not in LANGUAGE_INTEGERS for v in (a, b)):
+                continue
+            self.slice_orders.append((x, a, y, b, int(op in {"<", ">"})))
         try:
             self.block(body, iteration_root)
         finally:
-            self.slice_orders.pop()
+            del self.slice_orders[previous:]
 
     def active_slice_orders(self):
         # A shadow or closure parameter with the same spelling is unrelated.
         if not self.slice_orders: return ()
-        return [(x, y, gap) for x, a, y, b, gap in self.slice_orders
-                if self.slice_binding(x) is a and self.slice_binding(y) is b]
+        edges = [(a.slice_symbol or x, b.slice_symbol or y, gap) for x, a, y, b, gap in self.slice_orders
+                 if self.slice_binding(x) is a and self.slice_binding(y) is b]
+        return transitive_orders(edges)
 
     def subslice_bounds(self, n):
         """Checked affine bounds over immutable integers and this base's length."""
@@ -6065,7 +6111,7 @@ class Checker(ViewTypes):
                 return None
             # Inspect the original leaves too. A mutable read is not stable
             # even if it cancels or is multiplied by zero during normalization.
-            ranges, pending = {}, [e]
+            ranges, pending, copies = {}, [e], {}
             while pending:
                 term = pending.pop()
                 if term.kind == "member":
@@ -6075,9 +6121,18 @@ class Checker(ViewTypes):
                     binding = self.slice_binding(term.value)
                     if binding is None or binding.mutable or binding.ty.name not in LANGUAGE_INTEGERS:
                         return None
-                    ranges[term.value] = INTEGER_RANGES[binding.ty.name]
+                    symbol = binding.slice_symbol or term.value
+                    if binding.slice_symbol:
+                        copies[term.value] = symbol
+                    ranges[symbol] = INTEGER_RANGES[binding.ty.name]
                 else:
                     pending.extend(term.children)
+            if copies:
+                terms = {}
+                for name, coefficient in form.terms:
+                    key = copies.get(name, name)
+                    terms[key] = terms.get(key, 0) + coefficient
+                form = affine.Affine(form.constant, tuple(terms.items()))
             return SliceBound(form, ranges)
 
         start, end = stable(n.children[1]), stable(n.children[2])

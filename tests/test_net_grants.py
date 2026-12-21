@@ -14,34 +14,37 @@ from test_connected_stream import HOST, pair, receive, run
 SOURCE = Path(__file__).parent / 'fixtures' / 'stream-native-grants.crk'
 
 
+def launch_grants(primary, grants, *, source=SOURCE, options=(), backend='native'):
+    stream, _, peer = primary
+    argv = [sys.executable, HOST, source, '--backend', backend, '--network',
+            '--peer', peer, '--timeout', '10', *options]
+    if os.name == 'nt':
+        mode = 'blocking' if stream.gettimeout() is None else 'nonblocking'
+        argv += ['--shared-socket', mode]
+        for _, _, allowed in grants:
+            argv += ['--grant-shared', allowed]
+        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            for granted, _, _ in [primary, *grants]:
+                record = granted.share(child.pid)
+                child.stdin.write(len(record).to_bytes(2, 'little') + record)
+            child.stdin.close()
+            child.stdin = None
+            return child
+        except BaseException:
+            child.kill()
+            child.communicate()
+            raise
+    argv += ['--fd', str(stream.fileno())]
+    for granted, _, allowed in grants:
+        argv += ['--grant-fd', f'{granted.fileno()},{allowed}']
+    return subprocess.Popen(argv, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
 @unittest.skipUnless(sys.platform in ('linux', 'darwin', 'win32'), 'requires native TCP grants')
 class NativeNetworkGrantTests(unittest.TestCase):
-    def launch(self, primary, grants, *, source=SOURCE, options=()):
-        stream, _, peer = primary
-        argv = [sys.executable, HOST, source, '--backend', 'native', '--network',
-                '--peer', peer, '--timeout', '10', *options]
-        if os.name == 'nt':
-            mode = 'blocking' if stream.gettimeout() is None else 'nonblocking'
-            argv += ['--shared-socket', mode]
-            for _, _, allowed in grants:
-                argv += ['--grant-shared', allowed]
-            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            try:
-                for granted, _, _ in [primary, *grants]:
-                    record = granted.share(child.pid)
-                    child.stdin.write(len(record).to_bytes(2, 'little') + record)
-                child.stdin.close()
-                child.stdin = None
-                return child
-            except BaseException:
-                child.kill()
-                child.communicate()
-                raise
-        argv += ['--fd', str(stream.fileno())]
-        for granted, _, allowed in grants:
-            argv += ['--grant-fd', f'{granted.fileno()},{allowed}']
-        return subprocess.Popen(argv, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    launch = staticmethod(launch_grants)
 
     def test_ready_write_progresses_while_two_independent_reads_would_block(self):
         self.check_ready_write(fill_output=False)

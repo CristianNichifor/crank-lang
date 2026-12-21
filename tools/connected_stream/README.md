@@ -623,6 +623,11 @@ Run the integration tests with
 
 ### Independent native TCP grants
 
+The same grant arguments also work with `--backend wasm --workers N` or
+`--backend direct-wasm --workers N`. The [worker transport](../../docs/reference/wasm-workers.md#independent-tcp-grants)
+keeps the validated sockets in the launcher. Each waiting transfer occupies
+a worker or the caller. Use `--clock` for deadlines.
+
 On Linux and macOS, add up to seven `--grant-fd FD,PEER` arguments to a native
 `--network --fd FD --peer PEER` invocation. Every descriptor must be an
 inherited connected TCP socket and match its exact numeric peer. Each slot

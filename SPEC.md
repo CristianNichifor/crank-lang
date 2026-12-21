@@ -975,7 +975,11 @@ integer range of each symbol. Inside either branch of an `if` comparing
 two immutable integer names with `<`, `<=`, `>` or `>=`, the checker may
 also use the ordering established on that branch. For example, `i < j`
 proves `i + 1 <= j` for checked endpoints. The fact applies to those
-bindings only and expires at the end of the branch.
+bindings only and expires at the end of the branch. Direct `let` copies
+of the same immutable integer share its value for this proof. Up to 32
+active comparisons may compose across nested guards, the true branch
+of `and` and the false branch of `or`. Each strict step contributes one
+unit of separation, so `a < b and b < c` proves `a + 2 <= c`.
 Bounds and arithmetic still execute in source
 order and can trap. A proof for one binding leaves loans through other
 bindings of the same storage in force. See [stored views](docs/reference/stored-views.md).
@@ -4501,11 +4505,21 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   [mixed groups](docs/design/threads-and-task-io.md) of adjacent direct
   network operations, independent file operations and
   eligible computation under `join_all`. Separate `net.Reader` and
-  `net.Writer` loans allow concurrent receive and send. The caller runs
-  the first network transfer. The pool queues file and compute tasks
-  before additional network transfers. The scope retains all loans until
-  completion. Failed admission keeps source order on the caller, so a
-  protocol must allow serial execution or provide bounded waits.
+  `net.Writer` loans allow concurrent receive and send.
+  In an admitted group where every network operation is a single
+  `net.read`, `net.write`, `net.read_half` or `net.write_half`, a transfer
+  that would block releases its execution slot. The coordinator retries
+  parked calls after a readiness wait. A successful short transfer completes
+  the call. Even if no pool thread starts, the caller runs ready siblings
+  before waiting. Groups containing exact transfers retain blocking dispatch.
+  All loans remain live until group completion. If the executor or a file
+  guard refuses the group, execution stays in source order on the caller.
+  Protocols must allow that fallback or provide bounded waits.
+- Both Node Wasm worker backends support [independent TCP grants](docs/reference/wasm-workers.md#independent-tcp-grants)
+  through the connected stream launcher. Each validated slot has one
+  claim across all instances and stays retired after close. A waiting
+  operation retains its execution lane. A group using these grants
+  requires a worker for every task beyond the caller.
 - On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
   direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
   in an eligible parallel I/O group can release their execution slot while

@@ -5,10 +5,14 @@ See docs/design/full-language.md for capture commands and what this check covers
 """
 import argparse
 from collections import Counter
+import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import subprocess
+from xml.etree import ElementTree as ET
+import zipfile
 
 
 PR_REQUIRED = {
@@ -165,6 +169,122 @@ def check(repo, nightly, pr, pr_checkouts, platforms):
     return {"ok": not issues, "revisions": revisions, "issues": issues, "optional_skips": optional_skips}
 
 
+# Pin the evidence by test identity so a deleted or skipped test cannot
+# disappear behind a successful matrix job. Additional skips need review.
+TEAM_CASES = {
+    "tests.test_work_batch.WorkBatchTests." + name for name in (
+        "test_clang_batches", "test_direct_batches",
+        "test_native_batch_uses_one_group_for_each_dynamic_range",
+        "test_native_pool_participates_drains_and_reuses_or_falls_back",
+        "test_unused_team_has_no_native_startup_or_heap_calls",
+        "test_unused_team_preserves_clang_wasm_core_sections",
+        "test_unused_team_preserves_direct_wasm_core_sections",
+    )
+} | {"tests.test_wasm_workers_cli.WasmWorkersCliTests.test_scoped_team_reuse_shutdown_and_host_refusal"}
+
+
+def one(pattern, text, label):
+    matches = re.findall(pattern, text, re.MULTILINE)
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one {label}, found {len(matches)}")
+    return matches[0]
+
+
+def junit(data, cases, skipped):
+    root = ET.fromstring(data)
+    if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
+        raise ValueError("expected one pytest suite")
+    suite = root[0]
+    tests = suite.findall("testcase")
+    # Pytest totals include successful subtests which lack individual XML nodes.
+    if not tests or int(suite.attrib["tests"]) < len(tests):
+        raise ValueError("missing tests or incomplete JUnit count")
+    if suite.get("errors") != "0" or suite.get("failures") != "0":
+        raise ValueError("JUnit reported errors or failures")
+    skip_count = 0
+    for test in tests:
+        name = f"{test.attrib['classname']}.{test.attrib['name']}"
+        if len(test):
+            if len(test) != 1 or test[0].tag != "skipped":
+                raise ValueError(f"{name}: unsuccessful or unknown JUnit result")
+            reason = test[0].get("message") or test[0].text
+            if not reason or not reason.strip():
+                raise ValueError(f"{name}: missing skip reason")
+            skipped.append({"test": name, "reason": reason})
+            skip_count += 1
+        if name in TEAM_CASES:
+            if len(test):
+                raise ValueError(f"{name}: required test skipped")
+            cases[name] += 1
+    if suite.get("skipped") != str(skip_count):
+        raise ValueError("incomplete JUnit skip count")
+    return len(tests)
+
+
+def platform_report(directory, platform, run, job, cases, engines):
+    name = job["name"]
+    job_id, run_id = job["databaseId"], run["databaseId"]
+    if any(type(n) is not int or n <= 0 for n in (job_id, run_id)):
+        raise ValueError("invalid job or run ID")
+    # Use raw Actions job logs, without the prefixes added by gh run view.
+    raw = (directory / f"{job_id}.log").read_text(encoding="utf-8-sig")
+    log = re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z ", "", raw, flags=re.MULTILINE)
+    if run["headSha"] not in log.splitlines():
+        raise ValueError("checkout commit absent from log")
+    shard = name.split("/")[0].split()[-1]
+    prefix = (f"macos-{shard}" if platform == "macOS" else
+              "corpus-0-windows" if name.startswith("corpus ") else f"units-{shard}-windows")
+    artifact = one(rf"^Artifact platform-{prefix}-{run_id}-[1-9]\d*\.zip successfully finalized\. Artifact ID ([1-9]\d*)$",
+                   log, "matching shard upload")
+    digest = one(r"^SHA256 digest of uploaded artifact zip is ([a-f0-9]{64})$", log, "upload digest")
+    archive = (directory / f"{artifact}.zip").read_bytes()
+    if hashlib.sha256(archive).hexdigest() != digest:
+        raise ValueError("ZIP digest differs from upload")
+    versions = {tool: one(rf"^{pattern}(\d+\.\d+\.\d+[^\n]*)$", log, tool)
+                for tool, pattern in (("clang", "(?:Homebrew )?clang version "), ("wasm-ld", "(?:Homebrew )?LLD "),
+                                      ("node", "v"), ("python", "Python "))}
+    result = {"job": job_id, "artifact": artifact, "sha256": digest, "tools": versions, "skips": []}
+    with zipfile.ZipFile(BytesIO(archive)) as report:
+        if len(report.namelist()) != len(set(report.namelist())):
+            raise ValueError("duplicate report member")
+        if not name.startswith("corpus "):
+            result["tests"] = junit(report.read("junit.xml"), cases, result["skips"])
+        if platform == "macOS" or name.startswith("corpus "):
+            corpus = report.read("corpus.log").decode("utf-8").replace("\r\n", "\n")
+            count = one(r"^([1-9]\d*) of \1 runs passed; 0 file runs skipped by named backend gaps$",
+                        corpus, "complete corpus summary")
+            passed = re.findall(r"^ok +([^ ]+) \[([^\]]+)\] [\d.]+ s$", corpus, re.MULTILINE)
+            if int(count) != len(passed) or len(set(passed)) != len(passed):
+                raise ValueError("incomplete or duplicated corpus runs")
+            engines.update(backend for path, backend in passed if path == "tests/pass/work-team-results.crk")
+            result["corpus_runs"] = len(passed)
+    return result
+
+
+def check_reports(report, directory, platforms):
+    issues = report["issues"]
+    report["platform_reports"] = {}
+    for platform, expected in PLATFORMS.items():
+        run = platforms[platform]
+        cases, engines = Counter(), Counter()
+        for job in rows(run.get("jobs"), platform, issues):
+            name = str(job.get("name"))
+            if name not in expected:
+                continue
+            try:
+                entry = platform_report(directory, platform, run, job, cases, engines)
+                report["platform_reports"][name] = entry
+            except (OSError, KeyError, TypeError, ValueError, ET.ParseError, zipfile.BadZipFile) as error:
+                issues.append(f"{platform}: {name}: {error}")
+        for test in sorted(TEAM_CASES):
+            if cases[test] != 1:
+                issues.append(f"{platform}: expected one passing {test}, found {cases[test]}")
+        targets = ("all", "direct-wasm") if platform == "macOS" else ("interpreter", "native", "wasm", "direct-wasm")
+        if engines != Counter(targets):
+            issues.append(f"{platform}: missing or duplicate work-team-results backend coverage: {dict(engines)}")
+    report["ok"] = not issues
+
+
 def read_object(path):
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
@@ -180,12 +300,19 @@ def main(argv=None):
     parser.add_argument("--pr-checkouts", required=True, type=Path, help="JSON object mapping PR run IDs to checked-out commit IDs")
     for option in ("windows", "macos"):
         parser.add_argument(f"--{option}", required=True, type=Path, help="saved gh run view JSON for the full matrix")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--reports", type=Path, help="directory with raw JOB.log files and ARTIFACT.zip downloads")
+    mode.add_argument("--jobs-only", action="store_true", help="check only tree and job status, without test evidence")
     args = parser.parse_args(argv)
     try:
+        platforms = {"Windows": read_object(args.windows), "macOS": read_object(args.macos)}
         report = check(args.repo, args.nightly, read_object(args.pr), read_object(args.pr_checkouts),
-                       {"Windows": read_object(args.windows), "macOS": read_object(args.macos)})
+                       platforms)
+        if args.reports:
+            check_reports(report, args.reports, platforms)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report = {"ok": False, "revisions": {}, "issues": [str(error)], "optional_skips": []}
+    report["scope"] = "jobs-only" if args.jobs_only else "jobs-and-platform-reports"
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

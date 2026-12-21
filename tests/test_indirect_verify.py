@@ -1,0 +1,102 @@
+"""Corrupt concrete function-value calls after front-end validation."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.frontend.frontend import Node, Ty, function_type
+from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import BorrowedDispatch, lower
+from crank_lang.ir.ir_verify import IRInvariantError
+from crank_lang.ir.pass_verify import concrete_calls, nodes, verification
+
+
+SOURCE = """type Point { x: i32 }
+fn identity(v: Point) -> Point { return v }
+fn run(f: fn(Point) -> Point, p: Point) -> Point { return f(p) }
+fn main() -> i32 {
+    let f = identity
+    let q = Point { x: 7 }
+    return run(f, f(move q)).x
+}
+"""
+
+
+class IndirectVerificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with TemporaryDirectory() as folder, verification("native"):
+            path = Path(folder) / "main.crk"
+            path.write_text(SOURCE)
+            cls.ir = lower(compile_path(path)[1])
+            fixture = Path(__file__).parent / "fixtures" / "borrowed-dispatch-record.crk"
+            cls.dispatch = lower(compile_path(fixture)[1], borrowed_dispatch=BorrowedDispatch("Apply", ("Counter",)))
+
+    def test_valid_verification_is_read_only(self):
+        for ir in (self.ir, self.dispatch):
+            before = ir.dump()
+            concrete_calls(ir, "replay")
+            self.assertEqual(ir.dump(), before)
+
+    def test_indirect_call_corruptions(self):
+        for defect, message in (("arity", "wrong arity"), ("result", "result type"), ("argument", "argument"),
+                                ("mode", "copied arguments"), ("marker", "invalid indirect call target"),
+                                ("owner", "copy an owner"), ("loan", "transfer a loan"),
+                                ("local", "local declaration")):
+            with self.subTest(defect), verification("native"):
+                ir = deepcopy(self.ir)
+                call = ir.functions["run"].children[0].children[0]
+                callee, arg = call.children
+                if defect == "arity":
+                    call.children.pop()
+                elif defect == "result":
+                    call.attrs["resolved"] = Ty("i32")
+                elif defect == "argument":
+                    arg.attrs["resolved"] = Ty("i32")
+                elif defect == "mode":
+                    call.children[1] = Node("prefix", arg.token, "mut", [arg], dict(resolved=Ty("Point")))
+                elif defect == "marker":
+                    del call.attrs["indirect"]
+                else:
+                    part = {"owner": Ty("buffer", Ty("u8")), "loan": Ty("slice", Ty("u8")), "local": Ty("i32")}[defect]
+                    callee.attrs["resolved"] = function_type((part,), Ty("Point"))
+                    arg.attrs["resolved"] = part
+                with self.assertRaisesRegex(IRInvariantError, "specialization.*function run.*" + message):
+                    concrete_calls(ir, "specialization")
+
+    def test_function_reference_requires_matching_signature(self):
+        ir = deepcopy(self.ir)
+        ir.functions["identity"].attrs["return"] = Ty("i32")
+        with self.assertRaisesRegex(IRInvariantError, "target signature"):
+            concrete_calls(ir, "specialization")
+
+    def test_function_reference_requires_matching_target_at_backend_entry(self):
+        ir = deepcopy(self.ir)
+        ir.functions["identity"].attrs["params"][0].attrs["readonly"] = True
+        with verification("direct-wasm"), self.assertRaisesRegex(IRInvariantError, "Direct Wasm input.*by-value target"):
+            DirectWasmBackend(ir)
+
+    def test_bound_reference_retains_receiver_origin(self):
+        ir = deepcopy(self.dispatch)
+        current = next(n for n in nodes(ir.functions["main"].children) if n.kind == "bind" and n.value == "current")
+        ir.binding_info[current.attrs["binding"]]["origins"].clear()
+        with self.assertRaisesRegex(IRInvariantError, "omits the receiver origin"):
+            concrete_calls(ir, "borrowed dispatch")
+
+    def test_typed_success_borrow_keeps_the_receiver(self):
+        for defect in ("loan", "environment", "adapter"):
+            with self.subTest(defect):
+                ir = deepcopy(self.dispatch)
+                call = next(n for n in nodes(ir.functions["main"].children)
+                            if n.kind == "call" and n.attrs.get("callee", "").startswith("__borrow_route_")
+                            and n.attrs["resolved"].name == "error" and n.attrs["resolved"].elem.name == "ref")
+                if defect == "loan":
+                    call.children[2].attrs["mut_place"] = True
+                elif defect == "adapter":
+                    del ir.functions[call.children[1].value].attrs["indirect_target"]
+                else:
+                    route = ir.functions[call.attrs["callee"]]
+                    route.children[0].children[0].children[1].attrs["binding"] = -1
+                with self.assertRaisesRegex(IRInvariantError, "receiver"):
+                    concrete_calls(ir, "borrowed dispatch")

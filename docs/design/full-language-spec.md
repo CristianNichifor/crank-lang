@@ -371,9 +371,23 @@ mutable slice reassignment through branches and loop exits. The
 [transfer checks](../../tests/test_implicit_ownership_verify.py) distinguish
 consuming positions in by-value calls, selected intrinsics, constructors
 and returns from shared arguments. The [backend audits](../../tests/test_backend_bounds_audit.py)
-also check selected range and masked-index rewrites. Remaining work includes
-indirect and imported calls,
-path-sensitive disjointness and complete provenance for eliminated checks.
+also check selected range and masked-index rewrites.
+
+[Indirect calls](../../tests/test_indirect_verify.py) must agree with the
+concrete function type, argument ownership and generated receiver adapter.
+Direct receiver bindings retain their loan origins. For [module imports](../../tests/test_imported_origin_verify.py),
+the verifier checks that the exported summary names legal lenders and follows
+these through callers. The exporter checks the body. Consumers rely on the
+interface when that body is absent.
+
+For a [callee-derived index](../../tests/test_native_call_bounds_audit.py),
+both emitters check return paths against stable slice arguments. The
+[Direct Wasm guard audit](../../tests/test_direct_guard_audit.py) also tracks
+which branch, earlier checked access or length binding supports a fact.
+[Guarded borrowing](../reference/stored-views.md) can combine direct
+immutable copies and ordered comparisons. Remaining work includes projected
+receivers and alias chains, independent validation of disjoint places, and
+provenance for arithmetic and loop rewrites beyond these checks.
 
 [Lowering](../../crank_lang/ir/ir.py) invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Mandatory checks

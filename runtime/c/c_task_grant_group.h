@@ -1,7 +1,7 @@
 /* Each resumable call owns its loan for the entire group. A short transfer
    updates the caller's prefix before its frame records any pending wait. */
 static inline void uni_task_grant_group(uni_task **tasks, uni_grant_pause **pauses,
-                                         unsigned count, uni_u8 executor) {
+                                         unsigned count, uni_u8 executor, int (*wait_ready)(int, int)) {
     if (!executor) {
         uni_task_group(tasks, count, 0);
         return;
@@ -27,7 +27,7 @@ static inline void uni_task_grant_group(uni_task **tasks, uni_grant_pause **paus
         /* No task frame occupies a worker while the coordinator waits. All
            parked steps recheck cancellation and deadlines on each wake,
            including a timeout, interruption, or another socket's event. */
-        int ready = uni_net_grant_wait(interests, timeout);
+        int ready = wait_ready(interests, timeout);
         for (unsigned i = 0; i < count; ++i) {
             uni_grant_pause *pause = pauses[i];
             if (!pause || pause->mask <= 0) continue;
