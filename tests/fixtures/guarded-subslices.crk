@@ -77,3 +77,29 @@ test "a copied split point separates fields" {
     assert_equal(data[0], 42)
     assert_equal(data[1], 19)
 }
+
+fn displaced(data: mut []u8, end: usize, pivot: usize, start: usize) {
+    if !(end + 2 > pivot or start != pivot + 1) {
+        stamp(mut data[0..end + 3], mut data[start..])
+    }
+}
+
+test "guards compose checked offsets through equality and negation" {
+    mut data = [6]u8 { repeat 0 }
+    displaced(mut data[0..], 1, 3, 4)
+    assert_equal(data[3], 12)
+    assert_equal(data[4], 34)
+    displaced(mut data[0..], 1, 2, 3)
+    assert_equal(data[2], 0)
+}
+
+fn checked_offset(data: mut []u8, end: u8, start: u8) {
+    if end + 2 <= start {
+        stamp(mut data[0..end + 2], mut data[start..])
+    }
+}
+
+test "overflow in the guard still traps before the split" traps integer_overflow {
+    mut data = [4]u8 { repeat 0 }
+    checked_offset(mut data[0..], 255, 2)
+}

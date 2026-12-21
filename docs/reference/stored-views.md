@@ -113,7 +113,12 @@ may borrow `mut data[0..end]` and `mut data[start..]` together. The
 copies preserve the split point. Comparisons compose through nested
 guards, a true conjunction or a false disjunction. For example, with
 `let mid = b`, the guard `a < mid and b < c` separates `data[0..a + 2]`
-from `data[c..]`. The checker composes up to 32 active comparisons.
+from `data[c..]`. Each side of a comparison can also be one immutable
+integer plus a checked constant offset. For instance, `a + 3 <= b + 1`
+establishes a gap of two. Equality works in either direction, including
+the false branch of `!=`. Negation reverses the selected branch. A true
+`!=` alone supplies no ordering. The checker composes up to 32 active
+ordering facts. Equality of two names contributes two facts.
 A new binding that shadows
 either name cannot use the original comparison. See the
 [guarded splits](../../tests/fixtures/guarded-subslices.crk).

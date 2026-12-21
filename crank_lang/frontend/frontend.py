@@ -781,6 +781,23 @@ class SliceBound:
     ranges: dict[str, tuple[int, int]]
 
 
+def slice_guard_operand(node):
+    """Recognize a stable name plus a checked constant displacement."""
+    if node.kind == "name":
+        return node.value, 0
+    if node.kind != "binary" or node.value not in {"+", "-", "*"}:
+        return None
+    try:
+        form = affine.expression(node)
+    except Fault as error:
+        if error.diagnostic.code != "E180": raise
+        return None
+    # Even canceled terms must mention only the same immutable name.
+    if len(form.symbols) != 1 or len(form.terms) != 1 or form.terms[0][1] != 1:
+        return None
+    return form.terms[0][0], form.constant
+
+
 def transitive_orders(orders):
     """Compose x + gap <= y edges, adding one per strict comparison."""
     if len(orders) < 2 or len(orders) > affine.MAX_TERMS:
@@ -6056,32 +6073,45 @@ class Checker(ViewTypes):
 
     def guarded_block(self, guard, truth, body, iteration_root=None):
         """Keep integer order facts only on the edge that established them."""
-        if not body or guard.kind != "binary":
+        if not body or guard.kind not in {"binary", "prefix"}:
             return self.block(body, iteration_root)
         previous = len(self.slice_orders)
-        pending = [guard]
+        pending = [(guard, truth)]
         # A true conjunction or false disjunction establishes both operands.
         while pending:
-            test = pending.pop()
+            test, selected = pending.pop()
+            if test.kind == "prefix" and test.value == "!":
+                pending.append((test.children[0], not selected))
+                continue
             if test.kind != "binary":
                 continue
-            if test.value == ("and" if truth else "or"):
-                pending.extend(test.children)
+            if test.value == ("and" if selected else "or"):
+                pending.extend((child, selected) for child in test.children)
                 continue
-            if test.value not in {"<", "<=", ">", ">="}:
+            if test.value not in {"<", "<=", ">", ">=", "==", "!="}:
+                continue
+            op = test.value if selected else {
+                "<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="
+            }[test.value]
+            if op == "!=":
                 continue
             left, right = test.children
-            if left.kind != "name" or right.kind != "name":
-                continue
-            # Normalize the selected edge to x + gap <= y.
-            op = test.value if truth else {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}[test.value]
             if op in {">", ">="}:
                 left, right = right, left
-            x, y = left.value, right.value
+            lhs, rhs = slice_guard_operand(left), slice_guard_operand(right)
+            if lhs is None or rhs is None:
+                continue
+            (x, dx), (y, dy) = lhs, rhs
             a, b = self.slice_binding(x), self.slice_binding(y)
             if any(v is None or v.mutable or v.borrowed_alias or v.ty.name not in LANGUAGE_INTEGERS for v in (a, b)):
                 continue
-            self.slice_orders.append((x, a, y, b, int(op in {"<", ">"})))
+            # x + dx <= y + dy proves x + (dx - dy) <= y. Keep only
+            # nonnegative weights, as required by transitive_orders.
+            gap = dx - dy + int(op in {"<", ">"})
+            if gap >= 0:
+                self.slice_orders.append((x, a, y, b, gap))
+            if op == "==" and gap <= 0:
+                self.slice_orders.append((y, b, x, a, -gap))
         try:
             self.block(body, iteration_root)
         finally:
