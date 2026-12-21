@@ -1,0 +1,26 @@
+import "core:host"
+import "core:net"
+
+fn exchange(conn: mut net.Connection, clock: time.Clock, got: mut usize, sent: mut usize) -> net.TransferError!void {
+    mut frame = [4]u8 { repeat 255 }
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(group)
+        time.cancel_after(group, clock, time.from_nanos(10))
+        let read = try spawn group, net.read_exact_cancellable(mut conn, mut frame, mut got, cancel)
+        try task.join(move read)
+        let send = try spawn group, net.write_all_cancellable(mut conn, view(frame), mut sent, cancel)
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    let clock = time.monotonic(system)
+    mut conn = net.take(move system) catch return 1
+    defer net.discard(move conn)
+    mut got: usize = 0
+    mut sent: usize = 0
+    exchange(mut conn, clock, mut got, mut sent) catch |why| {
+        if why == net.TransferError.DeadlineExceeded { return 10 * got as i32 + sent as i32 }
+        return 2
+    }
+    return 0
+}

@@ -1,0 +1,76 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:net"
+import "core:path"
+
+error Error { include net.TransferError, SaveFailed, LoadFailed, BadProgress }
+
+fn stage(file: mut host.FileAccess) -> Error!void {
+    fs.write(mut file, "ready") catch |why| { fail Error.SaveFailed }
+}
+
+// The scratch file is write-only. A failed file task must suppress a
+// subsequent network write and win over the skipped task's cancellation.
+fn load(file: mut host.FileAccess) -> Error!void {
+    mut byte = [1]u8 { 0 }
+    let count = fs.read(mut file, mut byte) catch |why| { fail Error.LoadFailed }
+}
+
+fn rejected(file: mut host.FileAccess, conn: mut net.Connection) -> Error!void {
+    mut sent: usize = 0
+    try task_scope group = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let cancel = task.cancel_token(group)
+        let read = try spawn group, load(mut file)
+        let send = try spawn group, net.write_all_cancellable(mut conn, "oops", mut sent, cancel)
+    }
+}
+
+fn exchange(file: mut host.FileAccess, conn: mut net.Connection) -> Error!void {
+    mut frame = [4]u8 { repeat 255 }
+    mut got: usize = 99
+    mut sent: usize = 99
+    mut checks = 0
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(group)
+        task.request_cancel(group)
+        try net.read_exact_cancellable(mut conn, mut frame[0..0], mut got, cancel)
+        try net.write_all_cancellable(mut conn, "", mut sent, cancel)
+        if got == 0 and sent == 0 { checks += 1 }
+        got = 99
+        sent = 99
+        net.read_exact_cancellable(mut conn, mut frame, mut got, cancel) catch |why| {
+            if why == net.TransferError.Cancelled { checks += 1 }
+        }
+        net.write_all_cancellable(mut conn, "oops", mut sent, cancel) catch |why| {
+            if why == net.TransferError.Cancelled { checks += 1 }
+        }
+    }
+    rejected(mut file, mut conn) catch |why| {
+        if why == Error.LoadFailed { checks += 1 }
+    }
+    if checks != 4 or got != 0 or sent != 0 or frame[0] != 255 { fail Error.BadProgress }
+
+    try task_scope group = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let cancel = task.cancel_token(group)
+        let save = try spawn group, stage(mut file)
+        let read = try spawn group, net.read_exact_cancellable(mut conn, mut frame, mut got, cancel)
+        try task.join(move read)
+        let send = try spawn group, net.write_all_cancellable(mut conn, view(frame), mut sent, cancel)
+    }
+    if got != frame.len or sent != frame.len { fail Error.BadProgress }
+}
+
+fn main(system: host.Host) -> i32 {
+    mut heap = system_allocator()
+    let name = path.parse(mut heap, "stage") catch return 1
+    mut file = dir.create_new(system.files, name) catch return 2
+    defer fs.discard(move file)
+    mut conn = net.take(move system) catch return 3
+    defer net.discard(move conn)
+    exchange(mut file, mut conn) catch |why| {
+        if why == Error.UnexpectedEof { return 4 }
+        return 5
+    }
+    return 0
+}

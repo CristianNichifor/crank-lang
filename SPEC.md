@@ -1873,6 +1873,13 @@ native builds are **P001**.
   `net.write_all(mut conn, data, mut sent)` reports bytes accepted by the
   host channel, including on `WriteFailed`. An empty slice succeeds
   without performing I/O.
+- `net.read_exact_cancellable` and `net.write_all_cancellable` take the
+  same arguments as their exact counterparts followed by a `task.Cancel`.
+  They return `net.TransferError!void`, including `net.Error` and
+  `task.Error`. They reset the counter on entry, check the token immediately
+  before each nonempty transfer and keep the count of completed bytes on
+  cancellation or deadline expiry. They do not interrupt a host call or
+  check the token after the final transfer.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
