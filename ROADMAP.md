@@ -54,7 +54,7 @@ the [draft specification](docs/design/full-language-spec.md) until implemented.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #267 from the #268 candidate.
+features merged through #269 from follow-up work on nightly.
 
 - [Native SIMD](docs/reference/simd-int.md) is enabled for hosted x86-64
   and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported
