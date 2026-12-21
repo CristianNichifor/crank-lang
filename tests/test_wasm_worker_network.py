@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from test_connected_stream import receive
@@ -25,8 +26,8 @@ def command(backend, peer, *grants, source=SOURCE):
 
 
 @contextmanager
-def worker_host(cmd, *, cwd=None):
-    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
+def worker_host(cmd, *, cwd=None, env=None):
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
         try:
             yield host
         except Exception as exc:
@@ -67,6 +68,80 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                         self.assertEqual(client.recv(1), b'')
                     out, err = host.communicate(timeout=15)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
+
+    def test_file_read_rendezvous_while_network_read_is_stalled(self):
+        for backend in BACKENDS:
+            for parallel in (True, False):
+                with self.subTest(backend=backend, parallel=parallel), ExitStack() as stack:
+                    folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                    (folder / 'payload').write_bytes(b'f')
+                    trace = folder / 'transfers'
+                    trace.touch()
+                    probe = folder / 'observe.mjs'
+                    probe.write_text("""
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+
+const file = fs.statSync('payload', {bigint: true});
+const {readSync} = fs;
+const [prefixEnd, suffixEnd, blocked] = Buffer.from('bdw');
+const pause = new Int32Array(new SharedArrayBuffer(4));
+let announcedWait = false;
+fs.readSync = function (fd, buffer, ...args) {
+    const stat = fs.fstatSync(fd, {bigint: true});
+    const payload = buffer.length && stat.isFile() && stat.dev === file.dev && stat.ino === file.ino;
+    if (payload) {
+        const end = Date.now() + 8000;
+        while (!fs.readFileSync('transfers').includes(blocked)) {
+            if (Date.now() >= end) throw new Error('network read did not block');
+            Atomics.wait(pause, 0, 0, 5);
+        }
+    }
+    let count;
+    try {
+        count = readSync(fd, buffer, ...args);
+    } catch (error) {
+        if (!announcedWait && stat.isFIFO() && buffer.length === 2 &&
+            ['EAGAIN', 'EWOULDBLOCK'].includes(error.code) && fs.readFileSync('transfers').includes(prefixEnd)) {
+            announcedWait = true;
+            fs.appendFileSync('transfers', 'w');
+        }
+        throw error;
+    }
+    if (payload && count > 0) fs.appendFileSync('transfers', 'f');
+    if (count > 0 && stat.isFIFO() && [prefixEnd, suffixEnd].includes(buffer[count - 1]))
+        fs.appendFileSync('transfers', Buffer.from([buffer[count - 1]]));
+    return count;
+};
+syncBuiltinESMExports();
+""", encoding='utf-8')
+                    env = dict(os.environ)
+                    env['NODE_OPTIONS'] = f"{env.get('NODE_OPTIONS', '')} --import={probe.as_uri()}"
+                    server, peer = bound(stack)
+                    server.listen(1)
+                    server.settimeout(35)
+                    cmd = command(backend, peer, '--network', '--read-file', 'payload',
+                                  source=SOURCE.with_name('wasm-worker-network-overlap.crk'))
+                    with worker_host(cmd, cwd=folder, env=env) as host:
+                        with server.accept()[0] as client:
+                            client.settimeout(15)
+                            client.sendall(b'pab' if parallel else b'sab')
+                            # Release the suffix only after the receive has
+                            # blocked. In parallel mode also wait for the file.
+                            expected = b'bwf' if parallel else b'bw'
+                            end = time.monotonic() + 10
+                            while not set(expected).issubset(events := trace.read_bytes()):
+                                if host.poll() is not None or time.monotonic() >= end:
+                                    self.fail(f'worker transfer rendezvous stalled: {events!r}')
+                                time.sleep(0.01)
+                            client.sendall(b'cd')
+                            self.assertEqual(receive(client, 5), b'abcdf')
+                        out, err = host.communicate(timeout=15)
+                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    order = trace.read_bytes()
+                    self.assertEqual(sorted(order), sorted(b'bwdf'))
+                    self.assertLess(order.index(b'w'), order.index(b'f'))
+                    self.assertEqual(order.index(b'f') < order.index(b'd'), parallel)
 
     def test_write_half_progresses_while_read_half_waits(self):
         self.check_duplex_recovery(deadline=True)
@@ -112,6 +187,36 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                     server.setblocking(False)
                     with self.assertRaises(BlockingIOError):
                         server.accept()
+
+    def test_existing_file_requires_its_own_grant(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), ExitStack() as stack:
+                folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                (folder / 'payload').write_bytes(b'f')
+                (folder / 'other').write_bytes(b'x')
+                server, peer = bound(stack)
+                server.listen(1)
+                server.settimeout(35)
+                source = folder / 'denied.crk'
+                source.write_text(SOURCE.read_text(encoding='utf-8').replace(
+                    'fs.open_path(system.anywhere, "payload") catch return 1',
+                    '''fs.open_path(system.anywhere, "payload") catch |why| {
+        if why != fs.Error.NotGranted { return 12 }
+        mut conn = net.take(move system) catch return 13
+        defer net.discard(move conn)
+        mut sent: usize = 0
+        net.write_all(mut conn, "denied", mut sent) catch return 14
+        return 1
+    }''',
+                ), encoding='utf-8')
+                cmd = command(backend, peer, '--network', '--clock', '--read-file', 'other', source=source)
+                with worker_host(cmd, cwd=folder) as host:
+                    with server.accept()[0] as client:
+                        client.settimeout(10)
+                        self.assertEqual(receive(client, 6), b'denied')
+                        self.assertEqual(client.recv(1), b'')
+                    out, err = host.communicate(timeout=10)
+                    self.assertEqual((host.returncode, out, err), (1, b'', b'no parallel group executed\n'))
 
     @unittest.skipUnless(os.name == 'posix', 'uses inherited private pipe descriptors')
     def test_two_instances_cannot_consume_the_same_grant(self):
