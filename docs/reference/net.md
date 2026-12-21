@@ -3,8 +3,14 @@
 On POSIX and Windows, [crank-stream](../../tools/connected_stream/README.md)
 supports `--network` on the interpreter, native, Clang Wasm and Direct Wasm.
 The two Wasm backends use Node with the [hosted network imports](../../HOST-ABI.md#network-channel).
-WASI Preview 1, freestanding Wasm and component builds reject `core:net`
-with E209. Numeric address parsing through `core:net_address` remains portable.
+Freestanding Wasm and component builds reject `core:net` with E209.
+Numeric address parsing through `core:net_address` remains portable.
+
+For a WASI Preview 1 command, build with `--target wasm --wasi --wasi-socket`
+and run with the [Wasmtime socket host](../../tools/wasi_socket/README.md)
+or an embedder implementing the [descriptor contract](../../HOST-ABI.md#wasi-socket).
+Only `net.take` can claim this stream. Dial, accept and batch requests fail
+with `NotGranted`. Ordinary `--wasi` builds still reject `core:net` with E209.
 
 If a project has a permissions table, allow `network` for the library
 making the calls. The launcher must still grant the connection. For a

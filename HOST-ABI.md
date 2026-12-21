@@ -139,8 +139,9 @@ Both hosted Wasm backends use synchronous `env` imports for
 [`core:net`](docs/reference/net.md). The host supplies one channel per
 instance and retains the TCP socket. An instance without a grant gets
 `net.Error.NotGranted`. The library needs the `network` permission when a
-permissions table is present. WASI Preview 1, freestanding Wasm and
-component builds reject the import with E209.
+permissions table is present. Freestanding Wasm and component builds
+reject the import with E209. WASI Preview 1 uses the separate
+[WASI socket](#wasi-socket) adapter when explicitly enabled.
 
 | Import | Core signature | Result |
 | --- | --- | --- |
@@ -518,7 +519,7 @@ byte-identical to before.
 | Code | Meaning |
 | --- | --- |
 | E213 | Retired: `--wasi --wasm-backend direct` now compiles `core/format_float` into a module that prints floats |
-| E214 | `--wasi` without `--target wasm`, or with `--profile freestanding` |
+| E214 | `--wasi` without `--target wasm`, with `--profile freestanding`, or an invalid `--wasi-socket` combination |
 | E215 | a `--wasi` module still imports a non-WASI function |
 | E216 | `--wasi` without `main` |
 
@@ -533,6 +534,28 @@ scratch copy of the host tables is released before the call returns.
 requires it. Both adapters map WASI preview 1 `SUCCESS` (0) to 0, `ACCES` (2),
 `PERM` (63), and `NOTCAPABLE` (76) to -5, `NOSYS` (52) and `NOTSUP` (58)
 to -2, and all other nonzero errno values to -1.
+
+### WASI socket
+
+`--target wasm --wasi --wasi-socket` enables one preconnected stream
+on descriptor 3 in a hosted command. The embedder must authorize and
+verify the TCP peer before instantiating the guest and keep the descriptor
+bound to that connection until close. Preview 1 cannot verify the peer.
+See the [Wasmtime host](tools/wasi_socket/README.md). No guest operation
+selects a descriptor or opens a connection. This option conflicts with
+WASI filesystem access, which reserves descriptor 3 for a directory.
+
+Both emitters use only `wasi_snapshot_preview1` imports. The first claim
+attempt consumes the grant. `fd_fdstat_get` must succeed and report
+`SOCKET_STREAM`, blocking mode and both `FD_READ` and `FD_WRITE` rights.
+A failed check leaves the descriptor with the host. A successful claim
+enables `sock_recv` and `sock_send` with one iovec of at most 65,536 bytes
+and zero input flags. Short transfers are allowed. Nonzero receive flags,
+errors and counts above the offered length fail the operation. Empty
+transfers return zero locally. Close invalidates the connection before
+calling `fd_close`, even if that call fails.
+
+### WASI files
 
 Files (`runtime/c/c_wasi_files_runtime.h`, `crank_lang/backends/direct_wasm/wasi_files.py`)
 are imported only by a module with file calls:

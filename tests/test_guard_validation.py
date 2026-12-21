@@ -12,6 +12,7 @@ from crank_lang.ir import bounds_facts
 from crank_lang.ir.guard_validation import valid_comparison, valid_offset
 from crank_lang.tooling.bounds_report import _sites
 from tools.checks.conformance import checked
+from test_native_bounds_facts import function_bodies
 
 
 USIZE = Ty("usize")
@@ -194,3 +195,64 @@ export extern "C" fn probe_at(i: usize) -> u8 {{ return probe("1234", i) }}
             self.assert_checked(ir, True)
             self.assert_checked(too_far, True)
             self.assertTrue(injected.called)
+
+
+class ValidatedUseTests(unittest.TestCase):
+    def test_bad_array_proposals_cannot_cross_the_endpoint_or_ignore_aliases(self):
+        i = expression("name", "i", binding=2)
+        access = expression("binary", "+", i, expression("literal", 1))
+        facts = {(("limit", 3), 2, 0)}
+        with patch.object(bounds_facts, "_array_candidate", return_value=True):
+            prove = bounds_facts.array_index_proven
+            self.assertTrue(prove(facts, access, 4, ()))
+            self.assertFalse(prove(facts, access, 3, ()))
+            self.assertFalse(prove(facts, access, 4, {2}))
+            self.assertFalse(prove(facts, expression("literal", 4), 4, ()))
+            self.assertFalse(prove(facts, expression("literal", True), 4, ()))
+            i.attrs["binding"] = 3
+            self.assertFalse(prove(facts, access, 4, ()))
+
+    def test_step_recomputes_extrema_for_limits_and_lengths(self):
+        target = expression("name", "i", binding=2)
+        delta = expression("literal", 1)
+        step = expression("assign", "+=", target, delta)
+        with patch.object(bounds_facts, "_step_candidate", return_value=True):
+            prove = bounds_facts.exact_step
+            self.assertTrue(prove(step, {(("limit", 2**64 - 1), 2, 0)}))
+            self.assertFalse(prove(step, {(("limit", 2**64), 2, 0)}))
+            self.assertFalse(prove(step, {(("lower", 1), 2, 0)}))
+            self.assertFalse(prove(step, {(1, 3, 0)}))
+            delta.value = 2**63
+            self.assertTrue(prove(step, {(1, 2, -1)}))
+            delta.value += 1
+            self.assertFalse(prove(step, {(1, 2, -1)}))
+            self.assertTrue(prove(step, {(1, 2, 0)}))
+            delta.value = True
+            self.assertFalse(prove(step, {(1, 2, 0)}))
+
+    def test_invalid_proposals_retain_both_traps_in_both_emitters(self):
+        source = """fn probe(start: usize) -> u8 {
+    let a = [3]u8 { 1, 2, 3 }
+    mut i = start
+    i += 1
+    return a[i]
+}
+
+export extern "C" fn probe_at(i: usize) -> u8 { return probe(i) }
+"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.crk"
+            path.write_text(source)
+            ir = checked(path)
+        with patch.object(bounds_facts, "_array_candidate", return_value=True) as array, \
+                patch.object(bounds_facts, "_step_candidate", return_value=True) as step:
+            c, _ = CBackend(ir).generate()
+            direct = DirectWasmBackend(ir, inline_calls=False)
+            direct.trap_reports = True
+            binary, _ = direct.generate()
+            self.assertTrue(array.called and step.called)
+            c = function_bodies(c, ["probe"])["probe"]
+            self.assertIn("uni_checked_usize_add(", c)
+            self.assertIn("uni_index(", c)
+            self.assertIn(b"R002", binary)
+            self.assertIn(b"R004", binary)

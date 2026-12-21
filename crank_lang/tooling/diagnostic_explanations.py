@@ -116,7 +116,7 @@ GUIDANCE = {
     'E192': (BASICS, 'Cover every possible variant or add a final wildcard arm for the remaining cases.'),
     'E203': (BASICS, 'Import a bundled module as a whole, for example import "core:text", and qualify its members.'),
     'E208': (PROFILE, 'Check which host modules the target platform provides. Put platform-specific calls in a module with target-specific implementations.'),
-    'E209': (PROFILE, 'Build core:process for native. For core:net use hosted native or hosted Wasm with a launcher grant. Address parsing alone can use core:net_address.'),
+    'E209': (PROFILE, 'Build core:process for native. For core:net use hosted native or hosted Wasm with a launcher grant, or --wasi --wasi-socket with one preconnected stream. Address parsing alone can use core:net_address.'),
     'E210': (ABI, 'Check the declared ABI, parameter modes, result type and symbol name against the foreign declaration.'),
     'E212': (ABI, 'Build with --target native or isolate C declarations and native allocator providers in the native implementation.'),
     'E214': (ABI, 'Check the pointer signature and lexical unsafe boundary. For --wasi use --target wasm with the hosted profile.'),
