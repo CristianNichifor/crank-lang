@@ -243,6 +243,13 @@ def packed_simd_body(emitter):
     inputs = b"".join(local_get(i) + V128_LOAD for i in range(1, len(params) + 1))
     if floating and name in V128_FLOAT_OPS and module == "simd_float":
         operation = v128_op(V128_FLOAT_OPS[name][lane == "f64"])
+    elif integer and name in {"saturating_add", "saturating_sub"} and module == "simd_int":
+        element = INTEGER_TYPES[lane]
+        if element.bits not in (8, 16):
+            return None
+        # The unsigned opcodes immediately follow their signed counterparts.
+        signed = {"saturating_add": (0x6f, 0x8f), "saturating_sub": (0x72, 0x92)}
+        operation = v128_op(signed[name][element.bits == 16] + int(not element.signed))
     elif integer and name in {"wrapping_sub", "wrapping_mul"} and module == "simd_int":
         bits = INTEGER_TYPES[lane].bits
         if name == "wrapping_sub":

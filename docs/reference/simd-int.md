@@ -1,8 +1,8 @@
-# Wrapping arithmetic on integer vectors
+# Wrapping and saturating arithmetic on integer vectors
 
 Import `core:simd_int` alongside `base:simd`. Both arguments must have the
 same [integer vector shape](../../SPEC.md#explicit-simd).
-The result has that shape too. Each lane wraps independently modulo
+The result has that shape too. Each wrapping operation works independently modulo
 2 raised to the lane width. Signed lanes interpret the low bits as a
 two's complement value.
 
@@ -11,6 +11,13 @@ two's complement value.
 | `simd.wrapping_add(a, b)` | Sum |
 | `simd_int.wrapping_sub(a, b)` | First lane value minus the corresponding second value |
 | `simd_int.wrapping_mul(a, b)` | Product |
+| `simd_int.saturating_add(a, b)` | Sum clamped to the lane range |
+| `simd_int.saturating_sub(a, b)` | Difference clamped to the lane range |
+| `simd_int.saturating_mul(a, b)` | Product clamped to the lane range |
+
+For example, adding 10 to an unsigned byte with value 250 gives 255
+with `saturating_add` and 4 with `wrapping_add`. The [audio sample
+test](../../tests/pass/simd-saturating.crk) also exercises signed limits.
 
 ```crk test
 import "base:simd"
@@ -28,7 +35,7 @@ test "wrap at the signed 32-bit limits" {
 }
 ```
 
-Subtraction and multiplication use ordinary Crank loops over fixed-size
+The `simd_int` functions use ordinary Crank loops over fixed-size
 array copies, with no heap allocation or hardware SIMD requirement.
 The scalar integer operations reject floating-point lanes at compile
 time (E380). Mixing signed and unsigned vectors in an inferred call
@@ -54,7 +61,9 @@ This program prints `1143174`.
 outputs/simd-int/program
 ```
 
-Native SIMD lowering covers the three wrapping operations above, whole-vector
+Clang uses vector saturating addition and subtraction when its corresponding
+elementwise builtins are available. Saturating multiplication uses the portable loop.
+Native SIMD lowering also covers the three wrapping operations above, whole-vector
 `==` and `!=`, and the [mask operations](simd-mask.md) `equal`, `less`,
 `less_equal` and `select` on all eight 128-bit integer shapes. Mask
 comparisons use the signedness of the lane type and pack lane zero into
@@ -76,6 +85,8 @@ the build emits native vectors or explicitly requests native SIMD.
 
 Hosted core modules built with `--target wasm --wasm-backend direct` use
 standard SIMD128 for supported integer, floating-point and mask operations.
+Saturating addition and subtraction use SIMD128 for 8- and 16-bit lanes.
+Wider saturating operations and saturating multiplication use the portable loop.
 A module that contains SIMD128 instructions declares the requirement in
 `module.features.json`. Build with `--scalar` for engines without SIMD128.
 

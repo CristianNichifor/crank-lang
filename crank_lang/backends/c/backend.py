@@ -1534,7 +1534,9 @@ class CBackend(NativeBoundsFacts):
         reduce_extreme = name in {"reduce_min", "reduce_max"}
         unary = pair_sum or reduce_extreme or name in {"abs", "square_root"}
         mask_select = name == "select"
-        if name in {"wrapping_sub", "wrapping_mul"}:
+        saturating = {"saturating_add": "__builtin_elementwise_add_sat",
+                      "saturating_sub": "__builtin_elementwise_sub_sat"}.get(name)
+        if saturating or name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
         elif not self._native_simd:
             return False
@@ -1572,13 +1574,14 @@ class CBackend(NativeBoundsFacts):
             return False
         inputs = [self.env[p.value] for p in params]
         self.line("#if defined(__clang__) && !defined(__wasm__)")
-        if name == "square_root":
-            self.line("#if __has_builtin(__builtin_elementwise_sqrt)")
-            self.line("#define UNI_USE_VECTOR_SQRT 1")
+        if saturating or name == "square_root":
+            builtin = saturating or "__builtin_elementwise_sqrt"
+            self.line(f"#if __has_builtin({builtin})")
+            self.line("#define UNI_USE_VECTOR_BUILTIN 1")
             self.line("#endif")
             self.line("#endif")
-            self.line("#ifdef UNI_USE_VECTOR_SQRT")
-            self.line("#undef UNI_USE_VECTOR_SQRT")
+            self.line("#ifdef UNI_USE_VECTOR_BUILTIN")
+            self.line("#undef UNI_USE_VECTOR_BUILTIN")
         self.line("{")
         if pair_sum:
             # Match the scalar tree exactly. Keep the final addition separate
@@ -1638,6 +1641,10 @@ class CBackend(NativeBoundsFacts):
             elif name in {"min", "max"}:
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
                 self.native_float_extreme(name, shape.elem, x, y)
+            elif saturating:
+                # Saturation depends on signedness, unlike wrapping arithmetic.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+                self.line(f"{x} = {saturating}({x}, {y});")
             elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.

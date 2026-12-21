@@ -285,7 +285,10 @@ vector equality is supported in this slice. Conformance to the generic
 
 [`core:simd_int`](docs/reference/simd-int.md) supplies `wrapping_sub`
 and `wrapping_mul` for two integer vectors of the same shape. Each lane
-uses the corresponding scalar wrapping operation. The result retains
+uses the corresponding scalar wrapping operation. The same module exports
+`saturating_add`, `saturating_sub` and `saturating_mul`. These clamp the exact
+sum, difference or product independently to each lane type's range, just
+like the corresponding scalar `int` operations. The result retains
 the input shape. Floating-point lanes are rejected at specialization (E380).
 
 [`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
