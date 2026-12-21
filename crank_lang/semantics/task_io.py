@@ -1,6 +1,6 @@
 """Checked groups for opt-in parallel file I/O. Live files still need a runtime guard."""
 
-from crank_lang.frontend.frontend import TASK_EXECUTOR, TIME_CLOCK, core_module_path
+from crank_lang.frontend.frontend import TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, core_module_path
 from crank_lang.frontend.traits import source_name
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.task_file_candidates import (
@@ -105,7 +105,7 @@ def _capture_roots(argument, ir, mode=None):
     return roots if roots <= ir.binding_info.keys() else None
 
 
-def _compute_spawn(spawn, ir, executor):
+def _compute_spawn(spawn, ir, executor, *, worker=False):
     if spawn.attrs.get("task_parallel") != executor.value: return None
     call = spawn.children[0]
     target, args = ir.call_parts(call)
@@ -127,19 +127,128 @@ def _compute_spawn(spawn, ir, executor):
     return call.attrs["task_spawn"][1], set(), shared
 
 
-def io_group(scope, ir, *, windows_files=False):
+_STREAMS = {"read": ("stream.read", 2), "write_stream": ("stream.write", 2),
+            "read_cancellable": ("stream.read", 3), "write_stream_cancellable": ("stream.write", 3)}
+_STREAM_OPERATIONS = frozenset(operation for operation, _ in _STREAMS.values())
+
+_CANCELLABLE = {"read_cancellable": ("read", 3), "read_at_cancellable": ("read_at", 4),
+                "write_cancellable": ("write", 3)}
+
+
+def worker_io_site(spawn, ir):
+    """The normalized worker operation and its FileAccess argument index."""
+    operation = io_operation(spawn, ir)
+    if operation in _RIGHTS:
+        return operation, 0
+    if operation == "compute": return operation, None
+    if spawn.kind != "bind" or len(spawn.children) != 1: return None
+    call = spawn.children[0]
+    if call.kind != "call" or "indirect" in call.attrs or not call.attrs.get("task_spawn"): return None
+    target, args = ir.call_parts(call)
+    fn = ir.functions.get(target)
+    if fn is None: return None
+    module = core_module_path(fn.token)
+    if module == "io" and (stream := _STREAMS.get(source_name(fn.value))) and len(args) == stream[1]:
+        return stream[0], None
+    if module != "fs": return None
+    cancellable = _CANCELLABLE.get(source_name(fn.value))
+    if cancellable is None or len(args) != cancellable[1]: return None
+    return cancellable[0], 0
+
+
+def _cancellable_spawn(spawn, ir, operation):
+    call = spawn.children[0]
+    target, args = ir.call_parts(call)
+    fn = ir.functions[target]
+    params = fn.attrs["params"]
+    metadata = call.attrs["task_spawn"]
+    if (spawn.attrs.get("task_wait") or "task_parallel" in spawn.attrs
+            or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int
+            or fn.attrs.get("using") or len(params) != len(args)
+            or not params[0].attrs["mutable"] or not native_file_parameter(params[0], ir)
+            or params[-1].attrs["type"] != TASK_CANCEL or args[-1].attrs.get("resolved") != TASK_CANCEL):
+        return None
+    token = _capture_roots(args[-1], ir)
+    if token is None: return None
+    file = mut_name_binding(args[0])
+    if file not in ir.binding_info: return None
+    held = set(call.attrs.get("task_holds") or ())
+    if (not held <= ir.binding_info.keys()
+            or ir.binding_info.get(spawn.attrs.get("binding"), {}).get("origins") != held):
+        return None
+    if operation != "write":
+        from crank_lang.semantics.task_file_candidates import read_position
+        into = mut_name_binding(args[1])
+        position = read_position(args[:-1], ir)
+        if into == file or not {file, into} <= held or position is None: return None
+        return metadata[1], held, position | token
+
+    shared = set() if _literal_bytes(args[1], ir) else _write_input(args[1], ir)
+    if shared is None or file in shared or held != {file} | shared: return None
+    if args[1].kind == "name": shared.add(args[1].attrs["binding"])
+    return metadata[1], {file}, shared | token
+
+
+def _stream_spawn(spawn, ir, operation):
+    call = spawn.children[0]
+    target, args = ir.call_parts(call)
+    params = ir.functions[target].attrs["params"]
+    metadata = call.attrs["task_spawn"]
+    if ("task_parallel" in spawn.attrs
+            or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int
+            or not params[0].attrs["readonly"]):
+        return None
+    stream = _capture_roots(args[0], ir)
+    if stream is None: stream = _capture_roots(args[0], ir, "ref")
+    token = set()
+    if len(args) == 3:
+        if args[-1].attrs.get("resolved") != TASK_CANCEL: return None
+        token = _capture_roots(args[-1], ir)
+    if stream is None or token is None: return None
+    exclusive = set()
+    shared = set(stream)
+    if operation == "stream.read":
+        binding = mut_name_binding(args[1])
+        if binding not in ir.binding_info: return None
+        exclusive = {binding} | set(ir.binding_info[binding].get("origins") or ())
+    elif not _literal_bytes(args[1], ir):
+        data = _write_input(args[1], ir)
+        if data is None: return None
+        shared.update(data)
+    held = set(call.attrs.get("task_holds") or ())
+    if (not exclusive <= held or not held <= exclusive | shared
+            or not held <= ir.binding_info.keys()
+            or ir.binding_info.get(spawn.attrs.get("binding"), {}).get("origins") != held):
+        return None
+    if operation == "stream.write" and args[1].kind == "name":
+        shared.add(args[1].attrs["binding"])
+    return metadata[1], exclusive, shared | token
+
+
+def io_group(scope, ir, *, windows_files=False, worker_cancellation=False, worker_streams=False):
     """Select a complete group with independent exclusive and shared roots."""
     if not _file_scope(scope) or scope.attrs.get("latched"): return None
     body = scope.attrs.get("body", ())
     if not body: return None
     executor = body[0]
-    group_end = next((i for i, node in enumerate(body[1:], 1) if io_operation(node, ir) is None), len(body))
+    def operation_of(node):
+        operation = io_operation(node, ir)
+        if operation is None and (worker_cancellation or worker_streams) and (site := worker_io_site(node, ir)):
+            if site[0] in _STREAM_OPERATIONS:
+                if worker_streams: return site[0]
+            elif worker_cancellation:
+                return site[0]
+        return operation
+
+    group_end = next((i for i, node in enumerate(body[1:], 1) if operation_of(node) is None), len(body))
     group = tuple(body[:group_end])
     count = len(group) - 1
     if not 2 <= count <= MAX_IO_GROUP: return None
-    operations = [io_operation(spawn, ir) for spawn in group[1:]]
+    operations = [operation_of(spawn) for spawn in group[1:]]
     network_count = sum(operation in _NETWORK for operation in operations)
-    if network_count:
+    stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
+    if stream_count > 1 or stream_count and network_count: return None
+    if network_count or stream_count:
         if not scope.attrs.get("task_join_all"): return None
         if not (_parallel_executor(executor, ir) or _captured_executor(executor, ir)): return None
         # A wait before an admitted spawn may mention pending compute tasks
@@ -162,9 +271,13 @@ def io_group(scope, ir, *, windows_files=False):
     for spawn, operation in zip(group[1:], operations, strict=True):
         if operation in _NETWORK:
             access = _network_spawn(spawn, ir, operation)
+        elif operation in _STREAM_OPERATIONS:
+            access = _stream_spawn(spawn, ir, operation)
         elif operation == "compute":
-            if not network_count: return None
-            access = _compute_spawn(spawn, ir, executor)
+            if not (network_count or stream_count): return None
+            access = _compute_spawn(spawn, ir, executor, worker=bool(stream_count))
+        elif worker_cancellation and io_operation(spawn, ir) is None:
+            access = _cancellable_spawn(spawn, ir, operation)
         elif _RIGHTS[operation] == 1:
             access = _read_spawn(spawn, ir)
             target, _ = ir.call_parts(spawn.children[0])
@@ -184,3 +297,16 @@ def io_group(scope, ir, *, windows_files=False):
 
 def native_io_groups(body, ir, *, windows_files=False):
     return placed_file_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files))
+
+
+def worker_io_groups(body, ir, *, cancellation=False, streams=False):
+    """Select worker groups backed only by independently held regular files."""
+    return {
+        scope: group for scope, group in placed_file_groups(
+            body, lambda scope: io_group(scope, ir, worker_cancellation=cancellation, worker_streams=streams)).items()
+        if all(worker_io_site(spawn, ir) is not None for spawn in group[1:])
+    }
+
+
+def worker_io_right(spawn, ir):
+    return _RIGHTS[worker_io_site(spawn, ir)[0]]

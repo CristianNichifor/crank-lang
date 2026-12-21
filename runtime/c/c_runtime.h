@@ -850,9 +850,18 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (b && b->size == bytes) uni_free_recent = b->next;
     else if (b || bytes <= uni_free_bound) b = uni_free_take((uni_u32)bytes);
     if (b) { b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
+#ifdef UNI_WASM_TASKS
+    /* Page one is shared with the join words. All eight peer stacks fit
+       in pages two and three. Only the owner may use this allocator. */
+    if (!uni_heap_end) uni_heap_end = 65600;
+#else
     if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
+#endif
     uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
     if (end > 0xffffffffULL) return 0;
+#ifdef UNI_WASM_TASKS
+    if (end > 131072) return 0;
+#endif
     uni_u64 current = (uni_u64)__builtin_wasm_memory_size(0) * 65536ULL;
     if (end > current && __builtin_wasm_memory_grow(0, (end-current+65535)/65536) == (__SIZE_TYPE__)-1) return 0;
     uni_block *block = (uni_block *)(unsigned long)uni_heap_end;
