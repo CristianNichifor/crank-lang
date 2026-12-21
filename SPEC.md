@@ -7,6 +7,46 @@ not a published Crank release. See [versioning policy](docs/guides/versioning.md
 This specifies the implemented foundational subset. It does not adopt all goals in
 the original proposal or the later v2 suggestions.
 
+## Trust boundary and assumptions
+
+This section describes the implemented language. The [proposed additions](docs/design/full-language-spec.md)
+are design work. They do not change which programs are accepted here.
+
+**Safe source.** The checker enforces the applicable type, initialization,
+move, loan, lifetime, cleanup and authority rules before execution. The
+[operational contract](docs/reference/operational-contract.md) specifies
+storage and control flow. A move consumes the original binding. An exclusive
+loan rules out incompatible uses until the loan ends. Normal and typed-error
+exits execute the applicable deferred actions and owner cleanup. A trap
+ends execution without a general unwinding guarantee. An operation with a
+specified dynamic check must preserve its failure behavior unless the
+failure is proved unreachable on every path to that operation.
+
+**Compiler boundary.** Parsing, resolution, checking, specialization,
+lowering and all transformations that remove checks or change control flow
+are trusted. The [IR verifier](crank_lang/ir/ir_verify.py) checks concrete
+representation invariants. It does not reconstruct the source loan proof.
+For example, dropping an index check requires a valid bound for the same
+value and storage at that use. If the analysis cannot establish the bound,
+keep the check. A compiler bug that removes it can invalidate safety.
+Backend code generation, runtime helpers, external compilers and linkers,
+and the executing interpreter, CPU or Wasm engine are also trusted.
+
+**Host boundary.** A capability limits which operations safe code can request.
+The provider must enforce the grant, descriptor identities, lifetimes,
+buffer ranges and synchronization specified by the [host ABI](HOST-ABI.md).
+A WASI host controls preopens and resources. A native host controls OS
+handles and process state. Foreign code and unsafe operations must uphold
+their documented aliasing, alignment, lifetime and calling obligations.
+Pinning a dependency identifies its contents. It does not prove its behavior.
+
+**Evidence.** A passing `--backend all` test exercises the interpreter,
+native C, Clang Wasm and Direct Wasm with the supplied inputs and grants.
+It gives no universal proof over other inputs, execution schedules or
+hosts. Sequential task execution can pass the same test as concurrent
+execution. A claim about overlap needs a separate worker participation or
+blocked-peer test. A claim about a removed check needs emitted-code evidence.
+
 ## Grammar outline
 
 ```ebnf

@@ -27,17 +27,28 @@ native scheduling, worker I/O and hosted SIMD defaults. The
 [original checklist](docs/status/completeness.md) records the distinction
 between four-engine behavior, worker execution and platform coverage.
 
-| Next phase | What still needs to work |
-| --- | --- |
-| A2 · SIMD | Measure packed and scalar paths on each target. Hosted defaults and simd-v2 landed in #267. |
-| B · Language | Extend task I/O and cancellation across hosts, validate Direct Wasm workers and extend checked borrowing for dynamic dispatch. |
-| C · Libraries | Verify TCP requests on each target host, test cancellation during blocked transfers and close filesystem differences. |
-| D · Tooling | Extend WASI 0.2 integration and track debugger locations across reassignments. |
-| E · Portability | Replace platform exclusions with equivalent passing tests on Windows and macOS. |
-| A · Performance | Meet the C target on each workload for both instruction count and elapsed time. |
-| F · Self-hosting | Start the incremental compiler transition once the preceding gates hold. CrankOS follows. |
+## Finish the language before optimization
 
-See [Phases ahead](#phases-ahead) for scope and sequencing.
+The [delivery plan](docs/design/full-language.md) defines the proposed release scope.
+The [original checklist](docs/status/completeness.md) stays separate. Of its
+25 entries, 24 are recorded as met. F23 still needs a decision about threads
+beyond `task.parallel`. There is no percentage estimate for language completion.
+
+| Order | Batch | Evidence required to move on |
+| --- | --- | --- |
+| 0 | Stabilize [#268](https://github.com/CristianNichifor/crank-lang/pull/268) | Fix the Windows SIMD test, validate the candidate and record the merged tree. |
+| 1 | Language and execution (B) | A reusable scoped team usable from Crank, a written Wasm execution contract and checked function effect limits. |
+| 2 | Host libraries (C) | Exercise cancellation, progress and grant isolation under backpressure. Close the named Windows and Wasm gaps in the plan. |
+| 3 | Compiler and developer tools (D) | Verified documentation, checked contracts, IR diagnostics and reproducible code generation budgets. |
+| 4 | Cross-platform release checks (E) | A single candidate passes the release matrix, all required examples and regression budgets. Record exclusions and close F23 with evidence. |
+| 5 | Dedicated optimization (A) | Compare every pinned workload with C on retired instructions and elapsed time. Publish Wasm and competitor results separately. |
+| 6 | Incremental self-hosting (F) | Begin only after the release and performance gates pass. Keep Python as the comparison oracle during migration. |
+
+A2 supplied vector types and four-engine tests. Further packed lowering is
+performance work unless it fixes incorrect behavior. Ongoing count checks
+protect existing results throughout the language batches. Batch numbers
+describe dependencies, not reserved PR numbers. Proposed syntax belongs in
+the [draft specification](docs/design/full-language-spec.md) until implemented.
 
 ## Nightly capabilities and limits
 
@@ -286,6 +297,9 @@ Also in phase A, on one condition:
 
 ## Phases ahead
 
+The phase map below preserves the original areas of work. Use the
+[delivery plan](docs/design/full-language.md) for the finite release criteria.
+
 What "complete" means before phase F starts, as a checklist with lanes and
 showcase programs: [docs/status/completeness.md](docs/status/completeness.md).
 
@@ -301,7 +315,7 @@ phases 3 to 5 became C, B and D, and phase 6 became F.
 
 | Phase | Scope |
 | --- | --- |
-| A2. SIMD | Explicit vector types, tested on all four backends, available before the dedicated speed work. [First-slice proposal](docs/design/simd-first-slice.md) covers the initial type, operations, backend representation and pending Direct Wasm and count-gate decisions |
+| A2. SIMD | Explicit vector types, tested on all four backends, available before the dedicated speed work. [First-slice proposal](docs/design/simd-first-slice.md) covers the initial type, operations, backend representation and the original Direct Wasm and count-gate questions |
 | B. Language core depth | generics and traits (`derive`, `dyn`); pattern matching limits only if the owner reopens them; `unsafe` aliasing and provenance rules; parallel tasks on Wasm; threads beyond `task.parallel`, with a written decision and plan for Wasm threads; file and network I/O inside tasks |
 | C. Library breadth | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |

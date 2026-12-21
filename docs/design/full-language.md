@@ -1,0 +1,172 @@
+# Crank language release plan
+
+**Proposal, 2026-12-21.** The baseline is [dev after #267](https://github.com/CristianNichifor/crank-lang/commit/04df60919c8ef51a759c1fdcfdeadcb471f5adf4).
+The [checklist](../status/completeness.md) records 24 met entries and one
+partial entry, F23. It is an inventory of prerequisites. The batches below
+propose additional product commitments. They do not retroactively change
+what the first 24 criteria meant.
+
+A full language release means a developer can build the five checklist
+applications, diagnose ownership and host errors, check public assumptions,
+and run supported programs on the published target matrix with predictable
+results. The release ends at the evidence in batch 4. Additions after scope
+approval go to a subsequent release unless they repair a failed criterion.
+A host restriction must be visible before a user relies on that operation.
+
+## What the external projects establish
+
+| Evidence | Decision for Crank |
+| --- | --- |
+| [Rattle](https://github.com/anthropics/rattle#readme) describes contracts as proof obligations over MIR, provides two agent skills and calls out known holes in its [security considerations](https://github.com/anthropics/rattle#security-considerations). | Document assumptions, publish focused workflows and check a small predicate language. Differential execution and structural checks do not prove compiler correctness. |
+| [Rivr](https://github.com/rxrbln/rivr#readme) describes per-function target budgets, SSA checks between passes and machine IR checks. Its approximately 300 ms optimized build example concerns `tests/tools/sh.rv`. | Check the actual Crank IR at each applicable transformation and measure emitted artifacts. Record versions and inputs. There is no 300 ms bootstrap target here. |
+
+Rivr's documented source build requires a C++17 compiler and make.
+A self-contained code generator and a reproducible bootstrap are different
+claims. Neither the quoted compiler sizes nor cross-project speed comparisons
+were reproduced here. They do not establish Crank baselines. This plan assumes neither a proof assistant nor
+an ISA model, a new build system, native object writers or an unsafe
+replacement for affine ownership. Keep portable operations in `base:`,
+host access in `core:` and pinned FFI in `vendor:`. Share portable SIMD
+semantics and specialize in existing backends. Introduce a public architecture
+module only if clients need an operation the portable API cannot express.
+
+## How to ship the batches
+
+Use separate worktrees from one pinned nightly SHA. Each row below is a
+parallel assignment with one owner. Agree on shared representations first.
+One integrator owns changes to the common parser, diagnostic registry and
+CLI in each batch. Run focused tests on each lane, then integrate in dependency
+order and run the complete local suite once. Publish one coherent promotion
+per green batch where practical. Do not mix the following batch into a PR
+under review. Rerun a failed job alone only when the tree is unchanged and
+there is evidence of infrastructure failure.
+
+### 0. Stabilize the baseline
+
+[PR #268](https://github.com/CristianNichifor/crank-lang/pull/268) contains six
+candidate changes. Preserve their existing tests for TCP halves, WASI setup,
+Windows reads, borrowed slices, inline frames and floating-point reductions.
+Reproduce the Windows LLVM text failure with LF and CRLF, preserve the
+per-function SIMD assertions, and rerun on Windows. Record the merged commit
+and exact tested tree before marking these features available on dev.
+The next assignments may start locally against the candidate.
+
+### 1. Language and execution
+
+| Owner | Implementation | Required demonstration |
+| --- | --- | --- |
+| Task checker | Add the [scoped team operation](full-language-spec.md#scoped-teams) above the existing executor, using `core:work` to claim batches. Keep host authority explicit. | A Crank program submits two runtime-sized batches in one scope. Reject a handle escape, overlapping mutable outputs and use after join. |
+| Native runtime | Reuse the existing pool and thread budget. Preserve progress on failed worker startup. | Observe worker participation on Linux, macOS and Windows. Cancel during batch one, drain, then reuse the team. No stale writes or leaked workers. |
+| Wasm and interpreter | Record the supported Node execution model in the [thread design](threads-and-task-io.md). Map team operations to both worker runners and define sequential execution elsewhere. | Check ordered results on four engines, actual worker IDs on both Node runners, explicit refusal on unsupported hosts and clean shutdown after a trap. |
+| Effects | Build checked effect limits on the existing [summaries](../reference/function-effects.md). Expose requested and inferred sets in reports. | Reject indirect I/O, implicit cleanup allocation and unknown calls under restrictive limits. Prove a safe generic instantiation is accepted. |
+
+**Exit.** Resolve F23 with a documented language-facing operation beyond
+selecting the parallel executor. The proposed team is an extension to existing
+scopes, not an additional thread authority. Do not count the C host API alone
+as completion. An alternative interpretation of F23 must be recorded explicitly
+before changing this criterion. Ship a team workload and demonstrate no pool
+startup, heap cost or host import for programs that do not use it.
+
+### 2. Host libraries
+
+| Owner | Implementation | Required demonstration |
+| --- | --- | --- |
+| Native scheduling | Add a bounded set of independently granted connections per guest. Extend the existing readiness and IOCP adapters to suspend eligible waits. Store continuations in bounded caller-provided storage. | With two execution slots, stall two reads on independent grants. A third ready job must finish before either peer writes. Repeat with cancellation and a full output buffer. |
+| Wasm workers | Support a preconnected TCP grant in each Node worker backend with explicit transfer ownership, wakeup and close rules. | A blocked receive and an independent file task overlap. Reject duplicate claims. Cancel after a prefix, report its exact length and resume on the same connection. |
+| Windows files | Provide held-directory grants to both hosted Wasm runners using the native directory contract. Validate writes, sync, listing and relative traversal. | Exercise aliases, junction refusal, denied writes, cleanup and cursor preservation on a Windows runner. Preserve typed refusal for unsupported directory sync. |
+| WASI and libraries | Add ordered TCP request batches to the Preview 1 adapter using the existing host grant model. Exercise the supported WASI 0.2 stream worlds, process limits and filesystem metadata. | Test two ordered connections, denial of a third, expiry before setup and cleanup after partial output. Never grant a new path or endpoint implicitly. |
+
+**Exit.** Run each overlap test with an explicit rendezvous, a watchdog and
+a sequential oracle. Verify resource exhaustion and deterministic error order.
+A synchronous disk call may finish after a deadline. Report its actual byte
+count and never promise hard preemption. This release does not require
+arbitrary blocking foreign code to yield or a general WASI implementation.
+
+### 3. Compiler and developer tools
+
+| Owner | Implementation order | Required demonstration |
+| --- | --- | --- |
+| IR | Instrument existing lowering, specialization and backend rewrites with stage-appropriate invariants before allowing new check elimination. | Inject one broken fixture per invariant. Identify the first failing stage. Compare successful artifacts with verification on and off. |
+| Contracts | Implement checked entry and success-return predicates with runtime checks first. Add immutable value and interval facts only after differential tests pass. | On all engines test empty, last valid, first invalid, signed, overflow, early-return and typed-error cases. Show a redundant check disappears while the unproved control keeps its check. |
+| Documentation | Attach opt-in checked blocks, then resolve links and constants, then reuse the existing example runner and add JSON reporting. | Rename a symbol, invalidate a constant and detach a block. Check original spans, formatter round trips, ordinary comments and existing examples. |
+| Code generation | Parse fixture budgets in the test harness and count checks in the specified function and artifact. | Deliberately exceed each budget. Fail on missing metrics, ambiguous functions and unsupported requested targets. Show an unchanged release artifact for prose-only edits after excluding source metadata. |
+| Developer experience | Maintain [ownership](../../skills/ownership/SKILL.md), [bounds](../../skills/bounds/SKILL.md) and [grants](../../skills/grants/SKILL.md) recipes. Wire new diagnostics into CLI and editor results. | Run every recipe against a known fixture. Assert stable JSON codes, suggestions and ranges. No network service is required. |
+
+**Exit.** Follow the [draft semantics](full-language-spec.md). Test the same
+program with and without each opt-in feature. Recheck cache invalidation,
+mixed-module imports and existing syntax. Do not accept changes that rely on
+stripping safety checks in release builds. No self-hosted lexer work begins here.
+
+### 4. Release evidence
+
+Freeze a single candidate tree. Use the existing correctness workflow for
+Linux x64 and ARM64, the focused Windows PR checks, and one full Windows and
+one full macOS run on the identical tree. Run the existing Windows ARM64
+probe within its documented scope. A cross-build alone cannot replace a live
+host test. Avoid cancelling an earlier candidate's full run by sharing its
+workflow concurrency group.
+
+| Evidence | Passing condition |
+| --- | --- |
+| Source and negative tests | Formatting, compiler discovery, rejection corpus, runtime traps, documentation examples and five showcase programs pass. New portable fixtures agree on interpreter, native, Clang Wasm and Direct Wasm. |
+| Host coverage | Every newly promised operation has an execution test on its stated hosts. Record exclusions by operation, platform and reason. A skipped required test blocks release even when CI is green. |
+| Runtime and compiler | Existing sanitizer, ownership, lockfile, fresh-build, reuse and instruction gates pass. Each new feature has a workload and an unused-feature comparison. |
+| Publication | Attach tested tree ID, workflow links, tool versions, skip list and count reports. Resolve all batch exits, update SPEC, README, support matrix and checklist in the same promotion. |
+
+A failed requirement reopens its owning batch. Do not lower a threshold,
+silently remove an engine or add unrelated features to get a green release.
+Retain existing behavior behind the previous opt-in path until the replacement
+passes. Preserve one-command local checks in [AGENTS.md](../../AGENTS.md).
+
+### Batch record
+
+Copy this record into each promotion. The integrator verifies that the
+candidate and tested trees match before reporting completion.
+
+| Record | Required value |
+| --- | --- |
+| Identity | Base SHA, nightly SHA, PR head, tree ID, compiler and runner versions |
+| Scope | Batch and row, previous behavior, implementation, explicitly deferred items |
+| Semantics | Passing fixture, rejecting or trapping control, all engine results |
+| Host | OS, architecture, grants, worker or cancellation evidence and any exclusions |
+| Costs | Workload, baseline and candidate counts, threshold, unused-feature comparison |
+| Outcome | Local logs, CI links, remaining failure or merged SHA, next unblocked row |
+
+For a targeted local check, run the matching suites from the repository root.
+Use the normal CI toolchain and retain the output per batch.
+
+```sh
+python3 -m unittest discover -s tests -p 'test_task_scope.py'
+python3 -m unittest discover -s tests -p 'test_worker_grant_parity.py'
+python3 -m unittest discover -s tests -p 'test_ir_verify.py'
+python3 -m unittest discover -s tests -p 'test_doc_tests.py'
+./crank test docs --docs
+./crank test SPEC.md --docs
+```
+
+These smoke tests cover existing behavior. Each row also needs the new
+positive and negative fixtures described above before it can close.
+
+## After the language release
+
+**A. Performance.** Pin the release as baseline. Run the same inputs and
+verify identical output before comparing costs. Collect native retired
+instructions and paired wall times against C on each workload. Preserve
+the [roadmap target](../../ROADMAP.md#performance) of at most 1.0 times C
+on both metrics per workload. Publish raw results, dispersion, compiler
+versions, hardware, flags and outliers. Rerun inconclusive timings on a
+quiet machine. Track Direct versus Clang Wasm, compiler throughput, startup,
+peak memory, code size and competitor workloads separately. A geometric
+mean cannot erase a failing row. Keep the standing correctness gates.
+
+**F. Self-hosting.** After A and the original checklist pass, freeze a
+reference Python compiler and corpus. Start with the [lexer](../internals/selfhost-lexer.md)
+and [parser](../internals/selfhost-parser.md). Prototype indexed tokens,
+source spans, per-module arenas and generation-checked IDs for reused slots.
+Compare memory, build time and incremental invalidation before choosing
+the layout. Migrate checking, lowering and emitters one stage at a time.
+Compare diagnostics, IR and artifacts with Python. Require reproducible
+successive bootstrap stages before changing the default. Keep a dependency
+inventory, a documented bootstrap path and the existing external Clang route.
+A standalone assembler, linker and dependency-free native toolchain are
+outside this release.

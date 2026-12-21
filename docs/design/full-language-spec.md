@@ -1,0 +1,204 @@
+# Proposed language and verification rules
+
+**Draft for review.** [SPEC.md](../../SPEC.md) remains authoritative.
+Except where marked current, the spelling and behavior below are proposals.
+Do not teach them as accepted syntax or assign diagnostic numbers until the
+corresponding compiler, tooling and negative tests land together. The
+[delivery plan](full-language.md) defines the order of implementation.
+
+## Scoped teams
+
+Current Crank already has scoped tasks, an executor capability, runtime-sized
+work batches, host teams and opt-in Node workers. The proposed addition is
+a reusable team that a Crank function can borrow inside a task scope.
+
+- Create a team from the enclosing executor and caller-owned storage. The
+  requested width includes the caller and cannot exceed its budget. No new
+  host token, ambient allocator or detached thread is created.
+- Submit a bounded batch of disjoint inputs and result slots. The scope owns
+  one affine pending handle at a time per team. A submission failure leaves
+  all slots untouched. A successful submission holds every loan until join.
+- Join consumes the handle and publishes results in input order. For typed
+  failures, drain admitted work before returning the first failing input in
+  source order. Cancellation stops new claims. Completed work remains
+  observable, and unstarted slots are marked separately. No writes may occur
+  after join. A new submission uses a fresh generation.
+- Scope exit joins outstanding work under the enclosing policy before releasing
+  storage. Reject escaping handles, reuse of consumed handles, overlapping
+  outputs and passing a team to its own workers. Preserve existing trap rules.
+- A sequential executor performs the same logical work without spawning
+  workers. Parallelism changes scheduling, never the required authority.
+  A command explicitly requesting workers must diagnose an unsupported
+  program or host instead of reporting unobserved concurrency.
+
+### Waiting and host resources
+
+Keep the existing single-connection entry point intact. For multiple live
+connections the host supplies an explicit bounded table of grants. Claiming
+a slot yields a single affine connection. Reject a duplicate claim, an
+out-of-range slot or an endpoint outside the grant before opening any new
+resource. Splitting a connection cannot duplicate a direction. The two
+halves must come from the same live generation to reunite. Ordered WASI
+batches retain one live connection at a time.
+
+A suspended operation holds its exclusive loan and stores its continuation
+in caller-provided space. Reserve a slot before any observable I/O. If space
+is unavailable return a typed resource error before consuming bytes. Bind
+completion to the operation, handle identity and generation. A late wakeup
+for a retired generation has no authority over a reused slot.
+
+Recheck cancellation and the original monotonic deadline at each retry.
+Account for bytes already transferred exactly once. A completed transfer
+wins over a simultaneous cancellation. If no transfer completed and both
+cancellation and expiry are observed together, report cancellation. Join
+drains pending OS completions before memory reuse. A synchronous regular-file
+call can finish late. The API must report this limitation. Never switch to a
+different file, resolve an ungranted name or open a replacement connection
+on retry. Keep socket batches explicitly ordered and bounded by host grants.
+
+## Function contracts
+
+Proposed signature suffixes appear after the existing return, context and
+constraint clauses and before the body, in this order.
+
+```ebnf
+verification = [effect-limit] {precondition} {postcondition} ;
+effect-limit = "effects" "(" [effect-name {"," effect-name}] ")" ;
+precondition = "requires" "{" predicate "}" ;
+postcondition = "ensures" "{" predicate "}" ;
+```
+
+These words are contextual here. Existing identifiers and declarations
+without suffixes retain their current meaning. For the first implementation
+accept matching integer types, boolean literals, immutable scalar parameters,
+immutable slice lengths, comparisons and short-circuit conjunctions. Allow
+`result` only for a successful scalar return in a postcondition. Diagnose an
+ambiguous binding. Exclude calls, indexing, user-defined operators, mutable
+observations, allocation, casts, quantifiers and arithmetic in predicates.
+Use `index < buf.len` for a `usize` index. A signed lower bound needs its
+own evidence. Never silently convert a signed value to an unsigned length.
+
+1. Check operands, moves and loans normally. Evaluate arguments once using
+   existing evaluation order. At callee entry, check preconditions in
+   declaration order before executing the body. Public, exported and
+   indirect entries require the same protection as internal calls.
+2. On each successful exit, compute the return value once, perform normal
+   exit cleanup, then check postconditions before making the result visible.
+   Preserve immutable input facts needed at that point. A typed error bypasses
+   success postconditions. A trap follows existing non-unwinding semantics.
+3. A false predicate traps at its source range in every build mode. Preserve
+   an unproved check. A no-trap profile rejects any remaining possible trap.
+   Fuzz both satisfying inputs and violating inputs with expected traps.
+4. Only a dominating enforced predicate or a proof valid on **all** incoming
+   paths supplies an optimization fact. Do not remove the last enforcing
+   check by assuming its own conclusion. Keep checks for untrusted foreign
+   results. Invalidate affected facts after mutation, alias writes, moves
+   and unknown calls. Intersect known predicates at joins and widen numeric
+   ranges to cover every predecessor. Discard precision at a loop if a
+   bounded analysis cannot establish an invariant.
+5. The first release uses length and integer facts for bounds. Overflow
+   elimination needs a separate proof for the operation and its exact width.
+   Preserve widening, wrapping and trap semantics. Report the reason for
+   each retained or removed check, including the origin of any contract fact.
+
+Start with direct, concrete Crank functions. Reject clauses on foreign
+declarations, trait slots and unsupported generic forms until their calling
+and substitution rules are specified. If an annotated concrete implementation
+is reached indirectly, preserve its checks inside the implementation.
+
+### Effect limits
+
+Current [effect reports](../reference/function-effects.md) are conservative
+observations. The proposal treats an explicit list as a maximum permitted
+set. Omission retains inference. An empty list requires proof of absence of
+all tracked effects. Names correspond to the existing state, I/O, allocation,
+release, allocator mutation, foreign, trap and divergence categories. An
+unknown effect fails a restricted declaration. These checks do not prove
+termination or rule out resource exhaustion.
+
+Compute the transitive union across reachable calls, recursive components,
+implicit cleanup and contract checks. For an indirect call include every
+possible target or report unknown. A generic instance must satisfy its limit
+after specialization. A trait implementation may narrow an allowed set.
+A limit cannot create a capability, waive a loan check or authorize a worker
+operation. A possible contract failure counts as a trap. Report the originating
+operation and a call chain in JSON and text. Preserve source permissions and
+the existing `--no-trap` checks independently.
+
+## Verified documentation
+
+**Current behavior.** [documentation tests](../../crank_lang/tooling/doc_tests.py)
+already run `crk test` examples in Markdown and `///` comments, including
+`crk test no-run` and expected output. Keep ordinary fragments and legacy
+examples unchanged. A plain fence never gains executable meaning by accident.
+
+**Proposal.** Opt in with `/// @verified` on an item or `//! @verified`
+at module start. A contiguous checked item block must immediately precede
+one top-level declaration, including its modifiers. Reject checked blocks
+on local bindings, empty blocks, dangling blocks, a blank line before the
+item and misplaced module headers. Preserve ordinary `//` handling. No new
+block-comment syntax is required.
+
+| Form outside code spans and fences | Resolution |
+| --- | --- |
+| `[Ticket]` or `[Price.cents]` | Resolve a visible declaration or member in the item's module. A missing, ambiguous or inaccessible name fails at the link. Respect Markdown links and escapes. |
+| `{MAX_BATCH}` | Resolve a named compile-time scalar or string constant. Use deterministic rendering without executing guest code. Reject runtime values and expressions outside this subset. |
+| `\[` and `\{` | Render a literal opening delimiter. |
+| `@requires` or `@ensures` | Optional checked mirror of a signature clause. Resolve the same operand identities and compare normalized predicates. A missing or mismatched clause fails. A comment alone can never constrain a caller or authorize elision. |
+
+Capture contiguous comment text and source spans before discarding trivia.
+Keep a side table keyed by declaration identity. Check links after import
+and member resolution. Preserve the file, one-based line and column and
+zero-based UTF-8 byte offset through extraction. Test non-ASCII text, CRLF,
+escaped delimiters, refactoring, formatting, duplicate names and stale
+incremental caches. Reserve new diagnostic IDs in the registry. E310–E312
+already classify typed-error diagnostics.
+
+Run link and constant validation in `check` and `build`. Use the existing
+example runner for `test --docs`, including negative cases for permissions.
+Make `verify` collect checked examples once under stable file, declaration
+and ordinal IDs. Feed runnable examples through all four engines. Compile-only
+examples must remain compile-only. No implicit grants, dummy host, production
+test symbols or guest allocations. A proposed `doc --json` view reports
+resolved links, rendered constants, source spans and test IDs without
+executing examples. Documentation-only edits may change diagnostics, source
+maps and cache metadata. Compare normalized executable content and imports
+when testing zero runtime cost.
+
+## IR semantics and verification
+
+Current [lowering](../../crank_lang/ir/ir.py) already invokes the
+[structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory
+checks enabled. Proposed `--verify-ir` adds read-only checks to applicable
+boundaries. Crank's concrete IR uses typed nodes. Do not impose SSA dominance
+or phi-node rules on representations that do not contain them.
+
+| Boundary | Invariant to check | Deliberate negative fixture |
+| --- | --- | --- |
+| Resolved source to concrete instances | Each use has one binding, the expected type and an origin. Calls agree with instantiated parameter modes and error types. | Change a callee argument type or leave an unresolved instance. |
+| Ownership and cleanup lowering | Preserve move state, outstanding loans, ordered exit actions and task joins in explicit validation metadata before erasing source facts. | Delete a join or duplicate a cleanup on one typed-error edge. |
+| Control-flow or proof rewrite | Preserve side-effect order, short-circuiting, trap locations and reachable exits. A removed check must cite a dominating guard, stable operands and a valid range. | Mutate a bound between guard and use or remove one predecessor guard. |
+| Pruning, inlining and backend preparation | All retained calls, task tables and debug references point to live definitions. Carrier layout, alignment, stack ownership and source ranges match the selected target. | Retain a dead task ID or select an out-of-range Wasm local. |
+
+Report the first failing pass, function, target, invariant and original
+span via the internal diagnostic path. Stop before publishing code or a
+cache entry. Check fresh and reused IR. Verification must leave successful
+code generation unchanged. If a stage lacks required validation metadata,
+report the missing evidence. A valid final tree alone cannot establish
+that earlier ownership decisions were preserved.
+
+## Code generation budgets
+
+Use test-only directives in designated fixtures. Proposed examples are
+`// codegen: native function=lookup bounds==0` and
+`// codegen: direct-wasm function=lookup locals<=4`. Resolve exactly one
+specialization and name the profile and target in the recorded result.
+Pin tool versions for LLVM text or assembly checks. Normalize line endings.
+A missing function, metric or requested backend is an error.
+
+Count surviving native bounds sites after lowering and declared local
+slots in the final Direct Wasm function, excluding parameters. Test both a
+passing and deliberately failing budget. Distinguish potential allocation
+effects from executed allocations. Defer allocation counts until instrumented
+execution can identify the workload and allocator. Keep wall time outside
+source assertions. Existing workload count gates still apply independently.
