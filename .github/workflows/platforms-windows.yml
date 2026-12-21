@@ -64,6 +64,29 @@ jobs:
         if: matrix.part == 'focused'
         timeout-minutes: 30
         run: python -m scripts.ci_windows_focus
+      - name: Node worker directory grants
+        if: matrix.part == 'units' && matrix.shard == 0
+        shell: pwsh
+        run: |
+          $version = '24.11.1'
+          if ((node -p "process.versions.node") -ne $version) { throw 'Node SDK version mismatch' }
+          $sdk = Join-Path $env:RUNNER_TEMP 'crank-node-sdk'
+          New-Item -ItemType Directory -Path $sdk | Out-Null
+          $archive = Join-Path $sdk "node-v$version-headers.tar.gz"
+          $library = Join-Path $sdk 'node.lib'
+          Invoke-WebRequest "https://nodejs.org/dist/v$version/node-v$version-headers.tar.gz" -OutFile $archive
+          Invoke-WebRequest "https://nodejs.org/dist/v$version/win-x64/node.lib" -OutFile $library
+          if ((Get-FileHash $archive).Hash -ne '865b1da01e764066d207f5a14b41e2593e03fd43fcce60a5ac0a9a6d2822fedb') { throw 'Bad Node SDK header checksum' }
+          if ((Get-FileHash $library).Hash -ne '51dd3a17e843d5b9434a651888927067e6a5f4ae9ade5f57d8394fb0a33cc80a') { throw 'Bad Node SDK library checksum' }
+          tar -xf $archive -C $sdk
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $headers = Join-Path $sdk "node-v$version/include/node"
+          $addon = Join-Path $sdk 'crank-node-dir.node'
+          clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -fms-runtime-lib=dll -shared -O2 "-I$headers" runtime/js/wasm-node-dir.c $library -lkernel32 -o $addon
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CRANK_NODE_DIR_ADDON = $addon
+          python -m unittest discover -s tests -p test_worker_grant_parity.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       # A test that hangs is killed by the step limit, before the job limit, so
       # the report step still runs; faulthandler prints the hung test's stack.

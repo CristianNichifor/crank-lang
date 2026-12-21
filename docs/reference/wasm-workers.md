@@ -182,8 +182,8 @@ This pair produces `[1,1]` with the default of one worker.
 ### Other I/O grants
 
 Both backends support regular-file read and stream grants on Linux, macOS,
-and Windows. Directory grants require Linux or macOS. Repeat a path flag
-for each path the program needs. Use `--write-dir` to create writable files beneath
+and Windows. Directory grants use the [Node directory addon](../../HOST-ABI.md#node-directory-support-on-macos-and-windows)
+on Windows and macOS. Repeat a path flag for each path the program needs. Use `--write-dir` to create writable files beneath
 a granted directory. `fs.open_path` always returns a read-only handle.
 The [concurrent write example](../../tests/fixtures/wasm-worker-file-writes.crk)
 uses separate files and buffers. The runner checks each file handle and

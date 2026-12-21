@@ -360,7 +360,7 @@ does not run on these aborts; discard the instance if abandoned heap allocations
 must be reclaimed. The adapter is a host programming contract, not isolation from
 an embedding application that already has access to guest memory.
 
-### Node directory support on macOS
+### Node directory support on macOS and Windows
 
 The Node adapter in `runtime/js/wasm-node-files.mjs` walks Linux directories via
 `/proc/self/fd`. On macOS, enable descriptor-relative operations by building
@@ -382,6 +382,24 @@ removing the build. The runtime never invokes a compiler. An invalid configured
 addon fails to load. The addon shares the native backend's `openat` walk,
 no-follow checks and directory listings. It keeps the original descriptor
 even if a directory is moved.
+
+Windows hosted Wasm workers use the same opt-in addon. Build with the Node
+headers and the Windows `node.lib` for the installed Node version and
+architecture, using a Visual Studio developer shell. For example, with
+`$nodeInclude` and `$nodeLib` pointing to the SDK's include directory and
+import library:
+
+```powershell
+$addon = Join-Path $env:TEMP 'crank-node-dir.node'
+clang -fuse-ld=lld -fms-runtime-lib=dll -shared -O2 "-I$nodeInclude" runtime/js/wasm-node-dir.c $nodeLib -lkernel32 -o $addon
+$env:CRANK_NODE_DIR_ADDON = $addon
+```
+
+The Windows bridge uses the native handle-relative directory walk. It
+rejects junctions and other reparse points inside the grant, and verifies
+complete held file identities for worker dispatch. Directory sync returns
+`SyncUnsupported`. The held directory may prevent rename or deletion until
+the Wasm invocation releases it.
 
 With no addon configured, macOS supports single file names under the
 working-directory grant (`-1`) for opens, creation and unlink. It uses
