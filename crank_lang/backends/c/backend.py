@@ -3301,13 +3301,14 @@ class CBackend(NativeBoundsFacts):
             return self.runtime_text("c_process_windows_prelude.h") + "\n" + self.runtime_text("c_task_file_windows.h")
         return self.runtime_text("c_task_file_identity.h")
 
-    def task_file_groups(self, fn):
-        groups = self._candidate_file_groups(fn)
-        if not self.windows_files: return groups
-        from crank_lang.semantics.task_io import windows_file_group
-        return {key: group for key, group in groups.items() if windows_file_group(group, self.ir)}
+    def task_file_cancel_runtime(self):
+        if self.windows_files:
+            return ("\n#define UNI_TASK_WIN_PIPE 1\n#define UNI_TASK_WIN_FILE_DEADLINES 1\n"
+                    + self.runtime_text("c_process_windows_prelude.h")
+                    + "\n" + self.runtime_text("c_cancel_windows_pipe.h"))
+        return "\n" + self.runtime_text("c_cancel_file_read.h")
 
-    def _candidate_file_groups(self, fn):
+    def task_file_groups(self, fn):
         if self.parallel_io:
             from crank_lang.semantics.task_io import native_io_groups
             return native_io_groups(fn.children, self.ir)
@@ -4070,7 +4071,9 @@ class CBackend(NativeBoundsFacts):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
-            if getattr(self, "reads_at", False): header = "#define UNI_FILE_AT 1\n" + header
+            if getattr(self, "reads_at", False):
+                header = "#define UNI_FILE_AT 1\n" + header
+                header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n"
             header += "\n" + self.runtime_text("c_files_runtime.h")
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
@@ -4080,8 +4083,7 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
             raise ValueError("--parallel-io requires 2 to 32 adjacent direct file operations "
-                             "in a parallel join_all scope with implicit joins"
-                             + (" (Windows requires a group of direct fs.read calls)" if self.windows_files else ""))
+                             "in a parallel join_all scope with implicit joins")
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
                              "in a top-level parallel join_all scope with implicit joins")
@@ -4095,7 +4097,7 @@ class CBackend(NativeBoundsFacts):
                        for body in bodies):
                 raise ValueError("--file-read-deadlines requires a time.cancel_after scope with one implicitly joined "
                                  "task forwarding fs.read or fs.read_at")
-            header += "\n" + self.runtime_text("c_cancel_file_read.h")
+            header += self.task_file_cancel_runtime()
             header += "\n" + self.runtime_text("c_task_file_cancel.h")
         elif has_pair or has_group or has_single:
             # Keep source without eligible file calls unchanged, including on an emitted-body
@@ -4114,7 +4116,7 @@ class CBackend(NativeBoundsFacts):
                     from crank_lang.semantics.task_file_candidates import MAX_FILE_READS as limit
                 header += f"#define UNI_TASK_FILE_LIMIT {limit}\n"
             if self.task_file_cancel_experiment:
-                header += "\n" + self.runtime_text("c_cancel_file_read.h")
+                header += self.task_file_cancel_runtime()
             if has_single:
                 # The Windows adapter borrows a synchronous byte pipe. Keep
                 # pair dispatch disabled even in a module with both shapes.
@@ -4560,15 +4562,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         reject_kernel_atomics(emitter.ir)
     emitter.memory_limit = memory_limit
     if file_read_deadlines:
-        if sys.platform not in ("linux", "darwin"):
-            raise ValueError("--file-read-deadlines requires Linux or macOS")
+        if sys.platform not in ("linux", "darwin", "win32"):
+            raise ValueError("--file-read-deadlines requires Linux, macOS or Windows")
+        emitter.windows_files = sys.platform == "win32"
         emitter.file_read_deadlines = True
         emitter.task_file_cancel_experiment = True
         emitter.task_file_pair_experiment = False
     if file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
-        if sys.platform == "win32" and parallel_write_threads is not None:
-            raise ValueError("--parallel-file-writes requires Linux or macOS")
         if sys.platform not in ("linux", "darwin", "win32"):
             raise ValueError(f"{file_flag} requires Linux, macOS or Windows")
         emitter.windows_files = sys.platform == "win32"

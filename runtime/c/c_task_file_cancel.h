@@ -18,9 +18,9 @@ typedef struct {
 #else
     const uni_cancel_read_wake *wake;
     const struct timespec *deadline;
+#endif
 #if UNI_TASK_FILE_PAIR_ENABLED
     uni_i64 group_deadline; /* snapshot for caller-side identity checks */
-#endif
 #endif
     int results[UNI_TASK_FILE_LIMIT];
     int stopped;  /* written by the caller before dispatch, then read-only */
@@ -56,6 +56,14 @@ static inline int uni_task_file_limit(const struct timespec **deadline, struct t
     return 0;
 }
 
+#else
+static inline const uint64_t *uni_task_windows_limit(const uint64_t *host, uint64_t *scope,
+                                                     uni_i64 limit) {
+    *scope = (uint64_t)limit;
+    return limit > 0 && (!host || *scope < *host) ? scope : host;
+}
+#endif
+
 #if UNI_TASK_FILE_PAIR_ENABLED
 /* The public flag supplies only a scope deadline. The caller restores
    its previous control after all results are published, before any join
@@ -72,10 +80,17 @@ static inline int uni_task_file_guard_stopped(void) {
     uni_task_file_control *control = uni_task_file_requested;
     if (!control) return 0;
     if (!control->stopped) {
+#ifdef UNI_TASK_WIN_PIPE
+        DWORD delay;
+        uint64_t scope;
+        const uint64_t *deadline = uni_task_windows_limit(control->deadline, &scope, control->group_deadline);
+        control->stopped = uni_win_pipe_check(control->wake, deadline, &delay);
+#else
         const struct timespec *deadline = control->deadline;
         struct timespec scope;
         control->stopped = uni_task_file_limit(&deadline, &scope, control->group_deadline);
         if (!control->stopped) control->stopped = uni_cancel_read_check(control->wake, deadline);
+#endif
     }
     return control->stopped;
 }
@@ -92,17 +107,24 @@ static inline uni_u8 uni_task_file_prepare(uni_task_file_slot **slots, unsigned 
     for (unsigned i = 0; i < count; ++i) *slots[i] = (uni_task_file_slot){control, i, control->group_deadline};
     /* Public groups borrow only the Crank deadline. Private host groups
        still require their own valid wake, even with a scope deadline. */
-    control->stopped = !scope_only && (!control->wake || control->wake->descriptor < 0)
+    control->stopped = !scope_only && (!control->wake
+#ifdef UNI_TASK_WIN_PIPE
+        || control->wake == INVALID_HANDLE_VALUE
+#else
+        || control->wake->descriptor < 0
+#endif
+        )
         ? UNI_CANCEL_READ_FAILED : 0;
     return uni_task_file_guard_stopped() ? 0 : executor;
 }
 #endif
 
-#else
-/* Only for an exclusively read, synchronous byte pipe. Borrow the exact
+#ifdef UNI_TASK_WIN_PIPE
+/* Only for an exclusively read, synchronous byte pipe or local disk file. Borrow the exact
    handle behind the binary CRT descriptor and leave ownership with fs. */
 static inline int uni_task_windows_input(uni_task_file_slot slot, uni_i32 file,
-                                         uni_u8 *data, uni_u64 capacity) {
+                                         uni_u8 *data, uni_u64 capacity, const uni_u64 *at) {
+    if (slot.control->stopped) return slot.control->stopped;
     if (file < 0) return UNI_CANCEL_READ_FAILED;
 #ifdef _MSC_VER
     _invalid_parameter_handler previous = _set_thread_local_invalid_parameter_handler(uni_kind_invalid_parameter);
@@ -112,11 +134,29 @@ static inline int uni_task_windows_input(uni_task_file_slot slot, uni_i32 file,
     _set_thread_local_invalid_parameter_handler(previous);
 #endif
     if (raw == -1 || raw == -2) return UNI_CANCEL_READ_FAILED;
-    const uint64_t *deadline = slot.control->deadline;
-    uint64_t scope = (uint64_t)slot.scope_deadline;
-    if (slot.scope_deadline > 0 && (!deadline || scope < *deadline)) deadline = &scope;
-    return uni_win_pipe_read_until(slot.control->wake, (HANDLE)raw, data,
-        capacity > 0x40000000ULL ? 0x40000000u : (uint32_t)capacity, deadline);
+    uint64_t scope;
+    const uint64_t *deadline = uni_task_windows_limit(slot.control->deadline, &scope, slot.scope_deadline);
+    HANDLE handle = (HANDLE)raw;
+    DWORD amount = capacity > 0x40000000ULL ? 0x40000000u : (DWORD)capacity;
+#ifdef UNI_TASK_WIN_FILE_DEADLINES
+    DWORD delay;
+    int stopped = uni_win_pipe_check(slot.control->wake, deadline, &delay);
+    if (stopped) return stopped;
+    if (GetFileType(handle) == FILE_TYPE_DISK) {
+        FILE_STANDARD_INFO info;
+        if (!GetFileInformationByHandleEx(handle, FileStandardInfo, &info, sizeof info) ||
+            info.Directory || info.DeletePending) return UNI_CANCEL_READ_FAILED;
+        stopped = uni_win_pipe_check(slot.control->wake, deadline, &delay);
+        if (stopped) return stopped;
+        /* Once a synchronous regular-file read starts, report its result. */
+#ifdef UNI_FILE_AT
+        if (at) return uni_file_read_at(file, data, amount, *at);
+#endif
+        return uni_file_read_some(file, data, amount);
+    }
+#endif
+    return at ? UNI_CANCEL_READ_FAILED :
+        uni_win_pipe_read_until(slot.control->wake, handle, data, amount, deadline);
 }
 #endif
 
@@ -129,7 +169,7 @@ static inline int uni_task_file_input(uni_i32 file, uni_u8 *data, uni_u64 capaci
         return uni_file_read_some(file, data, capacity);
     }
 #ifdef UNI_TASK_WIN_PIPE
-    int count = at ? UNI_CANCEL_READ_FAILED : uni_task_windows_input(slot, file, data, capacity);
+    int count = uni_task_windows_input(slot, file, data, capacity, at);
 #else
     uint64_t offset = at ? *at : 0;
     const struct timespec *deadline = slot.control->deadline;

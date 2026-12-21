@@ -203,12 +203,6 @@ static void uni_kind_invalid_parameter(const wchar_t *expression, const wchar_t 
 }
 #endif
 #ifdef UNI_FILE_AT
-#ifdef _WIN32
-/* Match kernel32 without bringing windows.h macros into generated C. */
-__declspec(dllimport) unsigned long __stdcall GetFileType(void *);
-__declspec(dllimport) void *__stdcall ReOpenFile(void *,unsigned long,unsigned long,unsigned long);
-__declspec(dllimport) int __stdcall CloseHandle(void *);
-#endif
 /* The same from a position, which leaves that of uni_file_input alone. */
 static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u64 at) {
     if (at>>63) return -1;
@@ -222,15 +216,21 @@ static int uni_file_input_at(uni_i32 file, uni_u8 *data, uni_u32 capacity, uni_u
 #ifdef _MSC_VER
     _set_thread_local_invalid_parameter_handler(previous);
 #endif
-    if (raw==-1 || raw==-2 || GetFileType((void *)raw)!=1) return -1; /* FILE_TYPE_DISK */
-    /* A duplicate would share the cursor. ReOpenFile gives the held object
-       an independent cursor, GENERIC_READ, and share read/write/delete. */
-    void *reopened=ReOpenFile((void *)raw,0x80000000UL,7,0);
-    if (reopened==(void *)(intptr_t)-1) return -1;
-    int temporary=_open_osfhandle((intptr_t)reopened,_O_RDONLY|_O_BINARY);
-    if (temporary<0) { CloseHandle(reopened); return -1; }
-    int got=_lseeki64(temporary,(long long)at,0)<0 ? -1 : uni_file_input(temporary,data,capacity);
-    return _close(temporary) ? -1 : got;
+    if (raw==-1 || raw==-2 || GetFileType((HANDLE)raw)!=FILE_TYPE_DISK) return -1;
+    /* Reopen the held object for an independent cursor. Use the handle
+       directly so parallel reads do not compete for CRT descriptors. */
+    HANDLE reopened=ReOpenFile((HANDLE)raw, GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+    if (reopened==INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER position;
+    position.QuadPart=(LONGLONG)at;
+    DWORD count=0;
+    int got=-1;
+    if (SetFilePointerEx(reopened, position, NULL, FILE_BEGIN)) {
+        if (!capacity || ReadFile(reopened, data, capacity, &count, NULL)) got=(int)count;
+        else if (GetLastError()==ERROR_HANDLE_EOF) got=0;
+    }
+    return CloseHandle(reopened) ? got : -1;
 #else
     long count;
     do count=(long)pread(file,data,capacity,(off_t)at); while (count<0 && errno==EINTR);

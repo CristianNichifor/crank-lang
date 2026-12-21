@@ -14,26 +14,25 @@ def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadl
         body = ir.functions[name].children
         companions = {}
         if explain_file_pairs or (experimental_file_pairs and not write_groups and not io_groups):
-            companions = _file_companions(body, ir, deadline_group, windows_files)
-        if not windows_files and (explain_file_pairs or write_groups):
+            companions = _file_companions(body, ir, deadline_group)
+        if explain_file_pairs or write_groups:
             from crank_lang.semantics.task_file_writes import native_file_write_groups
             for group in native_file_write_groups(body, ir).values():
                 for write in group[1:]:
                     peers = [peer for peer in group[1:] if peer is not write]
-                    companions[write.attrs["binding"]] = ("write", False, False, peers)
+                    companions[write.attrs["binding"]] = ("write", False, peers)
         candidates = _io_candidates(body, ir, windows_files) if io_groups or explain_file_pairs else {}
         _block(body, name, found, ir, companions, explain_file_pairs, candidates, windows_files)
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
 
 
-def _file_condition(flag, rights, windows_files, windows_eligible):
-    hosts = "Linux or macOS"
+def _file_condition(flag, rights, windows_files):
+    hosts = "Linux, macOS or Windows"
     identity = "device and inode"
     win_identity = "volume serial and 128-bit file ID on exclusive stable synchronous local binary files"
     if windows_files:
         hosts, identity = "Windows", win_identity
-    elif windows_eligible:
-        hosts = "Linux, macOS or Windows"
+    else:
         identity += " or, on Windows, " + win_identity
     return (f"{flag}, hosted {hosts} with at least two threads, enabled executor, no memory limit, "
             f"{rights}, distinct regular held files verified by {identity}, available worker")
@@ -41,14 +40,12 @@ def _file_condition(flag, rights, windows_files, windows_eligible):
 
 def _io_candidates(body, ir, windows_files):
     """Describe full groups using the same checked spawns as native lowering."""
-    from crank_lang.semantics.task_io import io_operation, native_io_groups, windows_file_group
+    from crank_lang.semantics.task_io import io_operation, native_io_groups
     candidates = {}
     for group in native_io_groups(body, ir).values():
-        windows_eligible = windows_file_group(group, ir)
-        if windows_files and not windows_eligible: continue
         spawns = group[1:]
         operations = [io_operation(node, ir) for node in spawns]
-        condition = _file_condition("--parallel-io", "required rights on each handle", windows_files, windows_eligible)
+        condition = _file_condition("--parallel-io", "required rights on each handle", windows_files)
         if any(op in ("write", "sync") for op in operations):
             condition += ", exclusive files, independent storage budgets, unobservable inter-file order"
         for spawn, op in zip(spawns, operations):
@@ -62,12 +59,9 @@ def _io_candidates(body, ir, windows_files):
     return candidates
 
 
-def _file_companions(body, ir, deadline_group, windows_files):
-    from crank_lang.semantics.task_io import windows_file_group
+def _file_companions(body, ir, deadline_group):
     companions = {}
     for group in native_file_read_groups(body, ir, deadline_group=deadline_group).values():
-        windows_eligible = windows_file_group(group, ir)
-        if windows_files and not windows_eligible: continue
         # The optional native deadline query returns the same spawns with
         # a clock and error mapping. Ordinary read groups are bare tuples.
         deadline = not isinstance(group, tuple)
@@ -75,7 +69,7 @@ def _file_companions(body, ir, deadline_group, windows_files):
         # Handles are scoped, so different groups may reuse the same names.
         for read in reads:
             peers = [peer for peer in reads if peer is not read]
-            companions[read.attrs["binding"]] = ("read", deadline, windows_eligible, peers)
+            companions[read.attrs["binding"]] = ("read", deadline, peers)
     return companions
 
 
@@ -95,7 +89,7 @@ def _block(body, function, found, ir, companions, explain_file_pairs, candidates
             reads = _file_read(node.children[0], ir)
             if reads is not None: entry["file_read"] = reads
             if companions and node.attrs.get("binding") in companions:
-                action, deadline, windows_eligible, peers = companions[node.attrs["binding"]]
+                action, deadline, peers = companions[node.attrs["binding"]]
                 if len(peers) == 1:
                     candidate = {"kind": f"guarded_file_{action}_pair", "companion": peers[0].value,
                                  "companion_line": peers[0].token.line}
@@ -105,7 +99,7 @@ def _block(body, function, found, ir, companions, explain_file_pairs, candidates
                                  "companions": [{"task": peer.value, "line": peer.token.line} for peer in peers]}
                     handles = "all"
                 candidate["condition"] = _file_condition(
-                    f"--parallel-file-{action}s", f"{action} rights on {handles} handles", windows_files, windows_eligible)
+                    f"--parallel-file-{action}s", f"{action} rights on {handles} handles", windows_files)
                 if action == "write":
                     candidate["condition"] += ", exclusive files, independent storage budgets, unobservable inter-file order"
                 if deadline:

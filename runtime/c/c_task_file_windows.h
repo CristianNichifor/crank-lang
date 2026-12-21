@@ -43,6 +43,9 @@ static inline int uni_task_files_distinct(const int *files, unsigned count) {
     FILE_ID_INFO ids[UNI_TASK_FILE_LIMIT];
     int distinct = 1;
     for (unsigned i = 0; i < count && distinct; ++i) {
+#ifdef UNI_TASK_FILE_CANCEL_ENABLED
+        if (i && uni_task_file_guard_stopped()) { distinct = 0; break; }
+#endif
         if (!uni_task_win_disk_id(files[i], &ids[i])) { distinct = 0; break; }
         for (unsigned j = 0; j < i; ++j)
             if (ids[i].VolumeSerialNumber == ids[j].VolumeSerialNumber &&

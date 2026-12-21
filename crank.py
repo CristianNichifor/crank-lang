@@ -552,21 +552,21 @@ def run_command(folders):
     s.add_argument("--borrowed-dispatch", action="append", metavar="TRAIT=RECORD[,RECORD...]",
                    help="Use indirect borrowed trait calls for the selected plain records (repeat for another trait)")
     s.add_argument("--file-read-deadlines", action="store_true",
-                   help="Apply time.cancel_after to one read or, with --parallel-file-reads, a group of 2 to 8 on hosted native Linux or macOS. Requires exclusive FIFO read access")
+                   help="Apply time.cancel_after to one read or, with --parallel-file-reads, a group of 2 to 8 on hosted native Linux, macOS or Windows. Requires exclusive read access")
     s.add_argument("--parallel-io", action="store_true",
                    help="Allow 2 to 32 adjacent direct fs.read, fs.read_at, fs.sync or fs.write spawns "
                         "(writes take a literal or named []u8 slice) "
-                        "in a parallel join_all scope with implicit joins on hosted native Linux or macOS. "
-                        "Windows supports only fs.read groups on exclusively held synchronous local binary files. "
+                        "in a parallel join_all scope with implicit joins on hosted native Linux, macOS or Windows. "
+                        "Windows requires exclusively held synchronous local binary files. "
                         "Use --threads N (N >= 2). Requires stable regular files for reads, exclusive "
                         "files for writes and syncs, independent storage budgets and unobservable inter-file order")
     s.add_argument("--parallel-file-writes", action="store_true",
-                   help="Allow 2 to 8 independent literal fs.write spawns on hosted native Linux or macOS "
+                   help="Allow 2 to 8 independent literal fs.write spawns on hosted native Linux, macOS or Windows "
                         "with --threads N (N >= 2). Requires exclusive files, independent storage budgets "
                         "and unobservable inter-file order")
     s.add_argument("--parallel-file-reads", action="store_true",
                    help="Allow 2 to 8 independent regular-file reads on hosted native Linux, macOS or Windows "
-                        "with --threads N (N >= 2). Windows supports only fs.read groups on exclusively held "
+                        "with --threads N (N >= 2). Windows requires exclusively held "
                         "synchronous local binary files. Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
