@@ -10,8 +10,10 @@ merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianN
 [#262](https://github.com/CristianNichifor/crank-lang/pull/262) merged as
 `e23101f5` after 34 checks passed. [#263](https://github.com/CristianNichifor/crank-lang/pull/263)
 merged as `5f53196e` and [#264](https://github.com/CristianNichifor/crank-lang/pull/264)
-merged as `208c51d7`. Each passed 35 checks. The [nightly changes](#nightly)
-have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
+merged as `208c51d7`. Each passed 35 checks.
+[#265](https://github.com/CristianNichifor/crank-lang/pull/265) merged as
+`54d657bc`, including experimental Direct Wasm compute workers.
+The [open #266 promotion and staged P0 work](#nightly) have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
 | Capability | Merged through #258 | Added in #259 | Limit at #259 |
@@ -49,10 +51,44 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-This section covers #260 through #264 and newer work on nightly.
-Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
+This section covers merged work through #265, the open
+[#266 promotion](https://github.com/CristianNichifor/crank-lang/pull/266)
+and subsequent staged work. Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
 has exercised scoped teams on a native runner. #264 extends the POSIX scheduler to Windows,
 adds guest requests to the WASI adapter and validates more slice proofs.
+#266 adds Linux and macOS Clang worker file reads, deadline-aware TCP,
+mixed native scheduling and Windows native directory support.
+
+### Staged concurrency
+
+The P0 tree at `d43f6097` adds the following beyond #266:
+
+- Both [Wasm worker backends](../reference/wasm-workers.md) support complete
+  groups of granted regular-file reads, positioned reads, writes, syncs and
+  metadata queries on Linux and macOS. The host checks file identities at
+  dispatch. Directory listing and mutations run on the caller. Writable
+  files are opened under a writable directory grant.
+- A supported inherited stream can run with independent file or compute
+  tasks. [Cancellable operations](../reference/wasm-workers.md#cancellable-file-and-stream-operations)
+  support live monotonic deadlines on supported Linux and macOS pipes and
+  inherited Windows byte pipes. A synchronous regular-file call can
+  outlast a deadline.
+- Native `--parallel-io` can overlap a split TCP read and write with
+  independent file I/O and compute on Linux, macOS and Windows. A failed
+  admission check keeps the group on the caller in source order. The
+  application must allow that order or provide bounded waits.
+
+The [worker CLI tests](../../tests/test_wasm_workers_cli.py) check directory
+listing and metadata submissions on both backends. The
+[worker grant tests](../../tests/test_worker_grant_parity.py) cover simultaneous
+writes and grant confinement. [Cancellation tests](../../tests/test_wasm_worker_io_cancel.py)
+exercise expired operations and supported pipes. The
+[native duplex test](../../tests/test_connected_stream.py) checks that a
+send and file write finish while receive stalls. Linux runtime evidence
+and Windows cross-builds cover different checks. Native macOS and Windows
+runtime validation of the staged tree remains a separate requirement.
+
+### Other changes
 
 - [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
   comparisons and literal offsets against the original typed expressions.
@@ -130,8 +166,8 @@ adds guest requests to the WASI adapter and validates more slice proofs.
   Cancellation stops new claims. Jobs already running finish before the team releases their storage.
 - [Parallel file I/O](../design/threads-and-task-io.md#parallel-file-io)
   supports groups of 2 to 32 direct reads, positioned reads, writes and
-  syncs with `--target native --threads 2 --parallel-io` on hosted Linux
-  and macOS. The host must permit reordering across files and provide
+  syncs with `--target native --threads 2 --parallel-io` on hosted Linux,
+  macOS and Windows. The host must permit reordering across files and provide
   stable inputs, exclusive outputs and independent storage budgets.
   Deadlines require the separate read options.
 - [Guarded writes](../design/threads-and-task-io.md#guarded-writes) require
@@ -143,8 +179,7 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 - [Wasm workers](../reference/wasm-workers.md) accept
   `crank run-wasm-workers FILE --wasm-backend direct`. Clang remains the
   default. Both runners require trusted programs and Node. Both accept
-  explicitly granted files, directories and streams.
-  Both accept floating-point scalars and fields of flat records. The
+  floating-point scalars and fields of flat records. The
   [mixed-precision example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
   checks both widths. Atomics remain integer-only. Ordinary Wasm builds stay sequential.
 - [Grouped read deadlines](../design/threads-and-task-io.md#file-read-deadlines)
@@ -241,7 +276,7 @@ same revision before promoting a change.
 A busy pool must make reclaimed slots available without losing a live task.
 A worker that arrives after its pending ticket timed out must never run it.
 The file tests cover identity, fallback and the private cancellation adapter.
-Reads run on the caller by default. Hosted Linux and macOS
+Reads run on the caller by default. Hosted Linux, macOS and Windows
 builds with `--parallel-file-reads --threads 2 --target native` can schedule
 eligible groups. If the first and last reads alias the same file, the entire
 group must run on the caller in spawn order. Check that each read runs
@@ -253,13 +288,15 @@ error in spawn order propagates. Compare `crank effects` candidates with
 the `guarded_io` entries in `build.json` for a build with `--build-facts`.
 
 For both Wasm runners, check eight workers on groups
-of nine and the single worker used for pairs. For [channels](../reference/sync.md),
+of nine and the single worker used for pairs. Check file overlap,
+directory grants and cancellation on each supported host. For [channels](../reference/sync.md),
 verify ordered delivery after sender cleanup and checked failures on
 closed, full and empty channels.
 
 ```sh
 python3 -m unittest discover -s tests -p 'test_parallel_io*.py'
 python3 -m pytest -rs tests/test_task_file_*.py tests/test_parallel_file_reads_cli.py tests/test_file_read_deadlines_cli.py tests/test_native_parallel.py tests/test_wasm_workers_cli.py
+python3 -m pytest -rs tests/test_stream_workers.py tests/test_wasm_worker_io_cancel.py tests/test_worker_grant_parity.py
 python3 tools/checks/wasm_thread_probe/run.py
 PYTHONPATH=tests python3 -m unittest test_task_file_writes test_parallel_peers test_stream_names
 python3 -m pytest -rs tests/test_direct_wasm_worker_pool.py tests/test_direct_wasm_worker_stack.py

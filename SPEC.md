@@ -4280,26 +4280,29 @@ are integers, floats or booleans. Workers reject nested groups and worker-side
 allocation. The caller has bounded storage for directory paths. Ordinary
 Wasm builds remain sequential.
 
-The Node runners support independent file reads, positioned reads,
-writes and syncs. Use `--read-file PATH` for one read-only open of a
-stable file and `--read-dir PATH` or `--write-dir PATH` for directory
-access. File grants name exact paths and the host rejects duplicate
-preopened file identities. A worker group must have independent file
-handles and disjoint output storage. The host checks file identities
-before dispatch. Directory operations retain the rights of their parent.
+On Linux and macOS, both Node runners support independent file reads,
+positioned reads, writes, syncs and metadata queries. Use `--read-file PATH`
+for one read-only open of a stable file. Use `--read-dir PATH` or
+`--write-dir PATH` for directory access. Open writable files through a
+writable directory grant. Path grants use exact host spellings and the
+host rejects duplicate preopened file identities. Before dispatch, the
+host checks that grouped file handles refer to distinct regular files.
+Groups must have independent loans and disjoint writable storage. The
+caller can list a granted directory with `dir.entries`, and directory
+operations retain the rights of their parent.
 
 `--stdin`, `--stdout` and `--stderr` grant individual streams. A group
-can combine a supported stream call with independent compute work.
-`fs.read_cancellable`, `fs.read_at_cancellable`, `fs.write_cancellable`,
-`io.read_cancellable` and `io.write_stream_cancellable` check a captured
-`task.Cancel` before dispatch. The [worker I/O contract](docs/reference/wasm-workers.md#cancellable-file-and-stream-operations)
+can combine one supported stream call with independent compute and file
+operations where the host supports their grants. `fs.read_cancellable`,
+`fs.read_at_cancellable`, `fs.write_cancellable`, `io.read_cancellable`
+and `io.write_stream_cancellable` check a captured `task.Cancel` before
+starting I/O. The [worker I/O contract](docs/reference/wasm-workers.md#cancellable-file-and-stream-operations)
 describes which waits support live deadlines. A completed prefix of a
 write is never rolled back.
 
 Clang excludes recursion. Direct supports guarded recursion on a separate
 64,512-byte stack per participant. The caller initializes fresh fixed shared
-memory once. Workers start on demand. Only the Clang read groups can pass
-exclusive file loans to workers.
+memory once. Workers start on demand.
 Cancellation tokens carry their value at spawn. Published work is never
 retried. After 65,535 submissions, later groups run on the caller. A worker
 trap, timeout or invalid completion fails the invocation. Its shared memory
@@ -4392,8 +4395,9 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
-- Native `--parallel-io` also accepts [mixed groups](docs/design/threads-and-task-io.md)
-  of adjacent direct network operations, independent file operations and
+- On hosted Linux, macOS and Windows, native `--parallel-io` also accepts
+  [mixed groups](docs/design/threads-and-task-io.md) of adjacent direct
+  network operations, independent file operations and
   eligible computation under `join_all`. Separate `net.Reader` and
   `net.Writer` loans allow concurrent receive and send. The caller runs
   the first network transfer. The pool queues file and compute tasks
