@@ -395,6 +395,7 @@ MAIN_WORKLOADS = (
     ('channel-multi', 'tests/pass/sync-channel-multi.crk', b'', b'42\n'),
     ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),
     ('dyn-mutable', 'tests/pass/dyn-mutable.crk', b'', b'42\n'),
+    ('dyn-record-result', 'tests/pass/dyn-record-result.crk', b'', b'345\n5\n-2\n-3\n5 0\n'),
     ('dyn-nested-record', 'tests/pass/dyn-nested-record.crk', b'', b'73\n-1\n37 0\n'),
     ('dyn-fallible', 'tests/pass/dyn-fallible.crk', b'', b'5\n25\n-2\n-3\n-3\n-7 0\n'),
     ('data-bounds', 'tests/pass/generic-data-bounds.crk', b'', b'Slot(i32).Some(7)\n'),

@@ -2845,10 +2845,10 @@ class Checker(ViewTypes):
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-    def function_value_part(self, ty, generated):
+    def function_value_part(self, ty, *, scalar_only=False):
         if ty.name in FUNCTION_VALUE_SCALARS and ty.elem is None:
             return True
-        if (generated or ty.elem is not None or ty.args or ty.name in self.generics
+        if (scalar_only or ty.elem is not None or ty.args or ty.name in self.generics
                 or ty.name in self.data.applications or ty.name.startswith("@")):
             return False
         record = self.records.get(ty.name)
@@ -2883,12 +2883,13 @@ class Checker(ViewTypes):
             result = ty.elem
             generated = bool(ty.args and ty.args[0].name == ENV_POINTER)
             if generated:
-                # Compiler-generated dispatch slots retain typed error boundaries.
+                # Generated slots flatten their arguments but return records by
+                # value like ordinary functions, retaining typed error boundaries.
                 # Source function values cannot name the erased environment type.
                 while result.name == "error":
                     result = result.elem
-            if (any(not self.function_value_part(p, generated) for p in ty.args)
-                    or not (result == VOID or self.function_value_part(result, generated))):
+            if (any(not self.function_value_part(p, scalar_only=generated) for p in ty.args)
+                    or not (result == VOID or self.function_value_part(result))):
                 self.fail("E711", f"Function type {ty} requires scalars or plain scalar-field records", node,
                           "Pass numbers, bool, or a copyable record with public fields of those types.")
             # A record takes one address in the Wasm ABI, including a leading

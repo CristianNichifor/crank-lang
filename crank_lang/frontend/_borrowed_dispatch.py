@@ -134,8 +134,11 @@ def _validate_target(table, slot, *, source_view=False):
     # result boundary, including outer successes wrapping inner failures.
     while result.name == "error":
         result = result.elem
-    if using or (result != VOID and result.name not in _PLAIN_SCALARS):
-        raise ValueError("borrowed dispatch requires a scalar or void payload without capabilities")
+    valid_result = (checker.function_value_part(result) if source_view
+                    else result.name in _PLAIN_SCALARS)
+    if using or (result != VOID and not valid_result):
+        allowed = "scalar, plain record or void" if source_view else "scalar or void"
+        raise ValueError(f"borrowed dispatch requires a {allowed} payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
         if mutable or readonly or comptime or (ty.name not in _PLAIN_SCALARS
                                                and not (source_view and _view_width(checker, ty))):

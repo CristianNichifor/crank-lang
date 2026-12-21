@@ -41,13 +41,14 @@ def _declare_view(checker, p):
             payload = payload.elem
         widths = [_view_width(checker, a.attrs["type"]) for a in params]
         if (method.attrs["using"] or method.attrs.get("mut_return")
-                or payload != VOID and payload.name not in _PLAIN_SCALARS
+                or payload != VOID and not checker.function_value_part(payload)
                 or not all(widths) or any(a.attrs.get("readonly") or a.attrs["mutable"] for a in params)):
-            checker.fail("E228", "A borrowed trait view requires a method with scalar or plain record arguments and a scalar or void result payload", p)
+            checker.fail("E228", "A borrowed trait view requires a method with scalar or plain record arguments and a scalar, plain scalar-field record or void result payload", p)
         # The Wasm runner accepts at most 1000 parameters, including the
         # environment and a possible hidden typed-result address.
-        if sum(widths) > 998 and any(a.attrs["type"].name not in _PLAIN_SCALARS for a in params):
-            checker.fail("E228", "Borrowed trait record arguments expand beyond 998 scalar parameters", p)
+        if sum(widths) > 998 and (payload.name in checker.records
+                                  or any(a.attrs["type"].name not in _PLAIN_SCALARS for a in params)):
+            checker.fail("E228", "Borrowed trait method with records exceeds 998 scalar parameters", p)
     checker.dyn_views[view.name] = _ordered_methods(checker, trait, slots)
     if view.name not in checker.records:
         dyn_lowering.declare(checker, view, exclusive)

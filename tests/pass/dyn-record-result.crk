@@ -1,0 +1,77 @@
+type Reading { value: i64, valid: bool, scale: f64 }
+type Sensor { current: Reading }
+error Read { Missing }
+error Check { Disabled }
+
+trait Sample {
+    fn sample(self: ref Self) -> Reading
+}
+trait Inspect: Sample {
+    fn get(self: ref Self) -> Read!Reading
+    fn peek(self: ref Self, enabled: bool) -> Check!Read!Reading {
+        if !enabled { fail Check.Disabled }
+        return Inspect.get(self)
+    }
+}
+trait Adjust: Inspect {
+    fn adjust(self: mut Self, n: i64) -> Reading
+}
+
+impl Sample for Sensor {
+    fn sample(self: ref Self) -> Reading { return self.current }
+}
+impl Inspect for Sensor {
+    fn get(self: ref Self) -> Read!Reading {
+        if !self.current.valid { fail Read.Missing }
+        return self.current
+    }
+}
+impl Adjust for Sensor {
+    fn adjust(self: mut Self, n: i64) -> Reading {
+        self.current.value += n
+        return self.current
+    }
+}
+
+fn probe(s: ref dyn Inspect, enabled: bool) -> Check!i64 {
+    let v = try Inspect.peek(s, enabled)
+    let reading = v catch Reading { value: -2, valid: false, scale: 0.0 }
+    return reading.value
+}
+
+fn update(s: mut dyn Adjust) -> i64 {
+    let first = Sample.sample(s)
+    let second = Adjust.adjust(mut s, 1)
+    let third = Adjust.adjust(mut s, 1)
+    return first.value * 100 + second.value * 10 + third.value
+}
+
+fn main() {
+    mut sensor = Sensor { current: Reading { value: 3, valid: true, scale: 1.5 } }
+    print(update(dyn(Adjust, mut sensor)))
+    print(probe(dyn(Inspect, ref sensor), true) catch -3)
+    sensor.current.valid = false
+    print(probe(dyn(Inspect, ref sensor), true) catch -3)
+    print(probe(dyn(Inspect, ref sensor), false) catch -3)
+    print(sensor.current.value, live_allocations())
+}
+
+test "record results are snapshots independent of subsequent writes" {
+    mut sensor = Sensor { current: Reading { value: 3, valid: true, scale: 1.5 } }
+    let item: ref dyn Sample = dyn(Sample, ref sensor)
+    mut before = Sample.sample(item)
+    assert_equal(update(dyn(Adjust, mut sensor)), 345)
+    assert_equal(before.value, 3)
+    assert(before.valid)
+    assert_equal(before.scale, 1.5)
+    before.value = 8
+    assert_equal(sensor.current.value, 5)
+}
+
+test "the inherited default preserves both errors around the record" {
+    mut sensor = Sensor { current: Reading { value: 3, valid: true, scale: 1.5 } }
+    assert_equal(try probe(dyn(Inspect, ref sensor), true), 3)
+    sensor.current.valid = false
+    assert_equal(try probe(dyn(Inspect, ref sensor), true), -2)
+    assert_equal(probe(dyn(Inspect, ref sensor), false) catch -3, -3)
+}
