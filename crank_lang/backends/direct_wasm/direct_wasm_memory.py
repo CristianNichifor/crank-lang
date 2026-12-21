@@ -94,6 +94,38 @@ def v128_shuffle(lanes, stride):
     return v128_op(0x0d) + bytes(lane * stride + byte for lane in lanes for byte in range(stride))
 
 
+COMPACT_MASK_BINARY = {"bit_and": 0x4e, "bit_or": 0x50, "bit_xor": 0x51}
+COMPACT_MASK_RESULTS = {"bitmask": Ty("u32"), "count": Ty("usize"), "any": BOOL, "all": BOOL}
+
+
+def packed_compact_mask_body(name, types, result, shape):
+    binary = COMPACT_MASK_BINARY.get(name)
+    mask = types[0]
+    if types != [mask] * (2 if binary is not None else 1):
+        return None
+    if result != COMPACT_MASK_RESULTS.get(name, mask):
+        return None
+
+    # Broadcast only the compact u32, even when it ends at a memory boundary.
+    load_mask = v128_op(0x09) + b"\x02\x00"
+    limit = v128_constant([(1 << shape.size) - 1] * 4, 32)
+    value = local_get(1 if result == mask else 0) + load_mask
+    if binary is not None:
+        value += local_get(2) + load_mask + v128_op(binary)
+    value += limit + v128_op(0x4e)
+    if name in {"bit_not", "all"}:
+        value += limit + v128_op(0x51)
+    if name in {"any", "all"}:
+        return value + v128_op(0x53) + (OP["i32.eqz"] if name == "all" else b"")
+
+    value += v128_op(0x1b) + b"\x00"
+    if result == mask:
+        return local_get(0) + value + store(Ty("u32"))
+    if name == "count":
+        return value + OP["i32.popcnt"] + OP["i64.extend_i32_u"]
+    return value
+
+
 def packed_mask_body(name, types, result, shape, masks, lane):
     integer = INTEGER_TYPES.get(lane)
     bits = 128 // shape.size
@@ -166,6 +198,15 @@ def packed_simd_body(emitter):
     types = [p.attrs["type"] for p in params]
     module = core_module_path(fn.token)
     vector = result if name == "select" else types[0]
+    compact = module == "simd_mask" and (
+        name in COMPACT_MASK_BINARY or name in COMPACT_MASK_RESULTS or name == "bit_not")
+    if compact:
+        mask_record = backend.ir.records.get(types[0].name)
+        arguments = mask_record.attrs.get("type_arguments", ()) if mask_record else ()
+        if (len(arguments) != 1 or core_module_path(mask_record.token) != "simd_mask"
+                or [(field.value, field.attrs["type"]) for field in mask_record.children] != [("bits", Ty("u32"))]):
+            return None
+        vector = arguments[0]
     record = backend.ir.records.get(vector.name)
     shape = record.attrs.get("simd_shape") if record else None
     if not shape:
@@ -177,7 +218,9 @@ def packed_simd_body(emitter):
         return None
 
     body = None
-    if module == "simd_mask":
+    if compact:
+        body = packed_compact_mask_body(name, types, result, shape)
+    elif module == "simd_mask":
         masks = {ty for ty in (result, types[0])
                  if (rec := backend.ir.records.get(ty.name)) is not None
                  and [(field.value, field.attrs["type"]) for field in rec.children] == [("bits", Ty("u32"))]}
