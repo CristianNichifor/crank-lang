@@ -243,6 +243,27 @@ and publishes the available byte count in a temporary directory outside
 the guest grants. Only the guest reads the bytes, after checking cancellation.
 The session timeout still bounds the guest process and relay.
 
+### Independent TCP grants
+
+With `--network --workers N`, both Node runners accept two to eight
+[preconnected sockets](net.md#independent-native-grants) in a single guest.
+Supply the primary socket and one or more additional `--grant-fd FD,PEER`
+on Linux or macOS, or use the Windows framed handoff with `--grant-shared PEER`.
+Every socket must be distinct and match its declared numeric peer.
+Use `--clock` for operations with deadlines. File grants and ordered guest
+requests cannot be combined with independent slots in this launcher.
+
+Each slot can be claimed once across all worker instances. The supervisor
+keeps the TCP sockets. POSIX uses a private control socket per slot.
+Windows uses private standard streams for one nonblocking operation at a
+time, releasing the shared lock between readiness probes. The session
+timeout bounds the guest process on both transports.
+
+A waiting task keeps its execution lane. A group with three simultaneous
+transfers needs the caller and at least two workers. The compiler rejects
+an undersized team. The [three-slot example](../../tests/fixtures/worker-grant-slots.crk)
+lets a third connection send while two reads await input.
+
 ### Guest TCP requests
 
 Both runners support `net.dial` and `net.accept_once` with an exact launcher

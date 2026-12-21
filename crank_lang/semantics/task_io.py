@@ -206,7 +206,7 @@ def worker_io_site(spawn, ir):
     operation = io_operation(spawn, ir)
     if operation in _RIGHTS:
         return operation, 0
-    if operation == "compute" or operation in _NETWORK: return operation, None
+    if operation == "compute" or operation in _NETWORK | _NETWORK_GRANT_OPERATIONS: return operation, None
     if spawn.kind != "bind" or len(spawn.children) != 1: return None
     call = spawn.children[0]
     if call.kind != "call" or "indirect" in call.attrs or not call.attrs.get("task_spawn"): return None
@@ -483,7 +483,7 @@ def _worker_deadline_group(scope, ir, *, streams):
 
 def validate_worker_network(ir, live, mode):
     """Check the guest claim before the launcher contacts a peer."""
-    claims = {"take": "preconnected", "dial": "request", "accept_once": "request", "batch": "batch"}
+    claims = {"take": "preconnected", "dial": "request", "accept_once": "request", "batch": "batch", "take_grants": "slots"}
     if mode is True:
         mode = "preconnected"
     for name in live:
@@ -499,6 +499,8 @@ def require_worker_network_peers(group, ir, workers):
     # Both I/O directions and any signal-producing task must be able to
     # run while the others wait. Do not leave an operation in a guest queue.
     peers = len(operations) - 1
+    if any(operation in _NETWORK_GRANT_OPERATIONS for operation in operations) and workers < peers:
+        raise ValueError(f"independent grant group requires at least {peers} Wasm workers")
     if sum(operation in _WORKER_NETWORK for operation in operations) == 2 and workers < peers:
         raise ValueError(f"split network task group requires at least {peers} Wasm workers")
 
@@ -513,7 +515,8 @@ def worker_io_groups(body, ir, *, cancellation=False, streams=False, network=Fal
 
     return {scope: group for scope, group in placed_file_groups(body, select).items()
             if all((site := worker_io_site(spawn, ir)) is not None
-                   and (network or site[0] not in _WORKER_NETWORK) for spawn in group[1:])}
+                   and (network or site[0] not in _WORKER_NETWORK)
+                   and (network == "slots" or site[0] not in _NETWORK_GRANT_OPERATIONS) for spawn in group[1:])}
 
 
 def worker_io_right(spawn, ir):

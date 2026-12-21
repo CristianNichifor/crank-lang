@@ -4235,7 +4235,9 @@ class CBackend(NativeBoundsFacts):
                 header += "\n" + self.runtime_text("c_network_grants_windows.h")
             if has_grant_group:
                 header += "\n#define UNI_NET_SUSPEND 1\n"
-            header += "\n" + self.runtime_text("c_network_grants.h")
+            grant_header = ("c_worker_grants.h" if getattr(self, "worker_network", False) == "slots"
+                            else "c_network_grants.h")
+            header += "\n" + self.runtime_text(grant_header)
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")

@@ -14,6 +14,11 @@ IMPORTS = {
     "integer": (("i64", "i32"), None),
     "read": (("i32", "i32"), "i32"),
     "random_fill": (("i32", "i32"), "i32"),
+    "net_grant_claim": (("i32",), "i32"),
+    "net_grant_close": (("i32",), "i32"),
+    "net_grant_wait": (("i32", "i32"), "i32"),
+    "net_grant_read": (("i32", "i32", "i32"), "i32"),
+    "net_grant_write": (("i32", "i32", "i32"), "i32"),
     "net_take": ((), "i32"),
     "net_read": (("i32", "i32"), "i32"),
     "net_write": (("i32", "i32"), "i32"),
@@ -138,6 +143,8 @@ def install_io_imports(backend):
                 needed.add(ordinary)
             else:
                 needed.update(("write_bytes", "write_error"))
+        elif name in HOST_NETWORK_GRANT_INTRINSICS and getattr(backend, "worker_network", False) == "slots":
+            needed.add(name[5:])
         elif name in FILE_IMPORTS:
             needed.add(FILE_IMPORTS[name])
         elif name in {"write_stdout", "write_stderr"}:
@@ -642,7 +649,14 @@ def emit_io(emitter, node, into=None):
     if name in CANCEL_IMPORTS:
         return emit_cancel(emitter, name, args)
     if name in HOST_NETWORK_GRANT_INTRINSICS:
-        return const(-1, "i32")
+        if getattr(backend, "worker_network", False) != "slots":
+            return const(-1, "i32")
+        request = call(backend.io_imports[name[5:]])
+        if name in {"host_net_grant_read", "host_net_grant_write"}:
+            view = args[1].children[0] if name.endswith("_read") else args[1]
+            code, data = emit_bytes(emitter, view, limit=65536)
+            return emitter.expr(args[0]) + code + data + request
+        return emitter.eager(args) + request
     if name in HOST_FILE_INTRINSICS:
         return emit_file(emitter, name, args)
     ty = node.attrs["resolved"]

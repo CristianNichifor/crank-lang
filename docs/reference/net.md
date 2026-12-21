@@ -205,6 +205,10 @@ shows a shared signal set by a sibling and how to resume on the same connection.
 
 ## Independent native grants
 
+Both [Node Wasm worker backends](wasm-workers.md#independent-tcp-grants)
+also accept these grant tables with `--workers N`. They keep the sockets
+in the launcher and use the same claim, readiness and transfer API.
+
 On Linux and macOS, `crank-stream --backend native --network --fd FD --peer PEER`
 accepts up to seven additional `--grant-fd FD,PEER` arguments. Each descriptor
 must identify a distinct connected TCP socket. The launcher checks every

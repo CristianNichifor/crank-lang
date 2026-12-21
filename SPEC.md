@@ -4515,6 +4515,11 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   All loans remain live until group completion. If the executor or a file
   guard refuses the group, execution stays in source order on the caller.
   Protocols must allow that fallback or provide bounded waits.
+- Both Node Wasm worker backends support [independent TCP grants](docs/reference/wasm-workers.md#independent-tcp-grants)
+  through the connected stream launcher. Each validated slot has one
+  claim across all instances and stays retired after close. A waiting
+  operation retains its execution lane. A group using these grants
+  requires a worker for every task beyond the caller.
 - On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
   direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
   in an eligible parallel I/O group can release their execution slot while
