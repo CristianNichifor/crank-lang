@@ -1,0 +1,120 @@
+// expect: 42
+import "core:sync"
+
+error Error { include task.Error, include sync.Error }
+
+fn offer(tx: ref sync.MultiSender(i32), value: i32) -> Error!bool {
+    sync.send_multi(tx, value) catch |why| {
+        if why == sync.Error.Busy { return false }
+        fail why
+    }
+    return true
+}
+
+fn refused(result: sync.Error!void, expected: sync.Error) -> bool {
+    result catch |why| { return why == expected }
+    return false
+}
+
+fn unavailable(rx: ref sync.MultiReceiver(i32), expected: sync.Error) -> bool {
+    let extra = sync.receive_multi(rx) catch |why| { return why == expected }
+    return false
+}
+
+// A busy producer gets another chance after the join. Neither task waits
+// for its sibling or for the consumer, including on a single thread.
+fn exercise(executor: task.Executor) -> Error!i32 {
+    mut heap = system_allocator()
+    let ch = try sync.multi_channel(i32, 2, 2, mut heap)
+    let first = try sync.multi_sender(ch, 0)
+    let second = try sync.multi_sender(ch, 1)
+    let rx = try sync.multi_receiver(ch)
+    mut sent_first = false
+    mut sent_second = false
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn tasks, offer(first, 17)
+        let b = try spawn tasks, offer(second, 25)
+        sent_first = try task.join(move a)
+        sent_second = try task.join(move b)
+    }
+    assert(sent_first or sent_second)
+    if !sent_first { try sync.send_multi(first, 17) }
+    if !sent_second { try sync.send_multi(second, 25) }
+    try sync.close_multi_sender(first)
+    try sync.close_multi_sender(second)
+    let x = try sync.receive_multi(rx)
+    let y = try sync.receive_multi(rx)
+    assert(unavailable(rx, sync.Error.Closed))
+    return x + y
+}
+
+fn main(host: Host) -> Error!void {
+    print(try exercise(task.parallel(host)))
+}
+
+test "two producers share one bounded ring" {
+    assert_equal(try exercise(task.sequential()), 42)
+}
+
+fn publish_last(tx: sync.MultiSender(i32)) -> sync.Error!void {
+    try sync.send_multi(tx, -1)
+}
+
+test "sender cleanup closes a single slot and the final close preserves FIFO order" {
+    mut heap = system_allocator()
+    let ch = try sync.multi_channel(i32, 2, 2, mut heap)
+    let rx = try sync.multi_receiver(ch)
+    let first = try sync.multi_sender(ch, 0)
+    try publish_last(move first)
+    assert_equal(try sync.receive_multi(rx), -1)
+    assert(unavailable(rx, sync.Error.Empty))
+    let second = try sync.multi_sender(ch, 1)
+    try sync.send_multi(second, 2)
+    try sync.send_multi(second, 3)
+    assert(refused(sync.send_multi(second, 4), sync.Error.Full))
+    try sync.close_multi_sender(second)
+    assert(refused(sync.send_multi(second, 5), sync.Error.Closed))
+    assert_equal(try sync.receive_multi(rx), 2)
+    assert_equal(try sync.receive_multi(rx), 3)
+    assert(unavailable(rx, sync.Error.Closed))
+}
+
+fn sender_rejected(ch: ref sync.MultiChannel(u8), slot: usize, expected: sync.Error) -> bool {
+    let extra = sync.multi_sender(ch, slot) catch |why| { return why == expected }
+    sync.close_multi_sender(extra) catch return false
+    return false
+}
+
+fn receiver_taken(ch: ref sync.MultiChannel(u8)) -> bool {
+    let extra = sync.multi_receiver(ch) catch |why| { return why == sync.Error.AlreadyTaken }
+    sync.close_multi_receiver(extra) catch return false
+    return false
+}
+
+fn invalid_count(count: usize) -> bool {
+    mut heap = system_allocator()
+    let extra = sync.multi_channel(u8, 1, count, mut heap) catch |why| { return why == sync.Error.InvalidCapacity }
+    return false
+}
+
+test "slots have fixed identities and the receiver can close early" {
+    assert(invalid_count(0))
+    assert(invalid_count(9))
+    mut heap = system_allocator()
+    let ch = try sync.multi_channel(u8, 1, 8, mut heap)
+    assert(sender_rejected(ch, 8, sync.Error.InvalidCapacity))
+    let tx = try sync.multi_sender(ch, 7)
+    let other = try sync.multi_sender(ch, 2)
+    assert(sender_rejected(ch, 7, sync.Error.AlreadyTaken))
+    try sync.send_multi(tx, 255)
+    assert(refused(sync.send_multi(other, 1), sync.Error.Full))
+    let rx = try sync.multi_receiver(ch)
+    assert(receiver_taken(ch))
+    assert_equal(try sync.receive_multi(rx), 255)
+    try sync.close_multi_sender(tx)
+    assert(sender_rejected(ch, 7, sync.Error.AlreadyTaken))
+    try sync.close_multi_receiver(rx)
+    assert(refused(sync.send_multi(other, 2), sync.Error.Closed))
+    assert(refused(sync.close_multi_receiver(rx), sync.Error.Closed))
+    assert(receiver_taken(ch))
+}

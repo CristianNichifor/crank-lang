@@ -392,6 +392,7 @@ MAIN_WORKLOADS = (
     ('worker-float', 'tools/checks/wasm_thread_probe/spawn_float.crk', b'', b''),
     ('channel-scalar', 'tests/pass/sync-channel-tasks.crk', b'', b'2016\n'),
     ('channel-record', 'tests/pass/sync-channel-records.crk', b'', b'2016\n'),
+    ('channel-multi', 'tests/pass/sync-channel-multi.crk', b'', b'42\n'),
     ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),
     ('dyn-mutable', 'tests/pass/dyn-mutable.crk', b'', b'42\n'),
     ('dyn-nested-record', 'tests/pass/dyn-nested-record.crk', b'', b'73\n-1\n37 0\n'),

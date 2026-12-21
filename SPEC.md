@@ -4463,6 +4463,18 @@ of the same end can report `Busy`. Avoid spinning until another task makes
 progress, since that task may run later on the same thread.
 See [bounded channels](docs/reference/sync.md) for all outcomes and lifetimes.
 
+`sync.multi_channel(T, capacity, senders, mut allocator)` allocates one shared
+scalar FIFO with one to eight producer slots. `sync.multi_sender(ch, index)`
+and `sync.multi_receiver(ch)` grant a single lease per zero-based producer
+index and one receiver. An invalid count or index reports `InvalidCapacity`.
+A claimed index cannot be reused, even after closure. `sync.send_multi`
+serializes publication using one nonblocking gate and can return `Busy`
+on contention. FIFO order follows publication. Dropping a sender or calling
+`sync.close_multi_sender` closes just its slot. `sync.receive_multi` reports
+`Empty` on an empty open ring while any slot is unclaimed or live. After all
+slots close it drains the ring before reporting `Closed`. Dropping the
+receiver or calling `sync.close_multi_receiver` abandons the queue.
+
 `sync.record_channel(A, B, C, D, capacity, mut allocator)` constructs a
 `sync.RecordChannel(A, B, C, D)`. Each field type independently takes one of
 the scalar types accepted by `channel_of`. A `sync.Record(A, B, C, D)`

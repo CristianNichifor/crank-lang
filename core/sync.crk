@@ -133,12 +133,16 @@ fn enter(cells: []atomic.AtomicCell(u64), index: usize, state: u64) -> Error!voi
 export fn send(comptime T: Type, tx: ref TypedSender(T), value: T) -> Error!void {
     try enter(tx.lease.cells, TX, BUSY)
     defer store(tx.lease.cells, TX, LIVE)
-    if load(tx.lease.cells, RX) == CLOSED { fail Error.Closed }
-    let tail = load(tx.lease.cells, TAIL) as usize
-    let after = next(tail, tx.slots.len)
-    if after == load(tx.lease.cells, HEAD) as usize { fail Error.Full }
-    atomic.store(T, tx.slots[tail], value, atomic.MemoryOrder.sequentially_consistent)
-    store(tx.lease.cells, TAIL, after as u64)
+    try publish(T, tx.lease.cells, tx.slots, value)
+}
+
+fn publish(comptime T: Type, cells: []atomic.AtomicCell(u64), slots: []atomic.AtomicCell(T), value: T) -> Error!void {
+    if load(cells, RX) == CLOSED { fail Error.Closed }
+    let tail = load(cells, TAIL) as usize
+    let after = next(tail, slots.len)
+    if after == load(cells, HEAD) as usize { fail Error.Full }
+    atomic.store(T, slots[tail], value, atomic.MemoryOrder.sequentially_consistent)
+    store(cells, TAIL, after as u64)
 }
 
 // Observe closure before the published tail. A closed sender's last message
@@ -428,4 +432,114 @@ test "partial blocks stay invisible until publication and an occupied end refuse
     try receive_block(rx, mut output)
     assert_equal(output[0], 1)
     assert_equal(output[1], 2)
+}
+
+// One bounded ring, one independently owned lease per producer. TX in the
+// inner ring is a publication gate. Only its holder can advance the tail.
+pub type MultiChannel(comptime T: Type) {
+    private ring: TypedChannel(T),
+    private states: [8]atomic.AtomicCell(u64),
+    private count: usize
+}
+
+type ProducerLease {
+    states: []atomic.AtomicCell(u64),
+    index: usize
+}
+
+impl cleanup.Cleanup for ProducerLease {
+    fn cleanup(self: mut Self) { store(self.states, self.index, CLOSED) }
+}
+
+pub type MultiSender(comptime T: Type) {
+    private lease: ProducerLease,
+    private cells: []atomic.AtomicCell(u64),
+    private slots: []atomic.AtomicCell(T)
+}
+
+pub type MultiReceiver(comptime T: Type) {
+    private end: TypedReceiver(T),
+    private states: []atomic.AtomicCell(u64)
+}
+
+export fn multi_channel(comptime T: Type, capacity: usize, senders: usize, allocator: mut Allocator) -> Error!MultiChannel(T)
+where T: Payload {
+    if senders == 0 or senders > 8 { fail Error.InvalidCapacity }
+    let ring = try channel_of(T, capacity, mut allocator)
+    try claim(view(ring.control), TX)
+    let states = [8]atomic.AtomicCell(u64) {
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0),
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
+    }
+    return MultiChannel(T) { ring: move ring, states: move states, count: senders }
+}
+
+export fn multi_sender(comptime T: Type, ch: ref MultiChannel(T), index: usize) -> Error!MultiSender(T) {
+    if index >= ch.count { fail Error.InvalidCapacity }
+    let states = view(ch.states)
+    let cells = view(ch.ring.control)
+    let slots = view(ch.ring.slots)
+    try claim(states, index)
+    return MultiSender(T) {
+        lease: ProducerLease { states, index },
+        cells,
+        slots
+    }
+}
+
+export fn multi_receiver(comptime T: Type, ch: ref MultiChannel(T)) -> Error!MultiReceiver(T) {
+    let end = try receiver(ch.ring)
+    let states = ch.states[0..ch.count]
+    return MultiReceiver(T) { end: move end, states }
+}
+
+export fn send_multi(comptime T: Type, tx: ref MultiSender(T), value: T) -> Error!void {
+    try enter(tx.lease.states, tx.lease.index, BUSY)
+    defer store(tx.lease.states, tx.lease.index, LIVE)
+    try enter(tx.cells, TX, BUSY)
+    defer store(tx.cells, TX, LIVE)
+    try publish(T, tx.cells, tx.slots, value)
+}
+
+export fn receive_multi(comptime T: Type, rx: ref MultiReceiver(T)) -> Error!T {
+    // Closed is terminal. Observe all leases before testing the tail so
+    // no final publication can be missed. Unclaimed slots still count.
+    mut closed = true
+    for i in 0..rx.states.len {
+        if load(rx.states, i) != CLOSED {
+            closed = false
+            break
+        }
+    }
+    let value = receive(rx.end) catch |why| {
+        if why == Error.Empty and closed { fail Error.Closed }
+        fail why
+    }
+    return value
+}
+
+export fn close_multi_sender(comptime T: Type, tx: ref MultiSender(T)) -> Error!void {
+    try enter(tx.lease.states, tx.lease.index, CLOSED)
+}
+
+export fn close_multi_receiver(comptime T: Type, rx: ref MultiReceiver(T)) -> Error!void {
+    try close_receiver(rx.end)
+}
+
+test "a contested publication releases its own lease without unlocking another sender" {
+    mut heap = system_allocator()
+    let ch = try multi_channel(i32, 1, 2, mut heap)
+    let first = try multi_sender(ch, 0)
+    let second = try multi_sender(ch, 1)
+    let rx = try multi_receiver(ch)
+    try enter(first.lease.states, first.lease.index, BUSY)
+    try enter(first.cells, TX, BUSY)
+    expect_busy(close_multi_sender(first))
+    expect_busy(send_multi(second, 2))
+    assert_equal(load(first.cells, TX), BUSY)
+    try close_multi_sender(second)
+    store(first.cells, TX, LIVE)
+    store(first.lease.states, first.lease.index, LIVE)
+    try send_multi(first, 1)
+    assert_equal(try receive_multi(rx), 1)
 }
