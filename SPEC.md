@@ -4470,6 +4470,13 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   caller in spawn order. All calls finish before the first error propagates
   in spawn order. No call is replayed or rolled back. See
   [parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io).
+- Native Linux, macOS and Windows launchers can supply up to eight
+  [independent TCP grants](docs/reference/net.md#independent-native-grants).
+  Each slot identifies a distinct preconnected TCP socket with a checked
+  peer and can be claimed only once. In eligible `--parallel-io` groups,
+  a suspended transfer releases its execution slot while retaining its
+  connection and buffer loans until join. Resumption preserves the
+  transferred prefix and the original deadline.
 - With `crank build --target native --threads N --parallel-file-reads`,
   hosted Linux, macOS and Windows builds may run two to eight independent reads
   together. The flag requires at least two threads and excludes

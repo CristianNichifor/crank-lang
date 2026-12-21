@@ -607,10 +607,12 @@ Run the integration tests with
 
 ### Independent native TCP grants
 
-On Linux, add up to seven `--grant-fd FD,PEER` arguments to a native
+On Linux and macOS, add up to seven `--grant-fd FD,PEER` arguments to a native
 `--network --fd FD --peer PEER` invocation. Every descriptor must be an
 inherited connected TCP socket and match its exact numeric peer. Each slot
-names a different socket. The guest uses
+names a different socket. On macOS, both local and remote addresses and ports
+identify a connection. Different local ports allow separate connections to
+the same peer. The guest uses
 [`net.take_grants` and `net.claim_grant`](../../docs/reference/net.md#independent-native-grants)
 to access its table and manages readiness explicitly. The launcher passes the
 checked sockets directly to the guest. Use `--clock` for interruptible

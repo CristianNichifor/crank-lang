@@ -4709,11 +4709,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
     if _network_grants is not None:
-        if (target != "native" or profile != "hosted" or sys.platform != "linux" or emit or native_artifact
+        if (target != "native" or profile != "hosted" or sys.platform not in ("linux", "darwin") or emit or native_artifact
                 or _network_pipes is not None or not 1 <= len(_network_grants) <= 8
                 or any(type(fd) is not int or not 2 < fd <= 2147483647 for fd in _network_grants)
                 or len(set(_network_grants)) != len(_network_grants)):
-            raise ValueError("network grant table requires distinct private Linux TCP descriptors")
+            raise ValueError("network grant table requires distinct private Linux or macOS TCP descriptors")
         emitter._network_grants = _network_grants
     if _windows_network_grants is not None:
         handle, count = _windows_network_grants

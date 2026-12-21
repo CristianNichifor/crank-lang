@@ -6,14 +6,15 @@ import socket
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
-from test_connected_stream import HOST, pair, receive
+from test_connected_stream import HOST, pair, receive, run
 
 
 SOURCE = Path(__file__).parent / 'fixtures' / 'stream-native-grants.crk'
 
 
-@unittest.skipUnless(sys.platform in ('linux', 'win32'), 'requires native TCP grants')
+@unittest.skipUnless(sys.platform in ('linux', 'darwin', 'win32'), 'requires native TCP grants')
 class NativeNetworkGrantTests(unittest.TestCase):
     def launch(self, primary, grants, *, source=SOURCE, options=()):
         stream, _, peer = primary
@@ -166,6 +167,24 @@ class NativeNetworkGrantTests(unittest.TestCase):
                 finally:
                     if host.poll() is None:
                         host.kill()
+
+    def test_darwin_grants_distinguish_local_endpoints_and_reject_aliases(self):
+        with socket.socket() as listener, ExitStack() as stack:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(2)
+            streams = []
+            for _ in range(2):
+                stream = stack.enter_context(socket.create_connection(listener.getsockname(), 5))
+                stack.enter_context(listener.accept()[0])
+                streams.append(stream)
+            alias = stack.enter_context(streams[0].dup())
+            identities = set()
+            with patch.object(run.sys, 'platform', 'darwin'):
+                for stream in streams:
+                    run.register_grant(stream, identities)
+                with self.assertRaisesRegex(ValueError, 'distinct sockets'):
+                    run.register_grant(alias, identities)
+            self.assertEqual(len(identities), 2)
 
     def test_duplicate_socket_identity_is_rejected_even_with_different_fds(self):
         with pair() as primary, primary[0].dup() as alias:

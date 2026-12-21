@@ -205,7 +205,7 @@ shows a shared signal set by a sibling and how to resume on the same connection.
 
 ## Independent native grants
 
-On Linux, `crank-stream --backend native --network --fd FD --peer PEER`
+On Linux and macOS, `crank-stream --backend native --network --fd FD --peer PEER`
 accepts up to seven additional `--grant-fd FD,PEER` arguments. Each descriptor
 must identify a distinct connected TCP socket. The launcher checks every
 numeric peer against its socket before starting the guest. The table contains
@@ -248,7 +248,7 @@ without consuming bytes or closing a socket. When both are observed,
 cancellation takes precedence. Obtain `clock` from the host before taking
 the grant table and launch with `--clock`.
 
-On Linux and Windows, `--parallel-io --threads 2` also admits adjacent direct spawns
+On Linux, macOS and Windows, `--parallel-io --threads 2` also admits adjacent direct spawns
 in supported native `join_all` scopes. A group can combine one interruptible
 readiness wait, nonblocking grant transfers on exclusive connection loans,
 and independent compute tasks. The readiness wait can cover several live
@@ -277,7 +277,7 @@ deadline leaves the count at the number of bytes accepted so far and the
 connection open. A completed transfer succeeds. Cancellation takes precedence
 if a retry observes both cancellation and expiry.
 
-In a supported native Linux or Windows `join_all` scope with
+In a supported native Linux, macOS or Windows `join_all` scope with
 `--parallel-io --threads N`, these operations perform a single nonblocking
 transfer per runnable step. An unfinished step records its readiness
 interest and releases the execution slot. The coordinator waits for the
@@ -290,7 +290,7 @@ Use adjacent direct spawns with disjoint connection and mutable buffer
 loans. A group can also contain independent nonblocking grant transfers
 and eligible compute spawns. Outside such a group each call uses the
 calling execution slot for its bounded waits. This suspension applies
-only to the two exact grant operations on Linux and Windows.
+only to the four grant operations described here.
 
 ## Temporary files with the stream relay
 

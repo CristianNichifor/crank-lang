@@ -922,8 +922,22 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
     return exchange(args, transfer, session, prepared, stream, grant)
 
 
+def register_grant(stream, identities):
+    """Reject aliases only after validating the connected TCP peer."""
+    if sys.platform == 'linux':
+        stat = os.fstat(stream.fileno())
+        key = stat.st_dev, stat.st_ino
+    else:
+        # Socket inode numbers need not be unique on Darwin. Include the
+        # local endpoint so independent connections to one peer stay valid.
+        key = stream.getsockname(), stream.getpeername()
+    if key in identities:
+        raise ValueError('network grant slots must refer to distinct sockets')
+    identities.add(key)
+
+
 def run_granted_slots(args, path):
-    """Launch a Linux guest with only explicitly validated connected sockets."""
+    """Launch a native POSIX guest with only explicitly validated connected sockets."""
     typed = program(path, 'native', network=True, clock=args.clock, parallel_io=args.parallel_io)
     descriptors = []
     streams = []
@@ -938,12 +952,8 @@ def run_granted_slots(args, path):
         for fd, peer in grants:
             if not 3 <= fd <= 2147483647 or fd in descriptors:
                 raise ValueError('network grant descriptors must be distinct and at least 3')
-            identity = os.fstat(fd)
-            key = identity.st_dev, identity.st_ino
-            if key in identities:
-                raise ValueError('network grant slots must refer to distinct sockets')
-            identities.add(key)
             stream = session.enter_context(granted_stream(fd, peer, None, args.timeout))
+            register_grant(stream, identities)
             streams.append(stream)
             descriptors.append(stream.fileno())
         folder = Path(session.enter_context(guest_directory()))
@@ -986,10 +996,7 @@ def run_windows_granted_slots(args, path):
             offset += size
             stream.set_inheritable(False)
             check_peer(stream, peer_grant(peer))
-            key = stream.getsockname(), stream.getpeername()
-            if key in identities:
-                raise ValueError('network grant slots must refer to distinct sockets')
-            identities.add(key)
+            register_grant(stream, identities)
             streams.append(stream)
         if offset != len(handoff):
             raise ValueError('unexpected multi-socket handoff data')
@@ -1265,7 +1272,7 @@ def main():
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (requires --network)')
     parser.add_argument('--grant-fd', action='append', metavar='FD,PEER',
-                        help='grant another independently connected socket (Linux native, up to 7)')
+                        help='grant another independently connected socket (Linux or macOS native, up to 7)')
     parser.add_argument('--grant-shared', action='append', metavar='PEER',
                         help='grant another socket in a framed Windows socket.share handoff (up to 7)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
@@ -1300,11 +1307,11 @@ def main():
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
     if args.grant_fd:
-        if (len(args.grant_fd) > 7 or sys.platform != 'linux' or args.backend != 'native'
+        if (len(args.grant_fd) > 7 or sys.platform not in ('linux', 'darwin') or args.backend != 'native'
                 or not args.network or args.fd is None or args.accept_local is not None
                 or args.request_bytes is not None or args.idle_timeout is not None
                 or args.scratch_files or args.next_peer or args.also_peer):
-            parser.error('--grant-fd requires Linux native --network with distinct inherited TCP sockets')
+            parser.error('--grant-fd requires Linux or macOS native --network with distinct inherited TCP sockets')
     if args.grant_shared:
         if (len(args.grant_shared) > 7 or os.name != 'nt' or args.backend != 'native'
                 or not args.network or args.shared_socket is None or args.accept_local is not None
