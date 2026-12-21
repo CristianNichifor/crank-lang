@@ -1,74 +1,354 @@
-import {closeSync, constants, fstatSync, openSync, readSync} from 'node:fs';
+import {closeSync, constants, fstatSync, openSync, readSync, writeFileSync, writeSync} from 'node:fs';
+import {nodeFiles} from './wasm-node-files.mjs';
+import {decodeOutput, formatFloat} from './wasm-runtime.mjs';
+import {operationCancellation} from './wasm-task-cancel.mjs';
 
-export function preopen(paths, workers) {
-    if (paths.length > 32) throw new Error('expected at most 32 --read-file grants');
-    if (!paths.length) return undefined;
-    if (!['linux', 'darwin'].includes(process.platform))
-        throw new Error('--read-file requires Linux or macOS');
+const read = 1, write = 2, directory = 4;
+const invalid = -1, denied = -12;
+const slotCount = 1024, stride = 4;
+const rightsByFlag = new Map([
+    ['--read-file', read], ['--write-file', read | write],
+    ['--read-dir', read | directory], ['--write-dir', read | write | directory],
+]);
+const streamByFlag = new Map([['--stdin', 0], ['--stdout', 1], ['--stderr', 2]]);
+
+export function parseRunnerArgs(argv) {
+    const args = [...argv];
+    let reportFile;
+    // The launcher appends this option after all grants.
+    if (args.at(-2) === '--report-file') {
+        reportFile = args.pop();
+        args.pop();
+    }
+    for (let i = 0; i < args.length; ++i) {
+        if (rightsByFlag.has(args[i])) ++i;
+        else if (!reportFile && args[i] === '--stdout')
+            throw new Error('--stdout requires --report-file');
+    }
+    return {args, reportFile};
+}
+
+export function writeRunnerReport(report, reportFile) {
+    const json = JSON.stringify(report) + '\n';
+    if (reportFile === undefined) process.stdout.write(json);
+    else writeFileSync(reportFile, json);
+}
+
+export function preopen(args, workers) {
+    if (!Number.isInteger(workers) || workers < 1 || workers > 8)
+        throw new Error('expected 1 to 8 Wasm workers');
+    if (!args.length) return undefined;
     const files = [];
+    const streams = [-1, -1, -1];
+    const pollable = [false, false, false];
+    const ownedStreams = [];
     const identities = new Set();
+    const entries = new Int32Array(new SharedArrayBuffer(slotCount * stride * 4));
+    const streamLocks = new Int32Array(new SharedArrayBuffer(3 * 4));
+    const states = new Int32Array(new SharedArrayBuffer(32 * 4));
+    const reads = new Uint32Array(new SharedArrayBuffer((workers + 1) * 4));
+    const writes = new Uint32Array(new SharedArrayBuffer((workers + 1) * 4));
     function dispose() {
-        for (const {fd} of files) closeSync(fd);
+        for (const {fd} of files) nodeFiles.close(fd);
+        for (const fd of ownedStreams) nodeFiles.close(fd);
+        for (let offset = files.length * stride; offset < entries.length; offset += stride)
+            if (Atomics.load(entries, offset + 2)) nodeFiles.close(entries[offset + 3]);
     }
     try {
-        for (const path of paths) {
-            const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-            files.push({fd, name: Buffer.from(path).toString('hex')});
+        for (let i = 0; i < args.length; ++i) {
+            const option = args[i];
+            if (streamByFlag.has(option)) {
+                const stream = streamByFlag.get(option);
+                if (streams[stream] !== -1) throw new Error(`duplicate ${option} grant`);
+                const stat = fstatSync(stream);
+                if (process.platform === 'linux' && (stat.isFIFO() || stat.isCharacterDevice())) {
+                    // Reopen independently so nonblocking mode doesn't change the caller's descriptor.
+                    const flags = stream === 0 ? constants.O_RDONLY : constants.O_WRONLY;
+                    const fd = openSync(`/proc/self/fd/${stream}`, flags | constants.O_NONBLOCK | constants.O_NOCTTY);
+                    ownedStreams.push(fd);
+                    streams[stream] = fd;
+                    pollable[stream] = true;
+                } else {
+                    streams[stream] = stream;
+                    pollable[stream] = stat.isFile();
+                }
+                continue;
+            }
+            const flag = option.startsWith('--') ? option : '--read-file';
+            const rights = rightsByFlag.get(flag);
+            const path = option === flag ? args[++i] : option;
+            if (!rights || path === undefined) throw new Error(`invalid Wasm I/O grant: ${option}`);
+            if (files.length === 32) throw new Error('expected at most 32 Wasm path grants');
+            if (!['linux', 'darwin'].includes(process.platform))
+                throw new Error(`${flag} requires Linux or macOS`);
+            const flags = rights & directory ? constants.O_RDONLY | constants.O_DIRECTORY
+                : rights & write ? constants.O_RDWR : constants.O_RDONLY;
+            const fd = openSync(path, flags | constants.O_NONBLOCK | constants.O_NOCTTY);
+            files.push({fd, rights, name: Buffer.from(path).toString('hex')});
             const stat = fstatSync(fd, {bigint: true});
-            if (!stat.isFile()) throw new Error(`--read-file requires a regular file: ${path}`);
+            if (rights & directory ? !stat.isDirectory() : !stat.isFile())
+                throw new Error(`${flag} requires a ${rights & directory ? 'directory' : 'regular file'}: ${path}`);
             const identity = `${stat.dev}:${stat.ino}`;
-            if (identities.has(identity)) throw new Error(`duplicate --read-file identity: ${path}`);
+            if (identities.has(identity)) throw new Error(`duplicate ${flag} identity: ${path}`);
             identities.add(identity);
         }
     } catch (error) {
         dispose();
         throw error;
     }
-    const states = new Int32Array(new SharedArrayBuffer(files.length * 4));
-    const reads = new Uint32Array(new SharedArrayBuffer((workers + 1) * 4));
-    return {grants: {files, states, reads}, dispose};
+    return {grants: {files, states, reads, writes, entries, streams, streamLocks, pollable}, dispose};
 }
 
-export function fileImports(memory, grants, lane = 0) {
-    if (!grants) return {};
-    const {files, states, reads} = grants;
-    function bytes(pointer, count) {
-        return Buffer.from(memory.buffer, pointer >>> 0, count >>> 0);
+function lock(words, offset, cancellation) {
+    while (Atomics.compareExchange(words, offset, 0, 1) !== 0) {
+        if (cancellation?.status()) return false;
+        Atomics.wait(words, offset, 1, 10);
     }
-    function read(handle, pointer, count, position) {
-        const index = handle - 1;
-        if (!files[index] || Atomics.load(states, index) !== 1) return -1;
-        const buffer = bytes(pointer, count);
-        if (!buffer.length) return 0;
-        // Node treats negative positions as cursor-relative. Reject unsigned
-        // Wasm offsets outside the signed host file offset range.
-        if (position !== null && position < 0n) return -1;
+    return true;
+}
+
+function unlock(words, offset) {
+    Atomics.store(words, offset, 0);
+    Atomics.notify(words, offset, 1);
+}
+
+export function fileImports(memory, grants, lane = 0, laneCancelled) {
+    const {files = [], states, reads, writes, entries, streams, streamLocks, pollable} = grants ?? {};
+    const bytes = (pointer, count) => Buffer.from(memory.buffer, pointer >>> 0, count >>> 0);
+    const path = (pointer, count) => Buffer.from(bytes(pointer, count));
+
+    function use(handle, needed, failed, operation, cancellation) {
+        if (handle <= 0) return failed;
+        if (handle <= files.length) {
+            const index = handle - 1;
+            const {fd, rights} = files[index];
+            if ((rights & needed) !== needed || !lock(states, index, cancellation)) return failed;
+            try {
+                // The lock uses state zero when idle, so the open state is
+                // kept separately from it in the reserved registry slots.
+                return entries[index * stride + 2] === 1 ? operation(fd, rights) : failed;
+            } finally {
+                unlock(states, index);
+            }
+        }
+        if (!entries || handle < slotCount) return failed;
+        const offset = (handle % slotCount) * stride;
+        if (!lock(entries, offset, cancellation)) return failed;
         try {
-            const n = readSync(files[index].fd, buffer, 0, buffer.length, position);
-            Atomics.add(reads, lane, 1);
-            return n;
-        } catch {
-            return -1;
+            const rights = entries[offset + 2];
+            return entries[offset + 1] === handle && rights && (rights & needed) === needed
+                ? operation(entries[offset + 3], rights) : failed;
+        } finally {
+            unlock(entries, offset);
         }
     }
+
+    function openEntry(rights, open) {
+        for (let slot = files.length; slot < slotCount; ++slot) {
+            const offset = slot * stride;
+            if (Atomics.load(entries, offset + 2) || Atomics.compareExchange(entries, offset, 0, 1)) continue;
+            try {
+                const handle = (entries[offset + 1] || slot) + slotCount;
+                if (handle > 0x7fffffff) continue;
+                const fd = open();
+                if (fd < 0) return fd;
+                entries[offset + 1] = handle;
+                entries[offset + 3] = fd;
+                Atomics.store(entries, offset + 2, rights);
+                return handle;
+            } finally {
+                unlock(entries, offset);
+            }
+        }
+        return invalid;
+    }
+
+    function readFile(handle, pointer, count, position, cancellation) {
+        return use(handle, read, invalid, (fd, rights) => {
+            if (rights & directory) return invalid;
+            const stopped = cancellation?.status();
+            if (stopped) return stopped;
+            const buffer = bytes(pointer, count);
+            const result = position === undefined ? nodeFiles.read(fd, buffer) : nodeFiles.readAt(fd, buffer, position);
+            if (result >= 0 && buffer.length) Atomics.add(reads, lane, 1);
+            return result;
+        }, cancellation);
+    }
+
+    function transfer(fd, buffer, output, cancellation) {
+        let offset = 0;
+        for (;;) {
+            const stopped = cancellation.status();
+            if (stopped) return stopped;
+            if (offset === buffer.length) return 0;
+            try {
+                if (!output) return readSync(fd, buffer);
+                const count = writeSync(fd, buffer, offset, buffer.length - offset);
+                if (count <= 0) return invalid;
+                offset += count;
+                if (offset === buffer.length) return 0;
+            } catch (error) {
+                if (error.code === 'EINTR') continue;
+                if (error.code !== 'EAGAIN' && error.code !== 'EWOULDBLOCK') return invalid;
+                const stopped = cancellation.wait();
+                if (stopped) return stopped;
+            }
+        }
+    }
+
+    function stream(index, buffer, token) {
+        const cancellation = operationCancellation(token, laneCancelled);
+        const stopped = cancellation.status();
+        if (stopped) return stopped;
+        const fd = streams?.[index] ?? -1;
+        if (fd < 0 || (token && !pollable[index])) return invalid;
+        if (!lock(streamLocks, index, cancellation)) return cancellation.status() || invalid;
+        try {
+            return transfer(fd, buffer, index !== 0, cancellation);
+        } finally {
+            unlock(streamLocks, index);
+        }
+    }
+
+    function writeFile(handle, pointer, count, cancellation) {
+        return use(handle, write, denied, (fd, rights) => {
+            if (rights & directory) return invalid;
+            const buffer = bytes(pointer, count);
+            const result = cancellation ? transfer(fd, buffer, true, cancellation) : nodeFiles.write(fd, buffer);
+            if (!result && count) Atomics.add(writes, lane, 1);
+            return result;
+        }, cancellation);
+    }
+
+    function cancelOperation(token, operate) {
+        const cancellation = operationCancellation(token, laneCancelled);
+        const stopped = cancellation.status();
+        if (stopped) return stopped;
+        const result = operate(cancellation);
+        return result < 0 ? cancellation.status() || invalid : result;
+    }
+
     return {
-        path_open(pointer, count, directory) {
-            if (lane || directory) return -12;
+        path_open(pointer, count, isDirectory) {
             const name = bytes(pointer, count).toString('hex');
-            const index = files.findIndex(file => file.name === name);
-            return index >= 0 && Atomics.compareExchange(states, index, 0, 1) === 0 ? index + 1 : -12;
+            const index = files.findIndex(file => file.name === name && Boolean(file.rights & directory) === Boolean(isDirectory));
+            if (index < 0) return denied;
+            lock(states, index);
+            try {
+                const rightsCell = index * stride + 2;
+                if (entries[rightsCell]) return denied;
+                entries[rightsCell] = 1;
+                return index + 1;
+            } finally {
+                unlock(states, index);
+            }
         },
         file_read(handle, pointer, count) {
-            return read(handle, pointer, count, null);
+            return readFile(handle, pointer, count);
         },
         file_read_at(handle, pointer, count, position) {
-            return read(handle, pointer, count, position);
+            return readFile(handle, pointer, count, position);
+        },
+        file_write(handle, pointer, count) {
+            return writeFile(handle, pointer, count);
+        },
+        file_read_cancel(handle, pointer, count, token) {
+            return cancelOperation(token, cancellation => readFile(handle, pointer, count, undefined, cancellation));
+        },
+        file_read_at_cancel(handle, pointer, count, position, token) {
+            return cancelOperation(token, cancellation => readFile(handle, pointer, count, position, cancellation));
+        },
+        file_write_cancel(handle, pointer, count, token) {
+            return cancelOperation(token, cancellation => writeFile(handle, pointer, count, cancellation));
         },
         file_close(handle) {
-            // The caller retires the guest handle. Physical descriptors stay
-            // pinned until every worker has exited.
-            const index = handle - 1;
-            return !lane && files[index] && Atomics.compareExchange(states, index, 1, 2) === 1 ? 0 : -1;
+            return use(handle, 0, invalid, fd => {
+                const slot = handle <= files.length ? handle - 1 : handle % slotCount;
+                const rightsCell = slot * stride + 2;
+                if (handle <= files.length) {
+                    entries[rightsCell] = 2;
+                    return 0;
+                }
+                Atomics.store(entries, rightsCell, 0);
+                return nodeFiles.close(fd);
+            });
         },
+        file_sync(handle) {
+            return use(handle, write, denied, nodeFiles.sync);
+        },
+        file_size(handle) {
+            return use(handle, 0, -1n, nodeFiles.size);
+        },
+        file_kind(handle) {
+            return use(handle, 0, invalid, nodeFiles.kind);
+        },
+        file_truncate(handle, size) {
+            return use(handle, write, denied, (fd, rights) => rights & directory ? invalid : nodeFiles.truncate(fd, size));
+        },
+        file_group_safe(pointer, count) {
+            if (count < 1 || count > slotCount) return 0;
+            const handles = bytes(pointer, count * 4);
+            const identities = new Set();
+            for (let i = 0; i < count; ++i) {
+                const identity = use(handles.readInt32LE(i * 4), 0, null, (fd, rights) => {
+                    if (rights & directory) return null;
+                    try {
+                        const stat = fstatSync(fd, {bigint: true});
+                        return stat.isFile() ? `${stat.dev}:${stat.ino}` : null;
+                    } catch { return null; }
+                });
+                if (identity === null || identities.has(identity)) return 0;
+                identities.add(identity);
+            }
+            return 1;
+        },
+        dir_open(handle, pointer, count, isDirectory) {
+            return use(handle, directory | read, denied, (fd, rights) =>
+                openEntry(isDirectory ? rights : read,
+                    () => nodeFiles.openBeneath(fd, path(pointer, count), Boolean(isDirectory))));
+        },
+        dir_create(handle, pointer, count, how) {
+            return use(handle, directory | write, denied, fd => {
+                if (how < 0 || (how > 2 && (how < 512 || how > 1023))) return -10;
+                return openEntry(write, () => nodeFiles.create(fd, path(pointer, count), how));
+            });
+        },
+        dir_mode(handle, pointer, count) {
+            return use(handle, directory | read, denied, fd => nodeFiles.mode(fd, path(pointer, count)));
+        },
+        dir_change(handle, pointer, count, change) {
+            return use(handle, directory | write, denied, fd => nodeFiles.change(fd, path(pointer, count), change));
+        },
+        dir_rename(handle, from, fromLength, to, toLength) {
+            return use(handle, directory | write, denied,
+                fd => nodeFiles.rename(fd, path(from, fromLength), path(to, toLength)));
+        },
+        dir_list(handle, pointer, count) {
+            return use(handle, directory | read, denied, fd => {
+                const listing = nodeFiles.list(fd);
+                if (typeof listing === 'number') return listing;
+                if (!listing) return invalid;
+                bytes(pointer, count).set(listing.subarray(0, count >>> 0));
+                return listing.length;
+            });
+        },
+        read(pointer, count) { return stream(0, bytes(pointer, count)); },
+        write_bytes(pointer, count) { return stream(1, bytes(pointer, count)); },
+        write_error(pointer, count) { return stream(2, bytes(pointer, count)); },
+        read_cancel(pointer, count, token) { return stream(0, bytes(pointer, count), token); },
+        stream_write_cancel(handle, pointer, count, token) {
+            return handle === 1 || handle === 2 ? stream(handle, bytes(pointer, count), token) : invalid;
+        },
+        write(pointer, count) {
+            stream(1, Buffer.from(decodeOutput(bytes(pointer, count))));
+        },
+        integer(value, unsigned) {
+            stream(1, Buffer.from(String(unsigned ? BigInt.asUintN(64, value) : value)));
+        },
+        number(value, precision) {
+            stream(1, Buffer.from(formatFloat(value, precision)));
+        },
+        monotonic_ns() { return process.hrtime.bigint(); },
+        wall_ns() { return BigInt(Date.now()) * 1000000n; },
     };
 }
