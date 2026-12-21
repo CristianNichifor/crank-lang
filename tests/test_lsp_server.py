@@ -154,6 +154,30 @@ class LanguageServerTests(unittest.TestCase):
             "textDocument": {"uri": self.uri}, "position": argument})["result"]
         self.assertIn("data: []u8", hover["contents"]["value"])
 
+    def test_json_hover_and_signature_help_show_transitive_effects(self):
+        helper = self.workload / "effects_helper.crk"
+        helper.write_text("export fn relay(n: i32) -> i32 { emit(n) return n }\n"
+                          "fn emit(n: i32) { print(n) }\n")
+        source = "import effects_helper.{relay}\nfn main() -> i32 { return relay(1) }\n"
+        self.assertEqual(self.open(source), [])
+        line = source.splitlines()[1]
+        document = {"textDocument": {"uri": self.uri}}
+        call = line.index("relay(")
+        hover = self.client.request("textDocument/hover", {
+            **document, "position": {"line": 1, "character": call + 1}})["result"]
+        self.assertEqual(hover["contents"], {
+            "kind": "markdown",
+            "value": "```crank\nfn relay(n: i32) -> i32\n```\n\nInferred effects: io, trap",
+        })
+        help = self.client.request("textDocument/signatureHelp", {
+            **document, "position": {"line": 1, "character": call + len("relay(")}})["result"]
+        self.assertEqual(help["signatures"], [{
+            "label": "fn relay(n: i32) -> i32",
+            "parameters": [{"label": [9, 15]}],
+            "documentation": {"kind": "plaintext", "value": "Inferred effects: io, trap"},
+        }])
+        self.assertEqual(help["activeParameter"], 0)
+
     def test_definition_of_a_parameter_is_its_binding(self):
         clean = self.main.read_text()
         self.open(clean)
@@ -291,7 +315,48 @@ class InProcessTests(unittest.TestCase):
             help = server.signature_help({"textDocument": {"uri": uri},
                                           "position": {"line": 3, "character": len(line)}})
             self.assertEqual(help["signatures"][0]["label"], "fn add(a: i32, b: i32) -> i32")
+            self.assertNotIn("documentation", help["signatures"][0])
             self.assertEqual(help["activeParameter"], 1)
+
+    def test_inferred_effects_are_lazy_shared_and_refreshed_with_the_buffer(self):
+        from crank_lang.ir.ir import lower
+
+        source = "fn value(n: i32) -> i32 { return n }\nfn main() -> i32 { return value(1) }\n"
+        line = source.splitlines()[1]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("crank_lang.ir.ir.lower", wraps=lower) as lower_program:
+                server, uri, _ = self.serve_text(directory, source)
+                document = {"textDocument": {"uri": uri}}
+                call = {**document, "position": {"line": 1, "character": line.index("value(")}}
+                param = {**document, "position": {"line": 0, "character": source.index("n:")}}
+                argument = {**document, "position": {"line": 1, "character": line.index("1")}}
+                self.assertIn("n: i32", server.hover(param)["contents"]["value"])
+                lower_program.assert_not_called()
+                self.assertIn("Inferred effects: none tracked", server.hover(call)["contents"]["value"])
+                documentation = server.signature_help(argument)["signatures"][0]["documentation"]
+                self.assertEqual(documentation["value"], "Inferred effects: none tracked")
+                lower_program.assert_called_once()
+
+                edited = source.replace("return n", "print(n) return n", 1)
+                server.handle({"method": "textDocument/didChange", "params": {
+                    **document, "contentChanges": [{"text": edited}]}})
+                self.assertEqual(lower_program.call_count, 1)
+                self.assertIn("Inferred effects: io, trap", server.hover(call)["contents"]["value"])
+                self.assertEqual(lower_program.call_count, 2)
+
+    def test_inferred_effects_reuse_permission_lowering(self):
+        from crank_lang.ir.ir import lower
+
+        source = "fn main() { print(1) }\n"
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "crank.toml").write_text('[permissions]\nproject = ["output"]\n')
+            with patch("crank_lang.ir.ir.lower", wraps=lower) as lower_program:
+                server, uri, _ = self.serve_text(directory, source)
+                lower_program.assert_called_once()
+                hover = server.hover({"textDocument": {"uri": uri},
+                                      "position": {"line": 0, "character": 4}})
+                self.assertIn("Inferred effects: io, trap", hover["contents"]["value"])
+                lower_program.assert_called_once()
 
     def test_completion_offers_locals_and_declarations(self):
         with tempfile.TemporaryDirectory() as directory:

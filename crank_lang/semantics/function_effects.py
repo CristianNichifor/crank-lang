@@ -35,6 +35,11 @@ _TRAPPING_NODES = frozenset({'binary', 'prefix', 'cast', 'index', 'slice', 'dere
                              'enum_take', 'enum_is'})
 
 
+def effect_names(summary):
+    """The reported may-effects as display names, in alphabetical order."""
+    return sorted(flag.removeprefix('may_').replace('_', ' ') for flag in _FLAGS if summary[flag])
+
+
 def _owned(ty, ir):
     return isinstance(ty, Ty) and owns(ty, ir.records)
 
