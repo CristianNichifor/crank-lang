@@ -199,11 +199,47 @@ trait Value { fn value(self: ref Self) -> Missing!i32 { return 7 } }
                       "read(dyn(Value, ref x)) }", "E223")
         self.rejected(prefix + "fn bad(f: fn(i32) -> Missing!i32) {} fn main() {}", "E711")
         self.rejected("""error Missing { Empty }
-type Item { n: i32 }
+type Item { private n: i32 }
 trait Value { fn value(self: ref Self) -> Missing!Missing!Item }
 fn read(v: ref dyn Value) {}
 fn main() {}
 """, "E228")
+
+    def test_record_results_require_independent_plain_storage(self):
+        for decl in ("type Item { private x: i32 }", "type Item { x: []u8 }",
+                     "type Item { x: Buffer(u8) }", "type Inner { x: i32 } type Item { x: Inner }",
+                     "type Item { x: Host }", "type Item { x: Id(i32) }", "distinct type Item = i32",
+                     "type Item {}", 'import "base:cleanup"\ntype Item { x: i32 } '
+                     "impl cleanup.Cleanup for Item { fn cleanup(self: mut Self) { print(self.x) } }"):
+            with self.subTest(decl=decl):
+                self.rejected(decl + " error Bad { Empty } trait Read { fn read(self: ref Self) -> Bad!Item } "
+                              "fn get(s: ref dyn Read) {} fn main() {}", "E228")
+
+    def test_record_result_reserves_one_wasm_parameter(self):
+        def source(n):
+            args = ", ".join(f"x{i}: i32" for i in range(n))
+            return ("type Item { value: i32 } trait Read { fn read(self: ref Self, " + args +
+                    ") -> Item } fn get(s: ref dyn Read) {} fn main() {}")
+        self.compile(source(998))
+        self.rejected(source(999), "E228")
+
+    def test_imported_aligned_record_result_uses_return_type_identity(self):
+        library = """pub type Item { align(32) value: i64, valid: bool }
+pub type Meter { n: i64 }
+pub trait Read { fn read(self: ref Self) -> Item }
+impl Read for Meter {
+    fn read(self: ref Self) -> Item { return Item { value: self.n, valid: true } }
+}"""
+        ir = self.compile("""import lib.{Read, Meter, Item}
+fn get(s: ref dyn Read) -> Item { return Read.read(s) }
+fn main() {
+    let meter = Meter { n: 9 }
+    let item = get(dyn(Read, ref meter))
+    print(item.value, item.valid)
+}""", library)
+        lines = []
+        Interpreter(ir, lines.append).run()
+        self.assertEqual(lines, ["9 true"])
 
     def test_method_qualification_and_table_privacy(self):
         base = "trait Shape { fn area(self: ref Self) -> i32 fn radius(self: ref Self) -> i32 }\n"

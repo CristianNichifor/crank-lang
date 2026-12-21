@@ -2,11 +2,10 @@
 import importlib.util
 import json
 import shutil
-import signal
 import struct
 import unittest
 
-from tests.test_c_exports import CLANG, ROOT, BorderTests, CExportTestCase
+from tests.test_c_exports import CLANG, HOST_EXE, ROOT, TRAP_CODES, BorderTests, CExportTestCase
 from tests.test_c_exports_wasm import BACKENDS
 
 SOURCE = '''error DigitError { Empty, BadDigit = "not a decimal digit" }
@@ -86,7 +85,7 @@ class NativeErrorTests(CExportTestCase):
         for options in ((), ('--release',)):
             with self.subTest(options=options):
                 self.build(SOURCE, *options)
-                done = self.compile_host(HOST)
+                done = self.compile_host(HOST, 'parse_number', 'measure', 'verify', 'even', 'main_ParseError_message')
                 self.assertEqual((done.returncode, done.stdout), (0, EXPECTED), done.stderr)
 
     def test_header(self):
@@ -97,15 +96,15 @@ class NativeErrorTests(CExportTestCase):
         self.assertIn('int32_t verify(const uint8_t *text, size_t text_len);', header)
         if shutil.which('clang++'):
             self.source('#include "module.h"\nint main() { uint32_t n; return parse_number(nullptr, 0, &n) - main_ParseError_Empty; }\n', 'h.cpp')
-            built = self.run_tool('clang++', '-std=c++17', '-Wall', '-Werror', f'-I{self.out}', 'h.cpp', self.out / 'module.so',
-                                  f'-Wl,-rpath,{self.out}', '-o', 'cpp')
+            built = self.run_tool('clang++', '-std=c++17', '-Wall', '-Werror', f'-I{self.out}', 'h.cpp',
+                                  *self.library('parse_number'), '-o', HOST_EXE)
             self.assertEqual(built.returncode, 0, built.stderr)
-            self.assertEqual(self.run_tool(self.root / 'cpp').returncode, 0)
+            self.assertEqual(self.run_tool(self.root / HOST_EXE).returncode, 0)
 
     def test_a_null_out_traps(self):
         self.build(SOURCE)
-        done = self.compile_host('#include "module.h"\nint main(void) { return parse_number((const uint8_t *)"1", 1, 0); }\n')
-        self.assertIn(done.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        done = self.compile_host('#include "module.h"\nint main(void) { return parse_number((const uint8_t *)"1", 1, 0); }\n', 'parse_number')
+        self.assertIn(done.returncode, TRAP_CODES)
         self.assertIn('error[R012]: the pointer for the result is null', done.stderr)
 
     def test_foreign_header(self):
@@ -118,9 +117,9 @@ class NativeErrorTests(CExportTestCase):
     def test_freestanding(self):
         self.build(SOURCE.split('test ')[0], '--profile', 'freestanding', '--release')
         self.source('#include "module.h"\nint main(void) { uint32_t n; return parse_number((const uint8_t *)"9", 1, &n) + (int)n - 9; }\n', 'f.c')
-        built = self.run_tool('clang', f'-I{self.out}', 'f.c', self.out / 'module.o', '-o', 'f')
+        built = self.run_tool('clang', f'-I{self.out}', 'f.c', self.out / 'module.o', '-o', HOST_EXE)
         self.assertEqual(built.returncode, 0, built.stderr)
-        self.assertEqual(self.run_tool(self.root / 'f').returncode, 0)
+        self.assertEqual(self.run_tool(self.root / HOST_EXE).returncode, 0)
 
     def test_the_border_file_under_crank_test(self):
         self.assertIn('[direct-wasm] 1/1 tests passed', self.crank('test', self.source(SOURCE), '--backend', 'all'))
@@ -156,7 +155,7 @@ class WasmErrorTests(CExportTestCase):
 
     @unittest.skipUnless(shutil.which('node'), 'needs node')
     def test_node_sees_what_c_sees(self):
-        host = self.source(NODE % {'root': ROOT}, 'host.mjs')
+        host = self.source(NODE % {'root': ROOT.as_uri()}, 'host.mjs')
         for backend in BACKENDS:
             with self.subTest(backend=backend):
                 done = self.run_tool('node', host, self.wasm(SOURCE, backend))

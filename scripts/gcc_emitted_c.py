@@ -71,17 +71,18 @@ def audit(program, gcc, work, timeout, werror=False):
     result = {"program": str(program)}
     built = run([sys.executable, str(ROOT / "crank"), "build", "--target", "native",
                  "--native-artifact", "exe", str(ROOT / program), "-o", str(out)], cwd=ROOT)
-    if built.returncode or not (out / "program").exists():
+    executable = out / ("program.exe" if sys.platform == "win32" else "program")
+    if built.returncode or not executable.exists():
         result["status"] = "uni-build-failed"
         result["detail"] = (built.stdout + built.stderr)[-400:]
         return result
     source = (out / "module.c").read_text()
     result["constructs"] = constructs(source)
-    reference = execute(out / "program", ROOT / program.parent, timeout)
+    reference = execute(executable, ROOT / program.parent, timeout)
     result["clang_exit"] = reference["exit"]
     result["levels"] = {}
     for level in LEVELS:
-        binary = out / f"gcc{level}"
+        binary = out / f"gcc{level}{executable.suffix}"
         strict = ["-Werror", *WERROR_EXEMPT] if werror else []
         compiled = run([gcc, "-std=c11", level, "-Wall", "-Wextra", *strict, *KERNEL_FLAGS,
                         str(out / "module.c"), "-lm", "-o", str(binary)], cwd=out)

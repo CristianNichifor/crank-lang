@@ -64,6 +64,63 @@ def v128_wrapping_add(bits, result, left, right):
     return result + left + V128_LOAD + right + V128_LOAD + v128_op(opcode) + V128_STORE
 
 
+# SIMD128 arithmetic on the bundled specializations. pmin keeps the first
+# operand on ties and unordered inputs, exactly the rule for select_less.
+V128_FLOAT_OPS = {
+    "abs": (0xe0, 0xec), "square_root": (0xe3, 0xef),
+    "add": (0xe4, 0xf0), "sub": (0xe5, 0xf1), "mul": (0xe6, 0xf2),
+    "div": (0xe7, 0xf3), "min": (0xe8, 0xf4), "max": (0xe9, 0xf5),
+    "select_less": (0xea, 0xf6),
+}
+
+
+def packed_simd_body(backend, fn):
+    """Replace a trusted lane loop, retaining the ordinary aggregate ABI."""
+    identity = fn.attrs.get("specialization_identity")
+    if not identity or not fn.attrs.get("core_module") or fn.attrs.get("using"):
+        return None
+    from crank_lang.frontend.frontend import core_module_path
+    import re
+    match = re.fullmatch(r"m[0-9]+__([a-z_]+)__ct_[0-9]+", fn.value)
+    if not match:
+        return None
+    name = match[1]
+    params, result = fn.attrs["params"], fn.attrs["return"]
+    if (len(params) != (1 if name in {"abs", "square_root"} else 2)
+            or any(p.attrs["type"] != result or p.attrs["mutable"] or p.attrs.get("readonly")
+                   for p in params)):
+        return None
+    record = backend.ir.records.get(result.name)
+    shape = record.attrs.get("simd_shape") if record else None
+    if not shape:
+        return None
+
+    # Operand addresses are caller snapshots. Load both before storing to
+    # the hidden result address, even for an overlapping destination.
+    inputs = b"".join(local_get(i) + V128_LOAD for i in range(1, len(params) + 1))
+    lane = shape.elem.name
+    if (backend.experimental_float_v128 and lane in V128_FLOAT_LANES
+            and name in V128_FLOAT_OPS and core_module_path(fn.token) == "simd_float"):
+        operation = v128_op(V128_FLOAT_OPS[name][lane == "f64"])
+    elif (backend.experimental_v128 and lane in INTEGER_TYPES
+          and name in {"wrapping_sub", "wrapping_mul"} and core_module_path(fn.token) == "simd_int"):
+        bits = INTEGER_TYPES[lane].bits
+        if name == "wrapping_sub":
+            operation = v128_op({8: 0x71, 16: 0x91, 32: 0xb1, 64: 0xd1}[bits])
+        elif bits == 8:
+            # There is no i8x16.mul. Widen each half to unsigned 16-bit
+            # products, then shuffle out just the low byte of each one.
+            # Signed and unsigned products agree modulo 256.
+            operation = (v128_op(0x9e) + inputs + v128_op(0x9f)
+                         + v128_op(0x0d) + bytes(range(0, 32, 2)))
+        else:
+            operation = v128_op({16: 0x95, 32: 0xb5, 64: 0xd5}[bits])
+    else:
+        return None
+    backend.module.uses_simd128 = True
+    return backend.line_mark(fn) + local_get(0) + inputs + operation + V128_STORE
+
+
 def add_offset(address, offset):
     return address if not offset else address + const(offset, "i32") + OP["i32.add"]
 
@@ -981,7 +1038,13 @@ class MemoryEmitter(FunctionEmitter):
 
     def generate(self):
         self.saved_sp = self.local(Ty("u32"))
-        body = super().block(self.fn.children)
+        body = None
+        if self.backend.experimental_v128 or self.backend.experimental_float_v128:
+            body = packed_simd_body(self.backend, self.fn)
+        if body is None:
+            body = super().block(self.fn.children)
+        else:
+            body += self.epilogue() + OP["return"]
         body += self.emit_unwind(0)
         self.cleanup.pop()
         if self.fn.attrs["return"] == VOID:

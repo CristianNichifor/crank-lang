@@ -36,7 +36,7 @@ give conflicting inferred arguments (E361). Generic callers can require
 On hosted x86-64 and AArch64 builds, `--target native --native-simd`
 selects Clang vectors for `add`, `sub`, `mul`, `div`, `min`, `max`,
 `select_less`, `abs`, `square_root`, whole-vector `==` and `!=`, and the
-[mask comparisons](simd-mask.md) `equal`, `less` and `less_equal`.
+[mask operations](simd-mask.md) `equal`, `less`, `less_equal` and `select`.
 Each arithmetic operation rounds at the original lane precision.
 Fast math and multiply-add contraction remain disabled. Signed zeros
 compare equal and comparisons with NaN are unordered.
@@ -46,8 +46,12 @@ If either input is NaN, that lane returns a quiet NaN. The vector
 `select_less` keeps the left operand bits for ties and NaNs.
 `abs` uses an integer mask to clear the sign bit, even on signaling NaNs.
 `square_root` falls back to scalar lanes when Clang lacks
-`__builtin_elementwise_sqrt`. Reductions keep their scalar
-implementations. Clang may also scalarize vector operations. See the
+`__builtin_elementwise_sqrt`.
+
+For four `f32` lanes, `reduce_add` computes `a[0] + a[1]` and
+`a[2] + a[3]` in parallel, then adds the two rounded sums. The two-lane
+`f64` sum and both extrema reductions keep their scalar implementations.
+Clang may also scalarize vector operations. See the
 [build options](simd-int.md#native-integer-simd) for target restrictions
 and object cache behavior.
 

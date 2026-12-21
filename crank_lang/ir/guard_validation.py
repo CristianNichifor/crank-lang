@@ -295,3 +295,73 @@ def valid_range(proven, view, start, end):
         if type(relation) is tuple and relation[0] == "atmost" and _matches_index(end, relation[1]):
             return True
     return False
+
+
+def reaches_loop_test(loop, *, require_fallthrough):
+    """Check that no jump skips the test used by a loop exit proof.
+
+    A false test alone needs only the absence of an escaping break. Facts
+    taken from the end of the body also require every back edge to reach
+    that point, with no deferred work afterwards.
+    """
+    if not _node(loop) or loop.kind != "while" or len(loop.children) != 1:
+        return False
+    label = loop.attrs.get("label")
+    pending = [(item, 0) for item in loop.attrs.get("body", ())]
+    while pending:
+        item, depth = pending.pop()
+        if require_fallthrough and item.kind == "defer":
+            return False
+        if item.kind == "break" or (require_fallthrough and item.kind == "continue"):
+            if (item.value is None and depth == 0) or (label is not None and item.value == label):
+                return False
+        depth += item.kind in ("while", "for")
+        for arm in ("body", "else"):
+            pending.extend((child, depth) for child in item.attrs.get(arm, ()))
+    return True
+
+
+def _condition_lends(condition):
+    """Collect roots lent by the condition, including calls in record fields."""
+    lent = set()
+    pending = [(condition, False)]
+    while pending:
+        node, borrowed = pending.pop()
+        if borrowed and node.kind == "name":
+            lent.add(node.attrs.get("binding"))
+        borrowed = borrowed or (node.kind == "prefix" and node.value not in ("!", "-", "not"))
+        pending.extend((child, borrowed) for child in node.children)
+        pending.extend((child, borrowed) for child in node.attrs.get("fields", {}).values())
+    return lent
+
+
+def validated_invariants(loop, entry, body_end, candidates):
+    """Require the proposed inequality independently on both incoming edges."""
+    if not candidates or not reaches_loop_test(loop, require_fallthrough=True):
+        return frozenset()
+    lent = _condition_lends(loop.children[0])
+
+    # The producer proposes at most one inequality per view and index.
+    # Check each edge against those requests in a single pass.
+    claims = {}
+    for proposal in candidates:
+        if type(proposal) is not tuple or len(proposal) != 3:
+            continue
+        view, key, slack = proposal
+        if type(view) is not int or type(slack) is not int or slack < -1:
+            continue
+        if type(key) is tuple and len(key) == 2 and type(key[1]) is str:
+            root = key[0]
+        else:
+            root = key
+        if type(root) is int and root not in lent:
+            claims[view, key] = proposal
+    for edge in (entry, body_end):
+        supported = {}
+        for fact in edge:
+            if len(fact) == 3:
+                claim = claims.get(fact[:2])
+                if claim is not None and fact[2] >= claim[2]:
+                    supported[fact[:2]] = claim
+        claims = supported
+    return frozenset(claims.values())

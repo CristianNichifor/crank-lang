@@ -604,15 +604,17 @@ def foreign_object_inputs(paths):
     """
     import platform
     import sys
+    if paths and sys.platform == "darwin":
+        return _macho_object_inputs(paths, platform.machine())
     machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
                 "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
     if paths and (not sys.platform.startswith("linux") or platform.machine() not in machines):
-        raise ValueError("Foreign objects require a supported Linux native ELF target")
+        raise ValueError("Foreign objects require a supported Linux native ELF or macOS Mach-O target")
     return _object_inputs(paths, machines.get(platform.machine()), _validate_native_elf)
 
 
 def _macho_object_inputs(paths, arch):
-    """Experimental Darwin client path. Do not select by host until native parity is verified."""
+    """A native Darwin link accepts only thin objects matching the host CPU."""
     from crank_lang.backends.c.macho_objects import validate
     cpus = {"x86_64": (0x01000007, 3), "arm64": (0x0100000c, 0)}
     if arch not in cpus:
@@ -860,6 +862,18 @@ def compiler_bitcode_identity(compiler):
         return bitcode_identity(probe.name)
 
 
+def _darwin_bitcode_wrapper(data):
+    """Clang for Darwin writes a version-zero LLVM wrapper and zero alignment padding."""
+    import struct
+    if len(data) < 24 or data[:4] != b"\xde\xc0\x17\x0b":
+        return False
+    version, offset, size = struct.unpack_from("<III", data, 4)
+    end = offset + size
+    return (version == 0 and offset == 20 and size >= 4 and size % 4 == 0
+            and data[offset:offset + 4] == b"BC\xc0\xde"
+            and len(data) == (end + 15) // 16 * 16 and not any(data[end:]))
+
+
 def foreign_bitcode_inputs(paths, compiler, native_lto):
     """Validate explicit LLVM bitcode modules against the build's Clang.
 
@@ -880,8 +894,8 @@ def foreign_bitcode_inputs(paths, compiler, native_lto):
         if invocation.suffix != ".bc" or not stat.S_ISREG(resolved.stat().st_mode):
             raise ValueError(f"E321: foreign bitcode must be a regular .bc file: {invocation}")
         data = resolved.read_bytes()
-        if data[:4] != b"BC\xc0\xde":
-            raise ValueError(f"E321: foreign bitcode is not a raw LLVM bitcode module: {invocation}")
+        if data[:4] != b"BC\xc0\xde" and not (host_target() == MACHO and _darwin_bitcode_wrapper(data)):
+            raise ValueError(f"E321: foreign bitcode is not an LLVM bitcode module: {invocation}")
         identity = bitcode_identity(resolved)
         for key, label in (("producer", "producer"), ("target_triple", "target triple"),
                            ("data_layout", "data layout")):

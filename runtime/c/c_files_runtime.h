@@ -249,7 +249,9 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     }
     return 0;
 }
-static int uni_file_close(uni_i32 file) { return uni_sys_close(file)!=0; }
+/* The working directory has no descriptor. Reject its negative sentinel
+   here because the Windows CRT invokes its invalid-parameter handler on it. */
+static int uni_file_close(uni_i32 file) { return file<0 || uni_sys_close(file)!=0; }
 static int uni_file_sync(uni_i32 file) {
     int failed;
     do failed=uni_sys_sync(file); while (failed && errno==EINTR);
@@ -319,6 +321,7 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) {
 #endif
 }
 #endif
+#ifndef UNI_FILE_DESCRIPTORS_ONLY
 static int uni_file_read_some(uni_i32 file, uni_u8 *data, uni_u64 capacity) {
     int got=uni_file_input(file,data,capacity>0xffffffffULL ? 0xffffffffu : (uni_u32)capacity);
     if (got>0 && (uni_u64)got>capacity) uni_trap();
@@ -353,3 +356,4 @@ static uni_str uni_read_file_from(uni_u64 authority, uni_i32 file, uni_u8 **out,
     return uni_read_open_file_arena(file,authority,out,length);
 }
 #endif
+#endif /* UNI_FILE_DESCRIPTORS_ONLY */

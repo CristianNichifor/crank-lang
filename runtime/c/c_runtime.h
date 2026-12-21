@@ -344,6 +344,8 @@ __declspec(dllimport) void __stdcall WakeAllConditionVariable(uni_pool_cond_t *c
 __declspec(dllimport) void *__stdcall CreateThread(void *attributes, size_t stack, unsigned long (__stdcall *start)(void *), void *argument, unsigned long flags, unsigned long *id);
 __declspec(dllimport) int __stdcall CloseHandle(void *handle);
 __declspec(dllimport) int __stdcall SwitchToThread(void);
+struct HINSTANCE__;
+__declspec(dllimport) int __stdcall GetModuleHandleExA(unsigned long flags, const char *address, struct HINSTANCE__ **module);
 #define UNI_POOL_INIT {{0}, {0}, {0}}
 #define UNI_POOL_LOCK() AcquireSRWLockExclusive(&uni_pool.lock)
 #define UNI_POOL_UNLOCK() ReleaseSRWLockExclusive(&uni_pool.lock)
@@ -446,11 +448,15 @@ static void uni_task_group(uni_task **tasks, unsigned n, uni_u8 executor) {
     if (!uni_pool.started) {
         uni_pool.started = -1; /* No queue consumer until a worker starts. */
 #ifdef _WIN32
-        /* Reserved as large as the usual 8 MiB of a pthread; Windows guards every
-           stack and probes each page of a larger frame, so no guard to add. */
-        for (int i = 0; i < UNI_THREADS - 1; i++) {
-            void *thread = CreateThread(0, UNI_WORKER_STACK, uni_pool_worker, 0, UNI_STACK_RESERVATION, 0);
-            if (thread) { uni_pool.started = 1; CloseHandle(thread); }
+        /* Persistent workers outlive their host call. Pin this image for
+           process lifetime before starting any thread. If the loader refuses,
+           keep the caller-only fallback instead of risking an unmapped worker. */
+        struct HINSTANCE__ *image;
+        if (GetModuleHandleExA(0x04UL | 0x01UL /* FROM_ADDRESS | PIN */, (const char *)&uni_pool, &image)) {
+            for (int i = 0; i < UNI_THREADS - 1; i++) {
+                void *thread = CreateThread(0, UNI_WORKER_STACK, uni_pool_worker, 0, UNI_STACK_RESERVATION, 0);
+                if (thread) { uni_pool.started = 1; CloseHandle(thread); }
+            }
         }
 #else
         pthread_attr_t guarded;

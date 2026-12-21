@@ -1,0 +1,56 @@
+import "core:sort"
+import support.derived_generic_enum.{Entry, Hash}
+
+fn main() {
+    let a = Entry(u64).Value(9)
+    let b = Entry(u64).Pair { first: 3, second: 2 }
+    print(sort.Ordered.less(a, b), Hash.hash(a), Hash.hash(b))
+}
+
+type Rank { value: u64 }
+impl Equal for Rank from fields
+impl sort.Ordered for Rank {
+    fn less(self: ref Self, other: ref Self) -> bool { return self.value > other.value }
+}
+impl Hash for Rank {
+    fn hash(self: ref Self) -> u64 { return self.value + 100 }
+}
+
+fn mix(state: u64, word: u64) -> u64 {
+    return int.wrapping_mul(state ^ word, 1099511628211)
+}
+
+test "generic enum tags precede comparisons of active payloads" {
+    let a = Entry(u64).Empty
+    let b = Entry(u64).Value(9)
+    let c = Entry(u64).Pair { first: 3, second: 2 }
+    let d = Entry(u64).Pair { first: 3, second: 4 }
+    let e = Entry(u64).End
+    assert(sort.Ordered.less(a, b))
+    assert(sort.Ordered.less(b, c))
+    assert(sort.Ordered.less(c, d))
+    assert(sort.Ordered.less(d, e))
+    assert(!sort.Ordered.less(e, b))
+    assert(!sort.Ordered.less(a, a))
+    assert(!sort.Ordered.less(d, c))
+    let start: u64 = 14695981039346656037
+    assert_equal(Hash.hash(a), mix(start, 0))
+    assert_equal(Hash.hash(b), mix(mix(start, 1), 9 ^ 42))
+    assert_equal(Hash.hash(c), mix(mix(mix(start, 2), 3 ^ 42), 2 ^ 42))
+    assert_equal(Hash.hash(e), mix(start, 3))
+}
+
+test "each application uses its own payload methods" {
+    let low = Rank { value: 1 }
+    let high = Rank { value: 5 }
+    let a = Entry(Rank).Value(low)
+    let b = Entry(Rank).Value(high)
+    let c = Entry(Rank).Pair { first: high, second: low }
+    let d = Entry(Rank).Pair { first: high, second: high }
+    assert(sort.Ordered.less(b, a))
+    assert(sort.Ordered.less(a, c))
+    assert(sort.Ordered.less(d, c))
+    let start: u64 = 14695981039346656037
+    assert_equal(Hash.hash(b), mix(mix(start, 1), 105))
+    assert_equal(Hash.hash(c), mix(mix(mix(start, 2), 105), 101))
+}

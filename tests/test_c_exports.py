@@ -1,6 +1,6 @@
 """export extern "C" fn: other languages call a Crank library by its own symbols, without a C shim."""
-import ctypes
 import os
+import platform
 from pathlib import Path
 import shutil
 import signal
@@ -14,6 +14,9 @@ if os.name == 'posix':
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
+WINDOWS = sys.platform == 'win32'
+TRAP_CODES = (0xC000001D, 0x80000003) if WINDOWS else (-signal.SIGILL, -signal.SIGTRAP)
+HOST_EXE = 'host.exe' if WINDOWS else 'host'
 
 CHECKSUM = '''export extern "C" fn checksum(data: []u8) -> u32 {
     mut low: u32 = 1
@@ -82,10 +85,9 @@ HOSTS = {
 #include "module.h"
 int main(void) { printf("%08x\\n", checksum((const uint8_t *)"Wikipedia", 9)); return 0; }
 ''',
-    'h.cpp': '''#include <cstdio>
-#include <string_view>
+    'h.cpp': '''#include <stdio.h>
 #include "module.h"
-int main() { std::string_view s = "Wikipedia"; printf("%08x\\n", checksum(reinterpret_cast<const uint8_t *>(s.data()), s.size())); }
+int main() { constexpr char s[] = "Wikipedia"; printf("%08x\\n", checksum(reinterpret_cast<const uint8_t *>(s), sizeof(s) - 1)); }
 ''',
     'h.rs': '''unsafe extern "C" { fn checksum(p: *const u8, n: usize) -> u32; }
 fn main() { let s = b"Wikipedia"; println!("{:08x}", unsafe { checksum(s.as_ptr(), s.len()) }); }
@@ -104,8 +106,8 @@ print(f"{f(b'Wikipedia', 9):08x}")
 GO_HOST = '''package main
 
 /*
-#cgo CFLAGS: -I%(out)s
-#cgo LDFLAGS: %(out)s/module.so -Wl,-rpath,%(out)s
+#cgo CFLAGS: -I${SRCDIR}/out
+#cgo LDFLAGS: %(libs)s
 #include "module.h"
 */
 import "C"
@@ -146,6 +148,20 @@ class CExportTestCase(unittest.TestCase):
     def build(self, text, *options, status=0):
         return self.crank('build', self.source(text), '--target', 'native', '-o', self.out, *options, status=status)
 
+    def library(self, *symbols):
+        dll = self.out / 'module.so'
+        if not WINDOWS:
+            return dll, f'-Wl,-rpath,{self.out}'
+        # Crank publishes the DLL without an import library. Build one from
+        # the caller's expected API, so the loader still checks each symbol.
+        machine = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+        self.source('LIBRARY module.so\nEXPORTS\n' + '\n'.join(symbols) + '\n', 'module.def')
+        lib = self.root / 'module.lib'
+        result = self.run_tool('lld-link', '/lib', '/machine:' + machine, '/def:module.def', '/out:module.lib')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        shutil.copyfile(dll, self.root / dll.name)
+        return (lib,)
+
     def rejected(self, text, code, message):
         found = self.crank('check', self.source(text), status=1)
         self.assertIn(f'error[{code}]', found)
@@ -159,43 +175,53 @@ class HostTests(CExportTestCase):
         if not shutil.which(tool): self.skipTest(f'needs {tool}')
         self.build(CHECKSUM)
         self.source(HOSTS[name], name)
+        if tool != 'gcc':  # GCC compiles the emitted C directly.
+            library = self.library('checksum')
+            if name == 'h.rs':
+                library = [arg for path in library for arg in ('-C', f'link-arg={path}')]
+            elif name == 'h.zig' and not WINDOWS:
+                library = [library[0], '-rpath', self.out]
+            command = (*command, *library)
         built = self.run_tool(*command, **options)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        self.prints(self.root / 'host')
+        self.prints(self.root / HOST_EXE)
 
     def prints(self, *command):
         done = self.run_tool(*command)
         self.assertEqual((done.returncode, (done.stdout + done.stderr).strip()), (0, '11e60398'))
 
-    def library(self):
-        return self.out / 'module.so', f'-Wl,-rpath,{self.out}'
-
     def test_c(self):
-        self.host('h.c', 'clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'h.c', *self.library(), '-o', 'host', tool='clang')
+        self.host('h.c', 'clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'h.c', '-o', HOST_EXE, tool='clang')
 
     def test_gcc_compiles_the_emitted_c(self):
-        self.host('h.c', 'gcc', '-std=c11', '-O2', f'-I{self.out}', 'h.c', self.out / 'module.c', '-lm', '-o', 'host', tool='gcc')
+        self.host('h.c', 'gcc', '-std=c11', '-O2', f'-I{self.out}', 'h.c', self.out / 'module.c', '-lm', '-o', HOST_EXE, tool='gcc')
 
     def test_cpp(self):
-        self.host('h.cpp', 'clang++', '-std=c++17', '-Wall', '-Werror', f'-I{self.out}', 'h.cpp', *self.library(), '-o', 'host', tool='clang++')
+        self.host('h.cpp', 'clang++', '-std=c++17', '-Wall', '-Werror', f'-I{self.out}', 'h.cpp', '-o', HOST_EXE, tool='clang++')
 
     def test_rust(self):
-        self.host('h.rs', 'rustc', '--edition', '2024', 'h.rs', '-o', 'host', '-C', f'link-arg={self.out}/module.so',
-                  '-C', f'link-arg=-Wl,-rpath,{self.out}', tool='rustc')
+        self.host('h.rs', 'rustc', '--edition', '2024', 'h.rs', '-o', HOST_EXE, tool='rustc')
 
     def test_zig(self):
-        self.host('h.zig', 'zig', 'build-exe', 'h.zig', self.out / 'module.so', '-lc', '-rpath', self.out, '-femit-bin=host', tool='zig',
+        self.host('h.zig', 'zig', 'build-exe', 'h.zig', '-lc', '-femit-bin=' + HOST_EXE, tool='zig',
                   env={**os.environ, 'ZIG_GLOBAL_CACHE_DIR': str(self.root / 'zg'), 'ZIG_LOCAL_CACHE_DIR': str(self.root / 'zl')})
 
     def test_go(self):
         if not shutil.which('go'): self.skipTest('needs go')
         self.build(CHECKSUM)
         (self.root / 'go.mod').write_text('module host\n\ngo 1.21\n')
-        self.source(GO_HOST % {'out': self.out}, 'main.go')
-        built = self.run_tool('go', 'build', '-o', 'host', '.', env={
+        if WINDOWS:
+            # Link just the import library. cgo scans -L directories recursively
+            # and mistakes the native cache's link-module.so.json for a library.
+            lib, = self.library('checksum')
+            libs = lib.as_posix()
+        else:
+            libs = ' '.join(map(str, self.library('checksum')))
+        self.source(GO_HOST % {'libs': libs}, 'main.go')
+        built = self.run_tool('go', 'build', '-o', HOST_EXE, '.', env={
             **os.environ, 'GOCACHE': str(self.root / 'gocache'), 'CGO_ENABLED': '1', 'GOFLAGS': '', 'GOTOOLCHAIN': 'local'})
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        self.prints(self.root / 'host')
+        self.prints(self.root / HOST_EXE)
 
     def test_python(self):
         self.build(CHECKSUM)
@@ -204,18 +230,18 @@ class HostTests(CExportTestCase):
 
 @unittest.skipUnless(CLANG, 'needs clang')
 class BorderTests(CExportTestCase):
-    def compile_host(self, text, *inputs):
+    def compile_host(self, text, *symbols):
         self.source(text, 'host.c')
-        built = self.run_tool('clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'host.c', *inputs, self.out / 'module.so',
-                              f'-Wl,-rpath,{self.out}', '-o', 'host')
+        built = self.run_tool('clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'host.c',
+                              *self.library(*symbols), '-o', HOST_EXE)
         self.assertEqual(built.returncode, 0, built.stderr)
-        return self.run_tool(self.root / 'host')
+        return self.run_tool(self.root / HOST_EXE)
 
     def test_records_small_integers_and_mut_slices(self):
         for options in ((), ('--release',)):
             with self.subTest(options=options):
                 self.build(BORDER, *options)
-                done = self.compile_host(BORDER_HOST)
+                done = self.compile_host(BORDER_HOST, 'scale', 'flip', 'clear', 'small', 'total', 'is_even')
                 self.assertEqual((done.returncode, done.stdout), (0, '3 4 9 6 9 34 00 10\n'), done.stderr)
 
     def test_header(self):
@@ -239,7 +265,7 @@ class BorderTests(CExportTestCase):
         self.build(source, '--no-trap', '--release')
         self.assertIn('/* Built with --no-trap: a null pointer', (self.out / 'module.h').read_text())
         self.assertNotIn('!a0', (self.out / 'module.c').read_text())
-        done = self.compile_host('#include "module.h"\nint main(void) { return first((const uint8_t *)"\\3", 1, 9) + first(0, 0, 4) - 7; }\n')
+        done = self.compile_host('#include "module.h"\nint main(void) { return first((const uint8_t *)"\\3", 1, 9) + first(0, 0, 4) - 7; }\n', 'first')
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_freestanding_object_and_header(self):
@@ -255,34 +281,43 @@ export extern "C" fn swap(p: Pair, other: []usize) -> Pair {
                 self.build(source, '--profile', 'freestanding', '--release', *options)
                 self.source('#include "module.h"\nint main(void) { size_t n = 7; struct Pair p = {1, true};\n'
                             '    return !(swap(p, &n, 1).count == 7 && swap(p, 0, 0).count == 1 && swap(p, 0, 0).ok); }\n', 'host.c')
-                built = self.run_tool('clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'host.c', self.out / 'module.o', '-o', 'host')
+                built = self.run_tool('clang', '-std=c11', '-Wall', '-Werror', f'-I{self.out}', 'host.c', self.out / 'module.o', '-o', HOST_EXE)
                 self.assertEqual(built.returncode, 0, built.stderr)
-                self.assertEqual(self.run_tool(self.root / 'host').returncode, 0)
+                self.assertEqual(self.run_tool(self.root / HOST_EXE).returncode, 0)
 
     def test_a_null_pointer_with_a_length_traps(self):
         host = '#include "module.h"\nint main(void) { checksum(0, 0); checksum(0, 4); return 0; }\n'
         for options, message in (((), 'error[R012]: data is null but its length is not 0'), (('--release',), '')):
             with self.subTest(options=options):
                 self.build(CHECKSUM, *options)
-                done = self.compile_host(host)
-                self.assertIn(done.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+                done = self.compile_host(host, 'checksum')
+                self.assertIn(done.returncode, TRAP_CODES)
                 self.assertIn(message, done.stderr)
 
     def test_calling_back_during_a_foreign_call_traps(self):
         self.source('int twice(int);\nint outside(int n) { return n ? twice(n) : 0; }\n', 'outside.c')
-        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'outside.c').returncode, 0)
-        self.build('''extern "C" fn outside(n: i32) -> i32;
+        source = '''extern "C" fn outside(n: i32) -> i32;
 export extern "C" fn twice(n: i32) -> i32 { return n * 2 }
 export extern "C" fn enter(n: i32) -> i32 { unsafe { return outside(n) } }
-''', '--foreign-object', self.root / 'outside.o')
+'''
+        if WINDOWS:
+            # --foreign-object requires ELF. Link the same two translation
+            # units as a DLL, then exercise the actual re-entry guard.
+            self.build(source, '--emit', 'c')
+            linked = self.run_tool('clang', '-std=c11', '-shared', '-fuse-ld=lld', self.out / 'module.c',
+                                   'outside.c', '-Wl,/export:enter', '-Wl,/export:twice', '-o', self.out / 'module.so')
+            self.assertEqual(linked.returncode, 0, linked.stderr)
+        else:
+            self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'outside.c').returncode, 0)
+            self.build(source, '--foreign-object', self.root / 'outside.o')
         host = '#include "module.h"\nint main(void) { return enter(%d) + twice(4) - 8; }\n'
-        self.assertEqual(self.compile_host(host % 0).returncode, 0)
-        self.assertIn(self.compile_host(host % 1).returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        self.assertEqual(self.compile_host(host % 0, 'enter', 'twice').returncode, 0)
+        self.assertIn(self.compile_host(host % 1, 'enter', 'twice').returncode, TRAP_CODES)
 
     def test_an_export_of_an_imported_module(self):
         self.source('export extern "C" fn twice(n: i32) -> i32 { return n * 2 }\n', 'lib.crk')
         self.build('import lib.{twice}\nexport extern "C" fn four(n: i32) -> i32 { return twice(twice(n)) }\n')
-        done = self.compile_host('#include "module.h"\nint main(void) { return four(1) + twice(1) - 6; }\n')
+        done = self.compile_host('#include "module.h"\nint main(void) { return four(1) + twice(1) - 6; }\n', 'four', 'twice')
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_foreign_header(self):
@@ -334,7 +369,11 @@ class VisibilityTests(CExportTestCase):
                 self.assertEqual((self.out / 'module.json').read_text(), '{}\n')
                 if 'native' in options:
                     self.assertNotIn('visible', (self.out / 'module.h').read_text())
-                    self.assertFalse(hasattr(ctypes.CDLL(self.out / 'module.so'), 'uni_visible'))
+                    # A loaded DLL locks the artifact during the next build on Windows.
+                    found = self.run_tool(sys.executable, '-c',
+                                          "import ctypes, sys; print(hasattr(ctypes.CDLL(sys.argv[1]), 'uni_visible'))",
+                                          self.out / 'module.so')
+                    self.assertEqual((found.returncode, found.stdout.strip()), (0, 'False'), found.stderr)
                 else: self.assertNotIn(b'visible\x00', (self.out / 'module.wasm').read_bytes())
 
 

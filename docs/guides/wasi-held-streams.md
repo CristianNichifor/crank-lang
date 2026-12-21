@@ -73,8 +73,8 @@ waiting for a writer. It checks the opened descriptor again before creating
 the output. Keep the directory stable during setup. A racing replacement
 with a special file can still block the open past the deadline.
 
-This mode excludes both standard stream flags. The WASI context inherits
-neither stream. The transform still receives only bytes. Missing preopens
+File mode excludes `--allow-stdin` and `--allow-stdout`. By default the WASI
+context inherits neither stream. The transform still receives only file bytes. Missing preopens
 or unsupported interfaces fail without fallback. The deadline runs from
 directory lookup through flush. A failure can leave an empty or partial
 output. A successful transfer can stop at the byte budget before EOF.
@@ -160,6 +160,25 @@ Once created, the file remains even after failure and may be empty or
 partial. A stop during setup reports zero consumed and accepted bytes.
 
 ## Cancelling a transfer
+
+For file mode, a supervisor can give the command a dedicated control pipe
+as stdin and add `--cancel-stdin`. Keep the pipe open and empty while work
+continues. Write one byte or close the pipe to request cancellation.
+For example, the following command supplies immediate EOF on stdin.
+
+```sh
+./crank run-wasi-filter tests/fixtures/wasi-stream-filter.crk --limit 3 --frames 2 \
+  --preopen-files "$work/in" message "$work/out" second --cancel-stdin </dev/null
+```
+
+The host subscribes to WASI stdin readiness and retains the subscription
+through file setup, reads, writes and flushes. The provider may buffer control
+bytes. Never share that pipe with other consumers. The filter cannot read
+the control stream. On exit the host drops the pollable before its source.
+Cancellation takes effect when the provider reports readiness. A short
+transfer can finish first. A cancelled command exits with status 1 and
+reports `cancelled` with its progress on stderr. A created output file stays
+in place even if its final flush was interrupted.
 
 An embedding can build the adapter with `build_filter(source, cancellable=True)`
 and pass `cancel=pollable` to `transfer` or `steps`. Supply a WASI pollable

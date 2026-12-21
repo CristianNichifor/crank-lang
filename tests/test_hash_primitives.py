@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from native_fixture import temporary_library
 from crank_lang.backends.c.backend import build
 from crank_lang.frontend.frontend import Fault, compile_source
 from crank_lang.ir.ir import lower
@@ -103,19 +104,19 @@ class HashPrimitiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             _, manifest = build(self.ir, Path(temp), target='native')
             library = str(Path(temp) / 'module.so')
-            native = ctypes.CDLL(library)
-            for (name, args), want in zip(CASES, self.wanted, strict=True):
-                symbol = manifest[name]['symbol']
-                if 'trap' in want:
-                    # A trap aborts the process, so it runs in a child.
-                    run = subprocess.run([sys.executable, '-c', CHILD, library, json.dumps([symbol, list(args)])],
-                                         capture_output=True, text=True, timeout=30)
-                    self.assertNotEqual(run.returncode, 0, (name, args, run.stdout))
-                    self.assertEqual(run.stdout, '', (name, args))
-                    continue
-                f = getattr(native, symbol)
-                f.restype, f.argtypes = ctypes.c_uint64, [ctypes.c_uint64] * len(args)
-                self.assertEqual({'value': str(f(*args))}, want, (name, args))
+            with temporary_library(library) as native:
+                for (name, args), want in zip(CASES, self.wanted, strict=True):
+                    symbol = manifest[name]['symbol']
+                    if 'trap' in want:
+                        # A trap aborts the process, so it runs in a child.
+                        run = subprocess.run([sys.executable, '-c', CHILD, library, json.dumps([symbol, list(args)])],
+                                             capture_output=True, text=True, timeout=30)
+                        self.assertNotEqual(run.returncode, 0, (name, args, run.stdout))
+                        self.assertEqual(run.stdout, '', (name, args))
+                        continue
+                    f = getattr(native, symbol)
+                    f.restype, f.argtypes = ctypes.c_uint64, [ctypes.c_uint64] * len(args)
+                    self.assertEqual({'value': str(f(*args))}, want, (name, args))
 
     def test_rejects_wrong_operand_types(self):
         for body in ('int.wrapping_add(1 as i64, 2 as i64)', 'int.wrapping_mul(1 as u64)',

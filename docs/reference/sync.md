@@ -1,7 +1,7 @@
 # Bounded channels
 
-`core:sync` provides a typed FIFO with one sender and one
-receiver. Operations return immediately with a value, success or a typed
+`core:sync` provides typed FIFOs with one receiver. Single-sender rings
+support scalars, records and blocks. Multi-sender rings support scalars. Operations return immediately with a value, success or a typed
 `sync.Error`. They never wait for another task. The same calls work in
 ordinary sequential code, in a sequential task scope and on a native pool.
 
@@ -50,6 +50,48 @@ test "signed samples" {
 corresponding `u64` types. All operations infer the message type from the
 channel or endpoint. See the [signed byte task example](../../tests/pass/sync-channel-typed.crk)
 for a producer and consumer using separate endpoints.
+
+## Multiple producers
+
+Use `sync.multi_channel(T, capacity, senders, mut allocator)` for a single
+FIFO shared by one to eight producers. Choose the same scalar types as for
+`channel_of`. Capacity applies to the whole ring. Claim each sender with
+a different index from zero through `senders - 1`.
+
+```crk test
+import "core:sync"
+
+test "the last producer closes after the first" {
+    mut heap = system_allocator()
+    let ch = try sync.multi_channel(u16, 2, 2, mut heap)
+    let first = try sync.multi_sender(ch, 0)
+    let second = try sync.multi_sender(ch, 1)
+    let rx = try sync.multi_receiver(ch)
+    try sync.send_multi(first, 9)
+    try sync.close_multi_sender(first)
+    try sync.send_multi(second, 12)
+    try sync.close_multi_sender(second)
+    assert_equal(try sync.receive_multi(rx), 9)
+    assert_equal(try sync.receive_multi(rx), 12)
+    try sync.close_multi_receiver(rx)
+}
+```
+
+Each `MultiSender(T)` owns one lease. Closing or dropping it retires only
+that index. The receiver reports `Empty` while a declared sender may still
+publish, including an unclaimed index. Claim and close any unused sender
+to let the receiver observe `Closed` after draining. Closing or dropping the
+single `MultiReceiver(T)` abandons the queue. An invalid sender count or
+out-of-range index returns `InvalidCapacity`. Duplicate claims, even after
+closure, return `AlreadyTaken`.
+
+The channel holds eight additional atomic state words inline. A sender
+takes its own lease and then tries the shared publication gate once.
+Contention returns `Busy` without changing the ring. Successful sends
+publish in gate order. Scheduling can change the order across producers.
+The receiver scans at most eight leases before checking the ring.
+No operation waits for another endpoint. The [two-task example](../../tests/pass/sync-channel-multi.crk)
+retries a contested send after joining both producers.
 
 ## Four-field records
 
@@ -161,7 +203,7 @@ Closing the receiver abandons queued messages. Before the receiver is
 claimed, the sender can fill the ring. Before the sender is claimed, an
 empty receive returns `Empty`.
 
-Use one producer and one consumer. A task may take its end by `ref`.
+For the single-sender APIs use one producer and one consumer. A task may take its end by `ref`.
 One operation at a time can hold each end. Overlapping operations on
 the same end, including close, can return `Busy`. A failed operation
 leaves the queue unchanged. The channel uses sequentially consistent

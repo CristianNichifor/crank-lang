@@ -305,11 +305,7 @@ optional `io.read(view)` / `io.write(view)` / `io.error(view)` /
 `io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `readAt(handle, view, position)` with a BigInt, `write(handle, view)`,
 `sync(handle)`, `close(handle)`, optional `kind(handle)` returning the `file_kind` status (missing callback returns -2), and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
-`rename(handle, fromBytes, toBytes)`; a missing one of these is `Unavailable`; `runtime/js/wasm-node-files.mjs` is the Node adapter, whose
-descriptor-relative directory calls and listings need Linux's `/proc/self/fd` because Node has no `openat`).
-On macOS this adapter accepts one file name under handle -1 for file opens,
-creation and unlink. It uses a no-follow open or acts on the name itself.
-No other directory handle falls back to the working directory.
+`rename(handle, fromBytes, toBytes)`). A missing directory callback reports `Unavailable`.
 `list(handle)` returns the listing bytes, null for a generic failure, or a negative status (-2 when unavailable).
 Without `io.files`,
 as in the browser worker (`runtime/js/wasm-worker.mjs`), `path_open` returns -2 and every
@@ -336,6 +332,34 @@ thrown host exception, or reentry attempt aborts execution instead. Guest cleanu
 does not run on these aborts; discard the instance if abandoned heap allocations
 must be reclaimed. The adapter is a host programming contract, not isolation from
 an embedding application that already has access to guest memory.
+
+### Node directory support on macOS
+
+The Node adapter in `runtime/js/wasm-node-files.mjs` walks Linux directories via
+`/proc/self/fd`. On macOS, enable descriptor-relative operations by building
+the Node-API addon from the repository root with Apple Clang and a Node
+installation that includes its headers. Run the following in the same shell
+as the Crank commands that need directory access.
+
+```sh
+addon_dir="$(mktemp -d)"
+node_include="$(dirname "$(node -p process.execPath)")/../include/node"
+/usr/bin/clang -O2 -bundle -undefined dynamic_lookup -I"$node_include" \
+  runtime/js/wasm-node-dir.c -o "$addon_dir/crank-node-dir.node"
+export CRANK_NODE_DIR_ADDON="$addon_dir/crank-node-dir.node"
+```
+
+The absolute `.node` path selects native code loaded into the host. Use a
+trusted build in a private directory. Unset `CRANK_NODE_DIR_ADDON` before
+removing the build. The runtime never invokes a compiler. An invalid configured
+addon fails to load. The addon shares the native backend's `openat` walk,
+no-follow checks and directory listings. It keeps the original descriptor
+even if a directory is moved.
+
+With no addon configured, macOS supports single file names under the
+working-directory grant (`-1`) for opens, creation and unlink. It uses
+a no-follow open or acts on the name itself. No other directory handle falls
+back to the working directory.
 
 ## Trap reports
 

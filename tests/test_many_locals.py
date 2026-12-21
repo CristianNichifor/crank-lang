@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,7 +66,7 @@ class ManyLocalsTests(unittest.TestCase):
                 with self.subTest(backend=name):
                     built = crank("build", source, "-o", Path(temporary) / name, *options)
                     self.assertEqual((built.returncode, built.stderr), (0, b""))
-            run = subprocess.run([Path(temporary) / "native" / "program"], capture_output=True, timeout=60)
+            run = subprocess.run([Path(temporary) / "native" / host_target().program_name], capture_output=True, timeout=60)
             self.assertEqual((run.returncode, run.stdout), (0, f"{3 * LOCALS}\n".encode()))
 
     def test_filled_arrays_agree_on_four_backends(self):

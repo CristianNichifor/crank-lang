@@ -6,6 +6,7 @@ import re
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.bench.benchmark_config import command, sha
+from crank_lang.backends.c.native_build import host_target
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -155,17 +156,28 @@ def add_phases(source):
             return "allocation failed";
         }''')
     return with_probe(source, 'phases', '''static uint64_t profile_now(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, rate;
+    if (!QueryPerformanceCounter(&ticks) || !QueryPerformanceFrequency(&rate) || rate.QuadPart <= 0) abort();
+    uint64_t count = (uint64_t)ticks.QuadPart, hz = (uint64_t)rate.QuadPart;
+    return (count / hz) * UINT64_C(1000000000) + (count % hz) * UINT64_C(1000000000) / hz;
+#else
     struct timespec stamp;
     if (clock_gettime(CLOCK_MONOTONIC, &stamp) != 0) abort();
     return (uint64_t)stamp.tv_sec * UINT64_C(1000000000) + (uint64_t)stamp.tv_nsec;
-}''', '#define _POSIX_C_SOURCE 200809L\n#include <time.h>\n')
+#endif
+}''', '#ifdef _WIN32\n#include <windows.h>\n#else\n#define _POSIX_C_SOURCE 200809L\n#include <time.h>\n#endif\n')
 
 
 def prepare(dest: Path, tools: dict) -> dict:
     """Build the four copies and return their executable paths and provenance."""
     dest = dest.resolve()
     original = SOURCE.read_bytes()
-    source = original.decode('utf-8')
+    source = original.decode('utf-8').replace('\r\n', '\n')
+    if sys.platform == 'win32':
+        # The reference parses byte spans, so avoid CRT newline and EOF translation.
+        source = '#include <io.h>\n#include <fcntl.h>\n' + replace(source, 'int main(void) {', '''int main(void) {
+    if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0) return 1;''')
     unique = replace(source, DUPLICATE_SCAN, '')
     # With its only callers removed, Clang diagnoses the unused helper under -Werror.
     unique = replace(unique, '''static bool equal_field(const uint8_t *data, struct span span, struct bytes owned) {
@@ -196,11 +208,11 @@ def prepare(dest: Path, tools: dict) -> dict:
     for mode, variant in variants.items():
         directory = dest / mode
         directory.mkdir(parents=True, exist_ok=True)
-        path, executable = directory / 'main.c', directory / 'program'
+        path, executable = directory / 'main.c', directory / host_target().program_name
         data = variant.encode('utf-8')
         path.write_bytes(data)
         args = [tools['clang'], '-std=c11', '-O3', '-g', '-Wall', '-Wextra', '-Werror',
-                str(path), '-o', str(executable)]
+                str(path), *host_target().link_options(), '-o', str(executable)]
         command(args)
         manifest['executables'][mode] = str(executable)
         manifest['commands'][mode] = args

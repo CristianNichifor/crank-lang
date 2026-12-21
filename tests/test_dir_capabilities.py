@@ -164,6 +164,7 @@ fn main(host: core_host.Host) -> Error!void {
         script = """
             import {readFile} from 'node:fs/promises';
             const [runtime, adapter, wasm, mode] = process.argv.slice(1);
+            delete process.env.CRANK_NODE_DIR_ADDON;
             Object.defineProperty(process, 'platform', {value: 'darwin'});
             const {instantiate} = await import(runtime);
             const {nodeFiles} = await import(adapter);

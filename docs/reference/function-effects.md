@@ -102,7 +102,10 @@ a read in a mixed group can have both `file_pair_excluded` and
 With `--parallel-io --build-facts`, `build.json` lists selected spawns
 in `guarded_io`. Each entry's `conditional` object has the same fields as
 `io_candidate`. Neither report observes live descriptors or records whether
-a worker ran.
+a worker ran. On [Windows](../design/threads-and-task-io.md#windows-file-reads),
+only complete groups of direct `fs.read` calls qualify. The build facts
+omit groups containing a positioned read even when the portable effects
+report lists candidates for Linux and macOS.
 
 ### File read pairs
 
@@ -119,7 +122,7 @@ All entries keep `"runs": "caller"` and their ordinary `because` text.
 Normal builds run file reads on the caller, including with `--threads`.
 
 The `condition` describes `crank build --target native --threads 2 --parallel-file-reads`.
-Use this option on hosted Linux or macOS with stable files when access-time
+Use this option on hosted Linux, macOS or Windows with stable files when access-time
 ordering may vary. See the [read pair rules](../design/threads-and-task-io.md#t3a-guarded-read-pairs).
 The compiler requires two to eight
 adjacent direct reads in a `join_all` scope with `task.parallel(host)`,

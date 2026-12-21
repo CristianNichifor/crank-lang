@@ -26,7 +26,7 @@ class ParallelFileReadsCliTests(unittest.TestCase):
                  ('native', ('--threads', '2', '--emit', 'c')),
                  ('native', ('--threads', '2', '--profile', 'freestanding')),
                  ('wasm', ('--threads', '2')), ('both', ('--threads', '2'))]
-        if sys.platform not in ('linux', 'darwin'):
+        if sys.platform not in ('linux', 'darwin', 'win32'):
             cases.append(('native', ('--threads', '2')))
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'out'
@@ -62,14 +62,14 @@ class ParallelFileReadsCliTests(unittest.TestCase):
                     (folder / 'crank.toml').write_text(f'[permissions]\nproject = ["output","anywhere",{grants}]\n')
                     _, checker, diagnostics, _ = compile_path(source, target='native')
                     self.assertFalse(diagnostics)
-                    with patch.object(backend, 'sys', platform='win32'):
+                    with patch.object(backend, 'sys', platform='freebsd'):
                         if denied:
                             with self.assertRaises(Fault) as caught:
                                 backend.build(checker, output, target='native', parallel_file_threads=2)
                             self.assertEqual(caught.exception.diagnostic.code, 'E410')
                             self.assertIn(f'project uses {denied}', caught.exception.diagnostic.message)
                         else:
-                            with self.assertRaisesRegex(ValueError, 'requires Linux or macOS'):
+                            with self.assertRaisesRegex(ValueError, 'requires Linux, macOS or Windows'):
                                 backend.build(checker, output, target='native', parallel_file_threads=2)
                     self.assertFalse(output.exists())
 

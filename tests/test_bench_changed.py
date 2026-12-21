@@ -66,8 +66,9 @@ class MainWorkloadTests(unittest.TestCase):
                 self.assertEqual(bench_changed.select([path]), ['direct-wasm', 'clang-wasm'])
 
     def test_channel_and_dispatch_paths_select_both_wasm_suites(self):
-        for path in ('sync-channel-tasks', 'sync-channel-records', 'sync-channel-blocks',
-                     'dyn-mutable', 'dyn-fallible', 'dyn-nested-record', 'generic-data-bounds',
+        for path in ('sync-channel-tasks', 'sync-channel-records', 'sync-channel-blocks', 'sync-channel-multi',
+                     'dyn-mutable', 'dyn-fallible', 'dyn-record-result', 'dyn-nested-record', 'generic-data-bounds',
+                     'traits-derived-generic-equal', 'traits-derived-generic-enum', 'support/derived_generic_enum',
                      'traits-derived-describe', 'traits-derived-generic-order', 'support/derived_generic_order'):
             with self.subTest(path=path):
                 self.assertEqual(bench_changed.select([f'tests/pass/{path}.crk']), ['direct-wasm', 'clang-wasm'])

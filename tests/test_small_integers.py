@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build as c_build
 from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
 from crank_lang.frontend.frontend import Fault, compile_source
@@ -105,6 +106,28 @@ int main(void) {
     signal(SIGILL, trapped); signal(SIGTRAP, trapped);
 """
 
+# Windows publishes a DLL without an import library. Catch only the two
+# hardware exceptions used by Clang for a trap, never access violations.
+DRIVER_WINDOWS = r"""
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+#include <stdio.h>
+#define RUN(T, R, f, values, n, second, m) { \
+    R (*call)(T, T) = (R (*)(T, T))GetProcAddress(library, #f); \
+    if (!call) return 2; \
+    for (int i = 0; i < n; i++) for (int j = 0; j < m; j++) { \
+        int32_t word; \
+        __try { word = (int32_t)call((T)values[i], (T)second[j]); } \
+        __except (GetExceptionCode() == EXCEPTION_ILLEGAL_INSTRUCTION || GetExceptionCode() == EXCEPTION_BREAKPOINT \
+                  ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { word = 1 << 30; } \
+        fwrite(&word, 4, 1, stdout); } }
+int main(void) {
+    HMODULE library = LoadLibraryA("module.so");
+    if (!library || _setmode(_fileno(stdout), _O_BINARY) == -1) return 1;
+"""
+
 DRIVER_JS = r"""
 import {readFile} from 'node:fs/promises';
 const {instantiate} = await import(process.argv[1]);
@@ -182,10 +205,13 @@ class SmallIntegerTests(unittest.TestCase):
                     spec = manifest[name]
                     calls.append(f"{{ static const int v[] = {{{','.join(map(str, values))}}}, w[] = {{{','.join(map(str, second))}}};\n"
                                  f"RUN({spell[spec['params'][0]]}, {spell[spec['return']]}, {spec['symbol']}, v, {len(values)}, w, {len(second)}) }}")
-                (output / "driver.c").write_text(DRIVER_C + "\n".join(calls) + "\nreturn 0; }\n")
-                subprocess.run([CLANG, "-O1", str(output / "driver.c"), str(output / "module.so"),
-                                f"-Wl,-rpath,{output}", "-o", str(output / "driver")], check=True, capture_output=True)
-                run = subprocess.run([output / "driver"], capture_output=True, timeout=120)
+                driver = DRIVER_WINDOWS if sys.platform == "win32" else DRIVER_C
+                (output / "driver.c").write_text(driver + "\n".join(calls) + "\nreturn 0; }\n")
+                target = host_target()
+                link = target.link_options() if sys.platform == "win32" else [output / "module.so", f"-Wl,-rpath,{output}"]
+                program = output / target.program_name
+                subprocess.run([CLANG, "-O1", output / "driver.c", *link, "-o", program], check=True, capture_output=True)
+                run = subprocess.run([program], cwd=output, capture_output=True, timeout=120)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.compare(run.stdout)
 
@@ -239,7 +265,7 @@ class SmallIntegerTests(unittest.TestCase):
         build = subprocess.run([sys.executable, str(ROOT / "crank.py"), "build", str(source), "-o", str(output),
                                 "--target", "native"], capture_output=True, text=True, timeout=120)
         self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
-        run = subprocess.run([output / "program"], capture_output=True, text=True, timeout=30)
+        run = subprocess.run([output / host_target().program_name], capture_output=True, text=True, timeout=30)
         self.assertEqual((run.returncode, run.stdout), (0, "true true -1 65536 12\n"), run.stderr)
 
 

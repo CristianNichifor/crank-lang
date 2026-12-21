@@ -15,7 +15,7 @@ RUNTIME = Path(__file__).parents[1] / "runtime/c/c_runtime.h"
 START = "#if UNI_THREADS\n/* Strategy B"
 END = "#endif\n/* Keeps the constant code"
 WIN32_CALLS = ("AcquireSRWLockExclusive", "ReleaseSRWLockExclusive", "SleepConditionVariableSRW", "WakeConditionVariable",
-               "WakeAllConditionVariable", "CreateThread", "CloseHandle", "SwitchToThread")
+               "WakeAllConditionVariable", "CreateThread", "CloseHandle", "SwitchToThread", "GetModuleHandleExA")
 
 PRELUDE = r"""
 #include <stddef.h>
@@ -43,7 +43,15 @@ STANDIN_HEAD = r"""
 STANDIN_API = r"""
 static pthread_mutex_t standin_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t standin_work = PTHREAD_COND_INITIALIZER, standin_done = PTHREAD_COND_INITIALIZER;
-static int standin_bad, standin_threads, standin_closed;
+static int standin_bad, standin_threads, standin_closed, pins;
+int GetModuleHandleExA(unsigned long flags, const char *address, struct HINSTANCE__ **module) {
+    if (flags != 5 || address != (const char *)&uni_pool || !module || ++pins != 1) standin_bad = 1;
+#ifdef REFUSE_PIN
+    return 0;
+#else
+    return 1;
+#endif
+}
 static pthread_t standin_main;
 static pthread_cond_t *standin_cond(uni_pool_cond_t *cond) {
     if (cond == &uni_pool.work) return &standin_work;
@@ -66,7 +74,7 @@ static void *standin_trampoline(void *start) {
     return 0;
 }
 void *CreateThread(void *attributes, size_t stack, unsigned long (*start)(void *), void *argument, unsigned long flags, unsigned long *id) {
-    if (attributes || id || stack != (size_t)8 << 20 || flags != 0x10000UL || !pthread_equal(pthread_self(), standin_main)) standin_bad = 1;
+    if (pins != 1 || attributes || id || stack != (size_t)8 << 20 || flags != 0x10000UL || !pthread_equal(pthread_self(), standin_main)) standin_bad = 1;
 #ifdef REFUSE_WORKERS
     attempts++;
     return 0;
@@ -235,19 +243,25 @@ int main(void) {
         for (int i = 0; i < 4; i++) assert(tasks[i].ended);
     }
 #ifdef _WIN32
-    assert(attempts == 3 && !standin_bad);
+    assert(pins == 1 && !standin_bad);
+#ifdef REFUSE_PIN
+    assert(attempts == 0);
+#else
+    assert(attempts == 3);
+#endif
 #else
     assert(attempts == (FAIL_INIT || FAIL_GUARD ? 3 : 6));
     assert(destroyed == !FAIL_INIT);
 #endif
 }
 """
-        for mode in ("windows", "posix", "init", "guard"):
+        for mode in ("windows", "pin", "posix", "init", "guard"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
                 source, binary = Path(folder) / "pool.c", Path(folder) / "pool"
-                win = mode == "windows"
+                win = mode in ("windows", "pin")
                 defines = ("#define _WIN32 1\nstatic int attempts;\n#define REFUSE_WORKERS 1\n" if win else
                            f"#define FAIL_INIT {int(mode == 'init')}\n#define FAIL_GUARD {int(mode == 'guard')}\n" + posix)
+                if mode == "pin": defines += "#define REFUSE_PIN 1\n"
                 source.write_text(STANDIN_HEAD + PRELUDE + "#include <assert.h>\n#define UNI_THREADS 4\n" + defines
                                   + pool_block() + (STANDIN_API if win else "") + main)
                 subprocess.run(["cc", "-std=gnu11", "-O1", "-w", "-pthread", str(source), "-o", str(binary)], check=True)

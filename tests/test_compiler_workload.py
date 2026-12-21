@@ -7,7 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import CBackend, build, native_call
+from crank_lang.backends.c.backend import CBackend, build
+from native_fixture import workload_results
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Cell, Interpreter
@@ -152,8 +153,7 @@ class CompilerWorkloadTests(unittest.TestCase):
         calls, expected = self.cases(large=True)
         with tempfile.TemporaryDirectory() as directory:
             build(self.ir, directory, target='native', optimize=True)
-            for (name, args), value in zip(calls, expected):
-                self.assertEqual(native_call(directory, name, args), value, (name, args))
+            self.assertEqual(workload_results(directory, calls), expected)
         for engine in ('direct', 'clang'):
             with self.subTest(engine=engine), tempfile.TemporaryDirectory() as directory:
                 if engine == 'direct':

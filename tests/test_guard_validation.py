@@ -269,6 +269,86 @@ fn main() { print(probe("Hi", 0, 1), tail("Hi", 2), prefix("Hi", 0)) }
             self.assertNotIn("uni_range(", bodies["tail"])
             self.assertIn("uni_range(", bodies["prefix"])
 
+    @staticmethod
+    def loop_program(body):
+        source = f"""fn advance(i: mut usize) -> bool {{
+    i += 1
+    return false
+}}
+fn probe(s: []u8, start: usize) -> u8 {{
+    mut i = start
+    if i >= s.len {{ return 0 }}
+    while {body}
+    return s[i]
+}}
+export extern "C" fn probe_at(i: usize) -> u8 {{ return probe("1234", i) }}
+"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.crk"
+            path.write_text(source)
+            return checked(path)
+
+    def test_injected_entry_proof_cannot_ignore_failing_edges_or_a_lend(self):
+        def trust_entry(loop, entry, end, written):
+            self.assertTrue(entry)
+            return entry
+
+        cases = [
+            ("i + 1 < s.len { i += 1 }", False),
+            ("i < s.len { i += 1 }", True),
+            ("advance(mut i) { assert(i < s.len) }", True),
+            ("i < s.len { i += 1\n if i == s.len { break }\n i -= 1 }", True),
+            ("i < s.len { i += 1\n if i == s.len { continue }\n i -= 1 }", True),
+        ]
+        for body, retained in cases:
+            ir = self.loop_program(body)
+            with self.subTest(body=body), patch.object(bounds_facts, "_loop_candidates",
+                                                       side_effect=trust_entry) as injected:
+                self.assert_checked(ir, retained)
+                self.assertGreaterEqual(injected.call_count, 2)
+
+    def test_escaped_loop_cannot_prove_a_false_condition(self):
+        i = expression("name", "i", binding=2)
+        view = expression("name", "s", ty=Ty("slice"), binding=1)
+        length = expression("member", "len", view)
+        condition = expression("binary", ">=", i, length, ty=BOOL)
+        jump = expression("break", "outer")
+        inner = expression("while", None, condition, body=[jump])
+        loop = expression("while", None, condition, label="outer", body=[inner])
+        with patch.object(bounds_facts, "jumps_to", return_value=False):
+            def after():
+                return bounds_facts.facts_after_statement(loop, frozenset(), {1}, {}, lambda *_: False)
+
+            self.assertFalse(after())
+            jump.value = None
+            self.assertIn((1, 2, 0), after())
+
+    def test_condition_lending_a_record_blocks_its_field_bound(self):
+        record = expression("name", "state", binding=2, ty=Ty("Cursor"))
+        lend = expression("prefix", "mut", record)
+        call = expression("call", None, expression("name", "step"), lend, ty=BOOL)
+        wrapped = expression("record", None, fields={"flag": call})
+        loop = expression("while", None, expression("member", "flag", wrapped, ty=BOOL), body=[])
+        field = (1, (2, "position"), 0)
+        other = (1, (3, "position"), 0)
+        both = {field, other}
+        with patch.object(bounds_facts, "_loop_candidates", return_value=both):
+            result = bounds_facts.loop_invariant_facts(loop, both, both, lambda *_: False)
+        self.assertEqual(result, {other})
+
+    def test_defers_and_missing_entry_proofs_block_body_facts(self):
+        loop = expression("while", None, expression("literal", True, ty=BOOL), body=[])
+        end = {(1, 2, 0)}
+        with patch.object(bounds_facts, "_loop_candidates", return_value=end):
+            def invariant(entry):
+                return bounds_facts.loop_invariant_facts(loop, entry, end, lambda *_: False)
+
+            self.assertFalse(invariant(set()))
+            self.assertFalse(invariant({(1, 2, -1)}))
+            self.assertEqual(invariant({(1, 2, 1)}), end)
+            loop.attrs["body"].append(expression("defer", None))
+            self.assertFalse(invariant(end))
+
 
 class ValidatedUseTests(unittest.TestCase):
     def test_bad_array_proposals_cannot_cross_the_endpoint_or_ignore_aliases(self):

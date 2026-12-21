@@ -21,7 +21,7 @@ class ParallelIOCliTests(unittest.TestCase):
                  ('native', ('--emit', 'c')), ('native', ('--profile', 'freestanding')),
                  ('native', ('--memory-limit', '1MiB')), ('native', ('--parallel-file-reads',)),
                  ('native', ('--parallel-file-writes',)), ('native', ('--file-read-deadlines',))]
-        if sys.platform not in ('linux', 'darwin'):
+        if sys.platform not in ('linux', 'darwin', 'win32'):
             cases.append(('native', ()))
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'out'

@@ -115,24 +115,26 @@ class PythonBinding(CExportTestCase):
         self.build(BORDER)
         surface = emitter({'main.crk': BORDER}, 'main.crk').surface
         point, = surface.records
-        path = str(self.out / 'module_ctypes.py')
+        path = self.out / 'module_ctypes.py'
 
         def load(record, optimization):
             source = python_binding(surface._replace(records=(record,)))
-            namespace = {'__file__': path}
-            exec(compile(source, path, 'exec', optimize=optimization), namespace)
-            return namespace
+            # Each interpreter releases the DLL before temporary directory cleanup on Windows.
+            path.write_text(source + '\nprint(flip(Point(1, 2)).x)\n')
+            flags = [('-' + 'O' * optimization)] if optimization else []
+            return self.run_tool(sys.executable, '-E', *flags, path)
 
         for optimization in (0, 1, 2):
             module = load(point, optimization)
-            self.assertEqual(module['flip'](module['Point'](1, 2)).x, 2)
+            self.assertEqual((module.returncode, module.stdout.strip()), (0, '2.0'), module.stderr)
             for record, problem in (
                     (point._replace(size=24), 'Point: size is 16, expected 24'),
                     (point._replace(alignment=4), 'Point: alignment is 8, expected 4'),
                     (point._replace(offsets=(0, 4)), r'Point\.y: offset is 8, expected 4')):
                 with self.subTest(optimization=optimization, problem=problem):
-                    with self.assertRaisesRegex(ImportError, problem):
-                        load(record, optimization)
+                    failed = load(record, optimization)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertRegex(failed.stderr, 'ImportError: .*' + problem)
 
     def test_typed_slice_buffers_and_hidden_length_names(self):
         library = """error Bad { Empty }

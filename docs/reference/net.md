@@ -106,6 +106,30 @@ host waits for the peer. The caller must still consume the connection with
 [four-byte echo fixture](../../tests/fixtures/stream-net-exact.crk) for an
 example that closes the connection after either success or failure.
 
+## Cancellation between transfers
+
+Pass a `task.Cancel` as the last argument to either helper.
+
+| Call | Counter on cancellation |
+| --- | --- |
+| `net.read_exact_cancellable(mut conn, mut into, mut received, cancel)` | Bytes already read into the start of `into` |
+| `net.write_all_cancellable(mut conn, data, mut sent, cancel)` | Bytes already accepted by the host |
+
+Both return `net.TransferError!void`, which includes `net.Error` and
+`task.Error`. Each resets the counter to zero and runs `task.check(cancel)`
+before every nonempty host transfer. A cancelled token or expired deadline
+prevents the next call. An empty slice succeeds even with a cancelled token.
+
+A blocked call can still finish after a deadline. Its result stands if
+it completes the frame or reports an error. For a short transfer, the
+next check observes the deadline and leaves the completed prefix intact.
+Use the launcher's timeout to bound a stalled session.
+
+The [mixed task fixture](../../tests/fixtures/stream-net-tasks.crk) uses
+`--network --scratch-files` on Linux. In a sequential `fail_fast` scope,
+a failed file task suppresses the following socket write. On the success
+path the guest stages a file before reading and joins the read before
+lending the same connection to the write task.
 
 ## Temporary files with the stream relay
 

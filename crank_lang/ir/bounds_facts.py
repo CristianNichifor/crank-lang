@@ -436,6 +436,11 @@ def defers(body):
 
 
 def loop_invariant_facts(loop, entry, body_end, may_write_index):
+    proposed = _loop_candidates(loop, entry, body_end, may_write_index)
+    return guard_validation.validated_invariants(loop, entry, body_end, proposed)
+
+
+def _loop_candidates(loop, entry, body_end, may_write_index):
     """Length facts on an index the while `loop` writes that hold after it.
 
     The condition is tested after entry and after each run of the body to
@@ -987,8 +992,10 @@ def facts_after_statement(n, kept, views, remaining, may_write_index):
         # Without a break the loop ends only when its condition fails, and
         # nothing runs between that test and the next statement.
         condition = n.children[0]
-        return frozenset(kept) | refuted_indexes(condition, n, views) | bound_facts(
-            condition, views, remaining, holds=False)
+        extra = refuted_indexes(condition, n, views) | bound_facts(condition, views, remaining, holds=False)
+        if extra and guard_validation.reaches_loop_test(n, require_fallthrough=False):
+            return frozenset(kept) | extra
+        return frozenset(kept)
     if n.kind == "expr" and n.children[0].kind == "call" and n.children[0].children[0].value == "assert":
         # Only a true condition continues; its operands were evaluated once.
         return frozenset(kept) | bound_facts(n.children[0].children[1], views, remaining)

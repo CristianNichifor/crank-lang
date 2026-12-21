@@ -18,7 +18,7 @@ class DerivedGenericOrderTests(unittest.TestCase):
             ("field", "E223", "Field key of Row has type K", 3),
             ("equal", "E229", "bound L: Equal", 7),
             ("use", "E223", "str does not implement Ordered", 10),
-            ("enum", "E220", "generic record", 4),
+            ("enum", "E229", "requires an impl of Equal", 4),
             ("shadow", "E229", "requires an impl of Equal", 8),
             ("local", "E220", "Ordered from core:sort", 7),
         ):

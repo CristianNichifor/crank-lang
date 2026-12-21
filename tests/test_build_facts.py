@@ -1,6 +1,7 @@
 """build.json names the tool, the flags, the sources and the files of a native build, and nothing of the machine."""
 from contextlib import chdir
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,9 +13,10 @@ from unittest.mock import patch
 from crank_lang.backends.c.backend import build
 from crank_lang.backends.direct_wasm.wasm_abi import STACK_TOP
 from crank_lang.backends.c.build_facts import BUILD_FACTS, FORMAT, portable_command
-from crank_lang.backends.c.native_build import Hardening, digest_file
+from crank_lang.backends.c.native_build import Hardening, digest_file, host_target
 from crank_lang.frontend.modules import compile_path
 
+PROGRAM = host_target().program_name
 ROOT = Path(__file__).resolve().parents[1]
 FILES = {"main.crk": 'import "core:bytes"\nimport part.{twice}\n'
                      'fn main() -> i32 {\n    let found = bytes.inspect("abc")\n    return twice(3) + 1\n}\n',
@@ -27,11 +29,15 @@ def readelf(*arguments):
 
 class PortableCommandTests(unittest.TestCase):
     def test_a_command_names_no_folder_and_no_processor_count(self):
-        command = ["/usr/bin/clang", "-O2", "-fuse-ld=/usr/bin/ld.lld", "-Wl,--thinlto-cache-dir=/out/.native-cache/thinlto",
-                   "-Wl,--thinlto-jobs=16", "/out/.native-cache/a.o", "-o", "/out/program"]
-        self.assertEqual(portable_command(command, Path("/out")),
-                         ["clang", "-O2", "-fuse-ld=ld.lld", "-Wl,--thinlto-cache-dir=.native-cache/thinlto",
-                          ".native-cache/a.o", "-o", "program"])
+        output = Path("/out")
+        cache = output / ".native-cache"
+        command = [str(Path("/usr/bin/clang")), "-O2", f"-fuse-ld={Path('/usr/bin/ld.lld')}",
+                   f"-Wl,--thinlto-cache-dir={cache / 'thinlto'}", "-Wl,--thinlto-jobs=16",
+                   str(cache / "a.o"), "-o", str(output / PROGRAM)]
+        self.assertEqual(portable_command(command, output),
+                         ["clang", "-O2", "-fuse-ld=ld.lld",
+                          f"-Wl,--thinlto-cache-dir={Path('.native-cache/thinlto')}",
+                          str(Path(".native-cache/a.o")), "-o", PROGRAM])
 
 
 class BuildIdentityTests(unittest.TestCase):
@@ -124,7 +130,7 @@ class BuildFactsTests(unittest.TestCase):
         wasm = facts["wasm"]
         self.assertEqual((facts["target"], wasm["backend"], wasm["clang"]["target"]), ("wasm32", "clang", "wasm32"))
         self.assertIn("clang version", wasm["clang"]["version"])
-        self.assertEqual(wasm["command"][0], "clang")
+        self.assertEqual(wasm["command"][0], Path(shutil.which("clang")).name)
         self.assertIn("--target=wasm32", wasm["command"])
         self.assertEqual(wasm["command"][-2:], ["-o", "module.wasm"])
         self.assertIn("-Wl,--no-entry", wasm["link_options"])
@@ -136,9 +142,9 @@ class BuildFactsTests(unittest.TestCase):
 
     def test_a_build_of_both_targets_records_native_and_wasm(self):
         output, facts = self.build("a", target="both", native_artifact=None)
-        self.assertIn("program", facts["link"])
+        self.assertIn(PROGRAM, facts["link"])
         self.assertEqual(facts["wasm"]["backend"], "clang")
-        self.assertLessEqual({"program", "module.so", "module.wasm"}, set(facts["outputs"]))
+        self.assertLessEqual({PROGRAM, "module.so", "module.wasm"}, set(facts["outputs"]))
 
     def test_a_direct_wasm_build_records_its_options_sources_and_files(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -147,7 +153,7 @@ class BuildFactsTests(unittest.TestCase):
             folder = self.root / name
             (folder / "source").mkdir(parents=True)
             for file, text in FILES.items():
-                (folder / "source" / file).write_text(text)
+                (folder / "source" / file).write_text(text, newline="\n")
             _, checker, diagnostics, _ = compile_path(folder / "source" / "main.crk")
             self.assertEqual(diagnostics, [])
             artifacts, _ = build_direct(checker, folder / "out", build_facts=True)
@@ -210,7 +216,7 @@ class BuildFactsTests(unittest.TestCase):
         folder = self.root / name
         (folder / "source").mkdir(parents=True)
         for file, text in files.items():
-            (folder / "source" / file).write_text(text)
+            (folder / "source" / file).write_text(text, newline="\n")
         with chdir(folder):
             _, checker, diagnostics, _ = compile_path(folder / "source" / "main.crk")
             self.assertEqual(diagnostics, [])
@@ -224,9 +230,9 @@ class BuildFactsTests(unittest.TestCase):
         second, _ = self.build("zz/second and longer")
         text = (first / BUILD_FACTS).read_bytes()
         self.assertEqual(text, (second / BUILD_FACTS).read_bytes())
-        self.assertNotIn(str(self.root).encode(), text)
+        self.assertNotIn(json.dumps(str(self.root))[1:-1].encode(), text)
         self.assertNotIn(b'"/', text)  # no word of a command and no name starts at the root folder
-        self.assertEqual(text.decode(), json.dumps(facts, indent=2, sort_keys=True) + "\n")
+        self.assertEqual(text.decode(), (json.dumps(facts, indent=2, sort_keys=True) + "\n").replace("\n", os.linesep))
 
     def test_facts_name_the_tool_the_sources_and_the_files(self):
         output, facts = self.build("a")
@@ -234,23 +240,29 @@ class BuildFactsTests(unittest.TestCase):
         self.assertTrue(facts["compiler"])
         self.assertIn("clang version", facts["clang"]["version"])
         self.assertEqual(facts["target"], facts["clang"]["target"])
-        self.assertEqual(facts["target"].split("-")[0], facts["host"].split("-")[0])
+        machine = facts["host"].split("-")[0]
+        if sys.platform == "win32":
+            machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+        self.assertEqual(facts["target"].split("-")[0], machine)
         self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk", "runtime:c_runtime.h"}, set(facts["inputs"]))
         # A release program reports no trap and this one prints no float, so those files are no input.
         self.assertFalse({"runtime:c_trap_report.h", "runtime:c_float_ryu.h"} & set(facts["inputs"]))
         self.assertEqual(facts["inputs"]["runtime:c_runtime.h"], digest_file(ROOT / "runtime/c/c_runtime.h"))
         self.assertEqual(facts["inputs"]["part.crk"], digest_file(output.parent / "source" / "part.crk"))
-        self.assertEqual(facts["outputs"]["program"], digest_file(output / "program"))
+        self.assertEqual(facts["outputs"][PROGRAM], digest_file(output / PROGRAM))
         self.assertEqual(facts["outputs"]["module.c"], digest_file(output / "module.c"))
-        self.assertEqual(set(facts["outputs"]), {"module.c", "module.h", "module.json", "module.ir.json",
-                                                  "module.layouts.json", "program"})
+        expected = {"module.c", "module.h", "module.json", "module.ir.json", "module.layouts.json", PROGRAM}
+        if sys.platform == "win32":
+            expected.add("program.pdb")
+            self.assertEqual(facts["outputs"]["program.pdb"], digest_file(output / "program.pdb"))
+        self.assertEqual(set(facts["outputs"]), expected)
         files = set(__import__("re").findall(r'"file": "([^"]*)"', (output / "module.ir.json").read_text()))
         self.assertLessEqual({"main.crk", "part.crk", "core:bytes.crk"}, files)
         self.assertFalse([file for file in files if file.startswith("/")])
-        self.assertEqual(facts["compile"][0], "clang")
+        self.assertEqual(facts["compile"][0], Path(shutil.which("clang")).name)
         self.assertEqual(len(facts["compile"]), len(set(facts["compile"])))
         self.assertIn("-O3", facts["compile"])
-        self.assertEqual(facts["link"]["program"][-2:], ["-o", "program"])
+        self.assertEqual(facts["link"][PROGRAM][-2:], ["-o", PROGRAM])
 
     def test_a_changed_source_changes_its_digest_and_no_other_input(self):
         _, before = self.build("a")

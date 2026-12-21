@@ -1,4 +1,5 @@
 """Debug builds map C to source lines for a debugger; other C holds no #line."""
+import codecs
 import json
 from pathlib import Path
 import re
@@ -55,7 +56,10 @@ class DebugLineTests(unittest.TestCase):
         place, found = None, []
         for line in text.splitlines():
             if directive := re.fullmatch(r'#line (\d+)(?: "(.*)")?', line):
-                place = Path(directive[2]).name if directive[2] else place[0], int(directive[1])
+                # c_string writes each Windows path separator as octal 134.
+                name = (Path(codecs.escape_decode(directive[2].encode())[0].decode()).name
+                        if directive[2] else place[0])
+                place = name, int(directive[1])
             elif place is not None:
                 found.append((*place, line.strip()))
                 place = place[0], place[1] + 1

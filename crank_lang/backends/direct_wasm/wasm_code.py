@@ -68,7 +68,11 @@ def decode_structure(code):
 _VECTOR_LANES = (16, 16, 16, 8, 8, 8, 4, 4, 2, 2, 4, 4, 2, 2)
 _VECTOR_BARE = frozenset((0x0f, 0x10, 0x11, 0x12, 0x13, 0x14,  # splat
                           0x24, 0x2e, 0x38, 0xd7, 0x42, 0x48,  # ne
-                          0x53, 0x6e, 0x8e, 0xae, 0xce))        # any_true, add
+                          0x53, 0x6e, 0x8e, 0xae, 0xce,        # any_true, integer add
+                          0x71, 0x91, 0xb1, 0xd1,              # integer sub
+                          0x95, 0xb5, 0xd5, 0x9e, 0x9f,        # integer mul, extmul
+                          0xe0, *range(0xe3, 0xeb),            # f32x4 abs, sqrt through pmin
+                          0xec, *range(0xef, 0xf7)))           # f64x2 counterparts
 
 
 def _vector_u32(code, position):
@@ -85,6 +89,11 @@ def _vector(code, position):
         _, position = _vector_u32(code, position)
         if alignment > 4:
             raise Unsupported('Invalid SIMD memory operand')
+    elif sub == 0x0d:  # i8x16.shuffle consumes sixteen lane indices
+        lanes = code[position:position + 16]
+        if len(lanes) != 16 or any(lane >= 32 for lane in lanes):
+            raise Unsupported('Invalid SIMD shuffle lanes')
+        position += 16
     elif 0x15 <= sub <= 0x22:
         if code[position] >= _VECTOR_LANES[sub - 0x15]:
             raise Unsupported('Invalid SIMD lane')

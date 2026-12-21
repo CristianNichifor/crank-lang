@@ -31,7 +31,7 @@ with B001, "Public exports currently require scalar parameters/results". Every o
 | Crank calls C | **partly**: works for C written for it, not for most real headers | probe: section 5.2 |
 | C calls Crank | **behind every compared systems language** | probe: B001 for slices, records and errors |
 | Compile time | **behind** | probe: a 552-line application takes 1.9 s to check and 6.9 s for a cold release build (machine under load, one run; direction only) |
-| Network, processes, packages, macOS, Windows | **missing** | docs/status/language-gaps.md 4.5; native foreign inputs are Linux ELF only |
+| Network, processes, packages, macOS, Windows | **partial** | [Native C inputs](../reference/c-interop.md) support Linux ELF and macOS Mach-O objects and archives. See [platform coverage](../guides/ci.md). |
 
 ### The five changes with the highest value
 

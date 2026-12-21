@@ -8,6 +8,11 @@ were reviewed through 1366ae64 (#245). F22 to F25 were checked against
 `dev` at a25ef89f (#256) on 2026-12-19. The [feature matrix](production-readiness.md)
 compares [#258](https://github.com/CristianNichifor/crank-lang/pull/258),
 merged as `038f953a`, with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as `af514bef` on 2026-12-20.
+
+The [current coverage report](production-readiness.md#nightly) tracks changes
+through #264 and the next nightly batch. Multi-sender scalar rings and the
+Direct Wasm compute scheduler expand F23 coverage. General blocking I/O,
+cross-host validation and the remaining F22–F25 gates are still open.
 Nightly entries describe changes tested separately from #259.
 F22–F25 remain partial. Private experiments do not close these gates.
 This page turns the gap inventory

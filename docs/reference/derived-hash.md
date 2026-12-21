@@ -33,9 +33,10 @@ needs `Equal` (E229). If a custom equality ignores a field, write a custom
 hash that also ignores it. The compiler checks the presence of the impls.
 The author must ensure equal values always produce equal hashes.
 
-A generic record can use
+A generic record or enum can use
 `impl(comptime T: Type) Hash for Key(T) where T: Hash from fields`.
 Its bounds must cover the corresponding `Equal` implementation, including
-any bounds on that implementation. A generic enum still needs a handwritten
-method. The [full example](../../tests/pass/traits-derived-hash.crk)
-covers nested records, enum payloads and generic keys.
+any bounds on that implementation. The [generic enum example](../../tests/pass/traits-derived-generic-enum.crk)
+compares variants by declaration order and hashes the active payload using
+the chosen type argument's methods. The [record example](../../tests/pass/traits-derived-hash.crk)
+also covers nested records and generic keys.

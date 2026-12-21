@@ -834,6 +834,85 @@ export extern "C" fn score(x: i32) -> i32 {
         overwritten = locals_ + b'\x01\x41\x00\x21\x00' + setup + update
         self.assertEqual(parameter(overwritten), (b'count', (3, 6), None, b'\xed\x00\x00\x9f'))
 
+    def test_cached_parameter_lend_requires_matching_flush_and_reload(self):
+        read = bytes.fromhex('28 02 00')
+        flush = bytes.fromhex('20 01 36 02 00')
+        parameters = {b'count': CachedScalar('i32', 1, read, flush)}
+        local = bytes.fromhex('ed 00 01 9f')
+        address = bytes.fromhex('ed 00 00 23 00')
+        setup = b'\x20\x00' + read + b'\x21\x01'
+        save = b'\x20\x00' + flush
+        lend = bytes.fromhex('20 00 10 80 01')  # multi-byte callee index
+        prefix = bytes.fromhex('01 01 7f') + setup
+        low = len(prefix)
+
+        def parameter(code):
+            return _slots(prefix + code + b'\x0b', b'\x7f', {0: b'count'}, False, {}, parameters)[0][0]
+
+        middle = low + len(save)
+        end = middle + len(lend + setup)
+        for reload in (setup, setup[:-2] + b'\x22\x01'):
+            self.assertEqual(parameter(save + lend + reload)[3],
+                             [(low, middle, local), (middle, end, address), (end, end + 1, local)])
+        for reload in (b'', b'\x01' + setup, setup[:-1] + b'\x02', setup.replace(read, b'\x28\x02\x04')):
+            with self.subTest(reload=reload):
+                self.assertEqual(parameter(save + lend + reload)[1:], ((low, middle), (b'i32', 5, 4), local))
+        self.assertEqual(parameter(b'\x01' + lend + setup)[1], (low, low + 1))
+        # One later unmatched lend cuts off even the verified ranges inside the loop.
+        loop = bytes.fromhex('03 40') + save + lend + setup + lend + b'\x0b'
+        self.assertEqual(parameter(b'\x01' + loop)[1:], ((low, low + 1), (b'i32', 5, 4), local))
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_debugger_follows_cached_parameter_through_loop_and_final_lend(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn increment(value: mut i32) {
+    value = int.wrapping_add(value, 3)
+    if value < 0 { increment(mut value) }
+}
+
+fn advance(count: mut i32) -> i32 {
+    while count < 10 {
+        increment(mut count)
+        count = int.wrapping_add(count, 1)
+    }
+    increment(mut count)
+    return count
+}
+
+export extern "C" fn score(x: i32) -> i32 {
+    mut n = x
+    return advance(mut n)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        advance, = [f for f in info.split('DW_TAG_subprogram') if '"advance"' in f]
+        parameter, = advance.split('DW_TAG_formal_parameter')[1:]
+        self.assertIn('"count"', parameter)
+        rows = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 '
+                          r'(0x[0-9a-f]+), DW_OP_(stack_value|plus_uconst 0x0)', parameter)
+        self.assertEqual([op for *_, op in rows], ['stack_value', 'plus_uconst 0x0'] * 2 + ['stack_value'])
+        locations = {str(i): tuple(int(v, 16) for v in row[:3]) for i, row in enumerate(rows)}
+        spans = list(locations.values())
+        self.assertEqual([item[1] for item in spans[:-1]], [item[0] for item in spans[1:]])
+        self.assertEqual(spans[-1][1], int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', advance)[1], 16))
+        code = dict(sections(self.original.read_bytes()))[10]
+        # Pause after each callee returns, before the cache has been updated.
+        pcs = []
+        for i in (1, 3):
+            start, end, pointer = spans[i]
+            self.assertEqual(pointer, 0)
+            self.assertEqual(code[start:start + 3], b'\x20\x00\x10')
+            reload = code.index(b'\x20\x00', start + 3, end)
+            pcs.extend([reload, end])
+        results, stops, visible = self.debugger_values(locations, pcs, [3, 12], {'1': 0, '3': 0})
+        self.assertEqual(results, [14, 15])
+        self.assertEqual(stops, pcs[:2] * 2 + pcs[2:] * 2)
+        self.assertEqual(visible, [{'1': 6}, {'2': 6}, {'1': 10}, {'2': 10},
+                                   {'3': 14}, {'4': 14}, {'3': 15}, {'4': 15}])
+
     @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
     def test_debugger_reads_cached_and_memory_backed_mutable_parameters(self):
         source = self.root / 'main.crk'

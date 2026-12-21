@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import CBackend
 from tools.checks.conformance import checked
 
@@ -71,8 +72,10 @@ int main(void) {{
             path.write_text('#define main generated_main\n' + self.source + '\n#undef main\n' + driver)
             for opt in ('-O0', '-O2'):
                 with self.subTest(opt=opt):
-                    exe = dest / 'padding'
-                    subprocess.run(['clang', '-std=c11', opt, path, '-lm', '-o', exe],
+                    target = host_target()
+                    exe = dest / target.program_name
+                    subprocess.run(['clang', '-std=c11', opt, path, *target.link_options(),
+                                    *target.math_library(), '-o', exe],
                                    capture_output=True, check=True)
                     subprocess.run([exe], capture_output=True, check=True)
 

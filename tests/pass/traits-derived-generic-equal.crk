@@ -1,0 +1,53 @@
+type Rank { key: i32, stamp: u32 }
+impl Equal for Rank {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self.key == other.key }
+}
+type Pair(comptime A: Type, comptime B: Type) { first: A, second: B }
+enum Entry(comptime T: Type) { Empty, Value(T), Named { item: T, stamp: u32 } }
+impl(comptime X: Type, comptime Y: Type) Equal for Pair(Y, X) where X: Equal, Y: Equal from fields
+impl(comptime U: Type) Equal for Entry(U) where U: Equal from fields
+
+fn main() {
+    let a = Rank { key: 1, stamp: 1 }
+    let b = Rank { key: 1, stamp: 2 }
+    let x = Pair(Rank, Rank) { first: a, second: a }
+    let y = Pair(Rank, Rank) { first: b, second: a }
+    print(Equal.equal(x, y), x == y, x != y)
+    print(Equal.equal(Entry(Rank).Value(a), Entry(Rank).Value(b)))
+}
+
+type Key { raw: i32 }
+impl Equal for Key from fields
+
+type Bucket(comptime T: Type) { entry: Entry(T), generation: u32 }
+impl(comptime R: Type) Equal for Bucket(R) where R: Equal from fields
+
+fn same(comptime T: Type, a: ref T, b: ref T) -> bool where T: Equal { return Equal.equal(a, b) }
+
+test "generic equality dispatches each bound after permutation" {
+    let a = Rank { key: 1, stamp: 1 }
+    let b = Rank { key: 1, stamp: 2 }
+    let x = Pair(Rank, Key) { first: a, second: Key { raw: 1 } }
+    let y = Pair(Rank, Key) { first: b, second: Key { raw: 1 } }
+    let z = Pair(Rank, Key) { first: a, second: Key { raw: 3 } }
+    assert(same(x, y))
+    assert(!same(x, z))
+    assert(x != y)
+}
+
+test "enum equality checks tags, active payloads and nested applications" {
+    let a = Rank { key: 1, stamp: 1 }
+    let b = Rank { key: 1, stamp: 2 }
+    let x = Entry(Rank).Named { item: a, stamp: 3 }
+    let y = Entry(Rank).Named { item: b, stamp: 3 }
+    let z = Entry(Rank).Named { item: b, stamp: 5 }
+    assert(same(x, y))
+    assert(!same(x, z))
+    assert(same(Entry(Rank).Empty, Entry(Rank).Empty))
+    assert(!same(Entry(Rank).Empty, y))
+    assert(!same(Entry(Rank).Value(a), y))
+    assert(same(Entry(Rank).Value(a), Entry(Rank).Value(b)))
+    let first = Bucket(Rank) { entry: x, generation: 1 }
+    let second = Bucket(Rank) { entry: y, generation: 1 }
+    assert(same(first, second))
+}

@@ -1,4 +1,4 @@
-"""Structural checks for trusted Darwin C objects in the experimental bindings path."""
+"""Structural checks for trusted Darwin C objects and regular archive members."""
 
 from struct import unpack_from
 
@@ -24,6 +24,8 @@ def validate(data, expected, invocation):
             require(offset >= end and offset + length <= len(data), part)
 
     seen = set()
+    # Clang emits no LC_SYMTAB for an empty x86_64 translation unit.
+    empty = cpu == 0x01000007 and len(data) == end
     for _ in range(count):
         require(start + 8 <= end, "load command")
         command, length = unpack_from("<II", data, start)
@@ -36,12 +38,14 @@ def validate(data, expected, invocation):
             require(sections and length == 72 + 80 * sections, "section table")
             base, span = unpack_from("<QQ", data, start + 40)
             extent(base, span, "segment contents")
+            empty = empty and span == 0
             for section in range(start + 72, start + length, 80):
                 size, offset, _, reloc, entries, flags = unpack_from("<Q5I", data, section + 40)
                 # S_ZEROFILL and S_THREAD_LOCAL_ZEROFILL have no file contents.
                 if size and flags & 0xff not in (1, 0x12):
                     require(base <= offset and offset + size <= base + span, "section contents")
                 extent(reloc, entries * 8, "relocations")
+                empty = empty and size == entries == 0
         elif command == 0x32:  # LC_BUILD_VERSION
             require(length >= 24, "build version")
             platform, _, _, tools = unpack_from("<4I", data, start + 8)
@@ -62,4 +66,5 @@ def validate(data, expected, invocation):
         else:
             require(False, f"load command {command:#x}")
         start += length
-    require(start == end and {0x19, 0x32, 2} <= seen, "required load commands")
+    require(start == end and {0x19, 0x32} <= seen, "required load commands")
+    require(2 in seen or (empty and seen == {0x19, 0x32}), "symbol table")
