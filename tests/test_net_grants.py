@@ -1,6 +1,7 @@
 """Independent native TCP grants are validated before the guest starts."""
 from contextlib import ExitStack
 from pathlib import Path
+import os
 import socket
 import subprocess
 import sys
@@ -12,12 +13,30 @@ from test_connected_stream import HOST, pair, receive
 SOURCE = Path(__file__).parent / 'fixtures' / 'stream-native-grants.crk'
 
 
-@unittest.skipUnless(sys.platform == 'linux', 'requires Linux native TCP grants')
+@unittest.skipUnless(sys.platform in ('linux', 'win32'), 'requires native TCP grants')
 class NativeNetworkGrantTests(unittest.TestCase):
     def launch(self, primary, grants, *, source=SOURCE, options=()):
         stream, _, peer = primary
         argv = [sys.executable, HOST, source, '--backend', 'native', '--network',
-                '--fd', str(stream.fileno()), '--peer', peer, '--timeout', '10', *options]
+                '--peer', peer, '--timeout', '10', *options]
+        if os.name == 'nt':
+            mode = 'blocking' if stream.gettimeout() is None else 'nonblocking'
+            argv += ['--shared-socket', mode]
+            for _, _, allowed in grants:
+                argv += ['--grant-shared', allowed]
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                for granted, _, _ in [primary, *grants]:
+                    record = granted.share(child.pid)
+                    child.stdin.write(len(record).to_bytes(2, 'little') + record)
+                child.stdin.close()
+                child.stdin = None
+                return child
+            except BaseException:
+                child.kill()
+                child.communicate()
+                raise
+        argv += ['--fd', str(stream.fileno())]
         for granted, _, allowed in grants:
             argv += ['--grant-fd', f'{granted.fileno()},{allowed}']
         return subprocess.Popen(argv, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
@@ -69,6 +88,55 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     out, err = host.communicate(timeout=15)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     self.assertEqual(observed, b'!c')
+                finally:
+                    if host.poll() is None:
+                        host.kill()
+
+    def test_two_suspended_read_frames_release_the_two_slots(self):
+        source = SOURCE.with_name('stream-native-grants-suspend.crk')
+        options = ('--clock', '--parallel-io', '--threads', '2')
+        with ExitStack() as stack:
+            first, second, ready = [stack.enter_context(pair()) for _ in range(3)]
+            first[1].sendall(b'a')
+            second[1].sendall(b'b')
+            with self.launch(first, [second, ready], source=source, options=options) as host:
+                try:
+                    first[0].close()
+                    second[0].close()
+                    ready[0].close()
+                    self.assertEqual(receive(ready[1], 1), b'!')
+                    second[1].sendall(b'd')
+                    self.assertEqual(receive(ready[1], 1), b'c')
+                    first[1].sendall(b'c')
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                finally:
+                    if host.poll() is None:
+                        host.kill()
+
+    def test_full_output_suspends_and_cancellation_counts_the_prefix(self):
+        source = SOURCE.with_name('stream-native-grants-suspend.crk')
+        options = ('--clock', '--parallel-io', '--threads', '2')
+        with ExitStack() as stack:
+            first, second, ready = [stack.enter_context(pair()) for _ in range(3)]
+            first[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            first[1].setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            second[1].sendall(b'b')
+            ready[1].sendall(b'w')
+            with self.launch(first, [second, ready], source=source, options=options) as host:
+                try:
+                    first[0].close()
+                    second[0].close()
+                    ready[0].close()
+                    self.assertEqual(receive(ready[1], 1), b'!')
+                    second[1].sendall(b'd')
+                    self.assertEqual(receive(ready[1], 1), b'c')
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, err), (0, b''))
+                    sent = int(out.strip())
+                    self.assertGreater(sent, 0)
+                    self.assertLess(sent, 1048576)
+                    self.assertEqual(receive(first[1], sent + 1), b'x' * sent)
                 finally:
                     if host.poll() is None:
                         host.kill()

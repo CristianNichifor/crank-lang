@@ -3303,6 +3303,16 @@ class CBackend(NativeBoundsFacts):
         forwarded = call([f"f->a{i}" for i in range(len(params))])
         condition = "#if UNI_THREADS" if file_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
         invoke = f"f->result = {forwarded};"
+        suspending = False
+        if file_executor is not None and self.parallel_io:
+            from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, io_operation
+            suspending = io_operation(n, self.ir) in NETWORK_GRANT_SUSPENDING
+        if suspending:
+            fields += " uni_grant_pause pause;"
+            invoke = ("uni_grant_pause *previous = uni_grant_active; "
+                      "uni_grant_active = f->pause.mask == -1 ? 0 : &f->pause; "
+                      + invoke + " uni_grant_active = previous; "
+                      "if (f->pause.mask < -1) f->pause.mask = 0;")
         if file_executor is not None and self.task_file_cancel_experiment:
             fields += " uni_task_file_slot slot;"
             invoke = ("uni_task_file_slot previous = uni_task_file_active; uni_task_file_active = f->slot; "
@@ -3316,6 +3326,7 @@ class CBackend(NativeBoundsFacts):
         self.line(f"{self.ctype(ty)} {local};")
         self.line(condition)
         initial = "".join(f", .a{i}={value}" for i, value in enumerate(values))
+        if suspending: initial += ", .pause={-1, 0}"
         self.line(f"uni_task_frame_{key} {frame} = {{.task={{uni_task_run_{key}, 0}}{initial}}};")
         # A library can receive either executor at runtime. A sequential
         # spawn must finish before the next spawn evaluates its arguments.
@@ -3402,11 +3413,15 @@ class CBackend(NativeBoundsFacts):
             self.indent += 1
         # The generated deadline gate prepends its captured expiry flag.
         argument = "a1" if deadline else "a0"
+        grant_pauses = []
         network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
-            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, io_operation
+            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, io_operation
             operations = [io_operation(spawn, self.ir) for spawn in spawns]
+            if any(operation in NETWORK_GRANT_SUSPENDING for operation in operations):
+                grant_pauses = [f"&{frame}.pause" if operation in NETWORK_GRANT_SUSPENDING else "0"
+                                for (frame, _, _), operation in zip(frames, operations, strict=True)]
             network_mask = sum(1 << i for i, operation in enumerate(operations)
                                if operation.startswith("net.") and operation not in NETWORK_GRANT_STEPS)
             if not network_mask:
@@ -3447,7 +3462,10 @@ class CBackend(NativeBoundsFacts):
             tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
             self.line(f"uni_task *{group}[] = {{{tasks}}};")
             descriptors = f"(int[]){{{', '.join(files)}}}" if files else "0"
-            if not network_mask:
+            if grant_pauses:
+                pauses = ", ".join(grant_pauses)
+                self.line(f"uni_task_grant_group({group}, (uni_grant_pause *[]){{{pauses}}}, {count}, {executor});")
+            elif not network_mask:
                 self.line(f"uni_task_file_group({group}, {descriptors}, {count}, {executor});")
             else:
                 self.line(f"uni_task_mixed_group({group}, {descriptors}, {len(files)}, {count}, {network_mask:#x}u, {executor});")
@@ -4156,6 +4174,8 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled and not self.region_only:
             arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
+        has_grant_group = self.task_file_pair_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_grant_group\(", body) for body in bodies)
         if getattr(self, "uses_network", False):
             # Include on cached body hits too. The launcher creates these
             # private pipe ends before compiling its temporary guest.
@@ -4167,6 +4187,13 @@ class CBackend(NativeBoundsFacts):
             if getattr(self, "_network_grants", None) is not None:
                 descriptors = ", ".join(map(str, self._network_grants))
                 header += f"\n#define UNI_NET_GRANTS {descriptors}\n"
+            if getattr(self, "_windows_network_grants", None) is not None:
+                handle, count = self._windows_network_grants
+                header += f"\n#define UNI_NET_WIN_CONFIG {handle}ULL\n#define UNI_NET_WIN_COUNT {count}\n"
+                header += self.runtime_text("c_process_windows_prelude.h")
+                header += "\n" + self.runtime_text("c_network_grants_windows.h")
+            if has_grant_group:
+                header += "\n#define UNI_NET_SUSPEND 1\n"
             header += "\n" + self.runtime_text("c_network_grants.h")
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
@@ -4184,8 +4211,8 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + self.runtime_text("c_files_runtime.h")
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
-        has_group = self.task_file_pair_experiment and any(
-            re.search(r"(?m)^[ \t]*uni_task_(?:file|mixed)_group\(", body) for body in bodies)
+        has_group = has_grant_group or (self.task_file_pair_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_(?:file|mixed)_group\(", body) for body in bodies))
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
@@ -4239,6 +4266,8 @@ class CBackend(NativeBoundsFacts):
                 header += "#if UNI_TASK_FILE_PAIR_ENABLED\n" + self.task_file_identity()
                 if has_group:
                     header += "\n" + self.runtime_text("c_task_file_group.h")
+                    if has_grant_group:
+                        header += "\n" + self.runtime_text("c_task_grant_group.h")
                 header += "\n#endif\n"
         if getattr(self, "uses_dirs", False):
             directories = self.runtime_text("c_dir_runtime.h")
@@ -4477,7 +4506,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False, wasi_socket=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=None, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _native_lines=None,
+          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4666,6 +4695,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                 or len(set(_network_grants)) != len(_network_grants)):
             raise ValueError("network grant table requires distinct private Linux TCP descriptors")
         emitter._network_grants = _network_grants
+    if _windows_network_grants is not None:
+        handle, count = _windows_network_grants
+        if (target != "native" or profile != "hosted" or sys.platform != "win32" or emit or native_artifact
+                or _network_pipes is not None or _network_grants is not None
+                or type(handle) is not int or not 2 < handle < 1 << 64
+                or type(count) is not int or not 2 <= count <= 8):
+            raise ValueError("Windows network grants require a private bootstrap pipe and two to eight sockets")
+        emitter._windows_network_grants = _windows_network_grants
     if _network_pipes is not None:
         if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
                 or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
