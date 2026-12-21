@@ -247,3 +247,74 @@ class ReleaseEvidenceTests(unittest.TestCase):
         log.write_text(saved)
         (directory / "1100.zip").write_bytes(b"other run")
         self.assertIn("ZIP digest differs", str(self.audit(directory)["issues"]))
+
+    def test_linux_receipt_is_bound_to_shard_and_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            archive = directory / "123.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("ci/environment.json", json.dumps({
+                    "machine": "aarch64", "commit": self.promotion, "git_status": "", "python": "3.14",
+                    "tools": {name: {"version": "1.0"} for name in ("clang", "node", "wasm-ld")}}))
+                bundle.writestr("ci/units-shard-1.json", json.dumps({
+                    "shard_index": 1, "unit_inventory": {"outcomes": [], "fixture_events": []}}))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            (directory / "55.log").write_text(
+                f"{self.promotion}\nSHA256 digest of uploaded artifact zip is {digest}\n"
+                "Artifact correctness-units-job-1-arm64-99-2.zip successfully finalized. Artifact ID 123\n")
+            row = {"detailsUrl": "https://github.com/example/crank/actions/runs/99/job/55"}
+
+            def audit(stems):
+                return evidence.linux_job(directory, directory, row, {"99": self.promotion},
+                                          "units-job-1-arm64", stems, "aarch64", evidence.Counter())
+
+            context, entry = audit(["units-shard-1"])
+            self.assertEqual(context, (self.promotion, "99", "2"))
+            self.assertEqual(entry["sha256"], digest)
+            with self.assertRaisesRegex(ValueError, "wrong Linux shard receipts"):
+                audit(["units-shard-1", "units-shard-5"])
+            archive.write_bytes(b"other run")
+            with self.assertRaisesRegex(ValueError, "digest differs"):
+                audit(["units-shard-1"])
+
+    def test_linux_required_case_rejects_skipped_subtest(self):
+        test = sorted(evidence.TEAM_CASES)[0].removeprefix("tests.")
+        item = {"id": test, "outcome": "ok", "subtests": [
+            {"id": test + " (backend='direct')", "outcome": "skipped", "reason": "missing tool"}]}
+        inventory = {"outcomes": [item], "fixture_events": []}
+        with self.assertRaisesRegex(ValueError, "required test or subtest"):
+            evidence.linux_units(inventory, evidence.Counter(), [])
+        skips = []
+        item["id"] = "optional"
+        evidence.linux_units(inventory, evidence.Counter(), skips)
+        self.assertEqual(skips[0]["reason"], "missing tool")
+
+    def test_review_binds_all_exclusions_and_reasons_to_one_tree(self):
+        def audit(review=None):
+            report = {"issues": [], "revisions": {"nightly": {"tree": "candidate"}},
+                      "linux_reports": {"units": {"skips": [{"test": "linux", "reason": "no tool"}]}},
+                      "platform_reports": {"win": {"skips": [{"test": "win", "reason": "no host"}]}}}
+            evidence.check_skip_review(report, review)
+            return report
+
+        first = audit()
+        self.assertFalse(first["ok"])
+        review = first["skip_review"]
+        self.assertFalse(audit(review)["ok"])
+        for row in review["exclusions"]:
+            row["justification"] = "covered on the other host"
+        self.assertTrue(audit(review)["ok"])
+        self.assertFalse(audit({**review, "tree": "other"})["ok"])
+        self.assertFalse(audit({**review, "exclusions": review["exclusions"][:1]})["ok"])
+        review["exclusions"][0]["reason"] = "different skip"
+        self.assertFalse(audit(review)["ok"])
+
+    def test_green_linux_jobs_without_artifacts_cannot_pass(self):
+        report = self.check()
+        self.assertTrue(report["ok"])
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence.check_linux(report, Path(tmp), self.pr, self.checkouts)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["linux_reports"], {})
+        for job in ("Wasmtime (arm64)", "units (x64 shards 0 4 8)", "corpus (arm64 shards 1 3)"):
+            self.assertIn(job, str(report["issues"]))
