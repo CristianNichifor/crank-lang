@@ -9,7 +9,8 @@ merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianN
 `679d3855` and `5ce5d339`. Both passed 34 checks.
 [#262](https://github.com/CristianNichifor/crank-lang/pull/262) merged as
 `e23101f5` after 34 checks passed. [#263](https://github.com/CristianNichifor/crank-lang/pull/263)
-merged as `5f53196e` after 35 checks passed. The [nightly changes](#nightly)
+merged as `5f53196e` and [#264](https://github.com/CristianNichifor/crank-lang/pull/264)
+merged as `208c51d7`. Each passed 35 checks. The [nightly changes](#nightly)
 have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
@@ -48,9 +49,9 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-This section covers #260 through #263 and newer work on nightly.
+This section covers #260 through #264 and newer work on nightly.
 Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
-has exercised scoped teams on a native runner. Nightly extends the POSIX scheduler to Windows,
+has exercised scoped teams on a native runner. #264 extends the POSIX scheduler to Windows,
 adds guest requests to the WASI adapter and validates more slice proofs.
 
 - [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
@@ -72,24 +73,25 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 ### Language and libraries
 
 - [Generic records and enums](../reference/generic-data-contract.md) can
-  require traits on their type parameters. [Generic records](../../tests/pass/traits-derived-generic-order.crk)
-  can derive `Ordered`. [Field-derived hashing](../reference/derived-hash.md)
-  covers records and concrete enums. Each derivation requires `Equal`
-  and suitable field implementations. Generic enums still need handwritten ordering and
-  hashing. Generic equality derivation remains open.
+  require traits on their type parameters. They can derive `Equal`,
+  [ordering](../../tests/pass/traits-derived-generic-order.crk) and
+  [hashing](../reference/derived-hash.md) when their fields meet the trait
+  requirements. Generic `==` keeps its structural semantics.
 - [Derived descriptions](../reference/derived-describe.md) write records,
   generic records and concrete enums to caller scratch. A named nongeneric
   record or enum can refer to an [associated type](../reference/iteration.md)
   when exactly one visible trait supplies a direct binding.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
   defaults, nested typed error results and nested record arguments with public
-  scalar leaves. Exclusive views remain call-scoped. The separate
+  scalar leaves. Methods can return plain records independent of the receiver.
+  Exclusive views remain call-scoped. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
   mutable slice parameters when the checker proves disjointness.
 - [Block channels](../reference/sync.md#fixed-width-blocks) copy a fixed
   number of integers or booleans per message. The one-sender, one-receiver
-  rule still applies. [Ordered map removal](../reference/map.md#removal) preserves
+  rule still applies to blocks. Scalar rings can have up to eight senders.
+  A contended operation returns `Busy`. [Ordered map removal](../reference/map.md#removal) preserves
   iteration order. [UTF-8 validation](../reference/utf8.md#validate-a-stream-and-count-scalar-values) tracks byte
   offsets across chunk boundaries.
 - [Configuration diagnostics](../../examples/config-location.crk) report
@@ -98,6 +100,12 @@ adds guest requests to the WASI adapter and validates more slice proofs.
   to the number of match slots supplied. A search can still scan the full input.
 
 ### Execution and host access
+
+- Exact socket transfers check cancellation between host calls and report
+  partial progress. The WASI 0.2 adapter also accepts `--cancel-stdin`
+  for preopened transfers. A blocking host call can delay cancellation.
+- Direct Wasm distributes surplus compute tasks across workers and the caller.
+  This scheduling applies only to the experimental worker runner.
 
 - [Runtime-sized work batches](../reference/work.md) divide a range among
   structured tasks on all four engines. An atomic cursor hands each chunk
@@ -163,6 +171,14 @@ adds guest requests to the WASI adapter and validates more slice proofs.
   transform receives only bytes. Keep the directories stable during setup.
 
 ### Compiler and tools
+
+- Loop exit validation checks proposed bounds against live facts across
+  mutations and backedges. Rejected proposals retain runtime checks.
+- Opt-in native SIMD supports floating-point mask selection and paired
+  `f32` reduction. Direct Wasm adds wrapping subtraction and multiplication
+  and floating-point operations. Scalar code remains the default.
+- Run `python3 tools/checks/native_cross.py` for local cross-build checks.
+  These check target binaries without executing them on macOS or Windows.
 
 - The [SIMD lane test](../../tests/test_simd_lane_parity.py) checks mixed
   integer and floating-point operations against scalar expectations, including

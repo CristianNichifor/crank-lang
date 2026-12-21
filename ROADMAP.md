@@ -17,7 +17,8 @@ and streaming peer admission. Both merged after 34 checks passed per PR.
 hosted TCP grants, record calls and checked guard normalization.
 [#263](https://github.com/CristianNichifor/crank-lang/pull/263) added POSIX polling,
 WASI preconnected TCP, Windows ARM64 validation and additional proof checks.
-Nightly changes have separate tests.
+[#264](https://github.com/CristianNichifor/crank-lang/pull/264) added Windows IOCP peer scheduling,
+WASI guest TCP requests and slice proof validation. Nightly changes have separate tests.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -26,7 +27,7 @@ target. It leaves the rest of that prerequisite open.
 | --- | --- |
 | A2 · SIMD | Review Wasm instruction prices and validate packed lowering across targets before changing defaults. |
 | B · Language | Extend task I/O and cancellation across hosts, validate Direct Wasm workers and extend checked borrowing for dynamic dispatch. |
-| C · Libraries | Verify TCP requests on each target host, check multi-sender ownership and close filesystem differences. |
+| C · Libraries | Verify TCP requests on each target host, extend multi-sender support beyond scalars and close filesystem differences. |
 | D · Tooling | Extend WASI 0.2 integration and track debugger locations across reassignments. |
 | E · Portability | Replace platform exclusions with equivalent passing tests on Windows and macOS. |
 | A · Performance | Meet the C target on each workload for both instruction count and elapsed time. |
@@ -37,7 +38,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #263, nightly additions and private experiments.
+features merged through #264, nightly additions and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
@@ -48,11 +49,13 @@ features merged through #263, nightly additions and private experiments.
   be bound to explicitly typed locals through their last use. Mutable
   views remain call-scoped. Nightly supports inherited defaults,
   [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
-  with public scalar leaves as method arguments. The separate
+  with public scalar leaves as method arguments. Methods can also return
+  independent plain records. The separate
   `--borrowed-dispatch` build option still requires scalar arguments.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
   Nightly extends this to [generic records](tests/pass/traits-derived-generic-order.crk)
-  with suitable field bounds and an `Equal` implementation. It also adds
+  and generic enums with suitable field bounds and an `Equal` implementation.
+  Both can derive `Equal` and `Hash`. It also adds
   [field-derived hashing](docs/reference/derived-hash.md),
   [streaming descriptions](docs/reference/derived-describe.md),
   [concrete associated types](docs/reference/iteration.md) and
@@ -82,7 +85,8 @@ features merged through #263, nightly additions and private experiments.
 - [Bounded channels](docs/reference/sync.md) support one sender and one
   receiver. Messages can be integers, booleans or a four-field `sync.Record`
   of those types. Nightly adds fixed-width blocks of one scalar type.
-  The caller supplies capacity and storage.
+  Scalar rings can instead use up to eight separately owned senders with
+  one receiver. The caller supplies capacity and storage.
   A full or empty channel returns a checked error without blocking.
 - [TCP streams](tools/connected_stream/README.md) require explicit grants.
   Windows and POSIX support outbound connections, inherited connections and
