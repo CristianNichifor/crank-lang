@@ -60,9 +60,40 @@ class NetworkWaitTests(unittest.TestCase):
                     if host.poll() is None:
                         host.kill()
 
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin', 'win32'), 'requires hosted native parallel I/O')
+    def test_split_transfers_keep_the_partial_read_after_deadline_or_cancel(self):
+        source = GUEST.with_name('stream-net-duplex-wait.crk')
+        for mode in (b'd', b'c'):
+            with self.subTest(mode=mode), pair() as (stream, peer, name):
+                with launch(stream, name, 'native', source, network=True, clock=True,
+                            parallel_io_threads=2) as host:
+                    stream.close()
+                    try:
+                        # With a deadline, the peer sends nothing until the other direction
+                        # makes progress. For cancellation, buffer the prefix before signaling.
+                        peer.sendall(b'd' if mode == b'd' else b'cab')
+                        self.assertEqual(receive(peer, 5), b'ready')
+                        if mode == b'd':
+                            peer.sendall(b'ab')
+                        self.assertEqual(receive(peer, 2), b'ab')
+                        peer.sendall(b'cd')
+                        peer.shutdown(socket.SHUT_WR)
+                        self.assertEqual(receive(peer, 4), b'abcd')
+                        out, err = host.communicate(timeout=10)
+                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    finally:
+                        if host.poll() is None:
+                            host.kill()
+
     @unittest.skipUnless(sys.platform == 'linux', 'requires Linux pipe short-write behavior')
     def test_sibling_interrupts_write_after_pipe_accepts_a_prefix(self):
-        source = GUEST.with_name('stream-net-signal.crk')
+        self.check_partial_pipe_write(GUEST.with_name('stream-net-signal.crk'), b'w')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux pipe short-write behavior')
+    def test_split_write_deadline_keeps_the_accepted_prefix(self):
+        self.check_partial_pipe_write(GUEST.with_name('stream-net-duplex-wait.crk'), b'wab')
+
+    def check_partial_pipe_write(self, source, input_bytes):
         with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
             pipes = run.NetworkPipes(stack)
             argv = run.command(source, 'native', Path(root, 'build'), pipes.handles,
@@ -76,7 +107,7 @@ class NetworkWaitTests(unittest.TestCase):
                     written += os.write(fd, bytes(window))
             self.assertEqual(pipes.from_guest.read(window), bytes(window))
             os.set_blocking(fd, True)
-            pipes.into_guest.write(b'w')
+            pipes.into_guest.write(input_bytes)
             result = subprocess.run(argv, pass_fds=pipes.handles, capture_output=True, timeout=10)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
             self.assertTrue(os.get_blocking(fd))

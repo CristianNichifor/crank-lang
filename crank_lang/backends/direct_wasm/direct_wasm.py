@@ -89,12 +89,17 @@ TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
 from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
 
 
-def _rewritten(code, local_count, function_arity, debug_frame=None):
+def _rewritten(code, local_count, function_arity, debug_frames=()):
     """(the code of a function after the rewrites every function gets, the
     locals they add after its local_count parameters and locals)."""
-    code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(code)), local_count, function_arity, debug_frame)
+    code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(code)), local_count, function_arity, debug_frames)
     return thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(
         forward_loads(merge_frames(code)))))))), cells
+
+
+def _line_mark_id(code, at=0):
+    return (code[at + 1] & 127 | (code[at + 2] & 127) << 7 | (code[at + 3] & 127) << 14
+            | (code[at + 4] & 127) << 21 | (code[at + 5] & 15) << 28)
 
 
 def _split_line_marks(code):
@@ -113,8 +118,7 @@ def _split_line_marks(code):
         if (at >= start and code[at] == 0x42 and code[at + 1] & code[at + 2] & code[at + 3] & code[at + 4] & 0x80
                 and code[at + 5] & 0xf0 == 0xc0):
             parts.append(code[start:at])
-            marks.append((at - removed, (code[at + 1] & 127 | (code[at + 2] & 127) << 7 | (code[at + 3] & 127) << 14
-                                         | (code[at + 4] & 127) << 21 | (code[at + 5] & 15) << 28)))
+            marks.append((at - removed, _line_mark_id(code, at)))
             start, removed = at + size, removed + size
         found = find(LINE_MARK_TAIL, found + 1)
     if not marks: return code, marks
@@ -718,7 +722,7 @@ class DirectWasmBackend:
                 emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
                 if emitter.debug_frame:
-                    debug_frames[self.functions[name]] = emitter.frame
+                    debug_frames[name] = emitter.frame
                 if emitter.frameless:
                     self.frameless.add(name)
             else:
@@ -741,12 +745,15 @@ class DirectWasmBackend:
                 keep.add(self.functions["main"])
             # Float writers are defined outside language code and call these.
             keep.update(self.functions[name] for name in self.float_writer_callees())
-            inlined, unreferenced = wasm_inline.inline_calls(emitted, keep, compact=self.formatter_function_indices())
+            self.inline_names = names
+            inlined, unreferenced = wasm_inline.inline_calls(
+                emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None)
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
+            retained = self.debug_frame_slots(function.code, names[index], debug_frames) if debug_frames else ()
             code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
-                                     self.module.function_arity, debug_frames.get(index))
+                                     self.module.function_arity, retained)
             # Debuggers can read source locals even when guest code never does.
             # Keep line-table builds compatible with the standalone DWARF probe.
             if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
@@ -821,13 +828,62 @@ class DirectWasmBackend:
             self.line_marks[(token.file, token.line)] = mark
         return mark
 
+    def _location_mark(self, owner, event, payload=None):
+        mark = const(LINE_MARK | LOCATION_MARK_BIT | len(self.location_marks), "i64") + OP["drop"]
+        self.location_marks.append((owner, event, payload))
+        return mark
+
     def location_mark(self, fn, event, slot=None):
         """Track an emitted storage transition through inlining and rewrites."""
-        if not self.line_table:
-            return b""
-        mark = const(LINE_MARK | LOCATION_MARK_BIT | len(self.location_marks), "i64") + OP["drop"]
-        self.location_marks.append((fn.value, event, slot))
-        return mark
+        return self._location_mark(fn.value, event, slot) if self.line_table else b""
+
+    def debug_call(self, node, index):
+        token = node.token
+        if not self.line_table or token is None or not token.line:
+            return call(index)
+        key = self.report_path(token.file), token.line
+        site = self.line_ids.setdefault(key, len(self.line_ids)), token.col
+        return self._location_mark(None, "call_site", site) + call(index)
+
+    def marker(self, raw):
+        mark = _line_mark_id(raw)
+        if mark & LOCATION_MARK_BIT:
+            _, event, payload = self.location_marks[mark ^ LOCATION_MARK_BIT]
+            return None, {"inline_start": 1, "inline_end": -1}.get(event, 0), payload if event == "call_site" else None
+        return (mark, 0), 0, None
+
+    def expand(self, callee, index, mapping, forwarded, line, expansion):
+        from crank_lang.backends.direct_wasm.wasm_code import LOCAL_GET, _signed_leb, decode
+        name = self.inline_names[index]
+        # An integer is a local index. A one-element tuple is a signed constant.
+        carriers = list(mapping)
+        for slot, raw in forwarded.items():
+            (op, immediate, _), = decode(raw)
+            carriers[slot] = immediate if op == LOCAL_GET else (_signed_leb(raw),)
+        start = self._location_mark(name, "inline_start", (line, tuple(carriers), tuple(mapping)))
+        stop = self._location_mark(name, "inline_end")
+        marked = expansion(callee, mapping, forwarded, (start, stop))
+        code, marks = _split_line_marks(marked)
+        out, prev = [], 0
+        start_id = _line_mark_id(start)
+        for offset, mark in marks:
+            if mark & LOCATION_MARK_BIT and mark != start_id:
+                owner, event, payload = self.location_marks[mark ^ LOCATION_MARK_BIT]
+                if event == "inline_start":
+                    site_line, values, slots = payload
+                    values = tuple(carriers[value] if isinstance(value, int) else value for value in values)
+                    slots = tuple(mapping[slot] for slot in slots)
+                    payload = site_line, values, slots
+                elif event in ("lend", "reload", "cache_ready") and isinstance(payload, int):
+                    payload = carriers[payload]
+                else:
+                    owner = None
+                if owner is not None:
+                    mark = LOCATION_MARK_BIT | len(self.location_marks)
+                    self.location_marks.append((owner, event, payload))
+            out.extend((code[prev:offset], const(LINE_MARK | mark, "i64") + OP["drop"]))
+            prev = offset
+        return b"".join(out) + code[prev:]
 
     def without_line_marks(self, code):
         """code without its line marks."""
@@ -846,7 +902,7 @@ class DirectWasmBackend:
         for offset, mark in marks:
             if mark & LOCATION_MARK_BIT:
                 owner, event, slot = self.location_marks[mark ^ LOCATION_MARK_BIT]
-                events.append((offset, owner == name, event, slot))
+                events.append((offset, owner, event, slot))
             else:
                 lines.append((offset, *texts[mark]))
         if events and name is not None:
@@ -856,6 +912,32 @@ class DirectWasmBackend:
     def place(self, fn):
         """Where a function is declared, as a trap report names it."""
         return f"{self.report_path(fn.token.file)}:{fn.token.line}:{fn.token.col}"
+
+    def debug_frame_slots(self, code, name, frames):
+        retained = {frames[name]} if name in frames else set()
+        for _, mark in _split_line_marks(code)[1]:
+            if mark & LOCATION_MARK_BIT:
+                owner, event, payload = self.location_marks[mark ^ LOCATION_MARK_BIT]
+                if event == "inline_start" and owner in frames:
+                    retained.add(payload[2][frames[owner]])
+        return retained
+
+    def inline_sources(self):
+        from crank_lang.frontend.traits import source_name
+
+        sources = {}
+        for name in sorted(getattr(self, "inlined", ())):
+            fn = self.ir.functions[name]
+            place = self.report_path(fn.token.file), fn.token.line
+            names = self.abi_parameter_names(fn)
+            types = bytes(VALTYPE[ty][0] for ty in self.signature(fn)[0])
+            sources[name] = source_name(name).encode(), place, names, types
+        return sources, tuple(self.line_ids)
+
+    def abi_parameter_names(self, fn):
+        params = fn.attrs["params"]
+        first = len(self.signature(fn)[0]) - len(params) - bool(fn.attrs.get("using"))
+        return {first + i: p.value for i, p in enumerate(params) if p.value != "_"} if first in (0, 1) else {}
 
     def set_debug_data(self):
         """Debug modules name their functions and parameters and say where each
@@ -1474,7 +1556,7 @@ class FunctionEmitter:
             if name == "f32_to_bits": return code + OP["i32.reinterpret_f32"]
             if name == "f64_from_bits": return code + OP["f64.reinterpret_i64"]
             if name == "f32_from_bits": return code + OP["f32.reinterpret_i32"]
-            if name in self.backend.functions: return code + call(self.backend.functions[name])
+            if name in self.backend.functions: return code + self.backend.debug_call(n, self.backend.functions[name])
             if name == "identity_token": return self.backend.emit_identity_token(n)
             if name == "sqrt":
                 if never_negative(args[0], self.nonnegative_bindings): return code + OP[f"{ty.name}.sqrt"]
@@ -1810,7 +1892,8 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         binary, manifest = emitter.generate()
         if dwarf:
             from crank_lang.backends.direct_wasm.wasm_dwarf import append_dwarf, source_bindings
-            binary = append_dwarf(binary, source_bindings(emitter), location_events=emitter.location_events)
+            binary = append_dwarf(binary, source_bindings(emitter), location_events=emitter.location_events,
+                                  inline_sources=emitter.inline_sources())
     wasm_memory_pages = emitter.wasm_memory_pages
     if wasi:
         from crank_lang.backends.shared.wasi_target import verify_wasi_imports

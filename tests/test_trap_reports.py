@@ -290,7 +290,7 @@ class TrapReportTests(unittest.TestCase):
         backend.location_events = {}
         mark = const(LINE_MARK | LOCATION_MARK_BIT, "i64") + OP["drop"]
         self.assertEqual(backend.source_lines(mark, "f"), (b"", []))
-        self.assertEqual(backend.location_events[b"f"], [(0, True, "store", 1)])
+        self.assertEqual(backend.location_events[b"f"], [(0, "f", "store", 1)])
 
     def test_line_marks_leave_the_code_of_a_debug_module_as_it_was(self):
         # Marks go through the inlining and the rewrites with the code, and

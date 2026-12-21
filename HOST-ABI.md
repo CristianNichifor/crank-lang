@@ -513,11 +513,20 @@ may expire earlier. Writes through the alias update the displayed value.
 The location ends at the enclosing scope boundary or first possible stack
 restore. Local records and aliases containing views, aliases into resizable
 buffers, ambiguous initializers and declarations without a surviving scope
-can be omitted. A callee expanded in place does not have a separate DWARF
-call frame exposing its parameters and locals. A breakpoint inside the
-expanded body can see the caller's last value written to memory until the
-callee flushes its cache. A breakpoint after the reload sees the updated
-value.
+can be omitted.
+
+An expanded call can appear as an inline frame. Its DWARF records the
+callee's declaration, the caller's file, line and call column, and
+any nested expansions. Parameters with verified Wasm slots, forwarded
+constants, or stable borrowed addresses are visible in that frame.
+Cached mutable parameters become visible after their initial load and
+follow a tracked lend through memory and back. Numeric and boolean
+locals with verified slots become visible after initialization. This
+includes address-taken mutable scalars with a retained frame and
+verified store. The debugger may omit other frame-backed locals, or an
+expansion whose address range cannot be assigned to one lexical scope. A caller's memory-backed location can show the last value written
+before the callee flushes its cache. The inline frame can show the live
+cached value at the same breakpoint.
 
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.
@@ -629,7 +638,8 @@ If the transfer returns `AGAIN`, the adapter polls against the original
 deadline again. The adapter returns expiry before initiating a transfer
 when the deadline has passed and preserves any successful byte count.
 The embedder must keep exclusive use of the socket during the guest call.
-This contract applies to application transfers after the grant is active.
+For a request grant, socket polling and changes to descriptor flags
+become available after the guest consumes the successful setup status.
 Request negotiation uses the separate setup timeout.
 
 ### WASI files

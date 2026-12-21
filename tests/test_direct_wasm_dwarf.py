@@ -748,8 +748,8 @@ export extern "C" fn score(x: i32) -> i32 {
         for name in (b'nested', b'mutable'):
             self.assertIn(b'\x0a' + name + b'\0', info)
         self.assertIn(b'\x04copied\0', info)
-        # read was inlined, so its shared record has no surviving slot.
-        self.assertNotIn(b'removed\0', info)
+        # The expanded read uses the forwarded address of its shared record.
+        self.assertIn(b'\x0bremoved\0', info)
         self.assertEqual(info.count(b'\x0cFlat\0'), 1)
         self.assertEqual(info.count(b'\x0cNested\0'), 1)
 
@@ -949,10 +949,12 @@ export extern "C" fn score(x: i32) -> i32 {
                                       text=True, check=True, timeout=20).stdout
                 advance, = [f for f in info.split('DW_TAG_subprogram') if '"advance"' in f]
                 for callee in ("bump", "initialize"):
-                    self.assertEqual(f'DW_AT_name\t("{callee}")' in info, indirect)
+                    entry, = [f for f in info.split('DW_TAG_subprogram')[1:] if f'DW_AT_name\t("{callee}")' in f]
+                    self.assertEqual("DW_AT_inline" in entry, not indirect)
                 slots = {}
                 offsets = {}
-                for entry in re.split(r'DW_TAG_(?:formal_parameter|variable)', advance)[1:]:
+                concrete = advance.split('DW_TAG_inlined_subroutine')[0]
+                for entry in re.split(r'DW_TAG_(?:formal_parameter|variable)', concrete)[1:]:
                     label = re.search(r'DW_AT_name\s+\("([^"]+)"\)', entry)[1]
                     rows = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 '
                                       r'(0x[0-9a-f]+), DW_OP_(stack_value|plus_uconst 0x0)', entry)
@@ -1105,7 +1107,7 @@ export extern "C" fn score(x: i32) -> i32 {
     def test_llvm_reads_named_parameter_locations_in_compiled_crank(self):
         info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
                               text=True, check=True, timeout=20).stdout
-        functions = info.split('DW_TAG_subprogram')[1:]
+        functions = [f for f in info.split('DW_TAG_subprogram')[1:] if 'DW_AT_low_pc' in f]
         self.assertEqual(len(functions), 2)
         for function in functions:
             self.assertEqual(function.count('DW_TAG_formal_parameter'), 1)
@@ -1667,7 +1669,7 @@ export extern "C" fn score(x: i32) -> i32 {
         info = subprocess.run([DUMP, '--debug-info', self.probe], capture_output=True,
                               text=True, check=True, timeout=20).stdout
         code, = [bytes(payload) for kind, payload in sections(binary) if kind == 10]
-        functions = info.split('DW_TAG_subprogram')[1:]
+        functions = [f for f in info.split('DW_TAG_subprogram')[1:] if 'DW_AT_low_pc' in f]
         self.assertEqual(len(functions), 2)
         for function, (name, ty, count) in zip(functions, [('total', 'i32', 2), ('twice', 'i64', 1)]):
             low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
@@ -1737,6 +1739,92 @@ for (const path of process.argv.slice(1)) {
         locations = re.findall(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', total)
         self.assertEqual([tuple(int(v, 16) for v in loc) for loc in locations], [(start, high, 1)])
 
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_inline_scopes_expose_nested_calls_and_reused_live_locals(self):
+        source = self.root / 'main.crk'
+        source.write_text("""import mathlib.{middle}
+
+export extern "C" fn score(input: i32) -> i32 {
+    let first = middle(input)
+    let second = middle(12)
+    return int.wrapping_add(first, second)
+}
+""")
+        (self.root / 'mathlib.crk').write_text("""fn leaf(value: i32) -> i32 {
+    mut incremented = value
+    incremented = int.wrapping_add(incremented, 3)
+    return int.wrapping_add(incremented, 1)
+}
+
+pub fn middle(input: i32) -> i32 {
+    let computed = leaf(input)
+    return int.wrapping_add(computed, 1)
+}
+""")
+        build(checked(source), self.root / 'out', trap_reports=True, line_table=True, dwarf=True)
+        subprocess.run([DUMP, '--verify', self.original], capture_output=True, check=True, timeout=20)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        calls = info.split('DW_TAG_inlined_subroutine')[1:]
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([int(line) for line in re.findall(r'DW_AT_call_line\s+\((\d+)\)', info)], [4, 8, 5, 8])
+        self.assertEqual([int(col) for col in re.findall(r'DW_AT_call_column\s+\((\d+)\)', info)], [23, 24, 24, 24])
+        self.assertEqual([Path(path).name for path in re.findall(r'DW_AT_call_file\s+\("([^"]+)"\)', info)],
+                         ['main.crk', 'mathlib.crk', 'main.crk', 'mathlib.crk'])
+        self.assertEqual(info.count('DW_INL_inlined'), 2)
+        self.assertIn('DW_OP_consts +12, DW_OP_stack_value', calls[3])
+        locations, pcs = {}, []
+        for number, (outer, inner) in enumerate(zip(calls[::2], calls[1::2])):
+            bounds = [int(value, 16) for value in re.findall(r'DW_AT_(?:low|high)_pc\s+\((0x[0-9a-f]+)\)', outer + inner)]
+            self.assertLessEqual(bounds[0], bounds[2])
+            self.assertLessEqual(bounds[3], bounds[1])
+            variable = inner.split('DW_TAG_variable')[1]
+            self.assertIn('"incremented"', variable)
+            span = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', variable)
+            locations[str(number)] = tuple(int(value, 16) for value in span.groups())
+            pcs.extend((locations[str(number)][0], locations[str(number)][1] - 3))
+        self.assertEqual(locations['0'][2], locations['1'][2])
+        result, stops, visible = self.debugger_values(locations, pcs, [4])
+        self.assertEqual(result, [26])
+        self.assertEqual(stops, pcs)
+        self.assertEqual(visible, [{'0': 4}, {'0': 7}, {'1': 12}, {'1': 15}])
+
+    @unittest.skipUnless(DUMP and shutil.which('node'), 'requires llvm-dwarfdump and Node')
+    def test_inline_frame_reads_a_mutable_parameter_before_caller_memory_is_flushed(self):
+        source = self.root / 'main.crk'
+        source.write_text("""fn read(x: ref i32) -> i32 { return x }
+
+fn bump(value: mut i32) -> i32 {
+    mut interim = value
+    interim = int.wrapping_add(interim, 3)
+    value = read(ref interim)
+    return int.wrapping_add(value, 4)
+}
+export extern "C" fn score(input: i32) -> i32 {
+    mut n = input
+    return bump(mut n)
+}
+""")
+        offsets = {}
+        locations = self.debugger_locations(source, 0, offsets)
+        info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
+                              text=True, check=True, timeout=20).stdout
+        inline, nested = info.split('DW_TAG_inlined_subroutine')[1:]
+        self.assertIn('"read"', nested)
+        self.assertIn('"bump"', inline)
+        self.assertIn('"value"', inline)
+        match = re.search(r'\[(0x[0-9a-f]+), (0x[0-9a-f]+)\): DW_OP_WASM_location 0x0 (0x[0-9a-f]+)', inline)
+        locations['value'] = tuple(int(value, 16) for value in match.groups())
+        low, high, slot = locations['value']
+        code = dict(sections(self.original.read_bytes()))[10]
+        # Pause after the inlined callee updates its cache and again
+        # at the first caller instruction, after the callee flushes it.
+        update = code.index(bytes([0x22, slot]), low, high) + 2
+        result, stops, visible = self.debugger_values(locations, [low, update, high], [4], offsets)
+        self.assertEqual(result, [11])
+        self.assertEqual(stops, [low, update, high])
+        self.assertEqual(visible, [{'n': 4, 'value': 4}, {'n': 4, 'value': 7, 'interim': 7}, {'n': 7}])
+
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
     def test_llvm_reads_immutable_let_locations_after_inlining_and_tee(self):
         subprocess.run([sys.executable, '-m', 'tools.checks.direct_wasm_dwarf', self.original, self.probe,
@@ -1750,7 +1838,7 @@ for (const path of process.argv.slice(1)) {
         # Each location starts immediately after its final local.tee. The
         # optimizer can move the next statement's line row before that tee.
         code, = [bytes(payload) for kind, payload in sections(self.binary) if kind == 10]
-        for function, values in zip(info.split('DW_TAG_subprogram')[1:], [[('n', 1), ('a', 2)], [('b', 1)]]):
+        for function, values in zip([f for f in info.split('DW_TAG_subprogram')[1:] if 'DW_AT_low_pc' in f], [[('n', 1), ('a', 2)], [('b', 1)]]):
             low = int(re.search(r'DW_AT_low_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
             high = int(re.search(r'DW_AT_high_pc\s+\((0x[0-9a-f]+)\)', function)[1], 16)
             variables = function.split('DW_TAG_variable')[1:]
@@ -1884,7 +1972,7 @@ for (const path of process.argv.slice(1)) {
                               text=True, check=True, timeout=20).stdout
         self.assertEqual(info.count('DW_TAG_compile_unit'), 1)
         self.assertIn('DW_AT_stmt_list', info)
-        functions = info.split('DW_TAG_subprogram')[1:]
+        functions = [f for f in info.split('DW_TAG_subprogram')[1:] if 'DW_AT_low_pc' in f]
         self.assertEqual(len(functions), 2)
         ranges = {}
         for function in functions:

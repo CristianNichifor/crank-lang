@@ -157,6 +157,16 @@ pub error TransferError { include Error, include task.Error }
 
 /// Check cancellation before each host read. Pass a live deadline to the host.
 export fn read_exact_cancellable(connection: mut Connection, into: mut []u8, received: mut usize, cancel: task.Cancel) -> TransferError!void {
+    try read_exact_bytes_cancellable(mut into, mut received, cancel)
+}
+
+/// Fill the read half using the token's live deadline.
+/// The count retains the transferred prefix on every exit.
+export fn read_exact_half_cancellable(reader: mut Reader, into: mut []u8, received: mut usize, cancel: task.Cancel) -> TransferError!void {
+    try read_exact_bytes_cancellable(mut into, mut received, cancel)
+}
+
+fn read_exact_bytes_cancellable(into: mut []u8, received: mut usize, cancel: task.Cancel) -> TransferError!void {
     received = 0
     while received < into.len {
         try task.check(cancel)
@@ -170,6 +180,16 @@ export fn read_exact_cancellable(connection: mut Connection, into: mut []u8, rec
 
 /// Check cancellation before each host write. The accepted prefix stays sent.
 export fn write_all_cancellable(connection: mut Connection, data: []u8, sent: mut usize, cancel: task.Cancel) -> TransferError!void {
+    try write_all_bytes_cancellable(data, mut sent, cancel)
+}
+
+/// Write the whole slice using the token's live deadline.
+/// The count retains the transferred prefix on every exit.
+export fn write_all_half_cancellable(writer: mut Writer, data: []u8, sent: mut usize, cancel: task.Cancel) -> TransferError!void {
+    try write_all_bytes_cancellable(data, mut sent, cancel)
+}
+
+fn write_all_bytes_cancellable(data: []u8, sent: mut usize, cancel: task.Cancel) -> TransferError!void {
     sent = 0
     while sent < data.len {
         try task.check(cancel)
@@ -211,6 +231,16 @@ fn poll_deadline(clock: time.Clock) -> task.Error!task.Cancel {
 
 /// Fill the slice while checking a shared signal between bounded host waits.
 export fn read_exact_interruptible(connection: mut Connection, into: mut []u8, received: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
+    try read_exact_bytes_interruptible(mut into, mut received, ref signal, clock)
+}
+
+/// Fill the read half while checking a shared signal.
+/// The count retains the transferred prefix on every exit.
+export fn read_exact_half_interruptible(reader: mut Reader, into: mut []u8, received: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
+    try read_exact_bytes_interruptible(mut into, mut received, ref signal, clock)
+}
+
+fn read_exact_bytes_interruptible(into: mut []u8, received: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
     received = 0
     while received < into.len {
         try check_signal(ref signal)
@@ -229,6 +259,16 @@ export fn read_exact_interruptible(connection: mut Connection, into: mut []u8, r
 
 /// Write the entire slice while checking a shared signal between bounded host waits.
 export fn write_all_interruptible(connection: mut Connection, data: []u8, sent: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
+    try write_all_bytes_interruptible(data, mut sent, ref signal, clock)
+}
+
+/// Write the whole slice while checking a shared signal.
+/// The count retains the transferred prefix on every exit.
+export fn write_all_half_interruptible(writer: mut Writer, data: []u8, sent: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
+    try write_all_bytes_interruptible(data, mut sent, ref signal, clock)
+}
+
+fn write_all_bytes_interruptible(data: []u8, sent: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
     sent = 0
     while sent < data.len {
         try check_signal(ref signal)

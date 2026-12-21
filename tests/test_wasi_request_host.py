@@ -1,12 +1,13 @@
 """One WASI guest endpoint request. Nothing reaches TCP before exact validation."""
 from contextlib import ExitStack
 import socket
+import struct
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_net_endpoints import bound
 from tools.connected_stream.run import EndpointGrant, endpoint
-from tools.wasi_socket.host import _Request
+from tools.wasi_socket.host import BADF, INVAL, NONBLOCK, _Request
 
 
 class WasiRequestHost(unittest.TestCase):
@@ -43,6 +44,31 @@ class WasiRequestHost(unittest.TestCase):
             self.assertFalse(channel.valid(4))
             self.assertEqual(peer.recv(1), b'\xff')
             self.assertEqual(peer.recv(1), b'')
+
+    def test_socket_readiness_requires_consuming_the_setup_status(self):
+        channel = self.request()
+        self.assertEqual(channel.set_flags(None, 4, NONBLOCK), INVAL)
+        self.assertEqual(channel.send(self.frame), len(self.frame))
+        with self.server.accept()[0] as peer:
+            self.assertEqual(channel.set_flags(None, 4, NONBLOCK), INVAL)
+            memory = Mock()
+            memory.data_len.return_value = 84
+            memory.read.return_value = struct.pack('<QB7xI28x', 7, 1, 4)
+            caller = {'memory': memory}
+            with patch('tools.wasi_socket.host.select.select') as poll:
+                self.assertEqual(channel.poll(caller, 0, 48, 1, 80), 0)
+                poll.assert_not_called()
+            memory.write.assert_any_call(caller, struct.pack('<QHB21x', 7, BADF, 1), 48)
+            self.assertEqual(channel.recv(1), b'\0')
+            self.assertEqual(channel.set_flags(None, 4, NONBLOCK), 0)
+            with self.assertRaises(BlockingIOError):
+                channel.recv(1)
+            peer.sendall(b'x')
+            with patch('tools.wasi_socket.host.select.select', return_value=([channel.stream], [], [])) as poll:
+                self.assertEqual(channel.poll(caller, 0, 48, 1, 80), 0)
+                poll.assert_called_once_with([channel.stream], [], [], None)
+            self.assertEqual(channel.set_flags(None, 4, 0), 0)
+            self.assertEqual(channel.recv(1), b'x')
 
     def test_bad_padding_extra_data_and_truncation_cannot_dial(self):
         with patch.object(socket.socket, 'connect', side_effect=AssertionError('unexpected connect')):

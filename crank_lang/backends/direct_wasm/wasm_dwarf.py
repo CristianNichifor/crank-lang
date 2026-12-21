@@ -221,7 +221,7 @@ def source_bindings(backend):
     """Match surviving function names to source slots recorded during emission."""
     bindings = {}
     memory_types = _MemoryTypes(backend)
-    for name in backend.functions:
+    for name in dict.fromkeys((*backend.functions, *sorted(getattr(backend, "inlined", ())))):
         fn = backend.ir.functions[name]
         found = _scope_bindings(fn, backend.dwarf_slots, backend.memory, memory_types)
         parameters = {}
@@ -790,6 +790,14 @@ def _parameter(index, label, span, ty, carrier):
     return label, span, _source_type(ty, carrier), _local_value(index)
 
 
+def _variable_location(slot):
+    if isinstance(slot, FrameSlot):
+        return _memory_location(slot.base, slot.offset)
+    if isinstance(slot, AliasSlot):
+        return _memory_location(slot.index, 0)
+    return _local_value(slot)
+
+
 def _scope_boundary(index, span, size):
     # A stack restore can end a location before its lexical block ends.
     if isinstance(index, (FrameSlot, AliasSlot)):
@@ -820,6 +828,99 @@ def _emit_enum(info, references, record):
                 info += uleb(record.payload_offset) + b'\0'
         info += b'\0'
     info += b'\0'
+
+
+InlineScope = namedtuple('InlineScope', 'low high origin name call_file call_line column decl_file decl_line values children')
+
+
+def _inline_scopes(body, params, events, bindings, inline_sources, files):
+    if not inline_sources:
+        return []
+    sources, rows = inline_sources
+    reader = _Reader(body)
+    for _ in range(reader.leb()):
+        reader.leb()
+        reader.byte()
+    prefix = reader.pos
+    active, roots = [], []
+    for offset, owner, event, payload in events:
+        pc = prefix + offset
+        if event == 'inline_start':
+            active.append((pc, owner, payload, [], []))
+        elif event == 'inline_end' and active:
+            low, function, (site, carriers, slots), storage, children = active.pop()
+            site_row, column = site
+            file, line = rows[site_row]
+            if owner != function or low >= pc or file.encode() not in files:
+                continue
+            display, declared, names, types = sources[function]
+            locals_by_slot, parameter_types = bindings.get(function.encode(), ({}, {}))
+            region = body[low:pc]
+            try:
+                after, writes = low, {}
+                for op, index, raw in decode_structure(region):
+                    after += len(raw)
+                    if op in (LOCAL_SET, LOCAL_TEE):
+                        writes[after] = index
+                written = set(writes.values())
+            except Unsupported:
+                continue
+            lends, _, _ = _location_ranges(storage, prefix)
+            ready = {prefix + at: slot for at, _, kind, slot in storage
+                     if kind == 'cache_ready' and writes.get(prefix + at) == slot}
+            values = []
+            for slot, name in names.items():
+                label = name.encode()
+                source = parameter_types.get(label)
+                carrier = carriers[slot]
+                if isinstance(carrier, tuple):
+                    ty = _source_type(source, types[slot])
+                    if ty:
+                        values.append((label, ty, (low, pc), b'\x11' + sleb(carrier[0]) + b'\x9f', True))
+                elif carrier not in written and isinstance(source, CachedScalar):
+                    cache = slots[source.slot]
+                    initial = [at for at, ready_slot in ready.items() if ready_slot == cache and low <= at < pc]
+                    ty = _source_type(source.name, _SOURCE_TYPES[source.name][0])
+                    if len(initial) == 1 and ty:
+                        start = initial[0]
+                        location = _cache_location(carrier, cache, start, pc, lends.get(carrier, ()))
+                        values.append((label, ty, (start, pc), location, True))
+                elif carrier not in written:
+                    _, _, ty, location = _parameter(carrier, label, None, source, types[slot])
+                    if ty:
+                        values.append((label, ty, (low, pc), location, True))
+            rebased = {}
+            for index, binding in locals_by_slot.items():
+                if isinstance(index, FrameSlot):
+                    index = index._replace(base=slots[index.base], initializers=())
+                else:
+                    index = slots[index]
+                rebased[index] = binding
+            # Use the caller's declarations to validate rebased slots. The
+            # region begins inside the inliner's own return block.
+            region_events = [(prefix + offset - low, own, kind, slot)
+                             for offset, own, kind, slot in storage]
+            _, _, locals_ = _slots(bytes(body[:prefix]) + bytes(region), params, {}, False, rebased,
+                                    location_events=region_events)
+            for slot, (label, ty, (start, end)) in locals_.items():
+                values.append((label, ty, (low + start - prefix, low + end - prefix), _variable_location(slot), False))
+            place_file, place_line = declared
+            entry = InlineScope(low, pc, function, display, files[file.encode()], line, column,
+                                files[place_file.encode()], place_line, values, children)
+            (active[-1][-1] if active else roots).append(entry)
+        elif active:
+            if owner == active[-1][1]:
+                active[-1][-2].append((offset, True, event, payload))
+            if event in ('allocate', 'release'):
+                for parent in active[:-1]:
+                    parent[-2].append((offset, False, event, payload))
+    return roots
+
+
+def _walk_inline(scopes):
+    for scope in scopes:
+        yield scope
+        yield from _walk_inline(scope.children)
 
 
 def _debug_info(subprograms):
@@ -864,13 +965,26 @@ def _debug_info(subprograms):
         elif ty:
             used_types.add(ty)
 
-    for name, _, _, slots, machine, variables in subprograms:
+    for name, _, _, slots, machine, variables, scopes in subprograms:
         if name:
             for _, _, ty, _ in slots.values():
                 collect(ty)
             used_types.update(_SLOT_TYPES[ty] for ty in machine.values())
             for _, ty, _ in variables.values():
                 collect(ty)
+    origins = {}
+    for *_, scopes in subprograms:
+        for scope in _walk_inline(scopes):
+            origins[scope.origin] = scope.name, scope.decl_file, scope.decl_line
+            for _, ty, _, _, _ in scope.values:
+                collect(ty)
+    if origins:
+        abbrev += bytes([
+            21, 0x2e, 0,  # Abstract subprogram with declared inlining
+            0x03, 0x08, 0x20, 0x0b, 0x3a, 0x0f, 0x3b, 0x0f, 0, 0,
+            22, 0x1d, 1,  # Concrete expansion with call site and range
+            0x31, 0x13, 0x58, 0x0f, 0x59, 0x0f, 0x57, 0x0f, 0x11, 1, 0x12, 1, 0, 0,
+        ])
     if used_types or aggregates:
         abbrev += bytes([
             10, 0x05, 0,  # Typed parameter with a whole-body location
@@ -920,7 +1034,7 @@ def _debug_info(subprograms):
             0x16, 0x0f, 0, 0,
         ])
     if any(_scope_boundary(slot, span, end - start) < end - start
-           for _, start, end, _, _, variables in subprograms for slot, (_, _, span) in variables.items()):
+           for _, start, end, _, _, variables, _ in subprograms for slot, (_, _, span) in variables.items()):
         abbrev += bytes([9, 0x0b, 1, 0x11, 1, 0x12, 1, 0, 0])  # DW_TAG_lexical_block
     abbrev += b'\0'
     locations = bytearray()
@@ -961,10 +1075,28 @@ def _debug_info(subprograms):
         locations.extend(bytes(8))
         return struct.pack('<I', offset)
 
-    for name, start, end, slots, machine, variables in subprograms:
+    abstract = {}
+    for name, (display, file, line) in origins.items():
+        abstract[name] = len(info) + 4
+        info += b'\x15' + display + b'\0\x01' + uleb(file) + uleb(line)
+
+    def emit_inline(start, scopes):
+        for scope in scopes:
+            info.append(22)
+            info.extend(struct.pack('<I', abstract[scope.origin]) + uleb(scope.call_file)
+                        + uleb(scope.call_line) + uleb(scope.column)
+                        + struct.pack('<II', start + scope.low, start + scope.high))
+            for label, ty, span, location, parameter in scope.values:
+                info.append(11 if parameter else 8)
+                info.extend(label + b'\0' + struct.pack('<I', references[ty]))
+                info.extend(location_list(start, location, span))
+            emit_inline(start, scope.children)
+            info.append(0)
+
+    for name, start, end, slots, machine, variables, inline_scopes in subprograms:
         if not name:
             continue
-        info.append(3 if slots or machine or variables else 2)
+        info.append(3 if slots or machine or variables or inline_scopes else 2)
         info += name + b'\0' + struct.pack('<II', start, end)
         for _, (parameter, span, ty, location) in sorted(slots.items()):
             info.append((10 if ty else 4) + (span is not None))
@@ -991,31 +1123,43 @@ def _debug_info(subprograms):
         # walk from the innermost active block to its enclosing variables.
         ranges = sorted((min(item[3][0] for item in entries), high, entries)
                         for high, entries in scopes.items() if high < end - start)
+        ranges = sorted((min([low] + [inline.low for inline in inline_scopes
+                                     if inline.low < low < inline.high <= high]), high, entries)
+                        for low, high, entries in ranges)
+        inline_by_end = {}
+        for inline in inline_scopes:
+            low, high = inline.low, inline.high
+            containers = [boundary for begin, boundary, _ in ranges if begin <= low and high <= boundary]
+            boundary = min(containers, default=end - start)
+            if any(begin < high and low < other and not (begin <= low and high <= other)
+                   for begin, other, _ in ranges):
+                continue  # a rewrite left no unambiguous owning lexical block
+            inline_by_end.setdefault(boundary, []).append(inline)
         open_ends = []
+
+        def close_scope():
+            emit_inline(start, inline_by_end.get(open_ends.pop(), ()))
+            info.append(0)
+
         for low, high, entries in [(0, end - start, scopes.get(end - start, ())), *ranges]:
             while open_ends and low >= open_ends[-1]:
-                info += b'\0'
-                open_ends.pop()
+                close_scope()
             if high < end - start:
-                info += b'\x09' + struct.pack('<II', start + low, start + high)
+                info.extend(b'\x09' + struct.pack('<II', start + low, start + high))
                 open_ends.append(high)
             for index, variable, ty, span in entries:
-                info += b'\x08' + variable + b'\0' + struct.pack('<I', references[ty])
-                if isinstance(index, FrameSlot):
-                    location = _memory_location(index.base, index.offset)
-                elif isinstance(index, AliasSlot):
-                    location = _memory_location(index.index, 0)
-                else:
-                    location = _local_value(index)
-                info += location_list(start, location, span)
-        info += bytes(len(open_ends))
+                info.extend(b'\x08' + variable + b'\0' + struct.pack('<I', references[ty]))
+                info.extend(location_list(start, _variable_location(index), span))
+        while open_ends:
+            close_scope()
         for index, ty in sorted(machine.items()):
             # Wasm locals are always initialized and retain their index and
             # storage type across all assignments, even across control flow.
             location = _local_value(index)
             info += b'\x06' + f'wasm.local[{index}]'.encode() + b'\0'
             info += struct.pack('<I', references[_SLOT_TYPES[ty]]) + uleb(len(location)) + location
-        if slots or machine or variables:
+        emit_inline(start, inline_by_end.get(end - start, ()))
+        if slots or machine or variables or inline_scopes:
             info += b'\0'
     info += b'\0'
     sections = _custom(b'.debug_abbrev', abbrev)
@@ -1024,7 +1168,7 @@ def _debug_info(subprograms):
     return sections + _custom(b'.debug_info', _unit(info))
 
 
-def append_dwarf(binary, bindings, *, wasm_locals=False, location_events=None):
+def append_dwarf(binary, bindings, *, wasm_locals=False, location_events=None, inline_sources=None):
     """Append debug sections without moving code or existing metadata."""
     base, code, lines, metadata = _sections(binary)
     location_events = location_events or {}
@@ -1033,11 +1177,19 @@ def append_dwarf(binary, bindings, *, wasm_locals=False, location_events=None):
     header = bytearray(struct.pack('<BBBbBB', 1, 1, 1, -5, 14, 13))
     header += bytes([0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0])
     count = lines.leb()
-    for _ in range(count):
+    files = {}
+    for index in range(count):
         name = bytes(lines.take(lines.leb()))
         if not name or b'\0' in name:
             raise ValueError('invalid source file name')
+        files[name] = index + 1
         header += name + bytes(4)  # NUL terminator, directory, mtime and size
+    if inline_sources:
+        for _, (file, _), _, _ in inline_sources[0].values():
+            name = file.encode()
+            if name not in files:
+                files[name] = len(files) + 1
+                header += name + bytes(4)
     header += b'\0'
     unit = bytearray(struct.pack('<HI', 4, len(header))) + header
     subprograms = []
@@ -1047,9 +1199,19 @@ def append_dwarf(binary, bindings, *, wasm_locals=False, location_events=None):
         locals_by_slot, parameters = bindings.get(name, ({}, {}))
         # Match by the emitted name and actual ABI slot, including any
         # hidden result argument. A standalone probe has no source types.
+        events = location_events.get(name, ())
+        physical, depth = [], 0
+        for pc, owner, event, slot in events:
+            if event == 'inline_start':
+                depth += 1
+            elif event == 'inline_end':
+                depth -= 1
+            elif depth == 0 or event in ('allocate', 'release'):
+                physical.append((pc, depth == 0 and owner is not None and owner.encode() == name, event, slot))
         slots, machine, variables = _slots(code.data[start:end], params, local_names, wasm_locals,
-                                           locals_by_slot, parameters,
-                                           location_events.get(name, ()))
-        subprograms.append((name, start, end, slots, machine, variables))
+                                           locals_by_slot, parameters, physical)
+        scopes = _inline_scopes(code.data[start:end], params, events,
+                               bindings, inline_sources, files)
+        subprograms.append((name, start, end, slots, machine, variables, scopes))
     result = binary + _custom(b'.debug_line', _unit(unit))
     return result + _debug_info(subprograms) if subprograms else result

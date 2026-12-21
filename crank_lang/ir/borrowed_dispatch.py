@@ -4,8 +4,8 @@ Only a checked receiver loan may become the environment word. Its paired
 function reference restores the exact record type before calling the original
 implementation. Neither value can be stored or named in the input program.
 """
-from crank_lang.frontend._borrowed_dispatch import _Layouts, _validate_target
-from crank_lang.frontend.frontend import Node, Ty, borrowed_type, function_type
+from crank_lang.frontend._borrowed_dispatch import _Layouts, _borrowed_result, _validate_target
+from crank_lang.frontend.frontend import Node, Ty, function_type
 from crank_lang.ir.ir import Lowerer
 from crank_lang.ir.ir_verify import addressable, verify_ir
 
@@ -96,7 +96,7 @@ def _select(lowerer, selection, layouts, slots, selected):
             # One slot per declaring trait and method. Siblings can share
             # inherited methods even when their local slot numbers differ.
             i = slots.setdefault(slot.method, len(slots))
-            params, result, _ = _validate_target(table, slot, allow_records=True, allow_ref_result=True)
+            params, result, _ = _validate_target(table, slot, allow_records=True, allow_borrowed_result=True)
             signature = function_type((_ENV, *(p[0] for p in params[1:])), result)
             # A default method may never have been instantiated. Do not
             # introduce dead specializations or reorder existing diagnostics.
@@ -145,10 +145,10 @@ def apply_borrowed_dispatch(lowerer, selections):
             if target not in thunks:
                 thunks[target] = _thunk(ir, i, target, ty, mutable, signature)
             if not mutable and not addressable(receiver):
-                # The wrapper owns the temporary. A reference must retain the
-                # caller's checked place, never point into the wrapper frame.
-                if borrowed_type(signature.elem):
-                    raise ValueError("borrowed dispatch reference result requires an addressable receiver")
+                # A borrowed result can outlive the wrapper, so it must
+                # refer to the caller's checked place.
+                if _borrowed_result(signature.elem):
+                    raise ValueError("borrowed results require an addressable receiver for dispatch")
                 if target not in temporaries:
                     temporaries[target] = _temporary(ir, i, call.token, ty, signature, routes[i], thunks[target])
                 call.children[0].value = call.attrs["callee"] = temporaries[target]

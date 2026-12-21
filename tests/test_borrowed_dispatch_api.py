@@ -143,6 +143,50 @@ fn main() {}
         with self.assertRaisesRegex(ValueError, "mutable reference results"):
             lower(checker, borrowed_dispatch=BorrowedDispatch("Access", ("Item",)))
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_shared_slices_on_all_four_backends(self):
+        output = self.check_runners(SOURCE.with_name("borrowed-dispatch-slice.crk"),
+                                    BorrowedDispatch("Read", ("Line", "Grid")))
+        self.assertEqual(output, ["8 15 7 11", "16", "3 9", "ReadError.Empty"])
+
+    def test_selection_preserves_slice_borrow_rejections(self):
+        source = SOURCE.with_name("borrowed-dispatch-slice.crk").read_text()
+        selection = BorrowedDispatch("Read", ("Line", "Grid"))
+        for change in (
+                "let a = Read.tail(line) line.data[1] = 99",
+                "let a = Read.tail(Line { data: [3]i32 { 4, 8, 15 } })"):
+            with self.subTest(change=change):
+                _, _, checker, diagnostics = compile_source(
+                    source.replace("let a = Read.tail(line)", change))
+                self.assertEqual(diagnostics, [])
+                with self.assertRaises(Fault) as ordinary:
+                    lower(checker)
+                with self.assertRaises(Fault) as selected:
+                    lower(checker, borrowed_dispatch=selection)
+                self.assertEqual(ordinary.exception.diagnostic, selected.exception.diagnostic)
+
+    def test_selection_rejects_immediate_slice_result_from_temporary(self):
+        source = SOURCE.with_name("borrowed-dispatch-slice.crk").read_text()
+        source = source.replace("let a = Read.tail(line)",
+                                "print(Read.tail(Line { data: [3]i32 { 4, 8, 15 } }).len)\n"
+                                "    let a = Read.tail(line)")
+        _, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        lower(checker)
+        with self.assertRaisesRegex(ValueError, "borrowed results require an addressable receiver"):
+            lower(checker, borrowed_dispatch=BorrowedDispatch("Read", ("Line", "Grid")))
+
+    def test_selection_rejects_slice_result_from_exclusive_receiver(self):
+        _, _, checker, diagnostics = compile_source("""
+type Item { value: i32 }
+trait Read { fn bytes(self: mut Self) -> []u8 { return view("static") } }
+impl Read for Item {}
+fn main() {}
+""")
+        self.assertEqual(diagnostics, [])
+        with self.assertRaisesRegex(ValueError, "borrowed results require a shared receiver"):
+            lower(checker, borrowed_dispatch=BorrowedDispatch("Read", ("Item",)))
+
     def check_runners(self, source, selection):
         checker = self.checked(source)
         expected, actual = [], []
