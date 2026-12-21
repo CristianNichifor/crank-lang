@@ -142,7 +142,7 @@ relay when the deadline expires. Keep the launcher's session timeout for
 connection setup, relay shutdown and operations without a live deadline.
 
 The [mixed task fixture](../../tests/fixtures/stream-net-tasks.crk) uses
-`--network --scratch-files` on Linux. In a sequential `fail_fast` scope,
+`--network --clock --scratch-files` on Linux. In a sequential `fail_fast` scope,
 a failed file task suppresses the following socket write. On the success
 path the guest stages a file before reading and joins the read before
 lending the same connection to the write task.

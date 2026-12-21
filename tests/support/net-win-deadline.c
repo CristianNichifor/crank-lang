@@ -23,7 +23,8 @@ static int uni_net_write(const uni_u8 *p, uni_u64 n) { return _write(uni_net_out
 #define __stdcall
 #define _get_osfhandle(fd) ((intptr_t)(fd))
 static uni_i64 now;
-static int blocked, late, broken, mode;
+static int blocked, late, broken, mode, switch_busy;
+static unsigned long last_error = 109;
 static unsigned long available;
 static uni_i64 uni_monotonic_ns(void) { return now; }
 static void uni_sleep_ns(uni_i64 n) { assert(n > 0 && n <= 8000000); now += n; }
@@ -38,7 +39,7 @@ static int uni_net_write(const uni_u8 *p, uni_u64 n) {
     available = 1;
     return 1;
 }
-unsigned long GetLastError(void) { return 109; }
+unsigned long GetLastError(void) { return last_error; }
 int PeekNamedPipe(void *h, void *b, unsigned long n, unsigned long *r,
                   unsigned long *ready, unsigned long *left) {
     assert((intptr_t)h == uni_net_input && !b && !n && !r && !left);
@@ -48,12 +49,23 @@ int PeekNamedPipe(void *h, void *b, unsigned long n, unsigned long *r,
 }
 int SetNamedPipeHandleState(void *h, unsigned long *value, unsigned long *a, unsigned long *b) {
     assert((intptr_t)h == uni_net_output && !a && !b && *value == (unsigned long)!mode);
+    if (switch_busy && *value) {
+        switch_busy = 0;
+        last_error = 231;
+        return 0;
+    }
+    last_error = 109;
     mode = !mode;
     return 1;
 }
 struct _OVERLAPPED;
 int WriteFile(void *h, const void *data, unsigned long n, unsigned long *sent, struct _OVERLAPPED *op) {
-    assert(mode && (intptr_t)h == uni_net_output && !op && data && n == 65536);
+    assert(mode && (intptr_t)h == uni_net_output && !op && data && n && n <= 65536);
+    if (n > 4096) {
+        *sent = 0;
+        return 1;
+    }
+    if (!blocked) assert(n == 4096);
     if (late) now += 1000000000;
     *sent = blocked ? 0 : 7;
     blocked = 1;
@@ -88,19 +100,24 @@ int main(void) {
     assert(uni_net_read_cancel(input, 2, token()) == 1 && input[0] == 42 && input[1] == 9);
 #ifndef _WIN32
     late = 1;
+    switch_busy = 1;
 #endif
     int progress = uni_net_write_cancel(bytes, sizeof(bytes), token());
     assert(progress > 0 && progress <= 65536);
     cancel = token();
     int result;
-    do result = uni_net_write_cancel(bytes, sizeof(bytes), cancel); while (result > 0);
+    unsigned int sent = (unsigned int)progress;
+    while ((result = uni_net_write_cancel(bytes, sizeof(bytes), cancel)) > 0)
+        sent += (unsigned int)result;
     assert(result == -2 && uni_monotonic_ns() >= cancel / 2 - 2);
 #ifdef _WIN32
     assert(!_close(uni_net_output));
-    while ((result = uni_net_read_cancel(bytes, sizeof(bytes), token())) > 0) {}
-    assert(!result && !_close(uni_net_input));
+    unsigned int received = 0;
+    while ((result = uni_net_read_cancel(bytes, sizeof(bytes), token())) > 0)
+        received += (unsigned int)result;
+    assert(!result && received == sent && !_close(uni_net_input));
 #else
-    assert(progress == 7 && !mode);
+    assert(sent == 7 && !mode && !switch_busy);
     late = 0;
     broken = 1;
     assert(uni_net_read_cancel(input, 2, token()) == 0);

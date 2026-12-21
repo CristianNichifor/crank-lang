@@ -42,6 +42,14 @@ static int uni_dir_open_name(HANDLE folder, wchar_t *name, USHORT length, ACCESS
     return status<0 ? uni_dir_error(status) : 0;
 }
 
+/* An empty name opens the directory itself through its retained handle.
+   Enumeration gets a separate file object and its own query position. */
+static int uni_dir_reopen(int dir, HANDLE *opened) {
+    wchar_t empty=0;
+    return uni_dir_open_name((HANDLE)_get_osfhandle(dir),&empty,0,UNI_DIR_READ,
+                             UNI_DIR_SHARE,FILE_OPEN,FILE_DIRECTORY_FILE|UNI_DIR_NO_REPARSE,opened);
+}
+
 static int uni_dir_attributes(HANDLE opened, DWORD *attrs) {
     FILE_ATTRIBUTE_TAG_INFO info;
     if (!GetFileInformationByHandleEx(opened,FileAttributeTagInfo,&info,sizeof(info)))
@@ -115,9 +123,14 @@ static int uni_dir_walk(int dir, const uni_u8 *path, uni_u32 length, uni_dir_fol
 
 static int uni_host_dir_open(int dir, const uni_u8 *path, uni_u32 length, int directory) {
     if (!length && directory) {
-        HANDLE opened=dir<0 ? uni_dir_cwd() :
-            ReOpenFile((HANDLE)_get_osfhandle(dir),UNI_DIR_READ,UNI_DIR_SHARE,FILE_FLAG_BACKUP_SEMANTICS);
-        if (opened==INVALID_HANDLE_VALUE) return uni_win_file_failure(GetLastError());
+        HANDLE opened;
+        if (dir<0) {
+            opened=uni_dir_cwd();
+            if (opened==INVALID_HANDLE_VALUE) return uni_win_file_failure(GetLastError());
+        } else {
+            int status=uni_dir_reopen(dir,&opened);
+            if (status) return status;
+        }
         return uni_win_file_descriptor(opened,_O_RDONLY);
     }
     uni_dir_folder folder;
@@ -236,12 +249,12 @@ static int uni_host_dir_rename(int dir, const uni_u8 *from, uni_u32 from_length,
 }
 
 static int uni_host_dir_list(int dir, uni_u8 *out, uni_u32 capacity) {
-    HANDLE opened=ReOpenFile((HANDLE)_get_osfhandle(dir),UNI_DIR_READ,UNI_DIR_SHARE,FILE_FLAG_BACKUP_SEMANTICS);
-    if (opened==INVALID_HANDLE_VALUE) return uni_win_file_failure(GetLastError());
+    HANDLE opened;
+    int status=uni_dir_reopen(dir,&opened);
+    if (status) return status;
     union { FILE_ID_BOTH_DIR_INFO alignment; uni_u8 bytes[16384]; } data;
     FILE_INFO_BY_HANDLE_CLASS query=FileIdBothDirectoryRestartInfo;
     uni_u64 total=0;
-    int status=0;
     for (;;) {
         if (!GetFileInformationByHandleEx(opened,query,data.bytes,sizeof(data.bytes))) {
             DWORD error=GetLastError();

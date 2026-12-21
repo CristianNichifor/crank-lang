@@ -281,6 +281,17 @@ class TrapReportTests(unittest.TestCase):
                           [(0, "a.crk", 1), (0, "a.crk", 2), (len(local_tee(0)) + 1, "a.crk", 3)]))
         self.assertEqual(backend.without_line_marks(marked), local_tee(0) + OP["drop"] + OP["unreachable"])
 
+    def test_location_mark_before_any_source_line(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend, LINE_MARK, LOCATION_MARK_BIT
+        from crank_lang.backends.direct_wasm.wasm_binary import OP, const
+        backend = object.__new__(DirectWasmBackend)
+        backend.line_ids = {}
+        backend.location_marks = [("f", "store", 1)]
+        backend.location_events = {}
+        mark = const(LINE_MARK | LOCATION_MARK_BIT, "i64") + OP["drop"]
+        self.assertEqual(backend.source_lines(mark, "f"), (b"", []))
+        self.assertEqual(backend.location_events[b"f"], [(0, True, "store", 1)])
+
     def test_line_marks_leave_the_code_of_a_debug_module_as_it_was(self):
         # Marks go through the inlining and the rewrites with the code, and
         # each pass that looks at neighbouring instructions looks past them:

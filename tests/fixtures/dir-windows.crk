@@ -15,6 +15,13 @@ fn make(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
 fn rejected(why: fs.Error) -> fs.Error!void { fail why }
 
 fn main(system: host.Host) -> Failure!void {
+    run(ref system) catch |why| {
+        print(error_name(why))
+        fail why
+    }
+}
+
+fn run(system: ref host.Host) -> Failure!void {
     mut heap = system_allocator()
     let root = try dir.open_path(system.anywhere, ".")
     defer dir.discard(move root)

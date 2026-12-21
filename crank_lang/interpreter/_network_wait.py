@@ -52,15 +52,29 @@ def _windows(fd, payload, writing, deadline, clock):
     handle = msvcrt.get_osfhandle(fd)
     count = 0
     if writing:
+        payload = memoryview(payload)
         # The launcher gives us a synchronous byte pipe in PIPE_WAIT mode.
         # PIPE_NOWAIT permits partial writes or zero when the pipe is full.
-        _winapi.SetNamedPipeHandleState(handle, 1, None, None)
+        while clock() < deadline:
+            try:
+                _winapi.SetNamedPipeHandleState(handle, 1, None, None)
+                break
+            except OSError as error:
+                # Pending output can prevent entering PIPE_NOWAIT.
+                if error.winerror != _winapi.ERROR_PIPE_BUSY:
+                    raise
+                _windows_pause(deadline, clock)
+        else:
+            return None
     try:
         while clock() < deadline:
             if writing:
                 count, _ = _winapi.WriteFile(handle, payload)
                 if count:
                     return count
+                if len(payload) > 1:
+                    payload = payload[:len(payload) // 2]
+                    continue
             else:
                 try:
                     available = _winapi.PeekNamedPipe(handle)[0]
@@ -70,9 +84,7 @@ def _windows(fd, payload, writing, deadline, clock):
                     if clock() >= deadline:
                         break
                     return os.read(fd, min(available, payload))
-            left = deadline - clock()
-            if left > 0:
-                time.sleep(min(0.008, left / 1e9))
+            _windows_pause(deadline, clock)
         return None
     finally:
         if writing:
@@ -81,3 +93,9 @@ def _windows(fd, payload, writing, deadline, clock):
             except OSError:
                 if not count:
                     raise
+
+
+def _windows_pause(deadline, clock):
+    left = deadline - clock()
+    if left > 0:
+        time.sleep(min(0.008, left / 1e9))
