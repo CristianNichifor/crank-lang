@@ -4276,15 +4276,25 @@ workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
 Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
-are integers, floats or booleans. The command rejects allocation and nested
-groups. Ordinary Wasm builds remain sequential.
+are integers, floats or booleans. Workers reject nested groups and worker-side
+allocation. The caller has bounded storage for directory paths. Ordinary
+Wasm builds remain sequential.
 
-With explicit `--read-file PATH` grants, Clang Wasm on Linux and macOS also
-runs groups of two to eight adjacent, implicitly joined direct `fs.read` or
-`fs.read_at` spawns in a `task.parallel(host)` and `join_all` scope. File
-and output loans must be independent. Each exact path grants one open of a
-distinct stable regular file through `fs.open_path`. The Node runner pins
-read-only descriptors until worker teardown.
+The Node runners support independent file reads, positioned reads,
+writes and syncs. Use `--read-file PATH` for one read-only open of a
+stable file and `--read-dir PATH` or `--write-dir PATH` for directory
+access. File grants name exact paths and the host rejects duplicate
+preopened file identities. A worker group must have independent file
+handles and disjoint output storage. The host checks file identities
+before dispatch. Directory operations retain the rights of their parent.
+
+`--stdin`, `--stdout` and `--stderr` grant individual streams. A group
+can combine a supported stream call with independent compute work.
+`fs.read_cancellable`, `fs.read_at_cancellable`, `fs.write_cancellable`,
+`io.read_cancellable` and `io.write_stream_cancellable` check a captured
+`task.Cancel` before dispatch. The [worker I/O contract](docs/reference/wasm-workers.md#cancellable-file-and-stream-operations)
+describes which waits support live deadlines. A completed prefix of a
+write is never rolled back.
 
 Clang excludes recursion. Direct supports guarded recursion on a separate
 64,512-byte stack per participant. The caller initializes fresh fixed shared
@@ -4345,7 +4355,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
 - With `crank build --target native --threads N --parallel-io`, hosted
-  Linux and macOS builds may run groups of 2 to 32 independent file
+  Linux, macOS and Windows builds may run groups of 2 to 32 independent file
   operations together. A group can repeat or mix direct calls to the
   bundled `fs.read`, `fs.read_at`, `fs.write` and `fs.sync`. A complete
   `task.parallel(host)` scope must use `join_all`, adjacent spawns and
@@ -4367,7 +4377,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   in spawn order. No call is replayed or rolled back. See
   [parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io).
 - With `crank build --target native --threads N --parallel-file-reads`,
-  hosted Linux and macOS builds may run two to eight independent reads
+  hosted Linux, macOS and Windows builds may run two to eight independent reads
   together. The flag requires at least two threads and excludes
   `--memory-limit` and `--emit c`. It grants no permissions. The entire
   `join_all` scope must use `task.parallel(host)` and consist of two to eight
@@ -4382,16 +4392,21 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
-- On hosted Windows, the same `--parallel-file-reads` and `--parallel-io`
-  rules and bounds apply only to entire groups of direct `fs.read` calls.
-  Use exclusive, stable, synchronous local disk files opened in binary mode
-  and allow reordered access times. Windows compares the volume serial
-  number and full 128-bit file ID of every held file. Missing or uncertain
-  identity keeps the whole group on the caller. A scope containing
-  `fs.read_at` retains ordinary execution. Windows does not support
-  `--parallel-file-writes` or `--file-read-deadlines`.
+- Native `--parallel-io` also accepts [mixed groups](docs/design/threads-and-task-io.md)
+  of adjacent direct network operations, independent file operations and
+  eligible computation under `join_all`. Separate `net.Reader` and
+  `net.Writer` loans allow concurrent receive and send. The caller runs
+  the first network transfer. The pool queues file and compute tasks
+  before additional network transfers. The scope retains all loans until
+  completion. Failed admission keeps source order on the caller, so a
+  protocol must allow serial execution or provide bounded waits.
+- On hosted Windows, the file options require exclusive, stable, synchronous
+  local disk files opened in binary mode. Windows compares the volume
+  serial and full 128-bit file ID of each held file. Missing or uncertain
+  identity keeps the group on the caller. A positioned read preserves
+  the cursor. A synchronous disk read in progress can outlast its deadline.
 - With `crank build --target native --threads N --parallel-file-writes`,
-  hosted Linux and macOS builds may run two to eight independent literal
+  hosted Linux, macOS and Windows builds may run two to eight independent literal
   writes together. Use this option only with exclusive, stable ordinary
   files, independent storage and failure budgets, and no observation of
   inter-file order, including timestamps. In particular a shared quota

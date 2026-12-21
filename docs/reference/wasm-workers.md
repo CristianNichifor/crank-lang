@@ -127,7 +127,7 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
 - Use direct calls with integers, floats, booleans, fixed arrays, slices,
   plain records as above and `base:atomic` cells. Both backends reject
   allocation, foreign code, exports, nested task groups and host effects
-  other than thread selection and the Clang file reads described below. Each checks its supported
+  outside thread selection and the explicitly granted I/O below. Each checks its supported
   instructions and compares generated groups with the compiler's task report.
   A refusal ends the command before worker startup.
 - Workers take tasks from the end of the group, starting with the last
@@ -174,11 +174,13 @@ This pair produces `[1,1]` with the default of one worker.
 ### Other I/O grants
 
 Use these flags with either backend. Repeat a path flag for each path
-the program needs.
+the program needs. Use `--write-dir` to create writable files beneath
+a granted directory. `fs.open_path` always returns a read-only handle.
+The [concurrent write example](../../tests/fixtures/wasm-worker-file-writes.crk)
+uses separate files and buffers. Each handle is checked before dispatch.
 
 | Flag | Grant |
 | --- | --- |
-| `--write-file PATH` | Write access to an existing regular file |
 | `--read-dir PATH` | Read access through a directory |
 | `--write-dir PATH` | Write access through a directory |
 | `--stdin` | Read inherited standard input |

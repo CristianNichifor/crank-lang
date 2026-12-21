@@ -40,10 +40,11 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 The [readiness checks](docs/status/production-readiness.md) distinguish
 features merged through #264, nightly additions and private experiments.
 
-- [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
-  floating-point arithmetic and comparisons. Scalar execution remains the
-  default. The [Wasm price audit](tools/profiling/simd_pricing_probe/pricing.md)
-  covers 74 packed opcodes in the opt-in `simd-v1` profiler model.
+- [Native SIMD](docs/reference/simd-int.md) is enabled for hosted x86-64
+  and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported
+  operations. Use `--scalar` for portable lowering. The
+  [Wasm profiler](tools/profiling/simd_pricing_probe/pricing.md) defaults
+  to `simd-v2` and retains `simd-v1` for historical comparisons.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
@@ -68,8 +69,8 @@ features merged through #264, nightly additions and private experiments.
   up to eight Node workers alongside the caller. Nightly adds
   `--wasm-backend direct` to `crank run-wasm-workers`. Clang remains the
   default. Both runners accept integers, booleans, `f32`, `f64` and flat records of
-  those types. Shared atomic cells remain integer-only. On Linux and macOS, Clang Wasm workers can read
-  independently granted files. Direct Wasm workers remain compute-only.
+  those types. Shared atomic cells remain integer-only. Both worker runners
+  accept explicitly granted files, directories and streams.
 - Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for

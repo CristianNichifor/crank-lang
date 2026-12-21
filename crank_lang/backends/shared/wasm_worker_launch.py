@@ -2,9 +2,9 @@
 import subprocess
 
 
-def grant_arguments(*, read_files, write_files, read_dirs, write_dirs, stdin, stdout, stderr):
+def grant_arguments(*, read_files, read_dirs, write_dirs, stdin, stdout, stderr):
     arguments = []
-    paths = (('--read-file', read_files), ('--write-file', write_files),
+    paths = (('--read-file', read_files),
              ('--read-dir', read_dirs), ('--write-dir', write_dirs))
     for flag, grants in paths:
         for path in grants:

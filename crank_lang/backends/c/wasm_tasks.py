@@ -310,18 +310,18 @@ def build(checker, output, *, worker_only=True, workers=1, file_reads=False,
                 '-Wl,--export=__heap_base', '-Wl,--export=uni_run', *memory, str(obj), '-o', str(binary))
 
 
-def run(checker, *, timeout_ms=30000, workers=1, read_files=(), write_files=(),
+def run(checker, *, timeout_ms=30000, workers=1, read_files=(),
         read_dirs=(), write_dirs=(), stdin=False, stdout=False, stderr=False):
     """Compile and run the shared module once. A failed launch is terminal."""
     if type(timeout_ms) is not int or not 1 <= timeout_ms <= 30000:
         raise ValueError('--timeout-ms must be between 1 and 30000')
-    grants = grant_arguments(read_files=read_files, write_files=write_files,
+    grants = grant_arguments(read_files=read_files,
                              read_dirs=read_dirs, write_dirs=write_dirs,
                              stdin=stdin, stdout=stdout, stderr=stderr)
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory)
         build(checker, output, workers=workers, file_reads=bool(read_files),
-              file_writes=bool(write_files), directory_ops=bool(read_dirs or write_dirs),
+              file_writes=bool(write_dirs), directory_ops=bool(read_dirs or write_dirs),
               streams=stdin or stdout or stderr, cancellation=True)
         launch = ('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, str(workers))
         # Synchronous Wasm may never yield to a Node timer. Bound the process.

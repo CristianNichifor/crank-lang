@@ -116,18 +116,18 @@ class WorkerGrantParityTests(unittest.TestCase):
                 left.write_bytes(b'Ax')
                 (root / 'right').hardlink_to(left)
                 run = self.run_workers(root, backend, 'wasm-worker-file-reads.crk',
-                                       '--read-file', 'left', '--write-file', 'right',
+                                       '--read-file', 'left', '--read-file', 'right',
                                        preload=TRACK_PREOPENS)
                 self.assertEqual(run.returncode, 1)
                 self.assertEqual(run.stdout, '')
-                self.assertIn('duplicate --write-file identity', run.stderr)
+                self.assertIn('duplicate --read-file identity', run.stderr)
                 self.assertIn('grant descriptors opened=2 pending=0', run.stderr)
                 self.assertEqual(left.read_bytes(), b'Ax')
 
                 (root / 'right').unlink()
                 (root / 'right').write_bytes(b'yB')
                 fresh = self.run_workers(root, backend, 'wasm-worker-file-reads.crk',
-                                         '--read-file', 'left', '--write-file', 'right')
+                                         '--read-file', 'left', '--read-file', 'right')
                 self.assertEqual(fresh.returncode, 0, fresh.stderr)
                 report = json.loads(fresh.stdout)
                 self.assertEqual((report['result'], report['submissions']), (131, 1))

@@ -7,7 +7,7 @@ const read = 1, write = 2, directory = 4;
 const invalid = -1, denied = -12;
 const slotCount = 1024, stride = 4;
 const rightsByFlag = new Map([
-    ['--read-file', read], ['--write-file', read | write],
+    ['--read-file', read],
     ['--read-dir', read | directory], ['--write-dir', read | write | directory],
 ]);
 const streamByFlag = new Map([['--stdin', 0], ['--stdout', 1], ['--stderr', 2]]);
@@ -82,7 +82,7 @@ export function preopen(args, workers) {
             if (!['linux', 'darwin'].includes(process.platform))
                 throw new Error(`${flag} requires Linux or macOS`);
             const flags = rights & directory ? constants.O_RDONLY | constants.O_DIRECTORY
-                : rights & write ? constants.O_RDWR : constants.O_RDONLY;
+                : constants.O_RDONLY;
             const fd = openSync(path, flags | constants.O_NONBLOCK | constants.O_NOCTTY);
             files.push({fd, rights, name: Buffer.from(path).toString('hex')});
             const stat = fstatSync(fd, {bigint: true});

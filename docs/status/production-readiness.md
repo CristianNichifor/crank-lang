@@ -102,8 +102,9 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 
 ### Execution and host access
 
-- With `--parallel-io`, native Linux and macOS can run one network transfer
-  on the caller while workers handle independent files or computation.
+- With `--parallel-io`, native Linux, macOS and Windows can schedule
+  simultaneous reads and writes on split network endpoints alongside
+  independent file operations and computation.
   This requires a supported parallel `join_all` group.
 - Native Windows builds use held directory handles. Guarded groups can
   include positioned reads, writes and syncs. A synchronous disk read can
@@ -141,8 +142,8 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 
 - [Wasm workers](../reference/wasm-workers.md) accept
   `crank run-wasm-workers FILE --wasm-backend direct`. Clang remains the
-  default. Both runners require trusted programs and Node. Clang Wasm can also read
-  explicitly granted independent files on Linux and macOS.
+  default. Both runners require trusted programs and Node. Both accept
+  explicitly granted files, directories and streams.
   Both accept floating-point scalars and fields of flat records. The
   [mixed-precision example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
   checks both widths. Atomics remain integer-only. Ordinary Wasm builds stay sequential.
@@ -188,16 +189,16 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 
 - Loop exit validation checks proposed bounds against live facts across
   mutations and backedges. Rejected proposals retain runtime checks.
-- Opt-in native SIMD supports floating-point mask selection and paired
+- Hosted native SIMD supports floating-point mask selection and paired
   `f32` reduction. Direct Wasm adds wrapping subtraction and multiplication
-  and floating-point operations. Scalar code remains the default.
+  and floating-point operations. Use `--scalar` to opt out on hosted builds.
 - Run `python3 tools/checks/native_cross.py` for local cross-build checks.
   These check target binaries without executing them on macOS or Windows.
 
 - The [SIMD lane test](../../tests/test_simd_lane_parity.py) checks mixed
   integer and floating-point operations against scalar expectations, including
-  signed zero and last-lane failures. The opt-in `--simd-model simd-v1` covers 74 opcodes.
-  It rejects 25 further opcodes used by opt-in packed masks and reductions.
+  signed zero and last-lane failures. The default `simd-v2` profiler covers 100 opcodes.
+  Use `--simd-model simd-v1` to replay the original 74 prices.
   Compare only runs using the same model. Emulation cannot establish performance on AArch64 hardware.
 - [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) adds eligible tagged
   enums, fixed arrays and stable aliases of mutable slice elements.

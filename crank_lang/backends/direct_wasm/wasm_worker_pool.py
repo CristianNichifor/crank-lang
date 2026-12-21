@@ -454,12 +454,12 @@ def build(checker, *, workers=1, io=False):
     return binary, backend.workers
 
 
-def run(checker, *, workers=1, timeout_ms=30000, read_files=(), write_files=(),
+def run(checker, *, workers=1, timeout_ms=30000, read_files=(),
         read_dirs=(), write_dirs=(), stdin=False, stdout=False, stderr=False):
     """Run once. Only the guest can choose a pre-publication caller path."""
     if type(timeout_ms) is not int or not 1 <= timeout_ms <= 30000:
         raise ValueError('--timeout-ms must be between 1 and 30000')
-    grants = grant_arguments(read_files=read_files, write_files=write_files,
+    grants = grant_arguments(read_files=read_files,
                              read_dirs=read_dirs, write_dirs=write_dirs,
                              stdin=stdin, stdout=stdout, stderr=stderr)
     binary, slots = build(checker, workers=workers, io=bool(grants))

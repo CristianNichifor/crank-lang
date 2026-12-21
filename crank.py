@@ -510,8 +510,6 @@ def run_command(folders):
                    help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     s.add_argument("--read-file", action="append", default=[], metavar="PATH",
                    help="Grant read access to a stable regular file by its exact path (repeatable)")
-    s.add_argument("--write-file", action="append", default=[], metavar="PATH",
-                   help="Grant write access to a stable regular file by its exact path (repeatable)")
     s.add_argument("--read-dir", action="append", default=[], metavar="PATH",
                    help="Grant read access to a directory by its exact path (repeatable)")
     s.add_argument("--write-dir", action="append", default=[], metavar="PATH",
@@ -885,7 +883,7 @@ def run_command(folders):
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            grants = dict(read_files=args.read_file, write_files=args.write_file,
+            grants = dict(read_files=args.read_file,
                           read_dirs=args.read_dir, write_dirs=args.write_dir,
                           stdin=args.stdin, stdout=args.stdout, stderr=args.stderr)
             print(run_wasm_workers(checker, timeout_ms=args.timeout_ms, workers=args.workers, **grants), end="")
