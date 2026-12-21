@@ -234,9 +234,11 @@ monotonic task deadlines.
 
 The caller and workers share one claim and one operation slot in each
 direction. A timed operation records the bytes it transferred before
-returning. It can resume on the same connection because the host uses
-synchronous nonblocking pipe operations. The session timeout still
-bounds the guest process and relay.
+returning. It can resume on the same connection. POSIX uses nonblocking
+pipe descriptors. On Windows the launcher peeks at its private input pipe
+and publishes the available byte count in a temporary directory outside
+the guest grants. Only the guest reads the bytes, after checking cancellation.
+The session timeout still bounds the guest process and relay.
 
 ## Direct Wasm stack and task limits
 
