@@ -551,12 +551,12 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
     typed = program(path, target, pipes is not None, scratch, clock, parallel_io_threads is not None)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
-        build(typed, folder)
+        build(typed, folder, wasm_simd=False)
     else:
         from crank_lang.backends.c.backend import build
         if backend == 'native':
             from crank_lang.backends.c.native_build import host_target
-            build(typed, folder, target='native', parallel_io_threads=parallel_io_threads,
+            build(typed, folder, target='native', native_simd=False, parallel_io_threads=parallel_io_threads,
                   _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')

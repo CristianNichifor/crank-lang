@@ -98,13 +98,14 @@ included Wasm runners use Node:
 ./crank verify
 ```
 
-Use [`--native-simd`](docs/reference/simd-int.md) with `--target native`
-to select integer and [floating-point](docs/reference/simd-float.md) vector
-arithmetic and comparisons on x86-64 or AArch64.
-For example, build the integer checksum workload with
+Hosted native builds on x86-64 and AArch64 lower supported [integer and
+floating-point operations](docs/reference/simd-int.md#native-integer-simd)
+to Clang vectors by default. Hosted core builds with `--target wasm
+--wasm-backend direct` use SIMD128 when a supported operation is emitted.
+Use `--scalar` for portable lane lowering.
 
 ```sh
-./crank build benchmarks/simd-int/main.crk --target native --native-simd -o outputs/simd-int
+./crank build benchmarks/simd-int/main.crk --target native -o outputs/simd-int
 ```
 
 For programs with parallel task groups, the experimental

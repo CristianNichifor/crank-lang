@@ -33,8 +33,7 @@ give conflicting inferred arguments (E361). Generic callers can require
 
 ## Native floating-point SIMD
 
-On hosted x86-64 and AArch64 builds, `--target native --native-simd`
-selects Clang vectors for `add`, `sub`, `mul`, `div`, `min`, `max`,
+Hosted `--target native` builds on x86-64 and AArch64 use Clang vectors for `add`, `sub`, `mul`, `div`, `min`, `max`,
 `select_less`, `abs`, `square_root`, whole-vector `==` and `!=`, and the
 [mask operations](simd-mask.md) `equal`, `less`, `less_equal` and `select`.
 Each arithmetic operation rounds at the original lane precision.

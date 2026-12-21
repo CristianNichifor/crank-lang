@@ -267,11 +267,10 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 `reduce_min` and `reduce_max` follow the same extrema rules.
 `reduce_add` sums adjacent pairs before adding their sums.
 
-Default builds use scalar lane operations on all backends. Hosted native
-builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
+Hosted `--target native` builds on x86-64 and AArch64 use Clang vectors
 for integer vector wrapping addition, subtraction and multiplication,
 and for floating-point vector addition, subtraction, multiplication
-and division. The option also selects native floating-point `min`, `max`,
+and division. This mode also selects native floating-point `min`, `max`,
 `select_less`, `abs` and, on Clang with `__builtin_elementwise_sqrt`,
 `square_root`.
 Both integer and floating-point vectors support native
@@ -279,10 +278,16 @@ whole-vector equality and inequality, the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
 bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
 `simd_float.reduce_add` adds the two adjacent pairs in parallel before
-adding their sums. The option preserves the value representation and
-scalar lane semantics.
-Wasm SIMD emission remains experimental pending target coverage and
-review of instruction costs.
+adding their sums. Vector lowering preserves the value representation
+and scalar lane semantics.
+
+Hosted core builds with `--target wasm --wasm-backend direct` emit
+standard SIMD128 for supported integer, floating-point, and mask
+operations. If the module uses SIMD128, it advertises that requirement
+in `module.features.json` and the Wasm `target_features` section. `--scalar`
+selects scalar lowering in both build modes. Other targets and profiles,
+dual-target builds, WASI and component builds, C source emission, and the
+`crank run` and `crank test` commands keep scalar lowering.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.

@@ -24,7 +24,7 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 | [Borrowing](../reference/stored-views.md) | Checked disjoint subslices | More disjoint ranges using checked arithmetic on immutable bounds | Every conflicting pair needs a proof. Runtime arithmetic and slice checks remain. |
 | [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) (private in #259) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Neither runner schedules I/O. |
 | [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) | Scalar parameters and fields of shared flat records | Nested record layouts, frame records and selected stable aliases | Local views and aliases into resizable buffers can be omitted. |
-| [SIMD](../reference/simd-int.md) | Opt-in native vectors and experimental Wasm lowering | Native arithmetic checks and a [51-opcode price audit](../../tools/profiling/simd_pricing_probe/pricing.md) | Scalar defaults remain. The production profiler still rejects unpriced SIMD. |
+| [SIMD](../reference/simd-int.md) | Default lowering on hosted native x86-64 and AArch64 and hosted core Direct Wasm | Native arithmetic checks and a [Wasm instruction price audit](../../tools/profiling/simd_pricing_probe/pricing.md) | `--scalar` selects portable lowering. |
 
 ## Other changes in #259
 

@@ -4387,7 +4387,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False, wasi_socket=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
+          native_simd=None, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
@@ -4446,18 +4446,21 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_add64 must be a bool")
     if type(experimental_simd_int) is not bool:
         raise ValueError("experimental_simd_int must be a bool")
-    if type(native_simd) is not bool:
+    if native_simd is not None and type(native_simd) is not bool:
         raise ValueError("native_simd must be a bool")
     experimental = (experimental_simd or experimental_narrow_compare or experimental_wide_compare
                     or experimental_add32 or experimental_add64 or experimental_simd_int)
-    if native_simd:
-        if experimental:
-            raise ValueError("--native-simd cannot be combined with experimental SIMD options")
-        if target != "native" or emit is not None or profile != "hosted":
-            raise ValueError("--native-simd requires hosted --target native without --emit c")
+    if target == "native" and emit is None and profile == "hosted":
         machine = platform.machine().lower()
-        if machine not in {"x86_64", "amd64", "aarch64", "arm64"}:
+        supported_simd = machine in {"x86_64", "amd64", "aarch64", "arm64"}
+        if native_simd is True and not supported_simd:
             raise ValueError(f"--native-simd is not supported on host architecture {machine}")
+        if native_simd is None:
+            native_simd = supported_simd and not experimental
+    elif native_simd:
+        raise ValueError("--native-simd requires hosted --target native without --emit c")
+    if native_simd and experimental:
+        raise ValueError("--native-simd cannot be combined with experimental SIMD options")
     if experimental and (target != "native" or emit is not None or profile != "hosted"):
         raise ValueError("experimental SIMD requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")

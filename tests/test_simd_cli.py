@@ -73,7 +73,7 @@ class NativeSimdCliTests(unittest.TestCase):
                                            timeout=30).strip() == b"1"
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)
-            for options in ([], ["--native-simd"], ["--native-simd", "--release"]):
+            for options in (["--scalar"], [], ["--native-simd", "--release"]):
                 with self.subTest(options=options):
                     subprocess.run([sys.executable, ROOT / "crank", "build", source, "-o", output,
                                     "--target", "native", "--native-artifact", "exe", *options],
@@ -84,7 +84,7 @@ class NativeSimdCliTests(unittest.TestCase):
                     emit_ir = ["clang", "-S", "-emit-llvm", "-O0", "-std=c11", "-ffp-contract=off",
                                "-fno-fast-math", "-o", "-"]
                     ir = subprocess.check_output([*emit_ir, output / "module.c"], timeout=30)
-                    enabled = "--native-simd" in options
+                    enabled = "--scalar" not in options
                     for shape in (b"<4 x float>", b"<2 x double>"):
                         for op in (b"fadd", b"fsub", b"fmul", b"fdiv", b"fcmp oeq", b"fcmp olt", b"fcmp ole"):
                             self.assertEqual(op + b" " + shape in ir, enabled, (op, shape))
@@ -96,7 +96,7 @@ class NativeSimdCliTests(unittest.TestCase):
                         self.assertEqual(vector_blends(ir, lanes, width), 5 if enabled else 0)
                         self.assertEqual(f"and <{lanes} x i{width}>".encode() in ir, enabled)
                         self.assertEqual(f"@llvm.sqrt.v{lanes}f{width}".encode() in ir, enabled and has_sqrt)
-                    if options == ["--native-simd"]:
+                    if not options:
                         # Exercise the fallback even on a compiler with the vector builtin.
                         generated = (output / "module.c").read_bytes()
                         self.assertIn(sqrt_check, generated)
@@ -112,7 +112,7 @@ class NativeSimdCliTests(unittest.TestCase):
             keys = {}
             manifests = set()
             for enabled in (False, True, False, True):
-                options = ["--native-simd"] if enabled else []
+                options = [] if enabled else ["--no-native-simd"]
                 result = self.command(output, "--target", "native", "--release", "--native-lto", "none",
                                       "--native-artifact", "exe", *options)
                 self.assertEqual(result.returncode, 0, result.stderr)

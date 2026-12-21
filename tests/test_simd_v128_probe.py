@@ -207,7 +207,7 @@ class V128ProbeTests(unittest.TestCase):
                 build(checker, folder, experimental_float_v128="false")
             with self.assertRaisesRegex(ValueError, "hosted core"):
                 build(checker, folder, experimental_float_v128=True, wasi=True)
-            _, manifest = build(checker, folder)
+            _, manifest = build(checker, folder, wasm_simd=False)
             scalar = path.read_bytes()
             build(checker, folder, experimental_simd=True)
             self.assertEqual(path.read_bytes(), scalar)
@@ -263,7 +263,7 @@ class V128ProbeTests(unittest.TestCase):
             vector = path.read_bytes()
             self.assertIn(b"target_features", vector)
             self.assertTrue(json.loads((path.parent / "build.json").read_text())["wasm"]["simd128"])
-            _, original = build(checker, folder)
+            _, original = build(checker, folder, wasm_simd=False)
             scalar = path.read_bytes()
             self.assertNotIn(b"target_features", scalar)
             build(checker, folder, experimental_simd=False)
