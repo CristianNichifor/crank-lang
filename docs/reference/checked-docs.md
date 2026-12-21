@@ -49,3 +49,24 @@ examples. Run the documentation test command to check the fences.
 
 Only marked test fences run. Prose and links have no effect on generated
 code. See the [documentation rules](../design/full-language-spec.md#verified-documentation).
+
+## Verification gate
+
+Run `./crank verify --phase docs --checked-docs PATH` to validate checked
+item documentation and run its examples without running the rest of the
+conformance suite. Repeat `--checked-docs` to select more source files or
+directories. Directories select `.crk` files recursively. `verify --checked-docs PATH`
+adds the same gate to a normal verification run. With `--parallel`, the
+coordinator runs documentation once before launching the shards.
+
+Runnable examples use the interpreter, native, Clang Wasm and Direct Wasm
+engines. A `crk test no-run` fence is checked without executing it. Ordinary
+fences and legacy Markdown examples remain available through `test --docs`.
+The verification runner captures output and passes input from an explicit
+`input` fence. It respects tighter project stdio permissions and grants no
+other host effects, even when the source manifest permits them.
+
+The evidence directory contains `checked-docs.json`. Its example IDs use
+the repository-relative source path where possible and the same declaration
+identity and ordinal as checked item documentation. Overlapping inputs
+select each example once.

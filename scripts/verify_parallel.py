@@ -81,12 +81,18 @@ def _stop(processes):
             process.wait()
 
 
-def run_parallel(phase='all', jobs=None, *, stream=sys.stdout):
-    from tools.checks.conformance import default_output_dir
+def run_parallel(phase='all', jobs=None, *, stream=sys.stdout, checked_docs=(), doc_evaluate=None):
+    from tools.checks.conformance import default_output_dir, verify_checked_docs
     shards = plan(phase)
     jobs = len(shards) if jobs is None else jobs
     if type(jobs) is not int or jobs < 1:
         raise ValueError('--jobs must be a positive integer')
+    docs_report = None
+    if checked_docs:
+        if doc_evaluate is None:
+            raise ValueError("checked docs require the command's example evaluator")
+        docs_report = verify_checked_docs(checked_docs, doc_evaluate, default_output_dir(f"parallel-{phase}"),
+                                           show=lambda message: print(message, file=stream))
     directories = [default_output_dir(*shard) for shard in shards]
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True)
@@ -130,6 +136,8 @@ def run_parallel(phase='all', jobs=None, *, stream=sys.stdout):
         except (OSError, json.JSONDecodeError):
             reports.append(None)
     errors = validate_reports(shards, reports)
+    if docs_report is not None and not docs_report["ok"]:
+        errors.append("checked documentation failed")
     errors[:0] = [f'{shard_label(*shard)}: exit {code}; see {log}'
                   for shard, code, log in zip(shards, codes, logs) if code != 0]
     rows = []
@@ -142,6 +150,8 @@ def run_parallel(phase='all', jobs=None, *, stream=sys.stdout):
     summary = {'format': 'unified.verify-parallel.v1', 'phase': phase, 'jobs': jobs,
                'wall_seconds': round(wall, 2), 'shards': rows, 'errors': errors,
                'passed': not errors}
+    if docs_report is not None:
+        summary['checked_docs'] = docs_report
     destination = ROOT / 'outputs' / 'conformance' / f'parallel-{phase}.json'
     destination.write_text(json.dumps(summary, indent=2) + '\n')
     print(f'\n{"shard":<12} {"exit":>4} {"cases":>11} {"seconds":>8}', file=stream)
