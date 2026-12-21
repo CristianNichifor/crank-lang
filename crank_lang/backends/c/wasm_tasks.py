@@ -118,10 +118,15 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     uses = HostUses(ir)
     live = uses.reachable(['main'])
     graph = {}
-    effects = set()
     spawned = []
     extended = file_writes or directory_ops or streams or cancellation
     file_io = file_reads or file_writes or directory_ops
+    effects = {effect for name in live for effect in uses.direct(name)[0]}
+    allowed = {'threads', 'files', 'anywhere'} if file_io else {'threads'}
+    if streams: allowed.update(('input', 'output'))
+    if cancellation: allowed.add('clock')
+    if effects - allowed:
+        raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - allowed)))
     io_calls = set()
     host_calls = set()
     counts = Counter()
@@ -141,24 +146,18 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
         if not extended and not io_calls:
             raise ValueError('--read-file requires a complete parallel join_all scope of direct fs.read or fs.read_at calls')
     for name in live:
-        direct, edges = uses.direct(name)
-        effects.update(direct)
+        _, edges = uses.direct(name)
         for edge in edges:
             if edge.node.attrs.get('task_spawn'):
                 spawned.append(edge.target)
                 if id(edge.node) not in host_calls:
                     reached = uses.reachable([edge.target])
                     if extended and any(set(uses.direct(callee)[0]) - {'threads'} for callee in reached):
-                        raise ValueError('worker host operations require a complete group of independent direct I/O calls')
+                        raise ValueError('worker host operations require a complete parallel join_all scope of independent direct I/O calls')
                     if file_reads and not extended and any(
                             uses.direct(callee)[0].keys() & {'anywhere', 'files'} for callee in reached):
                         raise ValueError('worker file operations require a complete group of independent direct reads')
         graph[name] = {edge.target for edge in edges}
-    allowed = {'threads', 'files', 'anywhere'} if file_io else {'threads'}
-    if streams: allowed.update(('input', 'output'))
-    if cancellation: allowed.add('clock')
-    if effects - allowed:
-        raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - allowed)))
     if 'threads' not in effects:
         raise ValueError('main must reach task.parallel(host)')
     try:
