@@ -93,7 +93,7 @@ class IntegerTypeTableTests(unittest.TestCase):
                     with self.assertRaises(struct.error): struct.pack(row.struct_code, value)
                 kind = getattr(ctypes, "c_" + row.public_c_name.removesuffix("_t"))
                 self.assertEqual((ctypes.sizeof(kind) * 8, kind(-1).value < 0), (row.bits, row.signed))
-                self.assertEqual(row.c_name, f"uni_{'i' if row.signed else 'u'}{row.bits}")
+                self.assertEqual(row.c_name, f"uni_{name}")
                 self.assertEqual(row.wasm_value, "i64" if row.bits == 64 else "i32")
                 narrow = "" if row.bits >= 32 else str(row.bits)
                 self.assertEqual(row.wasm_store, f"{row.wasm_value}.store{narrow}")

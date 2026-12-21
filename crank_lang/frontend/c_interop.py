@@ -897,6 +897,8 @@ def c_struct_definitions(c_records, array_names):
     def held(ty, name):
         # A bool is a byte, as in every other place of the backend, so its address fits there.
         if ty.name == "bool": return f"unsigned char {name}"
+        # Match C size_t storage on 64-bit targets and retain 64 bits on wasm32.
+        if ty.name == "usize": return f"{INTEGER_TYPES[ty.name].c_name} {name}"
         return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
     def define(ty):
         if ty.name != "array" or ty in defined: return

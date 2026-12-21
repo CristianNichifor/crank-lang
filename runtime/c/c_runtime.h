@@ -224,6 +224,14 @@ typedef unsigned int uni_u32;
    another type, long long here, did not change the caller's int64_t. */
 typedef __INT64_TYPE__ uni_i64;
 typedef __UINT64_TYPE__ uni_u64;
+/* Native C slices of usize point to size_t. On Darwin this is unsigned
+   long while uint64_t is unsigned long long, distinct for C aliasing.
+   Crank keeps usize 64 bits even on wasm32 and other narrow hosts. */
+#if __SIZEOF_SIZE_T__ == 8
+typedef __SIZE_TYPE__ uni_usize;
+#else
+typedef uni_u64 uni_usize;
+#endif
 typedef struct { const char *data; uni_u64 len; } uni_str;
 /* A C object spans at most PTRDIFF_MAX bytes and every slice element takes at
    least one byte, so a slice length never exceeds UNI_OBJECT_SIZE_MAX. Stating
