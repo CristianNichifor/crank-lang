@@ -21,6 +21,7 @@ class ResidentParserContractTests(unittest.TestCase):
                                capture_output=True,text=True,timeout=60)
         if build.returncode: raise AssertionError(f'resident build exited {build.returncode}:\n{build.stderr}')
         cls.parser = resident.ResidentLibrary(cls.output)
+        cls.addClassCleanup(cls.parser.close)
 
     def expected(self,status,wire):
         report={name:0 for name in resident.FIELDS}

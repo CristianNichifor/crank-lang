@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from crank_lang.semantics.allocator_effects import require_allocation_free_effects
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.backends.c.native_build import COFF, host_target
 from native_fixture import workload_results
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -134,11 +135,22 @@ class BorrowingWorkloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path/'probe.c').write_text('#define main unused_workload_main\n'+source+driver)
-            subprocess.run([shutil.which('clang'), '-std=c11', '-O1', '-g',
-                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
-                            path/'probe.c', '-lm', '-o', path/'probe'],
-                           check=True, capture_output=True, timeout=60)
-            result = subprocess.run([path/'probe'], capture_output=True, timeout=30,
+            target = host_target()
+            program = path / target.program_name
+            command = [shutil.which('clang'), '-std=c11', '-O1', '-g',
+                       '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                       *target.link_options(), *target.math_library(), '-o', program]
+            if target == COFF:
+                # The LLVM distribution can omit compiler-rt. Probe the tools
+                # independently so a broken generated program still fails.
+                probe = subprocess.run([*command, '-x', 'c', '-'], input=b'int main(void) { return 0; }',
+                                       capture_output=True, timeout=60)
+                if probe.returncode:
+                    self.skipTest('Windows Clang cannot link ASan and UBSan: ' + probe.stderr.decode(errors='replace'))
+                if subprocess.run([program], capture_output=True, timeout=30).returncode == 0xC0000135:
+                    self.skipTest('Windows sanitizer runtime DLL missing')
+            subprocess.run([*command, path/'probe.c'], check=True, capture_output=True, timeout=60)
+            result = subprocess.run([program], capture_output=True, timeout=30,
                                     env={**os.environ, 'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1',
                                          'UBSAN_OPTIONS':'halt_on_error=1'})
             self.assertEqual(result.returncode, 0, result.stderr.decode())

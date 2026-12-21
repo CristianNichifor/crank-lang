@@ -52,6 +52,10 @@ PLATFORM_GAPS = {
         "tests/test_native_c_interop.py::NativeScalarCTests::test_uninstrumented_c_objects_link_with_thin_and_full_lto": WINDOWS_FOREIGN,
         "tests/test_native_c_interop.py::NativeScalarCTests::test_workspace_output_publication_works_across_temp_filesystems": WINDOWS_FOREIGN,
         "tests/test_provider_profile_integration.py::ProviderProfileIntegrationTests::test_imported_provider_artifacts_and_cache_are_profile_independent": WINDOWS_FOREIGN,
+        "tests/test_debug_lines.py::DebugLineTests::test_a_debugger_stops_at_a_source_line":
+            "GDB cannot read the PDB line tables emitted by Clang for Windows",
+        "tests/test_compiler_workload.py::CompilerWorkloadTests::test_native_sanitizers_and_leaks":
+            "this test requires LeakSanitizer, which does not support Windows",
         # Remaining native build gaps
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
         "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
