@@ -139,6 +139,30 @@ silently remove an engine or add unrelated features to get a green release.
 Retain existing behavior behind the previous opt-in path until the replacement
 passes. Preserve one-command local checks in [AGENTS.md](../../AGENTS.md).
 
+### CI tree check
+
+Capture the PR rollup and both full platform runs as JSON.
+
+```sh
+gh pr view "$pr" --json headRefOid,statusCheckRollup > pr.json
+gh run view "$windows_run" --json headSha,workflowName,event,status,conclusion,jobs > windows.json
+gh run view "$macos_run" --json headSha,workflowName,event,status,conclusion,jobs > macos.json
+python3 scripts/check_release_evidence.py --nightly "$nightly_sha" \
+  --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json
+```
+
+Build `pr-checkouts.json` as a JSON object mapping each successful Actions run
+ID in the rollup to the commit checked out in that run. Use the checkout log
+or the run's source receipt. PR jobs can test the synthetic merge commit,
+so the PR head is insufficient to identify their input. Keep those commits
+available in the local repository and preserve the captured JSON with the
+logs. Run the verifier again if the PR head or any cited run changes.
+
+The verifier reports tree mismatches, missing evidence, unsuccessful required
+jobs and optional skipped jobs. It checks the CI result and tree identity.
+Review per-test skips, supported-host exclusions, tool versions, logs, showcase
+results and cost reports separately before closing the release.
+
 ### Batch record
 
 Copy this record into each promotion. The integrator verifies that the
