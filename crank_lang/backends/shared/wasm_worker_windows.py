@@ -1,7 +1,4 @@
 """Nonblocking support for inherited Windows worker byte pipes."""
-import _winapi
-from ctypes import WinDLL, WinError, byref, get_last_error, wintypes
-import msvcrt
 import os
 import shutil
 import stat
@@ -11,6 +8,9 @@ import time
 
 
 def _byte_pipe(fd, kernel):
+    import msvcrt
+    from ctypes import byref, wintypes
+
     try:
         if not stat.S_ISFIFO(os.fstat(fd).st_mode):
             return None
@@ -26,6 +26,8 @@ def _byte_pipe(fd, kernel):
 
 
 def _nonblocking_output(resources, fd, kernel):
+    from ctypes import WinError, byref, get_last_error, wintypes
+
     handle = _byte_pipe(fd, kernel)
     if handle is None:
         return False
@@ -52,6 +54,8 @@ def _nonblocking_output(resources, fd, kernel):
 
 
 def _publish_readiness(handle, directory):
+    import _winapi
+
     for request in directory.iterdir():
         try:
             entries = {entry.name for entry in request.iterdir()}
@@ -73,6 +77,8 @@ def _publish_readiness(handle, directory):
 
 
 def run_windows(resources, command, report, timeout, stdin, stdout, stderr):
+    from ctypes import WinDLL
+
     kernel = WinDLL('kernel32', use_last_error=True)
     for fd, granted in ((1, stdout), (2, stderr)):
         if granted and _nonblocking_output(resources, fd, kernel):
