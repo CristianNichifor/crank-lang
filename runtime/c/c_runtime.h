@@ -445,6 +445,7 @@ static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {
    one lock and one broadcast submit all but the first, the caller runs the
    first, then takes back in one pass the tasks no worker has started. Without
    the executor of task.parallel(host) the caller runs them all in order. */
+#define UNI_TASK_GROUP_ORDERED 1
 static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned n, uni_u8 executor) {
     if (!executor || UNI_THREADS < 2 || n < 2) {
         for (unsigned i = 0; i < n; i++) source[i]->run(source[i]);

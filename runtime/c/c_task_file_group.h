@@ -17,7 +17,7 @@ static inline void uni_task_file_group(uni_task **tasks, const int *files, unsig
     uni_task_group(tasks,count,executor);
 }
 
-#if UNI_TASK_FILE_IDENTITY_SUPPORTED && !defined(_WIN32)
+#if UNI_TASK_FILE_IDENTITY_SUPPORTED && defined(UNI_TASK_GROUP_ORDERED) && !defined(_WIN32)
 static inline void uni_task_mixed_group(uni_task **tasks, const int *files, unsigned file_count,
                                         unsigned count, unsigned network, uni_u8 executor) {
     if (!executor || (file_count && !uni_task_files_distinct(files, file_count))) {
