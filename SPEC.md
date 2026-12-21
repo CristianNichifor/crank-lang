@@ -4243,17 +4243,25 @@ computations keep their results across executors. The order of competing
 atomic operations can vary, including which task wins a compare-exchange.
 
 The experimental [Wasm worker command](docs/reference/wasm-workers.md)
-runs eligible compute-only groups with the caller and one to eight Node
+runs eligible groups with the caller and one to eight Node
 workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
 Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
-are integers, floats or booleans. The command rejects allocation, nested groups
-and host I/O. Ordinary Wasm builds remain sequential.
+are integers, floats or booleans. The command rejects allocation and nested
+groups. Ordinary Wasm builds remain sequential.
+
+With explicit `--read-file PATH` grants, Clang Wasm on Linux and macOS also
+runs groups of two to eight adjacent, implicitly joined direct `fs.read` or
+`fs.read_at` spawns in a `task.parallel(host)` and `join_all` scope. File
+and output loans must be independent. Each exact path grants one open of a
+distinct stable regular file through `fs.open_path`. The Node runner pins
+read-only descriptors until worker teardown.
 
 Clang excludes recursion. Direct supports guarded recursion on a separate
 64,512-byte stack per participant. The caller initializes fresh fixed shared
-memory once. Workers start on demand and cannot receive host capabilities.
+memory once. Workers start on demand. Only the Clang read groups can pass
+exclusive file loans to workers.
 Cancellation tokens carry their value at spawn. Published work is never
 retried. After 65,535 submissions, later groups run on the caller. A worker
 trap, timeout or invalid completion fails the invocation. Its shared memory

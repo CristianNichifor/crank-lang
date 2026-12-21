@@ -107,12 +107,13 @@ For example, build the integer checksum workload with
 ./crank build benchmarks/simd-int/main.crk --target native --native-simd -o outputs/simd-int
 ```
 
-For compute-only programs with parallel task groups, the experimental
+For programs with parallel task groups, the experimental
 [`crank run-wasm-workers`](docs/reference/wasm-workers.md) command runs
 with one to eight Node workers. It defaults to Clang Wasm. Select Direct
 Wasm with `--wasm-backend direct`. Try a shared atomic counter
 and a single-winner claim. The JSON result should show `"result":0` and
-`"submissions":8`.
+`"submissions":8`. Clang Wasm on Linux and macOS also accepts explicit
+`--read-file` grants for independent parallel file reads.
 
 ```sh
 ./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_atomic.crk --workers 3

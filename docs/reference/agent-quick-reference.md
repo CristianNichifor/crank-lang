@@ -258,9 +258,11 @@ Use [`sync.record_channel`](sync.md#four-field-records) for a `sync.Record`
 with four independently chosen integer or boolean fields.
 A full send or empty receive fails immediately. Either task may run first.
 Use [`base:atomic` with Wasm workers](wasm-workers.md#shared-counters-and-claims)
-for a fixed shared counter in the compute-only runner.
+for a fixed shared counter in the worker runner.
 
-For file I/O, `--threads` alone keeps calls on the caller. Hosted Linux
+[Clang Wasm on Node](wasm-workers.md#independent-file-reads-on-node) can run
+independent file reads with explicit `--read-file` grants.
+For native file I/O, `--threads` alone keeps calls on the caller. Hosted Linux
 and macOS builds can use [`--target native --threads 2 --parallel-io`](../design/threads-and-task-io.md#parallel-file-io)
 for 2 to 32 direct `fs.read`, `fs.read_at`, `fs.write` or `fs.sync` spawns
 in one parallel `join_all` scope. Leave joins implicit. Use stable inputs,

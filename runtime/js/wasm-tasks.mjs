@@ -3,6 +3,7 @@ import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
+import {fileImports} from './wasm-task-files.mjs';
 
 export function load(directory, mode) {
     return new WebAssembly.Module(readFileSync(join(directory, 'spawn-' + mode + '.wasm')));
@@ -30,7 +31,7 @@ async function drain(peer) {
         throw new Error('worker report, claim or shutdown mismatch');
 }
 
-export async function execute(module, threaded = true, workers = 1) {
+export async function execute(module, threaded = true, workers = 1, grants) {
     if (!Number.isInteger(workers) || workers < 1 || workers > 8)
         throw new Error('expected 1 to 8 Wasm workers');
     const memory = new WebAssembly.Memory({initial: 4, maximum: 4, shared: true});
@@ -44,6 +45,7 @@ export async function execute(module, threaded = true, workers = 1) {
     let workerError;
     const guest = new WebAssembly.Instance(module, {env: {
         memory,
+        ...fileImports(memory, grants),
         start_worker(selector, ticket) {
             const slot = selector - 1;
             const peer = peers[slot];
@@ -62,7 +64,7 @@ export async function execute(module, threaded = true, workers = 1) {
             if (!threaded) return -1;
             if (!peer.worker) {
                 peer.worker = new Worker(new URL('wasm-task-worker.mjs', import.meta.url), {
-                    workerData: {module, memory, slot, workerStackTop: peer.workerStackTop},
+                    workerData: {module, memory, slot, grants, workerStackTop: peer.workerStackTop},
                 });
                 peer.threadId = peer.worker.threadId;
                 peer.worker.on('message', reply => peer.reports.push(reply));
@@ -87,6 +89,7 @@ export async function execute(module, threaded = true, workers = 1) {
         await Promise.all(active.map(drain));
         const report = {result, submissions, threadId: peers[0].threadId};
         if (workers > 1) report.threadIds = active.map(peer => peer.threadId);
+        if (grants) report.fileReadsByLane = Array.from(grants.reads);
         return report;
     } catch (error) {
         // Retire all pending frames before reporting any trap. A peer can

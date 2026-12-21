@@ -496,9 +496,9 @@ def run_command(folders):
     s.add_argument("--frames", type=int, default=1, help="Maximum frames to transfer (default 1)")
     s.add_argument("--read-some", action="store_true", help="Flush after each nonempty read")
     s.add_argument("--timeout-ms", type=int, default=5000, help="Polling deadline for all frames (1 to 60000 ms, default 5000)")
-    s = sub.add_parser("run-wasm-workers", help="Run a trusted compute-only program on a Wasm worker (experimental)",
+    s = sub.add_parser("run-wasm-workers", help="Run a trusted program on Wasm workers (experimental)",
                        description="Run once with Clang or Direct Wasm and up to eight Node workers. Requires task.parallel(host), groups of "
-                                   "at least two adjacent spawns and no I/O, allocation or nested groups. Clang also excludes recursion. "
+                                   "at least two adjacent spawns and no allocation or nested groups. Clang also excludes recursion. "
                                    "Print JSON with the signed result, submission count and thread ID. See docs/reference/wasm-workers.md.",
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", help="Trusted local Crank program with main(host: Host) -> i32")
@@ -508,6 +508,8 @@ def run_command(folders):
                    help="Maximum Node workers besides the caller (default 1). Each group keeps at least one task on the caller")
     s.add_argument("--timeout-ms", type=int, default=30000,
                    help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
+    s.add_argument("--read-file", action="append", default=[], metavar="PATH",
+                   help="Grant one stable regular file for read-only access by its exact path (Clang only, repeatable)")
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
@@ -864,6 +866,8 @@ def run_command(folders):
         source = Path(args.file).read_text()
         if args.command == "run-wasm-workers":
             if args.wasm_backend == "direct":
+                if args.read_file:
+                    raise ValueError("--read-file requires the Clang Wasm worker backend")
                 from crank_lang.backends.direct_wasm.wasm_worker_pool import run as run_wasm_workers
             else:
                 from crank_lang.backends.c.wasm_tasks import run as run_wasm_workers
@@ -872,7 +876,8 @@ def run_command(folders):
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            print(run_wasm_workers(checker, timeout_ms=args.timeout_ms, workers=args.workers), end="")
+            grants = {"read_files": args.read_file} if args.read_file else {}
+            print(run_wasm_workers(checker, timeout_ms=args.timeout_ms, workers=args.workers, **grants), end="")
             return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api
