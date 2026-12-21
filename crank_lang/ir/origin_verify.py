@@ -1,12 +1,12 @@
 """A read-only lower bound on local storage origins and outstanding task loans.
 
-The producer handles mutable redirection, aggregate results and disjoint places.
+The producer handles control-dependent redirection and disjoint places.
 This replay checks independently derivable roots at lifetime boundaries.
 """
 from collections import defaultdict, deque
 from copy import deepcopy
 
-from crank_lang.frontend.frontend import borrowed_type, expression_children
+from crank_lang.frontend.frontend import borrowed_type, expression_children, holds_view
 from crank_lang.frontend.task_forms import FLAG
 from crank_lang.ir.pass_verify import failure, nodes
 
@@ -26,7 +26,8 @@ class OriginEvidence:
         self.aliases = set()
         self.loans_after = {}
         self.returned = {}
-        self.replay_slice_results()
+        self.view_types = {}
+        self.replay_view_results()
         for name, function in ir.functions.items():
             if name in ir.imported:
                 continue
@@ -37,8 +38,16 @@ class OriginEvidence:
             if verify_drops:
                 self.check_drops(function)
 
-    def replay_slice_results(self):
-        """Infer immutable slice lenders from concrete bodies, including recursive calls.
+    def carries_view(self, ty):
+        if ty.name == "error":
+            ty = ty.elem
+        return ty.name == "slice" or (ty.name in self.ir.records and holds_view(
+            ty, lambda value: self.ir.records.get(value.name),
+            lambda value: [(field, field.attrs["type"]) for field in self.ir.records[value.name].children],
+            self.view_types))
+
+    def replay_view_results(self):
+        """Infer slice and aggregate lenders from concrete bodies, including recursive calls.
 
         Parameter positions are the only facts propagated between functions.
         Each new position revisits its callers, independent of declaration order.
@@ -46,14 +55,27 @@ class OriginEvidence:
         """
         callers = defaultdict(set)
         bodies = {}
+        redirects = {}
         for name, fn in self.ir.functions.items():
-            if name in self.ir.imported or fn.attrs["return"].name != "slice":
+            if name in self.ir.imported or not self.carries_view(fn.attrs["return"]):
                 continue
             self.returned[name] = set()
             bodies[name] = []
+            top_level = {id(node) for node in fn.children}
+            redirects[name] = {param.attrs["binding"] for param in fn.attrs["params"]
+                               if param.attrs["type"].name == "slice" and param.attrs.get("mutable")}
             for node in nodes(fn.children):
                 if node.kind == "call" and not node.attrs.get("indirect"):
                     callers[self.ir.call_parts(node)[0]].add(name)
+                elif node.kind == "assign" and node.children[0].kind == "name":
+                    # Nested assignments can reach a join or a loop backedge.
+                    # Discard this parameter's evidence on every path until
+                    # the replay can independently reconstruct that join.
+                    identity = node.children[0].attrs["binding"]
+                    if id(node) not in top_level:
+                        redirects[name].discard(identity)
+                    else:
+                        bodies[name].append(node)
                 elif node.kind in {"bind", "return"} and node.children:
                     bodies[name].append(node)
 
@@ -67,12 +89,19 @@ class OriginEvidence:
             params = fn.attrs["params"]
             self.parameters = {param.attrs["binding"]: param for param in params}
             positions = {param.attrs["binding"]: i for i, param in enumerate(params)
-                         if param.attrs["type"].name == "slice" and not param.attrs.get("mutable")}
+                         if param.attrs["binding"] in redirects[name] or
+                         (self.carries_view(param.attrs["type"]) and not param.attrs.get("mutable"))}
+            for identity in redirects[name]:
+                self.view_origins[identity] = {identity}
             roots = set()
             for node in bodies[name]:
                 if node.kind == "return":
                     roots.update(self.view_roots(node.children[0]))
-                elif (node.attrs["resolved"].name == "slice" and not node.attrs.get("mutable")
+                elif node.kind == "assign":
+                    identity = node.children[0].attrs["binding"]
+                    if identity in redirects[name]:
+                        self.view_origins[identity] = self.view_roots(node.children[1])
+                elif (self.carries_view(node.attrs["resolved"]) and not node.attrs.get("mutable")
                       and not node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable")):
                     self.view_origins[node.attrs["binding"]] = self.view_roots(node.children[0])
             self.view_origins.clear()
@@ -80,7 +109,8 @@ class OriginEvidence:
             if not added:
                 continue
             if not added.issubset(fn.attrs.get("return_origins", ())):
-                failure(self.stage, name, fn, "slice result omits a backing parameter")
+                kind = "slice" if fn.attrs["return"].name == "slice" else "view"
+                failure(self.stage, name, fn, f"{kind} result omits a backing parameter")
             self.returned[name].update(added)
             for caller in sorted(callers[name] - queued):
                 work.append(caller)
@@ -123,6 +153,20 @@ class OriginEvidence:
             ty = expression.attrs.get("resolved")
             if ty is not None and ty.name in {"array", "buffer"}:
                 return {identity}
+        elif kind == "record":
+            # Use declared field types. A scalar field may itself read another
+            # slice (e.g. data.len) without retaining any of its storage.
+            roots = set()
+            for field in self.ir.records[expression.attrs["resolved"].name].children:
+                if self.carries_view(field.attrs["type"]):
+                    roots.update(self.view_roots(expression.attrs["fields"][field.value]))
+            return roots
+        elif kind == "variant":
+            for child in expression.children:
+                if self.carries_view(child.attrs["resolved"]):
+                    return self.view_roots(child)
+        elif kind in {"member", "enum_take"} and self.carries_view(expression.attrs["resolved"]):
+            return self.view_roots(expression.children[0])
         elif kind == "slice":
             base = expression.children[0]
             ty = base.attrs.get("resolved")
@@ -183,7 +227,7 @@ class OriginEvidence:
             # stored there might also borrow.
             owner = _place(value)
             roots = {owner} if owner is not None else set()
-        elif ty.name in {"slice", "Arena", "Allocator"} or borrowed_type(ty):
+        elif ty.name in {"Arena", "Allocator"} or self.carries_view(ty) or borrowed_type(ty):
             roots = self.view_roots(value)
         else:
             return
@@ -193,7 +237,7 @@ class OriginEvidence:
             # Mutable descriptors may change their backing after this bind.
             if alias or not node.attrs.get("mutable"):
                 self.backing[identity] = roots
-            if not alias and not node.attrs.get("mutable") and (ty.name == "slice" or borrowed_type(ty)):
+            if not alias and not node.attrs.get("mutable") and (self.carries_view(ty) or borrowed_type(ty)):
                 self.view_origins[identity] = roots
 
     def expression(self, node, pending):
