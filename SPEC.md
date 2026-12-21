@@ -1609,11 +1609,16 @@ its address taken in the function holds none, but a read-only record parameter.
   proof cannot remove the check. Both validators rely on the emitter to
   track fact lifetimes and invalidate facts on writes.
   `i += k` turns `(s, i, j)` into `(s, i, j - k)` while `j - k >= -1`.
-- While-loop invariants (Direct Wasm): a `while` without break or continue
+- While-loop invariants (native C and Direct Wasm): a `while` without break or continue
   whose condition cannot write `i` tests its condition only on entry and
   at the end of its body, so `(s, i, min(a, b))` holds after the loop when
   `(s, i, a)` holds on entry and `(s, i, b)` at the end of the body.
   `while i < s.len { ...; i += 1 }` thus leaves `i <= s.len`.
+  Before accepting this bound, both emitters independently check the
+  proposed inequality against the entry and body-end facts. A lend of
+  the index or its containing record in the condition, a jump to this
+  loop or a deferred call blocks this proof. A separate fact inferred
+  from a false loop test also requires that no break can exit this loop.
 - Floors and descending indexes: `L < i`, `L <= i` (L ≥ 1) or `j + L < i`
   with `j` a usize records `i >= L + 1` (`i >= L`) in the guarded region.
   `mut i = s.len` or `i = s.len` records `(s, i, -1)`. `s[i - c]` with
