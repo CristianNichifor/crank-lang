@@ -61,13 +61,25 @@ def concrete_calls(ir, stage, source_functions=()):
     if ir.imported:
         from crank_lang.ir.origin_verify import imported_origins
         imported_origins(ir, stage)
+    from crank_lang.ir import indirect_verify
+
     for name, fn in ir.functions.items():
+        declared = None
+        bound_calls = {}
         for node in nodes(fn.children):
-            if node.kind == "function_ref" and node.value not in ir.functions and node.value not in ir.imported:
-                failure(stage, name, node, f"unresolved function value {node.value}")
-            if node.kind != "call" or node.attrs.get("indirect"):
+            if node.kind == "bind" and node.children and node.children[0].kind == "call":
+                bound_calls[id(node.children[0])] = node.attrs.get("binding")
+            if node.kind == "function_ref":
+                indirect_verify.reference(ir, stage, name, node)
+            if node.kind != "call":
+                continue
+            if "indirect" in node.attrs or str(node.attrs.get("callee", "")).startswith("fn value "):
+                if declared is None:
+                    declared = indirect_verify.declarations(fn)
+                indirect_verify.indirect(ir, stage, fn, node, declared)
                 continue
             callee, args = ir.call_parts(node)
+            indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)))
             target = ir.functions.get(callee)
             if target is None:
                 if callee in source_functions and callee not in ir.foreign_functions and callee not in ir.imported:
