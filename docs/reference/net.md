@@ -120,10 +120,10 @@ Both return `net.TransferError!void`, which includes `net.Error` and
 before every nonempty host transfer. A cancelled token or expired deadline
 prevents the next call. An empty slice succeeds even with a cancelled token.
 
-With `--network --clock`, arm a scope with
+Pass `--network --clock` when using `crank-stream`. Arm a scope with
 `time.cancel_after(group, clock, duration)` using a monotonic clock
-obtained before moving the host. A live deadline bounds waits for pipe
-input or space, even if the peer stalls after a short transfer. Each
+obtained before moving the host. A live deadline bounds waits for input
+or output capacity, even if the peer stalls after a short transfer. Each
 retry uses the original deadline. `DeadlineExceeded` leaves the connection
 open and the count valid. A completed transfer still counts if the clock
 passes the deadline during the call. A copied token cannot observe a
@@ -133,7 +133,7 @@ later `task.request_cancel` in another task.
 | --- | --- |
 | POSIX `crank-stream` | All four engines bound the wait. |
 | Windows `crank-stream` | Native and interpreter bound the wait. Hosted Wasm returns `ReadFailed` or `WriteFailed` before transfer. |
-| WASI Preview 1 socket | Returns `ReadFailed` or `WriteFailed` before transfer. |
+| WASI Preview 1 socket | Both Wasm backends bound the wait with the Wasmtime socket runner or a host that supports socket polling and nonblocking transfers. |
 
 See the [stalled frame fixture](../../tests/fixtures/stream-net-wait.crk)
 for a timed read followed by a retry on the same stream. The wait covers

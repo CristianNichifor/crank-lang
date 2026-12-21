@@ -171,8 +171,7 @@ at least 4 uses ordinary I/O. For an odd token at least 5, the absolute
 deadline in monotonic nanoseconds is `(cancel >> 1) - 2`. The host must
 bound the wait and leave no pending operation on return. A transfer
 that already made progress reports its count. A host without bounded
-waits returns `-1` for a live deadline. This includes the blocking WASI
-socket adapter.
+waits returns `-1` for a live deadline.
 
 ### JavaScript provider
 
@@ -608,6 +607,18 @@ and zero input flags. Short transfers are allowed. Nonzero receive flags,
 errors and counts above the offered length fail the operation. Empty
 transfers return zero locally. Close invalidates the connection before
 calling `fd_close`, even if that call fails.
+
+Live deadlines require the right to set descriptor flags and poll the
+granted socket. The adapter temporarily adds `NONBLOCK` using
+`fd_fdstat_set_flags` and restores the original flags before returning.
+`poll_oneoff` waits on the corresponding socket event and an absolute
+monotonic clock subscription in the same domain as `clock_time_get`.
+If the transfer returns `AGAIN`, the adapter polls against the original
+deadline again. The adapter returns expiry before initiating a transfer
+when the deadline has passed and preserves any successful byte count.
+The embedder must keep exclusive use of the socket during the guest call.
+This contract applies to application transfers after the grant is active.
+Request negotiation uses the separate setup timeout.
 
 ### WASI files
 

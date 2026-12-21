@@ -60,13 +60,16 @@ The runner returns the guest exit code, including when a guest handles
 a setup error. A mismatched request gives `NotGranted`, a setup timeout
 gives `TimedOut` and other setup failures can give `OpenFailed`.
 Use `--timeout SECONDS` for connection setup (default 10, maximum 86400).
-Transfers are blocking. Use a supervising process to limit total runtime.
+Application transfers with a live monotonic deadline use socket readiness
+and nonblocking I/O. Other transfers block. Use a supervising process to
+limit total runtime. An embedder supplying a connected socket to the
+Python runner must give the guest exclusive access during execution.
 
 ## Host limits
 
 Neither mode supports batches or simultaneous WASI filesystem access.
-The host supplies the four Preview 1 operations used by Crank's socket
-adapter through the Wasmtime linker. There are no preopened directories.
+The host supplies Preview 1 socket operations, socket polling and clocks
+through the Wasmtime linker. There are no preopened directories.
 Standard input, output and error are inherited separately. This runner
 does not implement a general WASI descriptor table or isolate arbitrary
 modules. See [the TCP reference](../../docs/reference/net.md).

@@ -1,6 +1,7 @@
 """One explicitly granted, blocking stream or request channel on WASI Preview 1."""
 from crank_lang.backends.direct_wasm.wasi_files import WASI_MODULE, answer, either, i32, when
-from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, global_get, global_set, local_get, memory_op
+from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, call, const, global_get, global_set, local_get, local_set, memory_op
+from crank_lang.backends.shared.wasi_target import CLOCK_IMPORT, POLL_IMPORT
 
 
 _OPERATIONS = {
@@ -24,6 +25,9 @@ def import_wasi_net(backend, needed):
             raise ValueError("E214 --wasi-requests cannot share the WASI filesystem descriptor table")
         raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
     needed = needed | {_TIMED[name] for name in needed & _TIMED.keys()}
+    if needed & _TIMED.keys() and backend.wasi_socket:
+        for name, params, result in (CLOCK_IMPORT, POLL_IMPORT, ("fd_fdstat_set_flags", ("i32", "i32"), "i32")):
+            backend.wasi_imports[name] = backend.module.import_function(WASI_MODULE, name, params, result)
     for operation, (name, count) in _OPERATIONS.items():
         if operation in needed:
             if not backend.wasi_socket:
@@ -43,6 +47,7 @@ def install_wasi_net(backend, needed):
     mode = int(backend.wasi_socket == "requests")
     fd = i32(3 + mode)
     state = backend.module.declare_global("i32", _UNCLAIMED)
+    flags = backend.module.declare_global("i32", 0) if timed else None
     imports, functions = backend.wasi_imports, {}
 
     def define(name, params, code):
@@ -62,10 +67,12 @@ def install_wasi_net(backend, needed):
             + when(i32(base + 2) + memory_op("i32.load16_u") + i32(_NONBLOCK) + OP["i32.and"], answer(-1))
             + when(i32(base + 8) + memory_op("i32.load") + i32(_READ_WRITE) + OP["i32.and"]
                    + i32(_READ_WRITE) + OP["i32.ne"], answer(-1))
+            + (i32(base + 2) + memory_op("i32.load16_u") + global_set(flags) if timed else b"")
             + i32(_LIVE) + global_set(state) + i32(mode)))
     if "net_close" in needed:
         define("net_close", 1, (require_live + when(local_get(0) + i32(1) + OP["i32.ne"], answer(-1))
                                 + spent + either(fd + call(imports["fd_close"]), i32(-1), i32(0))))
+    transfers = {}
     for operation in ("net_read", "net_write"):
         if operation not in needed:
             continue
@@ -75,7 +82,8 @@ def install_wasi_net(backend, needed):
         count = i32(base + 8) + memory_op("i32.load")
         transfer = (fd + i32(base) + i32(1) + i32(0) + i32(base + 8)
                     + (i32(base + 12) if receive else b"") + call(imports[_OPERATIONS[operation][0]]))
-        define(operation, 2, (
+        index = backend.module.declare_function(("i32", "i32"), "i32")
+        backend.module.define_function(index, ("i32",), (
             require_live + when(local_get(1) + OP["i32.eqz"], answer(0))
             + i32(base) + local_get(0) + memory_op("i32.store")
             + i32(base + 4) + local_get(1) + memory_op("i32.store")
@@ -83,17 +91,81 @@ def install_wasi_net(backend, needed):
             # or a previous count. Both sentinels fail validation.
             + i32(base + 8) + i32(-1) + memory_op("i32.store")
             + i32(base + 12) + i32(-1) + memory_op("i32.store16")
-            + when(transfer, answer(-1))
+            + transfer + local_set(2)
+            + when(local_get(2) + i32(6) + OP["i32.eq"], answer(-3))
+            + when(local_get(2), answer(-1))
             + (when(i32(base + 12) + memory_op("i32.load16_u"), answer(-1)) if receive else b"")
             + either(count + local_get(1) + OP["i32.gt_u"], i32(-1), count)))
+        transfers[operation] = index
+        index = backend.module.declare_function(("i32", "i32"), "i32")
+        code = (local_get(0) + local_get(1) + call(transfers[operation]) + local_set(2)
+                + either(local_get(2) + i32(-3) + OP["i32.eq"], i32(-1), local_get(2)))
+        backend.module.define_function(index, ("i32",), code)
+        functions[operation] = index
+
+    if timed:
+        scratch = (backend.pool_end + 7) & ~7
+        backend.pool_end = scratch + 176
+        ready = _install_ready(backend, scratch, fd)
+
     for name in sorted(timed):
-        # Preview 1 requires blocking sockets here. Never start a blocking
-        # operation under a live deadline. Test clocks still use normal I/O.
         index = backend.module.declare_function(("i32", "i32", "i64"), "i32")
+        transfer = local_get(0) + local_get(1) + call(transfers[_TIMED[name]])
+        ordinary = local_get(0) + local_get(1) + call(functions[_TIMED[name]])
+        direction = 1 if name == "net_read_cancel" else 2
         token = local_get(2)
-        code = (when(token + const(2, "i64") + OP["i64.eq"], answer(-2))
-                + when(token + const(1, "i64") + OP["i64.and"] + OP["i32.wrap_i64"], answer(-1))
-                + local_get(0) + local_get(1) + call(functions[_TIMED[name]]))
-        backend.module.define_function(index, (), code)
+        code = (
+            require_live + when(local_get(1) + OP["i32.eqz"], answer(0))
+            + when(token + const(2, "i64") + OP["i64.eq"], answer(-2))
+            + when(token + const(5, "i64") + OP["i64.lt_s"]
+                   + token + const(1, "i64") + OP["i64.and"] + OP["i64.eqz"] + OP["i32.or"],
+                   ordinary + OP["return"])
+            + when(fd + global_get(flags) + i32(_NONBLOCK) + OP["i32.or"]
+                   + call(imports["fd_fdstat_set_flags"]), answer(-1))
+            + OP["loop"] + BLOCK_VOID
+            + token + const(1, "i64") + OP["i64.shr_u"] + const(2, "i64") + OP["i64.sub"]
+            + i32(direction) + call(ready) + local_set(3)
+            + when(local_get(3) + OP["i32.eqz"], transfer + local_set(3))
+            + local_get(3) + i32(-3) + OP["i32.eq"] + OP["br_if"] + b"\x00" + OP["end"]
+            + fd + global_get(flags) + call(imports["fd_fdstat_set_flags"]) + OP["drop"]
+            + local_get(3))
+        backend.module.define_function(index, ("i32",), code)
         functions[name] = index
     return functions
+
+
+def _install_ready(backend, base, fd):
+    """Poll a monotonic absolute deadline and one socket readiness subscription."""
+    imports = backend.wasi_imports
+    index = backend.module.declare_function(("i64", "i32"), "i32")
+    events, count, now = base + 96, base + 160, base + 168
+
+    def store(offset, value):
+        return i32(base + offset) + value + memory_op("i64.store", 3)
+
+    code = b"".join(store(offset, const(value, "i64")) for offset, value in (
+        (0, 0), (8, 0), (16, 1), (32, 1), (40, 1), (48, 1),
+        (72, 0), (80, 0), (88, 0)))
+    code += store(24, local_get(0))
+    code += store(56, local_get(1) + OP["i64.extend_i32_u"])
+    code += store(64, fd + OP["i64.extend_i32_u"])
+    code += store(96, const(-1, "i64")) + store(128, const(-1, "i64"))
+    code += i32(count) + i32(0) + memory_op("i32.store")
+    code += when(i32(base) + i32(events) + i32(2) + i32(count) + call(imports["poll_oneoff"]), answer(-1))
+    code += i32(count) + memory_op("i32.load") + local_set(2)
+    code += when(local_get(2) + i32(1) + OP["i32.sub"] + i32(1) + OP["i32.gt_u"], answer(-1))
+    for offset in (events, events + 32):
+        user = i32(offset) + memory_op("i64.load", 3)
+        status = i32(offset + 8) + memory_op("i32.load") + i32(0xffffff) + OP["i32.and"]
+        event = (
+            when(user + OP["i64.eqz"] + status + OP["i32.eqz"] + OP["i32.and"], answer(-2))
+            + when(user + const(1, "i64") + OP["i64.ne"]
+                   + status + local_get(1) + i32(16) + OP["i32.shl"] + OP["i32.ne"] + OP["i32.or"], answer(-1)))
+        if offset == events:
+            code += event
+        else:
+            code += when(local_get(2) + i32(2) + OP["i32.eq"], event + answer(-1))
+    code += when(i32(1) + const(1, "i64") + i32(now) + call(imports["clock_time_get"]), answer(-1))
+    code += either(i32(now) + memory_op("i64.load", 3) + local_get(0) + OP["i64.ge_u"], i32(-2), i32(0))
+    backend.module.define_function(index, ("i32",), code)
+    return index
