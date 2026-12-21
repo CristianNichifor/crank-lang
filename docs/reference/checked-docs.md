@@ -34,7 +34,20 @@ test "limit batch" { assert_equal(batch_size(9), 8) }
 - **E822** Put the name of a scalar or string constant inside braces.
   The documentation tool does not evaluate arbitrary expressions.
 
-### Editor diagnostics
+## Check links without running examples
+
+Use `./crank check FILE.crk --check-items` or
+`./crank build FILE.crk --check-items` to validate attachment, links and
+constant mentions in the entry file and its selected user imports. These
+checks read current documentation even when a cached result can be reused.
+The flags are opt-in. Plain builds do not run documentation examples.
+
+Use `./crank doc FILE.crk --json` to inspect one file without executing it.
+The report includes the items, resolved mentions, diagnostic spans and
+example IDs. Use `--target wasm` when the documentation refers to Wasm
+variants of imported declarations.
+
+## Editor diagnostics
 
 To validate item documentation in unsaved buffers, start `crank lsp` with
 `"initializationOptions": {"checkItemDocs": true}` in the LSP initialize

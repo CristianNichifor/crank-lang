@@ -305,16 +305,16 @@ escaped delimiters, refactoring, formatting, duplicate names and stale
 incremental caches. Reserve new diagnostic IDs in the registry. E310–E312
 already classify typed-error diagnostics.
 
-After the compatibility audit, run link and constant validation in `check` and `build` for checked files. Use the existing
-example runner for `test --docs`, including negative cases for permissions.
-Make `verify` collect checked examples once under stable file, declaration
-and ordinal IDs. Feed runnable examples through all four engines. Compile-only
-examples must remain compile-only. No implicit grants, dummy host, production
-test symbols or guest allocations. A proposed `doc --json` view reports
-resolved links, rendered constants, source spans and test IDs without
-executing examples. Documentation-only edits may change diagnostics, source
-maps and cache metadata. Compare normalized executable content and imports
-when testing zero runtime cost.
+**Current tooling.** [The CLI and editor guide](../reference/checked-docs.md)
+covers opt-in validation in `check`, `build` and LSP overlays. The
+`doc FILE.crk --json` view reports resolved mentions, spans and test IDs
+without executing examples. The verification runner deduplicates selected
+examples by declaration and ordinal, keeps compile-only examples out of
+execution, and enforces the project’s permissions. The
+[artifact comparison](../../tests/test_prose_artifacts.py) checks prose-only
+edits against normalized ELF and Wasm content, with an executable change
+as the control. This comparison excludes source metadata and does not
+cover PE or Mach-O normalization.
 
 ## IR semantics and verification
 
