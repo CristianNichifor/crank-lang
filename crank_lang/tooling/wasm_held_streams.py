@@ -203,6 +203,8 @@ class HeldFilter:
 
 def run_filter(args, parser):
     """Compile first, then lend streams to a bounded WASI session."""
+    if args.cancel_stdin and args.preopen_files is None:
+        parser.error('--cancel-stdin requires --preopen-files')
     if args.preopen_files is not None:
         if args.allow_stdin or args.allow_stdout:
             parser.error('--preopen-files excludes --allow-stdin and --allow-stdout')
@@ -226,7 +228,7 @@ def run_filter(args, parser):
         raise ValueError('run-wasi-filter requires the Wasmtime Python bindings (python3 -m pip install wasmtime==51.0.0)') from error
     if not hasattr(component.Linker, 'add_wasip2'):
         raise ValueError('run-wasi-filter requires WASI 0.2 support in Wasmtime (tested with wasmtime==51.0.0)')
-    binary = build_filter(args.file, backend=args.wasm_backend, read_some=args.read_some)
+    binary = build_filter(args.file, backend=args.wasm_backend, read_some=args.read_some, cancellable=args.cancel_stdin)
     try:
         progress = _transfer_session(wasmtime, component, binary, args)
     except (wasmtime.WasmtimeError, wasmtime.Trap) as error:

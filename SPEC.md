@@ -3071,7 +3071,9 @@ runs byte transforms under Wasmtime with explicit stream grants.
 With `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT`, the host opens a regular
 input file and creates a new output file exclusively. Each name must be a
 single filename in its granted directory. This mode inherits no standard
-streams. The transform receives bytes only. A failure can leave partial
+streams by default. With `--cancel-stdin`, the host subscribes to WASI stdin
+readiness for cancellation through setup, reads, writes and flushes. Data
+or EOF signals cancellation. The transform receives only file bytes. A failure can leave partial
 output in the new file. The host checks the input type before opening it
 and checks the held descriptor again. A concurrent replacement can still
 block the open beyond the deadline.

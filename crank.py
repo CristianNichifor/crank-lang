@@ -489,6 +489,8 @@ def run_command(folders):
                          help="Grant the host two trusted directories for one regular input and one new output. "
                               "Use single filenames. Excludes --allow-stdin and --allow-stdout.")
     s.add_argument("--allow-stdout", action="store_true", help="Grant output to inherited stdout")
+    s.add_argument("--cancel-stdin", action="store_true",
+                   help="With --preopen-files, cancel when inherited stdin becomes readable or closes")
     s.add_argument("--wasm-backend", choices=["direct", "clang"], default="direct")
     s.add_argument("--limit", type=int, required=True, help="Maximum bytes in a frame (1 to 4096)")
     s.add_argument("--frames", type=int, default=1, help="Maximum frames to transfer (default 1)")
