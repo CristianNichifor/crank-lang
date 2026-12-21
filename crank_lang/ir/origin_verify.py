@@ -1,7 +1,7 @@
 """A read-only lower bound on local storage origins and outstanding task loans.
 
-The producer handles control-dependent redirection and disjoint places.
 This replay checks independently derivable roots at lifetime boundaries.
+The producer handles disjoint places.
 """
 from collections import defaultdict, deque
 from copy import deepcopy
@@ -54,32 +54,18 @@ class OriginEvidence:
         Never seed the replay from the summary being checked.
         """
         callers = defaultdict(set)
-        bodies = {}
         redirects = {}
         for name, fn in self.ir.functions.items():
             if name in self.ir.imported or not self.carries_view(fn.attrs["return"]):
                 continue
             self.returned[name] = set()
-            bodies[name] = []
-            top_level = {id(node) for node in fn.children}
             redirects[name] = {param.attrs["binding"] for param in fn.attrs["params"]
                                if param.attrs["type"].name == "slice" and param.attrs.get("mutable")}
             for node in nodes(fn.children):
                 if node.kind == "call" and not node.attrs.get("indirect"):
                     callers[self.ir.call_parts(node)[0]].add(name)
-                elif node.kind == "assign" and node.children[0].kind == "name":
-                    # Nested assignments can reach a join or a loop backedge.
-                    # Discard this parameter's evidence on every path until
-                    # the replay can independently reconstruct that join.
-                    identity = node.children[0].attrs["binding"]
-                    if id(node) not in top_level:
-                        redirects[name].discard(identity)
-                    else:
-                        bodies[name].append(node)
-                elif node.kind in {"bind", "return"} and node.children:
-                    bodies[name].append(node)
 
-        work = deque(bodies)
+        work = deque(self.returned)
         queued = set(work)
         while work:
             name = work.popleft()
@@ -91,19 +77,7 @@ class OriginEvidence:
             positions = {param.attrs["binding"]: i for i, param in enumerate(params)
                          if param.attrs["binding"] in redirects[name] or
                          (self.carries_view(param.attrs["type"]) and not param.attrs.get("mutable"))}
-            for identity in redirects[name]:
-                self.view_origins[identity] = {identity}
-            roots = set()
-            for node in bodies[name]:
-                if node.kind == "return":
-                    roots.update(self.view_roots(node.children[0]))
-                elif node.kind == "assign":
-                    identity = node.children[0].attrs["binding"]
-                    if identity in redirects[name]:
-                        self.view_origins[identity] = self.view_roots(node.children[1])
-                elif (self.carries_view(node.attrs["resolved"]) and not node.attrs.get("mutable")
-                      and not node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable")):
-                    self.view_origins[node.attrs["binding"]] = self.view_roots(node.children[0])
+            roots = self.result_roots(fn.children, redirects[name])
             self.view_origins.clear()
             added = {positions[root] for root in roots if root in positions} - self.returned[name]
             if not added:
@@ -115,6 +89,79 @@ class OriginEvidence:
             for caller in sorted(callers[name] - queued):
                 work.append(caller)
                 queued.add(caller)
+
+    def result_roots(self, body, mutable):
+        """Replay the sources of redirected slice descriptors at each return.
+
+        Immutable bindings have distinct IDs and are rebuilt when revisiting a
+        loop. Only the mutable parameter descriptors need a merge at each join.
+        None means no edge reaches this point, distinct from an empty root set.
+        """
+        roots = set()
+        loops = []
+
+        def join(left, right):
+            if left is None:
+                return right
+            if right is None:
+                return left
+            return {key: left[key] | right[key] for key in mutable}
+
+        def walk(statements, state):
+            for node in statements:
+                if state is None:
+                    break
+                kind = node.kind
+                if kind == "if":
+                    yes = walk(node.attrs["body"], state)
+                    no = walk(node.attrs["else"], state)
+                    state = join(yes, no)
+                elif kind in {"with", "unsafe"}:
+                    state = walk(node.attrs["body"], state)
+                elif kind in {"while", "for"}:
+                    # Entry includes the zero-trip path. Recompute the head
+                    # until no new parameter can reach a later iteration.
+                    head = state
+                    jumps = {"continue": None, "break": None}
+                    loops.append((node.attrs.get("label"), jumps))
+                    while True:
+                        back = walk(node.attrs["body"], head)
+                        merged = join(head, join(back, jumps["continue"]))
+                        if merged == head:
+                            break
+                        head = merged
+                    loops.pop()
+                    state = join(head, jumps["break"])
+                elif kind in {"break", "continue"}:
+                    for label, jumps in reversed(loops):
+                        if node.value is None or label == node.value:
+                            jumps[kind] = join(jumps[kind], state)
+                            break
+                    return None
+                elif kind == "return":
+                    if node.children:
+                        self.view_origins.update(state)
+                        roots.update(self.view_roots(node.children[0]))
+                    return None
+                elif kind == "assign" and node.children[0].kind == "name":
+                    identity = node.children[0].attrs["binding"]
+                    if identity in mutable:
+                        self.view_origins.update(state)
+                        # Replace, never union, on assignment. Even an unknown
+                        # right side invalidates the descriptor's former roots.
+                        replacement = self.view_roots(node.children[1])
+                        self.verify_roots(node, replacement, self.ir.binding_info[identity].get("origins", ()),
+                                          f"redirect of {node.children[0].value!r}")
+                        state = {**state, identity: replacement}
+                elif (kind == "bind" and node.children and self.carries_view(node.attrs["resolved"])
+                      and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias")
+                      and not node.attrs.get("alias_mutable")):
+                    self.view_origins.update(state)
+                    self.view_origins[node.attrs["binding"]] = self.view_roots(node.children[0])
+            return state
+
+        walk(body, {identity: {identity} for identity in mutable})
+        return roots
 
     def check_drops(self, function):
         from crank_lang.semantics.liveness import live_block

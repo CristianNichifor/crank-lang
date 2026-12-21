@@ -25,6 +25,41 @@ fn redirect(first: mut []u8, second: mut []u8) -> Writer {
     return Writer { data: first }
 }
 
+fn choose(first: mut []u8, second: mut []u8, other: bool) -> Writer {
+    if other { first = second }
+    return Writer { data: first }
+}
+
+fn replaced(first: mut []u8, second: mut []u8, third: mut []u8, other: bool) -> Writer {
+    if other {
+        first = third
+        return Writer { data: second }
+    } else {
+        first = second
+    }
+    return Writer { data: first }
+}
+
+fn rotate(first: mut []u8, second: mut []u8, third: mut []u8, turns: usize) -> Writer {
+    for i in 0..turns {
+        first = second
+        second = third
+        continue
+    }
+    return Writer { data: first }
+}
+
+fn escape(first: mut []u8, second: mut []u8, third: mut []u8, turns: usize) -> Writer {
+    outer: for i in 0..turns {
+        for j in 0..turns {
+            first = second
+            break outer
+        }
+        first = third
+    }
+    return Writer { data: first }
+}
+
 fn use_writer() {
     mut first = [1]u8 { 0 }
     mut second = [1]u8 { 0 }
@@ -147,6 +182,24 @@ class OriginReplayTests(unittest.TestCase):
             ir.functions["redirect"].attrs["return_origins"] = [0]
 
         self.check_forgery(corrupt, "function redirect: view result omits a backing parameter")
+
+    def test_joined_redirects_cannot_lose_a_possible_backing(self):
+        for name, expected in (("choose", [0, 1]), ("replaced", [1]), ("rotate", [0, 1, 2]), ("escape", [0, 1, 2])):
+            with self.subTest(name=name), verification("native"):
+                ir = lower(self.checker)
+                self.assertEqual(ir.functions[name].attrs["return_origins"], expected)
+                for missing in expected:
+                    def corrupt(ir):
+                        ir.functions[name].attrs["return_origins"] = [index for index in expected if index != missing]
+
+                    self.check_forgery(corrupt, f"function {name}: view result omits a backing parameter")
+
+    def test_loop_parameter_must_retain_later_iteration_origins(self):
+        def corrupt(ir):
+            first, _, third, _ = ir.functions["rotate"].attrs["params"]
+            ir.binding_info[first.attrs["binding"]]["origins"].remove(third.attrs["binding"])
+
+        self.check_forgery(corrupt, "redirect of 'first' omits backing storage 'third'")
 
     def test_nested_results_retain_only_the_actual_view(self):
         with verification("native"):
