@@ -211,9 +211,10 @@ class HostTests(CExportTestCase):
         self.build(CHECKSUM)
         (self.root / 'go.mod').write_text('module host\n\ngo 1.21\n')
         if WINDOWS:
+            # Link just the import library. cgo scans -L directories recursively
+            # and mistakes the native cache's link-module.so.json for a library.
             lib, = self.library('checksum')
-            shutil.copyfile(lib, self.root / 'libmodule.a')
-            libs = '-L${SRCDIR} -lmodule'
+            libs = lib.as_posix()
         else:
             libs = ' '.join(map(str, self.library('checksum')))
         self.source(GO_HOST % {'libs': libs}, 'main.go')
