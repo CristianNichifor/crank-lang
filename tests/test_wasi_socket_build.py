@@ -1,5 +1,7 @@
 """Preview 1 socket grants require deliberate build and runtime choices."""
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -22,6 +24,22 @@ class WasiSocketBuildTests(unittest.TestCase):
             with self.subTest(target=target, options=options):
                 with self.assertRaisesRegex(ValueError, "E214 --wasi-socket"):
                     require_target(None, target, wasi_socket=True, **options)
+
+                with self.assertRaisesRegex(ValueError, "E214 --wasi-requests"):
+                    require_target(None, target, wasi_socket="requests", **options)
+
+    def test_request_grant_is_explicit_and_exclusive(self):
+        for invalid in (1, "request", "true", None):
+            with self.subTest(value=invalid), self.assertRaisesRegex(ValueError, "E214"):
+                require_target(None, "wasm", wasi=True, wasi_socket=invalid)
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, FIXTURES.parents[1] / "crank", "build",
+                                     FIXTURES / "stream-net.crk", "--target", "wasm", "--wasi",
+                                     "--wasi-socket", "--wasi-requests", "-o", folder],
+                                    capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"--wasi-requests", result.stderr)
+            self.assertFalse((Path(folder) / "module.wasm").exists())
 
     def test_clang_does_not_share_the_filesystem_descriptor(self):
         with tempfile.TemporaryDirectory() as tmp:

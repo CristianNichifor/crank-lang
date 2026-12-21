@@ -663,7 +663,7 @@ def view_index_proven(proven, view, index):
         return None
     for shorter in shorter_views(proven, view):
         found = _view_index_proven(proven, shorter, index)
-        if found is not None:
+        if found is not None and guard_validation.valid_element(proven, view, shorter, index, found):
             return found
     return None
 
@@ -672,7 +672,12 @@ def minimum_view_length(proven, view):
     """Include lower bounds on any view proven no longer than this one."""
     if not proven:
         return 0
-    return max(_direct_minimum_length(proven, shorter) for shorter in shorter_views(proven, view))
+    best = 0
+    for shorter in shorter_views(proven, view):
+        length = _direct_minimum_length(proven, shorter)
+        if guard_validation.valid_minimum(proven, view, shorter, length):
+            best = max(best, length)
+    return best
 
 
 def _direct_minimum_length(proven, view):
@@ -712,6 +717,11 @@ def _view_index_proven(proven, view, index):
 
 
 def range_proven(proven, view, start, end):
+    return (_range_candidate(proven, view, start, end)
+            and guard_validation.valid_range(proven, view, start, end))
+
+
+def _range_candidate(proven, view, start, end):
     """Whether `view[start..end]` is in range: a fact gives `end <= view.len`, and `start` is 0, `end` or below it."""
     if not proven or end.kind not in {"name", "member"}:
         return False

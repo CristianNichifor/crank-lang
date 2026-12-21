@@ -8,7 +8,8 @@ merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianN
 [#261](https://github.com/CristianNichifor/crank-lang/pull/261) merged as
 `679d3855` and `5ce5d339`. Both passed 34 checks.
 [#262](https://github.com/CristianNichifor/crank-lang/pull/262) merged as
-`e23101f5` after 34 checks passed. The [nightly changes](#nightly)
+`e23101f5` after 34 checks passed. [#263](https://github.com/CristianNichifor/crank-lang/pull/263)
+merged as `5f53196e` after 35 checks passed. The [nightly changes](#nightly)
 have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
@@ -47,15 +48,17 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-This section covers #260 through #262 and newer work on nightly.
+This section covers #260 through #263 and newer work on nightly.
 Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
-has exercised scoped teams on a native runner. Nightly also adds a WASI
-socket grant, POSIX peer polling and two more compiler proof checks.
+has exercised scoped teams on a native runner. Nightly extends the POSIX scheduler to Windows,
+adds guest requests to the WASI adapter and validates more slice proofs.
 
 - [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
   comparisons and literal offsets against the original typed expressions.
-  Nightly also checks fixed-array bounds and `usize +=` overflow proposals
-  against live facts before omitting runtime checks.
+  The validator also checks fixed-array bounds, `usize +=` overflow,
+  slice element indices, minimum lengths and native range endpoints
+  against live facts. It relies on accurate binding identities and on
+  earlier analysis to invalidate facts after mutation.
   [Fault injection tests](../../tests/test_guard_validation.py) verify that
   rejected proposals leave the runtime checks in place. Other analyses still
   have their own proof rules.
@@ -128,7 +131,7 @@ socket grant, POSIX peer polling and two more compiler proof checks.
 - [Typed TCP connections](../reference/net.md) use `--network` on all
   four backends. Hosted Clang and Direct Wasm use the [`env` network
   channel](../../HOST-ABI.md#network-channel) with Node. WASI Preview 1 can
-  [claim one preconnected stream](../../tools/wasi_socket/README.md).
+  [claim one preconnected stream or request one dial or accept](../../tools/wasi_socket/README.md).
   Freestanding Wasm and component builds reject `core:net`.
 - On POSIX and Windows, guests can request a single dial or accept.
   [Ordered TCP batches](../reference/net.md#ordered-batches) keep
@@ -138,8 +141,8 @@ socket grant, POSIX peer polling and two more compiler proof checks.
   can accept up to eight explicitly granted peers in order on an inherited
   POSIX listener or a Windows shared listener. Each client gets a fresh
   guest. With `--parallel-peers`, sessions start after the entire grant
-  list has been admitted. On POSIX, [`--poll-peers`](../../tools/connected_stream/README.md#multiplex-guest-pipes-and-sockets)
-  uses one readiness loop after the same ordered admission. With
+  list has been admitted. On POSIX and Windows, [`--poll-peers`](../../tools/connected_stream/README.md#multiplex-guest-pipes-and-sockets)
+  uses one event loop after the same ordered admission. With
   [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
   the launcher admits up to 32 exact grants as slots become available.
   It runs at most eight guests at once. The first

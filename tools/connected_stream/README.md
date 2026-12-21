@@ -322,8 +322,8 @@ execution follows its usual backend rules.
 
 ### Multiplex guest pipes and sockets
 
-On POSIX, use `--poll-peers` to run a single readiness loop for two to
-eight isolated guests. As with `--parallel-peers`, the supervisor must have
+Use `--poll-peers` to run a single event loop for two to eight isolated
+guests on POSIX or Windows. As with `--parallel-peers`, the supervisor must have
 queued every connection in grant order before any guest can reply.
 
 ```sh
@@ -332,8 +332,18 @@ queued every connection in grant order before any guest can reply.
   --peer 127.0.0.1:9000 --next-peer 127.0.0.1:9001
 ```
 
-[The scheduler](_readiness.py) waits on sockets, nonblocking pipes and
-monotonic timers. Each ready task gets one turn per poll round. Each relay
+On POSIX [the scheduler](_readiness.py) waits on sockets, nonblocking
+pipes and monotonic timers. Each ready task gets one turn per poll round.
+
+On Windows, use CPython 3.11 or newer. Add `--poll-peers` to the
+[shared listener](#share-a-connection-or-listener-on-windows) command
+with at least one `--next-peer`. The [Windows scheduler](_iocp.py) uses
+one asyncio completion port for all admitted Winsock sockets and
+overlapped guest pipes. Each guest continues using synchronous handles.
+Only the launcher sees the completion port. The same mode supports
+standard streams and `--network` on all four backends.
+
+On both platforms each relay
 keeps at most 64 KiB of pending data per direction and suspends the
 corresponding read until that buffer drains. A slow reader therefore
 cannot fill an unbounded host queue. The scheduler covers relay I/O only.
@@ -341,7 +351,7 @@ Compilation, ordered admission, guest startup and filesystem operations
 remain synchronous. Each guest still has a separate process.
 
 Guest exit codes are joined in grant order. A host error, a session or idle
-timeout, SIGINT or SIGTERM cancels the group and reaps unfinished guests.
+timeout or a handled interruption cancels the group and reaps unfinished guests.
 Previously transferred bytes stay delivered. For example, the command
 above cancels both guests if either has no TCP activity for ten seconds.
 Use `--parallel-peers` for independent relay timeouts.
@@ -387,9 +397,9 @@ Guest stdin is a separate pipe.
 For [ordered admission](#accept-in-order), add `--next-peer` for each
 additional client. Share the listener once. The handoff gets one
 `--timeout` budget and each accept gets a fresh budget. Guest compilation
-and waits for a worker slot are outside the accept budget. Both
-`--parallel-peers` and `--peer-workers N` work with a shared listener.
-Choose only one of these flags or omit both for sequential sessions.
+and waits for a worker slot are outside the accept budget.
+`--parallel-peers`, `--poll-peers` and `--peer-workers N` work with a shared listener.
+Choose only one of these flags or omit all three for sequential sessions.
 
 ```python
 import socket
@@ -549,7 +559,7 @@ A completed run returns the guest exit status. Usage errors return 2.
 A refused grant, compilation failure, socket error or timeout returns 1.
 Host diagnostics go to stderr. Guest programs may also return 1 or 2.
 
-The Windows stream relay uses two threads for byte transfer because Winsock cannot poll
+Except with `--poll-peers`, the Windows relay uses two threads because Winsock cannot poll
 anonymous pipes. On timeout the host kills the guest to unblock pipe I/O
 and joins both threads before closing the socket. The TCP waits in those
 threads last at most 200 ms each. Windows rejects `--fd`. POSIX rejects

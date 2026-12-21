@@ -706,7 +706,7 @@ emits today, has files and `poll_oneoff` but no socket that can connect. So:
   them), then moves to WASI 0.2 with the phase D slice; the preview 1 path is deleted
   then.
 - Hosted Wasm uses an [`env` channel](../../HOST-ABI.md#network-channel) for
-  launcher-granted connections. Preview 1 with `--wasi-socket` supports one [preconnected stream](../../HOST-ABI.md#wasi-socket).
+  launcher-granted connections. Preview 1 supports one [preconnected stream](../../HOST-ABI.md#wasi-socket) with `--wasi-socket` or one guest dial or accept with `--wasi-requests`.
   Direct socket resources are proposed for WASI 0.2.
 - WASI 0.3 adds component-model async (`future`, `stream`) (unverified). When it is
   stable, the suspension loop of 3.2 maps a suspending primitive to a component async

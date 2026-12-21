@@ -6,17 +6,24 @@ The two Wasm backends use Node with the [hosted network imports](../../HOST-ABI.
 Freestanding Wasm and component builds reject `core:net` with E209.
 Numeric address parsing through `core:net_address` remains portable.
 
-For a WASI Preview 1 command, build with `--target wasm --wasi --wasi-socket`
-and run with the [Wasmtime socket host](../../tools/wasi_socket/README.md)
+For a WASI Preview 1 command, build with `--target wasm --wasi` and one
+of the flags below. Use the [Wasmtime socket host](../../tools/wasi_socket/README.md)
 or an embedder implementing the [descriptor contract](../../HOST-ABI.md#wasi-socket).
-Only `net.take` can claim this stream. Dial, accept and batch requests fail
-with `NotGranted`. Ordinary `--wasi` builds still reject `core:net` with E209.
+
+| Build flag | Guest call | Wasmtime host grant |
+| --- | --- | --- |
+| `--wasi-socket` | `net.take` | `--connect` or `--connected-fd N`, plus `--peer PEER` |
+| `--wasi-requests` | `net.dial` | `--guest-dial --peer PEER` |
+| `--wasi-requests` | `net.accept_once` | `--guest-listen LOCAL --peer PEER` |
+
+WASI grants cover one connection. Batch requests fail with `NotGranted`.
+Ordinary `--wasi` builds still reject `core:net` with E209.
 
 If a project has a permissions table, allow `network` for the library
 making the calls. The launcher must still grant the connection. For a
 single `net.Connection`, choose one of these calls.
 
-| Call | Launcher grant in addition to `--network` | When TCP setup happens |
+| Call | `crank-stream` grant in addition to `--network` | When TCP setup happens |
 | --- | --- | --- |
 | `net.take(move system)` | A preconnected stream on POSIX or Windows | The host supplies the stream before the guest claims it. |
 | `net.dial(move system, peer)` | `--guest-dial --peer PEER` | The launcher connects after verifying the request. |
@@ -40,8 +47,9 @@ authentication. See the [client and server examples](../../tools/connected_strea
 Missing or mismatched grants and OS permission denial give `NotGranted`.
 The socket attempt has its own `--timeout` budget. Expiry gives `TimedOut`
 and other socket setup failures give `OpenFailed`. The control pipes can
-also report transfer errors. Failed guest setup makes the launcher exit
-with status 1 even if the program handles the error.
+also report transfer errors. Failed guest setup makes `crank-stream` exit
+with status 1 even if the program handles the error. The Wasmtime socket
+host returns the guest exit code when the guest handles an error.
 
 ## Ordered batches
 

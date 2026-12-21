@@ -196,6 +196,79 @@ export extern "C" fn probe_at(i: usize) -> u8 {{ return probe("1234", i) }}
             self.assert_checked(too_far, True)
             self.assertTrue(injected.called)
 
+    def test_substituted_operands_and_deltas_cannot_reach_the_emitters(self):
+        ir = self.program("i + 1 < s.len", "i + 1")
+        self.assert_checked(ir, False)
+        for substitute in (lambda item: (deepcopy(item), 1), lambda item: (item, 0),
+                           lambda item: (item, True), lambda item: (item, 2), lambda item: ()):
+            def propose(proven, view, index):
+                return substitute(index.children[0])
+
+            with patch.object(bounds_facts, "_view_index_proven", side_effect=propose) as injected:
+                self.assert_checked(ir, True)
+                self.assertTrue(injected.called)
+
+    def test_a_forged_element_proof_cannot_ignore_the_bound_or_the_floor(self):
+        for guard, index in (("i <= s.len", "i"), ("i < s.len", "i + 1"), ("i <= s.len", "i - 1")):
+            def propose(proven, view, access):
+                if access.kind == "name":
+                    return access, 0
+                return access.children[0], 1 if access.value == "+" else -1
+
+            with self.subTest(index=index), patch.object(bounds_facts, "_view_index_proven", side_effect=propose):
+                self.assert_checked(self.program(guard, index), True)
+
+    def test_unrelated_views_and_inflated_minima_cannot_discharge_a_check(self):
+        i = expression("name", "i", binding=7)
+        facts = {(1, 7, 0), (("atleast", 3), 1, 0), (("covers", 2), 1, 0),
+                 (("covers", 1), 2, 0), (("covers", 3), 2, 0)}
+        prove = bounds_facts.view_index_proven
+        length = bounds_facts.minimum_view_length
+        self.assertEqual(prove(facts, 3, i), (i, 0))
+        self.assertEqual(length(facts, 3), 3)
+        with patch.object(bounds_facts, "shorter_views", return_value=[1]):
+            self.assertIsNone(prove(facts, 4, i))
+            self.assertEqual(length(facts, 4), 0)
+        with patch.object(bounds_facts, "_direct_minimum_length", return_value=4):
+            self.assertEqual(length(facts, 3), 0)
+            self.assertIsNone(prove(facts, 3, expression("literal", 3)))
+            self.assertIsNone(prove(facts - {(1, 7, 0)} | {(("limit", 4), 7, 0)}, 3, i))
+
+    def test_valid_chains_limits_and_empty_tails_still_remove_checks(self):
+        path = Path(__file__).parent / "pass" / "validated-slice-proofs.crk"
+        code, _ = CBackend(checked(path)).generate()
+        bodies = function_bodies(code, ("descending", "limited", "tail"))
+        self.assertNotIn("uni_index(", bodies["descending"])
+        self.assertNotIn("uni_index(", bodies["limited"])
+        self.assertNotIn("uni_range(", bodies["tail"])
+
+    def test_native_range_checks_reject_unordered_or_unbounded_endpoints(self):
+        source = """fn probe(s: []u8, a: usize, b: usize) -> usize {
+    if b <= s.len { return s[a..b].len }
+    return 0
+}
+fn tail(s: []u8, b: usize) -> usize {
+    if b <= s.len { return s[b..b].len }
+    return 0
+}
+fn prefix(s: []u8, b: usize) -> usize {
+    if 0 < s.len { return s[0..b].len }
+    return 0
+}
+fn main() { print(probe("Hi", 0, 1), tail("Hi", 2), prefix("Hi", 0)) }
+"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "probe.crk"
+            path.write_text(source)
+            ir = checked(path)
+        with patch.object(bounds_facts, "_range_candidate", return_value=True) as injected:
+            code, _ = CBackend(ir).generate()
+            bodies = function_bodies(code, ("probe", "tail", "prefix"))
+            self.assertGreaterEqual(injected.call_count, 3)
+            self.assertIn("uni_range(", bodies["probe"])
+            self.assertNotIn("uni_range(", bodies["tail"])
+            self.assertIn("uni_range(", bodies["prefix"])
+
 
 class ValidatedUseTests(unittest.TestCase):
     def test_bad_array_proposals_cannot_cross_the_endpoint_or_ignore_aliases(self):

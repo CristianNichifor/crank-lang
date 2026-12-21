@@ -4,28 +4,36 @@ import os
 from pathlib import Path
 import sys
 
-from tools.connected_stream.run import endpoint, granted_stream, outbound_stream, peer_grant
+from tools.connected_stream.run import EndpointGrant, endpoint, granted_stream, outbound_stream, peer_grant
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("module", type=Path)
     parser.add_argument("--peer", required=True, help="numeric ADDRESS:PORT or [IPv6]:PORT")
+    parser.add_argument("--timeout", type=float, default=10, help="socket setup deadline in seconds (default 10)")
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument("--connect", action="store_true", help="connect to the exact peer before starting")
     transport.add_argument("--connected-fd", type=int, help="inherited blocking TCP socket (POSIX, fd >= 3)")
+    transport.add_argument("--guest-dial", action="store_true", help="allow net.dial to the exact peer")
+    transport.add_argument("--guest-listen", metavar="LOCAL", help="allow net.accept_once at this numeric endpoint")
     args = parser.parse_args(argv)
+    if not 0 < args.timeout <= 86400:
+        parser.error("--timeout must be positive and at most 86400 seconds")
     if not args.module.is_file():
         parser.error("expected a WASI command module")
     try:
-        policy = peer_grant(args.peer)
-        if args.connect:
-            grant = outbound_stream(endpoint(args.peer), policy, timeout=10)
+        request = args.guest_dial or args.guest_listen is not None
+        if request:
+            grant = EndpointGrant(args.peer, args.guest_listen)
+        elif args.connect:
+            grant = outbound_stream(endpoint(args.peer), peer_grant(args.peer), timeout=args.timeout)
         else:
+            endpoint(args.peer)
             fd = args.connected_fd
             if os.name != "posix" or fd < 3 or not os.get_blocking(fd):
                 parser.error("--connected-fd requires a blocking POSIX socket descriptor >= 3")
-            grant = granted_stream(fd, args.peer, None, timeout=10)
+            grant = granted_stream(fd, args.peer, None, timeout=args.timeout)
         import wasmtime
         from .host import run
     except ImportError as exc:
@@ -33,6 +41,8 @@ def main(argv=None):
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     try:
+        if request:
+            return run(args.module, peer=grant.peer, local=grant.local or None, timeout=args.timeout)
         with grant as stream:
             # Only change the mode of a connection created by this process.
             if args.connect:

@@ -2,6 +2,12 @@
 
 This reference host runs trusted Crank modules with Python Wasmtime 51.
 Use the bindings pinned in [the CI requirements](../../scripts/ci_requirements.txt).
+Both Wasm backends support a preconnected stream or one connection
+requested by the guest. Choose one mode at build time and give the
+host a matching grant when running the command.
+
+## Preconnected stream
+
 From the repository root, build a command that claims one stream with
 `net.take`. Either `direct` or `clang` works.
 
@@ -13,8 +19,7 @@ python3 -m tools.wasi_socket.run outputs/echo/module.wasm --connect --peer 127.0
 Start a TCP listener on that endpoint first. It receives `ready` and a
 newline, then an echo of the bytes it sends. Half-close the listener's
 accepted connection for writing to receive the final `done` line and EOF.
-The host limits connection setup to ten seconds. Transfers are blocking.
-Use a supervising process to limit total runtime.
+Connection setup defaults to ten seconds.
 
 A POSIX supervisor can instead pass an already connected, blocking TCP
 socket with `--connected-fd N --peer ADDRESS:PORT` and `pass_fds=(N,)`.
@@ -24,6 +29,42 @@ modes check the actual remote address against the numeric peer grant.
 IPv6 uses bracketed addresses. There is no name lookup or fallback peer.
 
 The guest sees descriptor 3 regardless of the host descriptor number.
+
+## Guest dial or accept
+
+Build a command with `--wasi --wasi-requests` for `net.dial` or
+`net.accept_once`. The host checks a single request on descriptor 4 before
+opening any connection. The guest cannot change the approved endpoints
+or direction. Preview 1 has no general connect operation. The Crank host
+handles setup, acknowledges it, then transfers data over the same channel.
+These command modules require a host supporting the Crank request protocol.
+
+Save the [client example](../connected_stream/guest-endpoints.md) as
+`client.crk`. Start a service on port 8080 to receive its four bytes, then run
+
+```sh
+./crank build client.crk -o outputs/client --target wasm --wasi --wasi-requests --wasm-backend clang
+python3 -m tools.wasi_socket.run outputs/client/module.wasm --guest-dial --peer 127.0.0.1:8080
+```
+
+For a server using `net.accept_once`, specify the exact listener address
+and the client's permitted **source** address and port. The client must
+bind that source port before connecting. Only the first peer is checked.
+
+```sh
+./crank build server.crk -o outputs/server --target wasm --wasi --wasi-requests --wasm-backend direct
+python3 -m tools.wasi_socket.run outputs/server/module.wasm --guest-listen 127.0.0.1:8080 --peer 127.0.0.1:9000
+```
+
+The runner returns the guest exit code, including when a guest handles
+a setup error. A mismatched request gives `NotGranted`, a setup timeout
+gives `TimedOut` and other setup failures can give `OpenFailed`.
+Use `--timeout SECONDS` for connection setup (default 10, maximum 86400).
+Transfers are blocking. Use a supervising process to limit total runtime.
+
+## Host limits
+
+Neither mode supports batches or simultaneous WASI filesystem access.
 The host supplies the four Preview 1 operations used by Crank's socket
 adapter through the Wasmtime linker. There are no preopened directories.
 Standard input, output and error are inherited separately. This runner

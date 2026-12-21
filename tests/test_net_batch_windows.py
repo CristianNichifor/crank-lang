@@ -117,3 +117,37 @@ class WindowsBatchTests(unittest.TestCase):
         self.connect.assert_called_once()
         with self.assertRaisesRegex(PermissionError, 'consumed'):
             self.batch.serve(self.child, 5)
+
+
+class GuestDirectoryTests(unittest.TestCase):
+    def test_windows_mapping_disappears_after_exit(self):
+        for code in (5, 32, 33, 145):
+            locked = PermissionError('program.exe')
+            locked.winerror = code
+            with self.subTest(code=code), patch.object(run.tempfile, 'TemporaryDirectory') as factory, \
+                    patch.object(run.time, 'sleep') as sleep:
+                cleanup = factory.return_value.cleanup
+                cleanup.side_effect = [locked, locked, None]
+                with self.assertRaisesRegex(TimeoutError, 'batch deadline expired'):
+                    with run.guest_directory():
+                        raise TimeoutError('batch deadline expired')
+                self.assertEqual(cleanup.call_count, 3)
+                self.assertEqual(sleep.call_count, 2)
+
+    def test_persistent_failure_reports_both_errors_without_retrying_session(self):
+        locked = PermissionError('program.exe')
+        locked.winerror = 5
+        with patch.object(run.tempfile, 'TemporaryDirectory') as factory, patch.object(run.time, 'sleep') as sleep:
+            factory.return_value.cleanup.side_effect = locked
+            with self.assertRaisesRegex(OSError, 'batch deadline expired.*program.exe'):
+                with run.guest_directory():
+                    raise TimeoutError('batch deadline expired')
+            self.assertLess(sum(c.args[0] for c in sleep.call_args_list), 1)
+
+    def test_other_errors_fail_immediately(self):
+        with patch.object(run.tempfile, 'TemporaryDirectory') as factory, patch.object(run.time, 'sleep') as sleep:
+            factory.return_value.cleanup.side_effect = OSError('disk error')
+            with self.assertRaisesRegex(OSError, 'disk error'):
+                with run.guest_directory():
+                    pass
+            sleep.assert_not_called()
