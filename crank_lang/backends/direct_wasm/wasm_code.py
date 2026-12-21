@@ -153,14 +153,16 @@ def _decode(code, structural=False):
             elif op == 0xfd and structural:
                 op, position = _vector(code, position)
             elif op == 0xfe and structural:
-                # Private worker notify/wait32 and full-width integer
-                # load/store/add/exchange/compare-exchange only. Every
+                # Private worker notify/wait32 and full-width integer or
+                # byte load/store/add/exchange/compare-exchange. Every
                 # memarg has natural alignment and zero displacement.
                 sub = code[position]
                 if sub in (0x00, 0x01, 0x10, 0x17, 0x1e, 0x41, 0x48):
                     memarg = b'\x02\x00'
                 elif sub in (0x11, 0x18, 0x1f, 0x42, 0x49):
                     memarg = b'\x03\x00'
+                elif sub in (0x12, 0x19, 0x20, 0x43, 0x4a):
+                    memarg = b'\x00\x00'
                 else:
                     raise Unsupported('Unsupported worker atomic instruction')
                 if code[position + 1:position + 3] != memarg:

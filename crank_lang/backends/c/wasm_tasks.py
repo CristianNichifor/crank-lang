@@ -18,7 +18,9 @@ from crank_lang.semantics.function_effects import (
 )
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
-from crank_lang.semantics.task_io import worker_io_groups, worker_io_right, worker_io_site
+from crank_lang.semantics.task_io import (
+    require_worker_network_peers, validate_worker_network, worker_io_groups, worker_io_right, worker_io_site,
+)
 from crank_lang.semantics.task_file_candidates import native_file_read_groups
 
 
@@ -42,11 +44,12 @@ class WasmTaskBackend(CBackend):
     worker_file_io = False
     worker_cancellation = False
     worker_streams = False
+    worker_network = False
 
     def task_file_groups(self, fn):
         if self.worker_file_io:
             return worker_io_groups(fn.children, self.ir, cancellation=self.worker_cancellation,
-                                    streams=self.worker_streams)
+                                    streams=self.worker_streams, network=self.worker_network)
         return super().task_file_groups(fn)
 
     def task_file_wait(self, frames, spawns, deadline=None):
@@ -111,7 +114,7 @@ CANCEL_INTRINSICS = {
 
 
 def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
-             streams=False, cancellation=False, effect_ir=None):
+             streams=False, cancellation=False, network=False, workers=1, effect_ir=None):
     """Restrict the bridge to nonrecursive, allocation-free task groups."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
@@ -119,14 +122,18 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
         raise ValueError('foreign functions, providers and C exports are unsupported')
     uses = HostUses(ir)
     live = uses.reachable(['main'])
+    if network:
+        validate_worker_network(ir, live)
     graph = {}
     spawned, compute = [], []
+    cancellation = cancellation or network
     extended = file_writes or directory_ops or streams or cancellation
     file_io = file_reads or file_writes or directory_ops
     effects = {effect for name in live for effect in uses.direct(name)[0]}
     allowed = {'threads', 'files', 'anywhere'} if file_io else {'threads'}
     if streams: allowed.update(('input', 'output'))
-    if cancellation: allowed.add('clock')
+    if cancellation or network: allowed.add('clock')
+    if network: allowed.add('network')
     if effects - allowed:
         check_worker_host_effects(
             uses, ['main'], effects - allowed,
@@ -135,11 +142,13 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     host_calls = set()
     counts = Counter()
     grouped_report_entries = Counter()
-    if file_io or streams:
-        groups = (partial(worker_io_groups, cancellation=cancellation, streams=streams)
+    if file_io or streams or network:
+        groups = (partial(worker_io_groups, cancellation=cancellation, streams=streams, network=network)
                   if extended else native_file_read_groups)
         for name in live:
             for group in groups(ir.functions[name].children, ir).values():
+                if network:
+                    require_worker_network_peers(group, ir, workers)
                 counts[len(group) - 1] += 1
                 for spawn in group[1:]:
                     identity = id(spawn.children[0])
@@ -212,7 +221,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     def check_type(ty, worker):
         if ty is None or owner_io:
             return
-        if cancellation and ty in (TASK_CANCEL, TIME_CLOCK):
+        if (cancellation or network) and ty in (TASK_CANCEL, TIME_CLOCK):
             return
         if (file_io or streams) and ty.name == 'str':
             return
@@ -234,6 +243,10 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
               and core_module_path(ir.records[ty.name].token) == 'fs'
               and source_name(ir.records[ty.name].value) == 'Kind'):
             return  # fs.kind returns a payload-free metadata tag.
+        elif (network and ty.name in ir.records
+              and core_module_path(ir.records[ty.name].token) == 'net'
+              and source_name(ir.records[ty.name].value) in {'Connection', 'Reader', 'Writer', 'CancelSignal'}):
+            return
         elif ty.name not in NUMBERS and ty.name not in {'bool', 'void'} and not plain_record(ty):
             raise ValueError(f'unsupported task program type {ty}')
 
@@ -256,18 +269,24 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                 intrinsics = IO_INTRINSICS if extended else FILE_INTRINSICS
                 host_intrinsic = (target in intrinsics.get(module, ())
                                   or cancellation and target in CANCEL_INTRINSICS.get(module, ()))
-                clock_intrinsic = (cancellation and fn.attrs.get('compiler_helper')
+                network_intrinsic = network and module == 'net' and target in {
+                    'host_net_take', 'host_net_close', 'host_net_read', 'host_net_write',
+                    'host_net_read_cancel', 'host_net_write_cancel'}
+                clock_intrinsic = ((cancellation or network) and fn.attrs.get('compiler_helper')
                                    and target == '__time_monotonic_ns')
-                builtin = ((file_io or streams) and target == 'view') or (streams and target == 'print')
+                builtin = ((file_io or streams or network) and target == 'view') or (streams and target == 'print')
+                if network and target in {'int.wrapping_add', 'int.wrapping_mul'}:
+                    builtin = True
                 owner_builtin = (owner_io and target in _KNOWN_INTRINSICS
                                  and target not in {'read_stdin', 'allocator_read_file'})
                 if node.attrs.get('indirect') or (
                         target not in live and target != 'fail' and not scalar_add
-                        and not builtin and not host_intrinsic and not owner_builtin and not clock_intrinsic):
+                        and not builtin and not host_intrinsic and not owner_builtin and not clock_intrinsic
+                        and not network_intrinsic):
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if not (owner_io and node.kind in _KNOWN_NODES) and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
-                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant', *({'defer', 'enum', 'enum_tag'} if file_io or streams else set())}:
+                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant', *({'defer', 'enum', 'enum_tag'} if file_io or streams or network else set())}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'), worker)
             pending.extend(expression_children(node))
@@ -285,19 +304,20 @@ def command(*args, timeout=30):
 
 
 def build(checker, output, *, worker_only=True, workers=1, file_reads=False,
-          file_writes=False, directory_ops=False, streams=False, cancellation=False):
+          file_writes=False, directory_ops=False, streams=False, cancellation=False, network=False):
     """Emit the shared module and optionally a matching scalar reference."""
     if type(workers) is not int or not 1 <= workers <= 8:
         raise ValueError('--workers must be between 1 and 8')
     checker.include_tests = False
     backend = WasmTaskBackend(checker)
-    backend.worker_cancellation = cancellation
+    backend.worker_cancellation = cancellation or network
     backend.worker_streams = streams
-    backend.worker_file_io = file_writes or directory_ops or streams or cancellation
-    backend.task_file_pair_experiment = file_reads or file_writes or directory_ops or streams
+    backend.worker_network = network
+    backend.worker_file_io = file_writes or directory_ops or streams or cancellation or network
+    backend.task_file_pair_experiment = file_reads or file_writes or directory_ops or streams or network
     sites = validate(backend.ir, file_reads=file_reads, file_writes=file_writes,
                      directory_ops=directory_ops, streams=streams, cancellation=cancellation,
-                     effect_ir=backend.program)
+                     network=network, workers=workers, effect_ir=backend.program)
     source, _ = backend.generate()
     widths = Counter(map(int, re.findall(r'uni_task_group\(u_task_group_\w+, (\d+),', source)))
     thunks = sum(width * count for width, count in sites.items())

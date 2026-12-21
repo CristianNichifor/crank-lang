@@ -36,20 +36,26 @@ def i32(n):
     return const(n, 'i32')
 
 
-def validate_groups(ir, graph, *, io=False, effect_ir=None):
+def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=None):
     """Use only the groups the loan, effects and eligibility passes approved."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
     if ir.foreign_functions or ir.native_providers or ir.exports or ir.tests:
         raise ValueError('foreign functions, providers, C exports and tests are unsupported')
     live = graph.reachable(['main'])
+    if network:
+        from crank_lang.semantics.task_io import validate_worker_network
+        validate_worker_network(ir, live)
     groups = {}
     grouped_entries = Counter()
     io_spawns = set()
-    if io:
-        from crank_lang.semantics.task_io import worker_io_groups, worker_io_site
+    if io or network:
+        from crank_lang.semantics.task_io import require_worker_network_peers, worker_io_groups, worker_io_site
         for name in live:
-            selected = worker_io_groups(ir.functions[name].children, ir, cancellation=True, streams=True)
+            selected = worker_io_groups(ir.functions[name].children, ir, cancellation=True, streams=io, network=network)
+            if network:
+                for group in selected.values():
+                    require_worker_network_peers(group, ir, workers)
             groups.update(selected)
             grouped_entries.update((name, spawn.token.line, spawn.value)
                                    for group in selected.values() for spawn in group[1:])
@@ -57,6 +63,8 @@ def validate_groups(ir, graph, *, io=False, effect_ir=None):
                          if worker_io_site(spawn, ir)[0] != 'compute')
     effects, spawned, compute = set(), [], []
     io_effects = {'files', 'anywhere', 'input', 'output', 'clock'} if io else set()
+    if network:
+        io_effects.update(('network', 'clock'))
     for name in sorted(live):
         uses, edges = graph.direct(name)
         effects.update(uses)
@@ -97,7 +105,7 @@ def validate_groups(ir, graph, *, io=False, effect_ir=None):
 
     if sum(widths.values()) != len(tasks):
         raise ValueError('all spawned file operations require independent loans and implicit joins')
-    if io:
+    if io or network:
         return {name: index for index, name in enumerate(sorted(set(spawned)), 1)}, widths, groups
 
     def check_type(ty, worker):
@@ -308,12 +316,14 @@ class TaskEmitter(MemoryEmitter):
         if len(cell.children) != 1:
             raise ValueError(f'unsupported worker atomic layout {target}')
         ty = cell.children[0].attrs['type']
-        if ty.name not in WORKER_ATOMICS or self.layout(target).offset('f_value') != 0:
+        narrow = ty.name == 'bool' and self.backend.worker_network
+        if (not narrow and ty.name not in WORKER_ATOMICS) or self.layout(target).offset('f_value') != 0:
             raise ValueError(f'unsupported worker atomic cell {ty}')
         width = value_type(ty)
         wide = int(width == 'i64')
         op = {'load': 0x10, 'store': 0x17, 'wrapping_add': 0x1e, 'swap': 0x41, 'compare_exchange': 0x48}
-        instruction = bytes([0xfe, op[operation] + wide, 2 + wide, 0])
+        instruction = bytes([0xfe, op[operation] + (2 if narrow else wide),
+                             0 if narrow else 2 + wide, 0])
         if operation != 'compare_exchange':
             return local_get(0) + (local_get(1) if operation != 'load' else b'') + instruction
         result = self.layout(self.fn.attrs['return'])
@@ -321,20 +331,23 @@ class TaskEmitter(MemoryEmitter):
         code = local_get(1) + local_get(2) + local_get(3) + instruction + local_set(observed)
         code += local_get(0) + local_get(observed) + local_get(2) + OP[width + '.eq']
         code += memory_op('i32.store8', offset=result.offset('f_swapped'))
-        return code + local_get(0) + local_get(observed) + memory_op(width + '.store', offset=result.offset('f_observed'))
+        store = 'i32.store8' if narrow else width + '.store'
+        return code + local_get(0) + local_get(observed) + memory_op(store, offset=result.offset('f_observed'))
 
 
 class DirectTaskBackend(DirectWasmBackend):
     """Compile the private group ABI only for trusted, admitted programs."""
 
-    def __init__(self, checker, workers, *, io=False):
+    def __init__(self, checker, workers, *, io=False, network=False):
         if type(workers) is not int or not 1 <= workers <= 8:
             raise ValueError('expected 1 to 8 Direct Wasm workers')
         # The dispatch function calls the task bodies after language emission.
         # Keep their indices stable and their complete bodies available.
         super().__init__(checker, inline_calls=False)
         self.workers = workers
-        self.worker_io = io
+        self.worker_io = io or network
+        self.worker_network = network
+        self.worker_file_io = io
 
     def validate(self):
         if self.left_out is not None:
@@ -346,7 +359,7 @@ class DirectTaskBackend(DirectWasmBackend):
         # the selected spawns retain their identities in the emitter.
         ir, graph = (self.ir, HostUses(self.ir)) if self.worker_io else (self.program, self.graph)
         self.worker_targets, self.expected, groups = validate_groups(
-            ir, graph, io=self.worker_io, effect_ir=self.program)
+            ir, graph, io=self.worker_file_io, network=self.worker_network, workers=self.workers, effect_ir=self.program)
         self.io_spawns = {id(spawn): group for group in groups.values() for spawn in group[1:]}
         self.workers = min(self.workers, max(self.expected) - 1)
         self.static_base = (self.workers + 1) * STACK_TOP
@@ -354,7 +367,8 @@ class DirectTaskBackend(DirectWasmBackend):
         super().validate()
         if (not self.memory or self.arena_enabled or self.region_enabled
                 or self.tables or self.dyn_tables or self.identity_global is not None
-                or (not self.worker_io and (self.strings or self.io_calls or self.needs_allocator))):
+                or (not self.worker_io and (self.strings or self.io_calls or self.needs_allocator))
+                or (not self.worker_file_io and self.needs_allocator)):
             raise ValueError('Direct task groups require stack storage only')
         self.begin = self.module.import_function('env', 'begin_group', ('i32',) * 4, 'i32')
         self.join = self.module.import_function('env', 'join_group', (), None)
@@ -466,12 +480,12 @@ class DirectTaskBackend(DirectWasmBackend):
             self.module.define_function(self.drain, ('i32', 'i32'), code)
 
 
-def build(checker, *, workers=1, io=False):
+def build(checker, *, workers=1, io=False, network=False):
     """Return one admitted module and its fixed number of peer pages."""
     if not hasattr(checker, 'exports'):
         checker = copy(checker)
         checker.include_tests = False
-    backend = DirectTaskBackend(checker, workers, io=io)
+    backend = DirectTaskBackend(checker, workers, io=io, network=network)
     binary, _ = backend.generate()
     return binary, backend.workers
 

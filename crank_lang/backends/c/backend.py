@@ -1458,10 +1458,10 @@ class CBackend(NativeBoundsFacts):
             stop = self.env.get(("@read_stop", id(n)))
             if stop: return f"({stop} ? {stop} : {mapped})"
         return mapped
-    def filled_array(self, n, ty):
+    def filled_array(self, n, ty, *, destination=None):
         """A large { repeat value }: the value once, then a loop, which Clang makes a memset where it can."""
         value = self.adapt(self.expr(n.children[0]), self.ty(n.children[0]), ty.elem)
-        name, index = self.fresh(), self.fresh("fill")
+        name, index = destination or self.fresh(), self.fresh("fill")
         self.line(f"{self.ctype(ty)} {name};")
         self.line(f"for (uni_u64 {index} = 0; {index} < {ty.size}ULL; ++{index}) {name}.data[{index}] = {value};")
         return name
@@ -3491,6 +3491,17 @@ class CBackend(NativeBoundsFacts):
                 # Fields are read through the element in place: the shared
                 # slice cannot change during this call, so no copy is needed.
                 self.env[n.value] = self.capture_place(self.place(n.children[0]), ty, n.value, readonly=True)
+                return
+            initializer = n.children[0]
+            if (initializer.kind == "array" and initializer.attrs.get("filled")
+                    and not n.attrs.get("arena_backing_storage") and self.ty(initializer) == ty
+                    and not owns(ty, self.ir.records)):
+                # Construct large repetitions in their final local. Keeping
+                # a second array live can exhaust a fixed worker stack.
+                name = self.fresh(n.value)
+                self.filled_array(initializer, ty, destination=name)
+                self.env[n.value] = name
+                record_binding(n, self.nonnegative_bindings)
                 return
             value = self.borrow(n.children[0]) if ty.name == "slice" else self.expr(n.children[0])
             if n.attrs.get("arena_backing_storage"):
