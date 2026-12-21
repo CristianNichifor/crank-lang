@@ -233,6 +233,9 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     command = [compiler, "-std=gnu11", "-O2" if optimize else "-O1", "-ffreestanding", "-fno-builtin",
                "-nostdlib", "-fno-stack-protector", "-fno-asynchronous-unwind-tables",
                "-Wno-unused-function", "-c", str(cfile), "-o", str(obj)]
+    if platform.system() == "Windows":
+        # Clang otherwise embeds the current time in the COFF header.
+        command.insert(-3, "-mno-incremental-linker-compatible")
     if platform.machine().lower() in {"aarch64", "arm64"}:
         # Outline atomics call libgcc helpers (__aarch64_ldadd4_acq_rel), which a freestanding object may not reach.
         command.insert(-3, "-mno-outline-atomics")

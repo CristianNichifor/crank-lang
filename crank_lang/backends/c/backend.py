@@ -5032,6 +5032,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # Explicit LTO already selects a linker, including lld-link for COFF.
     driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
+    if native == COFF and not foreign_objects and not libraries:
+        # Keep the linker's default source root out of the PDB and PE GUID.
+        link_options.append("-Wl,/pdbsourcepath:.")
     # After the objects that need them, in command-line order.
     library_options = native.library_options(libraries)
     if getattr(emitter, "uses_random", False):
@@ -5121,8 +5124,16 @@ def _link_reusing(command, output, *, reusable, published=None):
     link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            compiler_process.run(command, check=True, capture_output=True, text=True,
-                                 timeout=COMPILER_SECONDS, env=link_env)
+            invocation, cwd = command, None
+            if native == COFF and "-Wl,/pdbsourcepath:." in command:
+                # The PDB includes link arguments, even with /pdbaltpath.
+                # Relative generated names keep the staging root out of both
+                # PDB bytes and their identifier embedded in the executable.
+                from crank_lang.backends.c.native_build import coff_published_command
+                invocation = coff_published_command(command, output, Path("."))
+                cwd = output
+            compiler_process.run(invocation, check=True, capture_output=True, text=True,
+                                 timeout=COMPILER_SECONDS, env=link_env, cwd=cwd)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     environment = {name: os.environ.get(name) for name in TOOL_ENV}

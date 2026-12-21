@@ -14,6 +14,8 @@ from crank_lang.backends.c.native_build import MACHO
 from crank_lang.frontend.modules import compile_path
 from tests.test_stable_c_names import PROGRAM, write
 
+EXE = native_build.host_target().program_name
+LTO_LINKER = "lld-link" if native_build.host_target() == native_build.COFF else "ld.lld"
 LIBRARY = {'lib.crk': 'import part.{twice}\nexport extern "C" fn four(n: i32) -> i32 { return twice(twice(n)) }\n',
            'part.crk': 'pub fn twice(n: i32) -> i32 { return n + n }\n'}
 # The names change the order of the source paths: "a" sorts before the shipped modules, "zz" after them.
@@ -35,7 +37,7 @@ class ReproducibleBuilds(unittest.TestCase):
             self.assertEqual(diagnostics, [])
             build(checker, output, **options)
         return {name: (output / name).read_bytes()
-                for name in ("program", "module.so", "module.wasm", "module.o", "libmodule.a", "module.c")
+                for name in (EXE, "module.so", "module.wasm", "module.o", "libmodule.a", "module.c")
                 if (output / name).exists()}
 
     def both(self, files, entry, **options):
@@ -45,7 +47,7 @@ class ReproducibleBuilds(unittest.TestCase):
             folder = self.root / name
             write(folder / "source", files)
             found.append(self.build(folder / "source" / entry, folder / "out", folder / "shell",
-                                    path=f":/unused/{index}", **options))
+                                    path=os.pathsep + str(self.root / "unused" / str(index)), **options))
         self.assertEqual(*map(sorted, found))
         return found
 
@@ -98,7 +100,34 @@ class ReproducibleBuilds(unittest.TestCase):
                     self.assertIn("missing", failed.stderr)
                     self.assertFalse(dest.exists())
 
+    def check_coff_symbols(self, change_time):
+        # Mach-O's -oso_prefix can remove a path prefix but cannot restore a
+        # Windows drive letter. Check the equivalent PE and PDB pair instead.
+        results = []
+        for i, folder in enumerate(FOLDERS):
+            root = self.root / folder
+            obj = root / ".native-cache" / "entry.o"
+            obj.parent.mkdir(parents=True)
+            subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", "-g", "-ffile-compilation-dir=.",
+                            "-mno-incremental-linker-compatible", "-x", "c", "-", "-c", "-o", "entry.o"],
+                           input="int entry(void) { return 7; }", cwd=obj.parent, text=True, check=True, timeout=30)
+            stamp = 1_500_000_000 + (i * 1000 if change_time else 0)
+            os.utime(obj, (stamp, stamp))
+            image = root / "program.exe"
+            command = ["clang", "--target=x86_64-pc-windows-msvc", *native_build.COFF.link_options(), "-g",
+                       "-Wl,/nodefaultlib,/entry:entry,/subsystem:console", "-Wl,/pdbsourcepath:.",
+                       str(obj), "-o", str(image)]
+            _link_reusing(command, root, reusable=True)
+            data, symbols = image.read_bytes(), image.with_suffix(".pdb").read_bytes()
+            self.assertIn(b"program.pdb\0", data)
+            self.assertIn(b"entry.o", symbols)
+            self.assertNotIn(os.fsencode(root), symbols)
+            results.append((data, symbols))
+        self.assertEqual(*results)
+
     def test_macho_debug_map_names_published_objects_even_on_the_first_link(self):
+        if native_build.host_target() == native_build.COFF:
+            return self.check_coff_symbols(False)
         driver = self.macho_driver()
         published = self.root / "published, library"
         staging = self.root / "temporary, build"
@@ -128,6 +157,8 @@ class ReproducibleBuilds(unittest.TestCase):
         self.assertEqual(link([cached, final]), first)
 
     def test_macho_link_ignores_object_modification_times(self):
+        if native_build.host_target() == native_build.COFF:
+            return self.check_coff_symbols(True)
         driver = self.macho_driver()
         published = self.root / "published, library"
         staging = self.root / "temporary, build"
@@ -208,17 +239,17 @@ class ReproducibleBuilds(unittest.TestCase):
         self.assertIn("missing", unresolved.stderr)
 
     def test_one_unit(self):
-        self.assert_same(["program", "module.so"], PROGRAM, "app/main.crk", target="native", optimize=True,
+        self.assert_same([EXE, "module.so"], PROGRAM, "app/main.crk", target="native", optimize=True,
                          native_lto="none", native_artifact="both")
 
-    @unittest.skipUnless(shutil.which("ld.lld"), "ld.lld required")
+    @unittest.skipUnless(shutil.which(LTO_LINKER), f"{LTO_LINKER} required")
     def test_thin_lto(self):
-        self.assert_same(["program", "module.so"], PROGRAM, "app/main.crk", target="native", optimize=True,
+        self.assert_same([EXE, "module.so"], PROGRAM, "app/main.crk", target="native", optimize=True,
                          native_lto="thin", native_artifact="both")
 
-    @unittest.skipUnless(shutil.which("ld.lld"), "ld.lld required")
+    @unittest.skipUnless(shutil.which(LTO_LINKER), f"{LTO_LINKER} required")
     def test_full_lto(self):
-        self.assert_same(["program"], PROGRAM, "app/main.crk", target="native", optimize=True,
+        self.assert_same([EXE], PROGRAM, "app/main.crk", target="native", optimize=True,
                          native_lto="full", native_artifact="exe")
 
     def test_clang_wasm(self):
@@ -236,7 +267,7 @@ class ReproducibleBuilds(unittest.TestCase):
 
     def test_units_without_reports(self):
         # Several units at -O0. A build that reports traps names the source, see below.
-        self.assert_same(["program", "module.so"], PROGRAM, "app/main.crk", target="native",
+        self.assert_same([EXE, "module.so"], PROGRAM, "app/main.crk", target="native",
                          native_artifact="both", trap_reports=False)
 
     def test_debug_files_name_the_source_folder_only(self):
@@ -244,11 +275,18 @@ class ReproducibleBuilds(unittest.TestCase):
         write(self.root / "source", PROGRAM)
         found = [self.build(self.root / "source/app/main.crk", self.root / name / "out", self.root / name / "shell",
                             target="both", native_artifact="both") for name in FOLDERS]
-        self.assertEqual(sorted(found[0]), ["module.c", "module.so", "module.wasm", "program"])
+        self.assertEqual(sorted(found[0]), ["module.c", "module.so", "module.wasm", EXE])
         for name, data in found[0].items():
             self.assertEqual(data, found[1][name], name + " depends on the output or the working folder")
-            self.assertIn(str(self.root / "source/app/main.crk").encode(), data)
-            self.assertNotIn(str(self.root / "a").encode(), data)
+            # Generated C escapes backslashes as octal. Linked artifacts
+            # contain the decoded path bytes.
+            source = str(self.root / "source/app/main.crk")
+            output = str(self.root / "a")
+            if name == "module.c":
+                source = source.replace("\\", r"\134")
+                output = output.replace("\\", r"\134")
+            self.assertIn(source.encode(), data)
+            self.assertNotIn(output.encode(), data)
 
     def test_another_working_folder_reuses_every_object(self):
         write(self.root, PROGRAM)
