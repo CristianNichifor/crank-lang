@@ -2,6 +2,7 @@ module core.work
 
 import "base:atomic"
 import "base:cleanup"
+import "core:option"
 
 // The low 32 bits count claimed indices. Setting bit 32 closes admission
 // without losing the exact prefix length, even when count is the largest u32.
@@ -13,7 +14,39 @@ pub type Batch {
 
 pub type Chunk { start: u32, end: u32 }
 
-pub error Error { ZeroGrain = "batch grain must be positive" }
+pub error Error {
+    ZeroGrain = "batch grain must be positive",
+    ResultCountMismatch = "result slot count must match the input count",
+}
+
+/// A caller-owned slot for one input. Workers write one terminal outcome.
+pub enum Result(comptime E: Type, comptime T: Type) { Unstarted, Completed(T), Failed(E) }
+
+pub type Failure(comptime E: Type) { index: usize, reason: E }
+
+/// Validate before resetting the slots. Call before lending results to workers.
+export fn result_batch(comptime E: Type, comptime T: Type, count: u32, grain: u32, slots: mut []Result(E, T)) -> Error!Batch {
+    let plan = try batch(count, grain)
+    if slots.len != (count as usize) { fail Error.ResultCountMismatch }
+    for i in 0..slots.len {
+        slots[i] = Result(E, T).Unstarted
+    }
+    return move plan
+}
+
+/// Select the first typed failure in input order after all workers join.
+export fn first_failure(comptime E: Type, comptime T: Type, slots: []Result(E, T)) -> option.Option(Failure(E)) {
+    for index in 0..slots.len {
+        match borrow slots[index] {
+            Result.Unstarted {}
+            Result.Completed(_) {}
+            Result.Failed(reason) {
+                return option.Option(Failure(E)).Some(Failure(E) { index, reason })
+            }
+        }
+    }
+    return option.Option(Failure(E)).None
+}
 
 export fn batch(count: u32, grain: u32) -> Error!Batch {
     if grain == 0 { fail Error.ZeroGrain }

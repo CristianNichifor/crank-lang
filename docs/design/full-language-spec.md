@@ -41,10 +41,12 @@ spawns named workers, joins them and recovers the team. The
 caller-owned ordered output. A worker borrows the batch and its own output
 slice. The task scope supplies execution authority.
 
-**Remaining distinction.** A task failure is reported in spawn order under
-`join_all`. Ordering failures by input index within a chunk requires
-caller-owned result slots. The library does not automatically initialize
-unstarted slots or select an error across those slots.
+**Ordering by input.** Callers can prepare a batch and reset one slot per
+input with `work.result_batch`. Each `work.Result(E, T)` distinguishes
+unstarted work, a completed value and a typed failure. After joining the
+workers, `work.first_failure` selects the lowest failed input index and
+returns its typed error. Unhandled task failures still follow the scope's
+spawn order.
 
 **Target behavior for the full batch API**
 
@@ -204,6 +206,43 @@ declarations, trait slots and unsupported generic forms until their calling
 and substitution rules are specified. If an annotated concrete implementation
 is reached indirectly, preserve its checks inside the implementation.
 
+### Ordinary-syntax runtime prototype
+
+The [ordinary Crank fixture](../../tests/fixtures/contract-predicates.crk)
+asserts an unsigned slice bound and a signed lower bound at entry. It uses
+`try` to call a helper with deferred cleanup, binds its successful result
+once, and then asserts the result predicate before returning. The helper
+has multiple successful returns, so this layout gives them one shared
+assertion and error handling stays explicit. A recoverable byte lookup in
+the same fixture returns a typed error for an invalid index.
+
+The [differential tests](../../tests/test_contract_predicates.py) compare
+traces and source-positioned diagnostics in the interpreter, native C,
+Clang Wasm and Direct Wasm. They cover these observations.
+
+| Input or exit | Expected observation |
+| --- | --- |
+| Empty input, first invalid index, negative signed input | Argument expressions run once in order. Entry fails with R010 before the body runs. |
+| Last valid index, successful early return | The body computes the result once, completes cleanup and publishes the checked value. |
+| Maximum valid signed result, then signed overflow | The maximum publishes successfully. The next input traps with R002 at the addition and abandons deferred cleanup. |
+| Successful early return with a false result predicate | Body cleanup runs, then the success assertion traps with R010 before publication. |
+| Typed error | Body cleanup runs and the caller sees the exact error. The success assertion is bypassed. |
+| Access with no enforcing guard | The first invalid index traps with R004. |
+
+Release tests exercise false entry and success predicates on each compiled
+backend. A separate generated-code comparison removes the ordinary entry
+guard from the same two-slice loop and sees one retained destination check
+in C and Direct Wasm. With the guard present both emitters remove it.
+Run the fixture with
+`./crank test tests/fixtures/contract-predicates.crk --backend all`
+and the differential cases with
+`python3 -m unittest discover -s tests -p test_contract_predicates.py`.
+
+The fixture uses existing assertions, typed errors, and a helper whose
+cleanup completes before success is checked. These cases are expressible
+with ordinary syntax. A signature spelling would still need evidence
+from a real API for a meaningful clarity or performance benefit.
+
 ### Effect limits
 
 **Current implementation.** [Module API output](../guides/module-api.md)
@@ -282,8 +321,12 @@ when testing zero runtime cost.
 **Current implementation.** [Compiler verification](../guides/compiler-guide.md)
 with `crank build --verify-ir` checks call targets, task joins, cleanup
 insertion, slab proofs and selected backend rewrites. The table below
-defines the broader target. Full cleanup coverage on every exit edge and
-independent validation of backend bounds elision remain open.
+defines the broader target. C and Direct Wasm compare structured exit
+actions with the live scope state, including early returns and typed
+failure propagation. Both emitters audit tracked bounds facts at writes
+and guard fall-throughs and recheck slice indices against live facts before
+omitting checks. Independent ownership replay, full bounds provenance and
+backend-specific check elimination remain open.
 
 Current [lowering](../../crank_lang/ir/ir.py) already invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory

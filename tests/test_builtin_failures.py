@@ -174,6 +174,11 @@ class Reach:
         else: target = self.value(callee, env, function)
         if not inspect.isfunction(target) or ROOT / "crank_lang" not in Path(target.__code__.co_filename).parents: return
         target = inspect.unwrap(target)
+        # Exit verification can stop compilation with I001. Its invariant
+        # descriptions are never emitted as guest failure values. Keep
+        # walking the caller and the actual cleanup emission in both modes.
+        if target.__module__ == "crank_lang.ir.exit_verify":
+            return
         try: arguments = inspect.signature(target).bind(*([None] if isinstance(callee, ast.Attribute) else []), *node.args,
                                                         **{keyword.arg: keyword.value for keyword in node.keywords if keyword.arg})
         except TypeError: arguments = None  # a starred argument

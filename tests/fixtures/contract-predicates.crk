@@ -1,0 +1,70 @@
+error ProbeError { Refused, OutOfBounds }
+
+fn successor(base: i32) -> i32 {
+    print("compute")
+    return base + 1
+}
+
+fn evaluate(byte: u8, base: i32, mode: i32) -> ProbeError!i32 {
+    print("body", byte)
+    defer print("body cleanup")
+    if mode == 1 { fail ProbeError.Refused }
+    if mode == 2 { return base }
+    if mode == 3 { return successor(base) }
+    print("fallthrough")
+    return successor(base)
+}
+
+fn checked(bytes: []u8, at: usize, base: i32, mode: i32) -> ProbeError!i32 {
+    assert(at < bytes.len and base >= 0)
+    // The helper computes the value and completes its cleanup before
+    // returning here. A typed error propagates before the success check.
+    let result = try evaluate(bytes[at], base, mode)
+    assert(result > base)
+    return result
+}
+
+fn recoverable_byte(bytes: []u8, at: usize) -> ProbeError!u8 {
+    if at >= bytes.len { fail ProbeError.OutOfBounds }
+    return bytes[at]
+}
+
+fn unguarded_byte(bytes: []u8, at: usize) -> u8 {
+    return bytes[at]
+}
+
+fn record_index(at: usize) -> usize {
+    print("index", at)
+    return at
+}
+
+fn record_base(base: i32) -> i32 {
+    print("base", base)
+    return base
+}
+
+fn trace(bytes: []u8, at: usize, base: i32, mode: i32) {
+    defer print("caller cleanup")
+    let result = checked(bytes, record_index(at), record_base(base), mode) catch |why| {
+        assert(why == ProbeError.Refused)
+        print("typed error")
+        return
+    }
+    print("published", result)
+}
+
+test "ordinary entry and successful early return" {
+    let last = checked("AB", 1, 0, 3) catch 0
+    assert_equal(last, 1)
+    let regular = checked("AB", 0, 2147483646, 0) catch 0
+    assert_equal(regular, 2147483647)
+}
+
+test "recoverable boundary keeps its typed error" {
+    let value = recoverable_byte("", 0) catch |why| {
+        assert(why == ProbeError.OutOfBounds)
+        return
+    }
+    print(value)
+    assert(false)
+}

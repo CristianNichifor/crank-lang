@@ -6,10 +6,12 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.direct_wasm import direct_wasm_memory
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.frontend.frontend import BOOL, Node, Ty
-from crank_lang.ir import bounds_facts
+from crank_lang.ir import bounds_facts, pass_verify
 from crank_lang.ir.guard_validation import valid_comparison, valid_offset
+from crank_lang.ir.ir_verify import IRInvariantError
 from crank_lang.tooling.bounds_report import _sites
 from tools.checks.conformance import checked
 from test_native_bounds_facts import function_bodies
@@ -409,3 +411,98 @@ export extern "C" fn probe_at(i: usize) -> u8 { return probe(i) }
             self.assertIn("uni_index(", c)
             self.assertIn(b"R002", binary)
             self.assertIn(b"R004", binary)
+
+
+class BoundsAuditTests(unittest.TestCase):
+    @staticmethod
+    def transition_program(exit_statement, update):
+        source = f"""fn probe(s: []u8, start: usize) -> u8 {{
+    mut i = start
+    while i > s.len {{ break }}
+    if i >= s.len {{ {exit_statement} }}
+    {update}
+    return s[i]
+}}
+export extern "C" fn probe_at(i: usize) -> u8 {{ return probe("1234", i) }}
+"""
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "transition.crk"
+            path.write_text(source)
+            return checked(path)
+
+    def test_backend_bounds_audit_rejects_a_retained_fact_after_assignment(self):
+        ir = self.transition_program("return 0", "i += 4")
+        for backend, target in ((CBackend, "native"), (DirectWasmBackend, "direct-wasm")):
+            with self.subTest(target=target), pass_verify.verification(target):
+                backend(ir).generate()
+                with patch.object(bounds_facts, "fact_survives", return_value=True), \
+                     patch.object(direct_wasm_memory, "fact_survives", return_value=True), \
+                     self.assertRaises(IRInvariantError) as error:
+                    backend(ir).generate()
+                self.assertIn("bounds fact retention", error.exception.diagnostic.message)
+                self.assertIn("function probe", error.exception.diagnostic.message)
+                self.assertEqual(error.exception.diagnostic.token.line, 5)
+
+    def test_backend_bounds_audit_rejects_removing_an_enforcing_exit(self):
+        ir = self.transition_program("i += 1", "")
+        original = bounds_facts.facts_after_statement
+
+        def assume_exit(node, kept, views, remaining, written):
+            if node.kind == "if" and not node.attrs.get("match_scope"):
+                return kept | bounds_facts.bound_facts(node.children[0], views, remaining, holds=False)
+            return original(node, kept, views, remaining, written)
+
+        for backend, target in ((CBackend, "native"), (DirectWasmBackend, "direct-wasm")):
+            with self.subTest(target=target), pass_verify.verification(target):
+                backend(ir).generate()
+                with patch.object(bounds_facts, "facts_after_statement", side_effect=assume_exit), \
+                     patch.object(direct_wasm_memory, "facts_after_statement", side_effect=assume_exit), \
+                     self.assertRaises(IRInvariantError) as error:
+                    backend(ir).generate()
+                self.assertIn("bounds guard dominance", error.exception.diagnostic.message)
+                self.assertIn("function probe", error.exception.diagnostic.message)
+                self.assertEqual(error.exception.diagnostic.token.line, 4)
+
+    def test_backend_bounds_audit_rejects_an_unsupported_unchecked_access(self):
+        ir = InjectedProofTests.program("i <= s.len", "i")
+
+        def unchecked(_proven, _view, index):
+            return index, 0
+
+        for backend, target in ((CBackend, "native"), (DirectWasmBackend, "direct-wasm")):
+            with self.subTest(target=target), pass_verify.verification(target):
+                backend(ir).generate()
+                with patch.object(bounds_facts, "view_index_proven", side_effect=unchecked), \
+                     patch.object(direct_wasm_memory, "view_index_proven", side_effect=unchecked), \
+                     self.assertRaises(IRInvariantError) as error:
+                    backend(ir).generate()
+                self.assertIn("bounds element validation", error.exception.diagnostic.message)
+                self.assertEqual(error.exception.diagnostic.token.line, 2)
+
+    def test_backend_bounds_audit_rechecks_the_enforcing_comparison(self):
+        ir = self.transition_program("return 0", "")
+        original = bounds_facts.facts_after_statement
+
+        def tighten(node, kept, *args):
+            derived = original(node, kept, *args)
+            if node.kind == "if" and not node.attrs.get("match_scope"):
+                return kept | {(view, index, slack + 1) for view, index, slack in derived - kept}
+            return derived
+
+        for backend, target in ((CBackend, "native"), (DirectWasmBackend, "direct-wasm")):
+            with self.subTest(target=target), pass_verify.verification(target):
+                with patch.object(bounds_facts, "facts_after_statement", side_effect=tighten), \
+                     patch.object(direct_wasm_memory, "facts_after_statement", side_effect=tighten), \
+                     self.assertRaises(IRInvariantError) as error:
+                    backend(ir).generate()
+                self.assertIn("bounds guard validation", error.exception.diagnostic.message)
+                self.assertEqual(error.exception.diagnostic.token.line, 4)
+
+    def test_bounds_verification_leaves_emission_unchanged(self):
+        fixture = Path(__file__).parent / "pass" / "stable-length-guards.crk"
+        ir = checked(fixture)
+        for backend, target in ((CBackend, "native"), (DirectWasmBackend, "direct-wasm")):
+            with self.subTest(target=target):
+                plain = backend(ir).generate()[0]
+                with pass_verify.verification(target):
+                    self.assertEqual(backend(ir).generate()[0], plain)

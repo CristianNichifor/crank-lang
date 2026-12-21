@@ -18,7 +18,7 @@ matched by spelling across the file except the top-level type fallback below.
 
 SemanticSession is not used here: it stores only successful lowered IR and
 reports only the first diagnostic, while an editor needs every checker
-diagnostic and no lowering.
+diagnostic. Function hover and signature help request lowered effects lazily.
 
 Positions are offsets into Python strings (code points) internally and are
 converted at the protocol edge to the negotiated encoding: UTF-16 (the LSP
@@ -273,6 +273,7 @@ class SymbolIndex:
         self.variant_sites = set()   # declaration sites of enum variants
         self.shorthand = set()       # spans of record fields written "name" for "name: name"
         self.closures = {}           # span of the fn of a closure literal -> its whole signature
+        self.functions = {}          # concrete function declaration site -> checked name
         self._resolved = {}
         self._after_colon = {}       # resolved path -> _colon_values
 
@@ -472,13 +473,35 @@ class OverlayLoader(ModuleLoader):
 
 
 class Analysis:
-    def __init__(self, sources, program, index, grouped):
+    def __init__(self, sources, program, index, grouped, *, checker=None, ir=None):
         self.sources = sources        # resolved path -> analysed text
         self.program = program        # resolved module tree, or None after a fault
         self.index = index            # SymbolIndex
         self.grouped = grouped        # resolved path -> [checker diagnostics]
 
         self._line_indexes = {}       # built on demand for this analysis's source texts
+        self._effect_checker, self._effect_ir = checker, ir
+        self._effects = None if checker is not None or ir is not None else {}
+
+    def effect_documentation(self, site):
+        name = self.index.functions.get(site)
+        if name is None:
+            return None
+        if self._effects is None:
+            from crank_lang.ir.ir import lower
+            from crank_lang.semantics.function_effects import compute_function_effects
+            checker, ir = self._effect_checker, self._effect_ir
+            self._effect_checker = self._effect_ir = None
+            try:
+                self._effects = compute_function_effects(ir if ir is not None else lower(checker), origins=False)
+            except (Fault, RecursionError):
+                self._effects = {}  # The ordinary signature is still available.
+        summary = self._effects.get(name)
+        if summary is None:
+            return None
+        from crank_lang.semantics.function_effects import effect_names
+        names = ", ".join(effect_names(summary)) or "none tracked"
+        return f"Inferred effects: {names}"
 
     def line_index(self, path):
         lines = self._line_indexes.get(path)
@@ -510,16 +533,18 @@ class Server:
         sources = {}
         index = SymbolIndex(sources)
         program, found = None, []
+        checker = ir = None
         try:
             program = loader.discover(path)
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
             checker, found = loader.check(program, index_sink=index)
             if loader.permissions is not None and not found:
                 from crank_lang.ir.ir import lower
-                lower(checker)  # The permission check runs on the lowered program.
+                ir = lower(checker)  # The permission check runs on the lowered program.
         except Fault as fault:
             found = [fault.diagnostic]
         except RecursionError:
+            checker = None
             found = []
         sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
         for files in loader.target_files.values():  # E299 can stand in a file for another target
@@ -531,7 +556,9 @@ class Server:
         for diagnostic in found:
             target = str(Path(diagnostic.token.file).resolve()) if diagnostic.token.file else path
             grouped.setdefault(target, []).append(diagnostic)
-        analysis = Analysis(sources, program, index, grouped)
+        if found or not remember:
+            checker = ir = None
+        analysis = Analysis(sources, program, index, grouped, checker=checker if ir is None else None, ir=ir)
         if remember:
             self.analyses[path] = analysis
             if program is not None:
@@ -548,6 +575,9 @@ class Server:
             if site is not None:
                 hover = signature(node) if node.kind == "fn" else _outline(node)
                 index.add(site, hover, site)
+                if (node.kind == "fn" and not node.attrs.get("foreign")
+                        and not any(param.attrs.get("comptime") for param in node.attrs["params"])):
+                    index.functions[site] = node.value
             if node.kind == "enum" and site is not None:
                 for variant in node.children:
                     variant_site = index.site(variant.token, variant.value) if variant.value else None
@@ -855,6 +885,7 @@ class Server:
             name_end -= 1
         found = analysis.index.at(path, name_end - 1) if name_end > 0 else None
         label = found[2] if found is not None and found[2].startswith("fn ") else None
+        effects = analysis.effect_documentation(found[3]) if label is not None else None
         if label is None:
             # Mid-edit the buffer rarely parses; use the last analysis that did.
             name = re.search(r"[A-Za-z_][A-Za-z0-9_]*$", source[:name_end])
@@ -875,7 +906,10 @@ class Server:
                 start = position + 2
                 if c == ")":
                     break
-        return {"signatures": [{"label": label, "parameters": parameters}],
+        entry = {"label": label, "parameters": parameters}
+        if effects is not None:
+            entry["documentation"] = {"kind": "plaintext", "value": effects}
+        return {"signatures": [entry],
                 "activeSignature": 0, "activeParameter": min(commas, max(len(parameters) - 1, 0))}
 
     def completion(self, params):
@@ -1072,7 +1106,11 @@ class Server:
                 return None
             found = (declared[1][0], declared[1][1], target[2], declared[0])
         lines = self.lines_of(analysis, path)
-        return {"contents": {"kind": "markdown", "value": f"```crank\n{found[2]}\n```"},
+        value = f"```crank\n{found[2]}\n```"
+        effects = analysis.effect_documentation(found[3]) if found[2].startswith("fn ") else None
+        if effects is not None:
+            value += "\n\n" + effects
+        return {"contents": {"kind": "markdown", "value": value},
                 "range": {"start": lines.position(found[0], self.encoding),
                           "end": lines.position(found[1], self.encoding)}}
 

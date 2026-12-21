@@ -53,7 +53,14 @@ for the scope of each criterion.
 
 ## Nightly
 
-[Candidate #268](https://github.com/CristianNichifor/crank-lang/pull/268)
+[Merged #269](https://github.com/CristianNichifor/crank-lang/pull/269)
+adds [scoped team reuse](../reference/work.md#reusing-a-scoped-team),
+[preconnected worker TCP](../reference/wasm-workers.md#preconnected-tcp-for-node-workers)
+and opt-in Windows directory grants. Direct suspension of exact transfers
+on native grant tables is a separate follow-up. It applies to eligible
+groups of direct calls and does not generalize to blocking foreign calls.
+
+[Merged #268](https://github.com/CristianNichifor/crank-lang/pull/268)
 adds Windows worker file reads, TCP half cancellation, WASI request ordering,
 shared slice results in borrowed dispatch, inline debugger frames and native
 four-lane floating-point extrema. The following history covers merged work.

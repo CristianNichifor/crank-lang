@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from crank_lang.frontend.frontend import TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, core_module_path
+from crank_lang.frontend.frontend import TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, TIME_INSTANT, core_module_path
 from crank_lang.frontend.traits import source_name
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.task_file_candidates import (
@@ -23,7 +23,8 @@ _NETWORK = _NETWORK_HALF_READS | _NETWORK_HALF_WRITES | _NETWORK_SINGLE | {
 _WORKER_NETWORK = _NETWORK | {"net.read_exact_cancellable", "net.write_all_cancellable"}
 NETWORK_GRANT_STEPS = {"net.try_read_grant", "net.try_write_grant"}
 _NETWORK_GRANT_WAIT = "net.wait_grants_interruptible"
-_NETWORK_GRANT_OPERATIONS = NETWORK_GRANT_STEPS | {_NETWORK_GRANT_WAIT}
+NETWORK_GRANT_SUSPENDING = {"net.read_exact_grant_suspending", "net.write_all_grant_suspending"}
+_NETWORK_GRANT_OPERATIONS = NETWORK_GRANT_STEPS | NETWORK_GRANT_SUSPENDING | {_NETWORK_GRANT_WAIT}
 _METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
 
@@ -56,10 +57,11 @@ def _network_spawn(spawn, ir, operation):
     if ("task_parallel" in spawn.attrs
             or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int):
         return None
-    interruptible = operation.endswith("_interruptible")
+    suspending = operation in NETWORK_GRANT_SUSPENDING
+    interruptible = operation.endswith("_interruptible") or suspending
     cancellable = operation.endswith("_cancellable")
     payload_count = 2 if operation in _NETWORK_SINGLE | NETWORK_GRANT_STEPS else 3
-    control_count = 2 if interruptible else int(cancellable)
+    control_count = 3 if suspending else 2 if interruptible else int(cancellable)
     if len(args) != payload_count + control_count: return None
     writes = operation.startswith("net.write") or operation == "net.try_write_grant"
     payload = args[:payload_count]
@@ -89,6 +91,10 @@ def _network_spawn(spawn, ir, operation):
         return None
     if interruptible:
         shared.update(clock_roots)
+    if suspending:
+        deadline = _capture_roots(args[5], ir)
+        if deadline is None or args[5].attrs.get("resolved") != TIME_INSTANT: return None
+        shared.update(deadline)
     if cancellable:
         cancel = _cancel_capture(args[3], ir)
         if cancel is None: return None
@@ -348,8 +354,13 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         if network_count != 2 or not (directions & _NETWORK_HALF_READS and directions & _NETWORK_HALF_WRITES):
             return None
     grant_ops = [operation for operation in operations if operation in _NETWORK_GRANT_OPERATIONS]
-    if grant_ops and (windows_files or network_count or grant_ops.count(_NETWORK_GRANT_WAIT) > 1):
+    if grant_ops and (network_count or grant_ops.count(_NETWORK_GRANT_WAIT) > 1):
         return None
+    if any(operation in NETWORK_GRANT_SUSPENDING for operation in operations):
+        # The round dispatcher must finish every runnable task before polling.
+        # Only suspended grant frames and finite sibling work may enter it.
+        allowed = NETWORK_GRANT_SUSPENDING | NETWORK_GRANT_STEPS | {"compute"}
+        if any(operation not in allowed for operation in operations): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
     if network_count or stream_count or grant_ops:
@@ -375,7 +386,7 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     for spawn, operation in zip(group[1:], operations, strict=True):
         if operation == _NETWORK_GRANT_WAIT:
             access = _network_grant_wait_spawn(spawn, ir)
-        elif operation in _WORKER_NETWORK | NETWORK_GRANT_STEPS:
+        elif operation in _WORKER_NETWORK | NETWORK_GRANT_STEPS | NETWORK_GRANT_SUSPENDING:
             access = _network_spawn(spawn, ir, operation)
         elif operation in _STREAM_OPERATIONS:
             access = _stream_spawn(spawn, ir, operation)

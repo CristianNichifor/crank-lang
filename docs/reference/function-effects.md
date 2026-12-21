@@ -28,6 +28,14 @@ does not prove termination, absence of resource exhaustion, safety for
 autovectorization, or general purity. Consumers must not infer purity from
 absence of a `mut` formal or `using` declaration.
 
+## Editor signatures
+
+`crank lsp` shows inferred effects beside the signature of a resolved concrete
+function in hover and signature help. The server computes the summary on
+the first such request for a checked buffer and reuses it until that buffer
+or one of its imports changes. When an incomplete edit requires signature
+help to reuse a previous signature, it omits the effect summary.
+
 ## Named uses
 
 The report of the command also has `uses` for each function: the outside

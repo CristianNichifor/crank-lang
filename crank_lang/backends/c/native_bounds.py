@@ -6,6 +6,7 @@ while statements are emitted.
 """
 
 from crank_lang.backends.c.native_freestanding import proven_no_trap_index
+from crank_lang.ir import bounds_audit, pass_verify
 from crank_lang.ir import bounds_facts as facts_rules
 from crank_lang.ir.bounds_facts import may_write_wide as native_may_write  # noqa: F401 (re-exported)
 
@@ -29,6 +30,7 @@ def _analysis():
 class NativeBoundsFacts:
     """Mixin for CBackend: tracks range facts during statement emission."""
 
+    bounds_audit_function = None
     proven = frozenset()
     stable_views = frozenset()
     bound_aliases = {}
@@ -78,6 +80,7 @@ class NativeBoundsFacts:
         return "view_guard", f"no guard gives `{text} < {base.value}.len` on every path here, unwritten since"
 
     def reset_bounds_facts(self, fn):
+        self.bounds_audit_function = fn.value if pass_verify.enabled() else None
         memory = _analysis()
         address_taken = getattr(self, "address_taken", set())
         self.stable_views = memory.stable_view_bindings(fn, address_taken)
@@ -129,6 +132,8 @@ class NativeBoundsFacts:
             # An upper bound survives a statement that only lowers its index.
             self.proven = frozenset(fact for fact in self.proven
                                     if facts_rules.fact_survives(fact, n, may_write, address_taken))
+        if self.bounds_audit_function is not None:
+            bounds_audit.retained(self.bounds_audit_function, (n,), self.proven)
         if self.bound_aliases:
             self.bound_aliases = facts_rules.retained_guard_aliases(self.bound_aliases, n, self.may_write_index)
         return self.proven
@@ -188,8 +193,13 @@ class NativeBoundsFacts:
             kept = kept | facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
         self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.bound_aliases,
                                                         self.may_write_index)
-        self.proven = self.proven | facts_rules.volatile_facts_after_statement(
+        if self.bounds_audit_function is not None:
+            bounds_audit.learned(self.bounds_audit_function, n, kept, self.proven)
+        volatile = facts_rules.volatile_facts_after_statement(
             n, self.stable_views, self.view_blockers, self.may_write_index)
+        if self.bounds_audit_function is not None:
+            bounds_audit.learned(self.bounds_audit_function, n, frozenset(), volatile)
+        self.proven = self.proven | volatile
         if self.stable_views:
             length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
@@ -255,6 +265,12 @@ class NativeBoundsFacts:
         return (view in self.stable_views
                 and proven_no_trap_index(index, facts_rules.minimum_view_length(self.proven, view)))
 
+    def element_from_facts(self, view, index):
+        proposal = facts_rules.view_index_proven(self.proven, view, index)
+        if proposal is not None and self.bounds_audit_function is not None:
+            bounds_audit.element(self.bounds_audit_function, index, view, self.proven, proposal)
+        return proposal is not None
+
     def proven_element_index(self, base, index):
         """True when a fact puts `index` below the length of the view `base`.
 
@@ -267,10 +283,10 @@ class NativeBoundsFacts:
         if view is not None and view in self.stable_views:
             if facts_rules.call_index_proven(view, index, self.result_below_parameters):
                 return True
-            return bool(self.proven) and facts_rules.view_index_proven(self.proven, view, index) is not None
+            return bool(self.proven) and self.element_from_facts(view, index)
         if not self.proven or self.ty(base).name not in {"slice", "buffer"}:
             return False
         key = facts_rules.view_key(base)
         if key is None or facts_rules.key_binding(key) in self.view_blockers:
             return False
-        return facts_rules.view_index_proven(self.proven, facts_rules.VolatileView(key), index) is not None
+        return self.element_from_facts(facts_rules.VolatileView(key), index)
