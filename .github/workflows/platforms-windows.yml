@@ -3,7 +3,8 @@ name: platforms Windows
 # workflow per system, so each run ends, and shows its logs, on its own. Not a
 # required check: docs/guides/ci.md lists what cannot run there yet.
 on:
-  push: { branches: [dev] }
+  schedule:
+    - cron: '43 2 * * *'
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
@@ -18,12 +19,12 @@ jobs:
       # The whole unit suite outruns the 60-minute limit on Windows and then
       # leaves no report, so it runs as four shards of test files.
       matrix:
-        include:
-          - { part: units, shard: 0 }
-          - { part: units, shard: 1 }
-          - { part: units, shard: 2 }
-          - { part: units, shard: 3 }
-          - { part: corpus, shard: 0 }
+        # Focused jobs have a distinct name and artifact. Only full runs
+        # produce the five Windows platform reports.
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request' &&
+              '[{"part":"focused","shard":0}]' ||
+              '[{"part":"units","shard":0},{"part":"units","shard":1},{"part":"units","shard":2},{"part":"units","shard":3},{"part":"corpus","shard":0}]') }}
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -38,6 +39,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.part == 'focused' && 2 || 1 }}
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.14.0'
@@ -55,9 +57,13 @@ jobs:
           node --version
           python --version
       - name: Install the test runner
-        if: matrix.part == 'units'
+        if: matrix.part != 'corpus'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
+      - name: Windows PR tests and changed pass fixtures
+        if: matrix.part == 'focused'
+        timeout-minutes: 30
+        run: python -m scripts.ci_windows_focus
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       # A test that hangs is killed by the step limit, before the job limit, so
       # the report step still runs; faulthandler prints the hung test's stack.
@@ -80,5 +86,5 @@ jobs:
         with:
           name: platform-${{ matrix.part }}-${{ matrix.shard }}-windows-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/platform/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
