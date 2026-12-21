@@ -403,6 +403,7 @@ MAIN_WORKLOADS = (
     ('dyn-mutable', 'tests/pass/dyn-mutable.crk', b'', b'42\n'),
     ('dyn-record-result', 'tests/pass/dyn-record-result.crk', b'', b'345\n5\n-2\n-3\n5 0\n'),
     ('dyn-nested-record', 'tests/pass/dyn-nested-record.crk', b'', b'73\n-1\n37 0\n'),
+    ('dyn-nested-result', 'tests/pass/dyn-nested-result.crk', b'', b'4294967299 4294967301 0\n'),
     ('dyn-fallible', 'tests/pass/dyn-fallible.crk', b'', b'5\n25\n-2\n-3\n-3\n-7 0\n'),
     ('data-bounds', 'tests/pass/generic-data-bounds.crk', b'', b'Slot(i32).Some(7)\n'),
     ('derived-describe', 'tests/pass/traits-derived-describe.crk', b'', b'45\n'),

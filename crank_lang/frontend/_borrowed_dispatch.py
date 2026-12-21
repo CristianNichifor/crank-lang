@@ -143,7 +143,7 @@ def _validate_target(table, slot, *, allow_records=False, allow_borrowed_result=
         raise ValueError("borrowed results require a shared receiver for dispatch")
     while result.name == "error":
         result = result.elem
-    valid_result = (checker.function_value_part(result) if allow_records
+    valid_result = (checker.function_value_part(result, nested=True) if allow_records
                     else result.name in _PLAIN_SCALARS)
     if using or (result != VOID and not (valid_result or loan_result)):
         allowed = "scalar, plain record or void" if allow_records else "scalar or void"

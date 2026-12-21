@@ -95,6 +95,12 @@ reserves work indices and the ordinary borrow checker determines which
 output storage each worker can write. With `join_all`, scope exit drains
 all workers and reports unhandled task failures in spawn order.
 
+The [storage reuse example](../../tests/fixtures/work-team-reuse.crk) partitions
+one array with `views.split_mut`, cancels and drains its first submission,
+then swaps the halves between tasks. On both Node worker backends, keep
+the split record on the caller and pass each worker its own mutable slice
+of numbers or booleans. Split the storage again only after both joins.
+
 ### Ordered per-input results
 
 When failures need to follow input order, use one caller-owned

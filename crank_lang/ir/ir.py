@@ -623,7 +623,12 @@ class Lowerer:
         from crank_lang.ir.allocator_lowering import lower_allocators
         lower_allocators(self.ir, checked.allocating)
         from crank_lang.ir.enum_lowering import lower_matches
+        if audit:
+            from crank_lang.ir.match_verify import MatchEvidence
+            matches = MatchEvidence(self.ir)
         lower_matches(self.ir, self.checker)
+        if audit:
+            matches.verify(self.ir)
         from crank_lang.frontend.frontend import in_source_order
         from crank_lang.semantics.ownership import check_ownership, owns
         for context in self.ir.contexts.values():

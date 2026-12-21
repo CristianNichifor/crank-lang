@@ -94,12 +94,12 @@ depth-first declaration order. In the [nested example](../../tests/pass/dyn-nest
 the two `Mark` values travel separately on either side of `step`. A method taking or returning records can pass at most 998 scalars
 after expansion, leaving room for the receiver and a typed result address.
 A method may return a scalar, `void` or a nonempty plain record with
-public scalar fields, optionally wrapped in one or more typed errors.
+public scalar leaves, optionally wrapped in one or more typed errors.
 In the [sensor example](../../tests/pass/dyn-record-result.crk), each reading
-keeps its own values across later calls that change the sensor. Record
-results follow the same restrictions as noncapturing function values,
-so nested records, private fields, views, owners and generic records are
-excluded. Handle each
+keeps its own values across later calls that change the sensor. A
+[nested result](../../tests/pass/dyn-nested-result.crk) may contain repeated
+records. Every level must be nonempty and concrete. Private fields, views,
+owners and generic records are excluded. Handle each
 layer with the usual `try` or `catch`. In the [fallible store example](../../tests/pass/dyn-fallible.crk),
 `try Inspect.peek(s, offset)` propagates a `Write` error and leaves a
 `Read!i32` for the caller to handle.
@@ -270,7 +270,7 @@ clear operations.
   is evaluated once and held until the call returns.
 - The receiver must be a plain concrete record. Other arguments pass by
   value and may be scalars or nonempty plain records with public scalar leaves.
-  Results may be scalars, plain records with public scalar fields, or void.
+  Results may be scalars, plain records with public scalar leaves, or void.
   Nested typed error results preserve each error boundary.
 - A method with an addressable shared receiver can return `ref T`,
   `E!ref T`, `[]T`, or `E![]T`. The original source ownership checks

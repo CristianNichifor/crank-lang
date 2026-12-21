@@ -40,7 +40,7 @@ def _signature(ir, stage, name, node, signature):
             if (ty != Ty(ty.name) or not record or record.kind != "type" or not record.children
                     or any(record.attrs.get(k) for k in ("distinct", "variant_record", "c_layout",
                                                           "capability", "intrinsic", "base_atomic"))
-                    or (ty != part and (not erased or output)) or any(f.attrs.get("private") for f in record.children)):
+                    or (ty != part and not erased) or any(f.attrs.get("private") for f in record.children)):
                 failure(stage, name, node, "invalid indirect copy type")
             pending.extend(field.attrs["type"] for field in record.children)
     return signature

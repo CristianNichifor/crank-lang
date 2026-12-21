@@ -18,6 +18,20 @@ from test_repeated_index import SOURCE as REPEATED_SOURCE
 from tools.checks.conformance import checked
 
 
+ASSIGNED = """fn probe(s: []u8, a: usize, b: usize) -> u8 {
+    let end = s.len
+    mut lower: usize = 1
+    if a >= end { return 0 }
+    while b < s.len - a {
+        let total = a + b
+        let copied = total
+        lower = copied
+        return s[lower]
+    }
+    return 0
+}
+export extern "C" fn entry(a: usize, b: usize) -> u8 { return probe("1234", a, b) }
+"""
 ARRAY = """export extern "C" fn probe(i: usize) -> u8 {
     let a = [4]u8 { 1, 2, 3, 4 }
     return a[i]
@@ -65,6 +79,27 @@ class BackendBoundsAuditTests(unittest.TestCase):
         self.assertIn(target, diagnostic.message)
         self.assertIn("function probe", diagnostic.message)
         self.assertEqual(diagnostic.token.line, line)
+
+    def test_assignment_proofs_require_the_original_rhs_and_live_slack(self):
+        for backend, target, rules in ((CBackend, "native", bounds_facts),
+                                       (DirectWasmBackend, "direct-wasm", direct_wasm_memory)):
+            for producer, line in (("length_fact", 2), ("floor_fact", 3), ("sum_fact", 6),
+                                   ("copy_facts", 7), ("copy_facts", 8)):
+                original = getattr(rules, producer)
+
+                def forged(node, *args):
+                    fact = original(node, *args)
+                    if not fact or node.token.line != line:
+                        return fact
+                    if producer == "copy_facts":
+                        return frozenset((relation, key, slack + 1) for relation, key, slack in fact)
+                    relation, key, slack = fact
+                    if producer == "floor_fact":
+                        return ("lower", relation[1] + 1), key, slack
+                    return relation, key, slack + 1
+
+                with self.subTest(target=target, producer=producer, line=line), patch.object(rules, producer, forged):
+                    self.rejected(backend, target, self.program(ASSIGNED), "bounds assignment validation", line)
 
     def test_array_candidate_cannot_bypass_the_final_validation(self):
         ir = self.program(ARRAY)
@@ -137,6 +172,8 @@ class BackendBoundsAuditTests(unittest.TestCase):
 
     def test_supported_proofs_keep_identical_artifacts_with_audit(self):
         cases = (
+            (CBackend, "native", ASSIGNED, False),
+            (DirectWasmBackend, "direct-wasm", ASSIGNED, False),
             (CBackend, "native", RANGE.replace("s[a..b]", "s[0..b]"), False),
             (CBackend, "native", REPEATED_SOURCE, False),
             (CBackend, "native", COUNTED.replace("other + count", "start + count"), False),

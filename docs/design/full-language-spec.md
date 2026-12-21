@@ -421,9 +421,11 @@ endings and records the backend, hosted profile and target with each result.
 Malformed directives and missing functions, metrics or backends are errors.
 
 The native budget counts retained element and range checks in C lowering,
-including inline bounds traps. The Direct Wasm budget reads the final
-function's local declarations and excludes parameters. Neither count needs
-LLVM text, assembly, or a native toolchain. The test suite checks passing
+including inline bounds traps. Direct Wasm counts declared locals excluding
+parameters. A directive such as `// codegen: direct-wasm function=clamped body_bytes<=95`
+limits the encoded function body, including local declarations and the final
+`end` opcode, excluding the size prefix. These metrics require no LLVM text,
+assembly or native toolchain. The test suite checks passing
 and deliberately failing budgets. Distinguish potential allocation
 effects from executed allocations. Defer allocation counts until instrumented
 execution can identify the workload and allocator. Keep wall time outside

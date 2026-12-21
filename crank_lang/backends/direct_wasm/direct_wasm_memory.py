@@ -3348,12 +3348,18 @@ class MemoryEmitter(FunctionEmitter):
                 guard_audit.edge(self, guard, holds, fresh)
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
+            if self.backend.audit_ir:
+                bounds_audit.assigned(self.fn.value, n, saved, self.slice_fields, (length,), target="direct-wasm")
             self.proven.add(length)
         floor = floor_fact(n) if self.slice_fields else None
         if floor is not None and floor[1] not in self.fact_blockers:
+            if self.backend.audit_ir:
+                bounds_audit.assigned(self.fn.value, n, saved, self.slice_fields, (floor,), target="direct-wasm")
             self.proven.add(floor)
         copied = copy_facts(n, saved) if self.slice_fields else ()
         if copied and next(iter(copied))[1] not in self.fact_blockers:
+            if self.backend.audit_ir:
+                bounds_audit.assigned(self.fn.value, n, saved, self.slice_fields, copied, target="direct-wasm")
             self.proven |= copied
         end = self.__dict__.get("loop_end_facts")
         if n.kind == "while" and end is not None and end[0] is n:

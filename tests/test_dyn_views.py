@@ -216,9 +216,24 @@ fn read(v: ref dyn Value) {}
 fn main() {}
 """, "E228")
 
+    def test_nested_dispatch_result_verifies_every_leaf(self):
+        from crank_lang.ir.ir_verify import IRInvariantError
+        from crank_lang.ir.pass_verify import concrete_calls, verification
+
+        path = Path(__file__).parent / "pass" / "dyn-nested-result.crk"
+        with verification("native"):
+            ir = self.compile(path.read_text())
+            ir.records["Mark"].children[0].attrs["private"] = True
+            with self.assertRaisesRegex(IRInvariantError, "invalid indirect copy type"):
+                concrete_calls(ir, "replay")
+
     def test_record_results_require_independent_plain_storage(self):
         for decl in ("type Item { private x: i32 }", "type Item { x: []u8 }",
-                     "type Item { x: Buffer(u8) }", "type Inner { x: i32 } type Item { x: Inner }",
+                     "type Item { x: Buffer(u8) }", "type Inner { private x: i32 } type Item { x: Inner }",
+                     "type Inner { x: []i32 } type Item { x: Inner }",
+                     "type Inner { x: Buffer(u8) } type Item { x: Inner }",
+                     "type Inner {} type Item { x: Inner }",
+                     "type Inner(comptime T: Type) { x: T } type Item { x: Inner(i32) }",
                      "type Item { x: Host }", "type Item { x: Id(i32) }", "distinct type Item = i32",
                      "type Item {}", 'import "base:cleanup"\ntype Item { x: i32 } '
                      "impl cleanup.Cleanup for Item { fn cleanup(self: mut Self) { print(self.x) } }"):

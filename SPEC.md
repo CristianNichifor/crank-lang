@@ -972,12 +972,16 @@ integer literals, immutable integer bindings and the base's own length.
 It supports addition, subtraction, negation and constant multiplication.
 Within its proof budget it minimizes the endpoint difference over the full
 integer range of each symbol. Inside either branch of an `if` comparing
-two immutable integer names with `<`, `<=`, `>` or `>=`, the checker may
-also use the ordering established on that branch. For example, `i < j`
+two immutable integers with `<`, `<=`, `>` or `>=`, the checker may
+use the ordering established on that branch. Each operand may include a
+checked constant displacement from one immutable integer. Equality on
+the true edge of `==` or the false edge of `!=` supplies both directions
+when the displacements match. Only nonnegative separations contribute
+facts. Logical negation exchanges the two edges. For example, `i < j`
 proves `i + 1 <= j` for checked endpoints. The fact applies to those
 bindings only and expires at the end of the branch. Direct `let` copies
 of the same immutable integer share its value for this proof. Up to 32
-active comparisons may compose across nested guards, the true branch
+active ordering facts may compose across nested guards, the true branch
 of `and` and the false branch of `or`. Each strict step contributes one
 unit of separation, so `a < b and b < c` proves `a + 2 <= c`.
 Bounds and arithmetic still execute in source
@@ -4517,9 +4521,15 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Protocols must allow that fallback or provide bounded waits.
 - Both Node Wasm worker backends support [independent TCP grants](docs/reference/wasm-workers.md#independent-tcp-grants)
   through the connected stream launcher. Each validated slot has one
-  claim across all instances and stays retired after close. A waiting
-  operation retains its execution lane. A group using these grants
-  requires a worker for every task beyond the caller.
+  claim across all instances and stays retired after close. A group
+  with more tasks than lanes can rotate direct spawns of
+  `net.read_grant_suspending`, `net.write_grant_suspending`,
+  `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
+  Each parked frame retains its loans, deadline and partial progress.
+  Completed transfers are never repeated. All other groups require one
+  lane per task including the caller. A mixed group may read explicitly
+  granted regular files with `fs.read` or `fs.read_at`. A synchronous
+  file read may finish after a socket deadline.
 - On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
   direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
   in an eligible parallel I/O group can release their execution slot while
@@ -5091,9 +5101,9 @@ declaration order, including each occurrence of a repeated record type.
 A method taking or returning records may have at most 998
 scalar arguments after expansion, excluding the receiver (E228). This
 reserves two Wasm parameters for the receiver and a possible result address.
-The result may be a scalar, `void` or a plain scalar-field record as
-admitted for a noncapturing function value. The record is an independent
-copy. It cannot contain a view, owner or nested record. Any of these
+The result may be a scalar, `void` or a nonempty plain record with
+public fields following the same nesting rules as arguments. The record
+is an independent copy. No field may contain a view or owner. Any of these
 results may be wrapped in one or more typed error results. Each layer retains its declared error
 type. A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method

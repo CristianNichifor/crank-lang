@@ -938,10 +938,10 @@ def register_grant(stream, identities):
 
 
 def run_granted_slots(args, path):
-    """Launch a guest with only explicitly validated connected sockets."""
+    """Launch with validated sockets and optional worker file grants."""
     workers = getattr(args, 'workers', None)
     typed = program(path, 'wasm' if workers else 'native', network=True, clock=args.clock,
-                    parallel_io=args.parallel_io or bool(workers))
+                    parallel_io=args.parallel_io or bool(workers), worker_file_reads=bool(workers and args.read_file))
     descriptors = []
     streams = []
     grants = [(args.fd, args.peer)]
@@ -964,7 +964,7 @@ def run_granted_slots(args, path):
             from tools.connected_stream._worker_grants import launch
             def command(fds):
                 return worker_command(typed, args.backend, folder, [','.join(map(str, fds)), '-'],
-                                      workers, (), 'slots')
+                                      workers, args.read_file, 'slots')
             return launch(streams, command, args.timeout)
         from crank_lang.backends.c.backend import build
         from crank_lang.backends.c.native_build import host_target
@@ -993,7 +993,7 @@ def run_windows_granted_slots(args, path):
                          time.monotonic() + args.timeout, capacity=8 * (4096 + 2))
     workers = getattr(args, 'workers', None)
     typed = program(path, 'wasm' if workers else 'native', network=True, clock=args.clock,
-                    parallel_io=args.parallel_io or bool(workers))
+                    parallel_io=args.parallel_io or bool(workers), worker_file_reads=bool(workers and args.read_file))
     with ExitStack() as session:
         streams = []
         identities = set()
@@ -1014,7 +1014,7 @@ def run_windows_granted_slots(args, path):
         folder = Path(session.enter_context(guest_directory()))
         if workers:
             from tools.connected_stream._worker_grants import launch_stdio
-            argv = worker_command(typed, args.backend, folder, ['stdio', len(streams)], workers, (), 'slots')
+            argv = worker_command(typed, args.backend, folder, ['stdio', len(streams)], workers, args.read_file, 'slots')
             return launch_stdio(streams, argv, args.timeout, args.shared_socket == 'blocking')
         # Hold a full bootstrap even if the guest exits without claiming.
         handle, sink = _winapi.CreatePipe(None, 32768)
@@ -1323,14 +1323,14 @@ def main():
     args = parser.parse_args()
     if args.grant_fd:
         if (len(args.grant_fd) > 7 or sys.platform not in ('linux', 'darwin')
-                or (args.backend != 'native' and not args.workers) or args.read_file
+                or (args.backend != 'native' and not args.workers)
                 or not args.network or args.fd is None or args.accept_local is not None
                 or args.request_bytes is not None or args.idle_timeout is not None
                 or args.scratch_files or args.next_peer or args.also_peer):
             parser.error('--grant-fd requires Linux or macOS native or Wasm workers with --network and distinct inherited TCP sockets')
     if args.grant_shared:
         if (len(args.grant_shared) > 7 or os.name != 'nt'
-                or (args.backend != 'native' and not args.workers) or args.read_file
+                or (args.backend != 'native' and not args.workers)
                 or not args.network or args.shared_socket is None or args.accept_local is not None
                 or args.request_bytes is not None or args.idle_timeout is not None
                 or args.scratch_files or args.next_peer or args.also_peer):

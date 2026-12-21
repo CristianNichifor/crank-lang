@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 from xml.etree import ElementTree as ET
 import zipfile
 
@@ -173,6 +174,7 @@ def check(repo, nightly, pr, pr_checkouts, platforms):
 # disappear behind a successful matrix job. Additional skips need review.
 TEAM_CASES = {
     "tests.test_work_batch.WorkBatchTests." + name for name in (
+        "test_reused_team_overwrites_cancelled_outputs",
         "test_clang_batches", "test_direct_batches",
         "test_native_batch_uses_one_group_for_each_dynamic_range",
         "test_native_pool_participates_drains_and_reuses_or_falls_back",
@@ -285,6 +287,140 @@ def check_reports(report, directory, platforms):
     report["ok"] = not issues
 
 
+LINUX_REQUIRED = {case.removeprefix("tests.") for case in TEAM_CASES} | {
+    "test_wasi_tcp_batch.WasiTcpBatchTests." + name for name in (
+        "test_two_dials_then_refuse_an_ungranted_third",
+        "test_shared_listener_accepts_each_exact_peer_in_order",
+        "test_invalid_grants_and_expired_budget_prevent_contact",
+        "test_guest_trap_after_short_output_closes_the_active_socket",
+    )
+}
+
+
+def linux_units(inventory, cases, skips):
+    for item in inventory["outcomes"] + inventory["fixture_events"]:
+        name = item["id"]
+        for result in [item, *item.get("subtests", [])]:
+            if result["outcome"] == "ok":
+                continue
+            if name in LINUX_REQUIRED:
+                raise ValueError(f"{name}: required test or subtest did not pass")
+            reason = result.get("reason") or result.get("detail")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"{name}: missing exclusion reason")
+            skips.append({"test": result["id"], "reason": reason, "outcome": result["outcome"]})
+        if name in LINUX_REQUIRED:
+            cases[name] += 1
+
+
+def linux_job(directory, target, row, checkouts, prefix, stems, machine, cases):
+    match = JOB_URL.fullmatch(row["detailsUrl"])
+    if not match:
+        raise ValueError("invalid job URL")
+    run_id = match[1]
+    job = row["detailsUrl"].rsplit("/", 1)[1]
+    commit = checkouts[run_id]
+    raw = (directory / f"{job}.log").read_text(encoding="utf-8-sig")
+    log = re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z ", "", raw, flags=re.MULTILINE)
+    if commit not in log.splitlines():
+        raise ValueError("checkout commit absent from log")
+    attempt, artifact = one(
+        rf"^Artifact correctness-{prefix}-{run_id}-([1-9]\d*)\.zip successfully finalized\. Artifact ID ([1-9]\d*)$",
+        log, "matching Linux shard upload")
+    digest = one(r"^SHA256 digest of uploaded artifact zip is ([a-f0-9]{64})$", log, "upload digest")
+    archive = (directory / f"{artifact}.zip").read_bytes()
+    if hashlib.sha256(archive).hexdigest() != digest:
+        raise ValueError("ZIP digest differs from upload")
+    entry = {"job": job, "artifact": artifact, "sha256": digest, "skips": []}
+    with zipfile.ZipFile(BytesIO(archive)) as bundle:
+        names = bundle.namelist()
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate report member")
+        env = json.loads(bundle.read("ci/environment.json"))
+        if env["commit"] != commit or env["machine"] != machine or env["git_status"]:
+            raise ValueError("incorrect Linux environment or dirty checkout")
+        versions = {tool: env["tools"][tool]["version"] for tool in ("clang", "node", "wasm-ld")}
+        versions["python"] = env["python"]
+        if not all(isinstance(v, str) and v.strip() for v in versions.values()):
+            raise ValueError("missing Linux tool version")
+        entry["tools"] = versions
+        if {n for n in names if re.fullmatch(r"ci/(?:units|corpus|wasmtime)[^/]*\.json", n)} != {
+                f"ci/{stem}.json" for stem in stems}:
+            raise ValueError("wrong Linux shard receipts")
+        for stem in stems:
+            data = bundle.read(f"ci/{stem}.json")
+            receipt = json.loads(data)
+            if stem != "wasmtime" and receipt["shard_index"] != int(stem.split("-")[-1]):
+                raise ValueError("wrong shard index")
+            if stem.startswith("units"):
+                linux_units(receipt["unit_inventory"], cases, entry["skips"])
+            (target / f"{stem}.json").write_bytes(data)
+    return (commit, run_id, attempt), entry
+
+
+def check_linux(report, directory, pr, checkouts):
+    # Reuse the CI aggregator's independent discovery, deterministic corpus
+    # partition and Wasmtime schedule. Run from the clean candidate checkout.
+    if __package__:
+        from . import ci_aggregate
+    else:
+        import ci_aggregate
+    entries = report["linux_reports"] = {}
+    jobs = {str(row.get("name")): row for row in rows(pr.get("statusCheckRollup"), "PR checks", report["issues"])
+            if row.get("workflowName") == "compiler correctness"}
+    for arch, machine in (("x64", "x86_64"), ("arm64", "aarch64")):
+        required = {f"Wasmtime ({arch}) / phase": (f"wasmtime-{arch}", ["wasmtime"])}
+        for phase, count in ci_aggregate.SHARD_COUNTS.items():
+            groups = 4 if phase == "units" else 2
+            for index in range(groups):
+                indices = range(index, count, groups)
+                name = f"{phase} ({arch} shards {' '.join(map(str, indices))}) / phase"
+                required[name] = (f"{phase}-job-{index}-{arch}", [f"{phase}-shard-{i}" for i in indices])
+        cases = Counter()
+        contexts = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, (prefix, stems) in required.items():
+                try:
+                    context, entries[name] = linux_job(directory, Path(tmp), jobs[name], checkouts,
+                                                       prefix, stems, machine, cases)
+                    contexts.add(context)
+                except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as error:
+                    report["issues"].append(f"Linux {name}: {error}")
+            try:
+                if len(contexts) != 1:
+                    raise ValueError("expected one checkout, run and attempt")
+                commit, run_id, attempt = contexts.pop()
+                ci_aggregate.validate(Path(tmp), arch=arch, machine=machine, commit=commit,
+                                      run_id=run_id, attempt=attempt, unit_shards=12, corpus_shards=4)
+                for test in sorted(LINUX_REQUIRED):
+                    if cases[test] != 1:
+                        raise ValueError(f"expected exactly one passing {test}")
+            except (OSError, KeyError, TypeError, ValueError) as error:
+                report["issues"].append(f"Linux {arch}: {error}")
+    report["ok"] = not report["issues"]
+
+
+def check_skip_review(report, review):
+    exclusions = [{"job": job, **skip} for key in ("platform_reports", "linux_reports")
+                  for job, entry in sorted(report[key].items()) for skip in entry["skips"]]
+    template = {"tree": report["revisions"]["nightly"]["tree"],
+                "exclusions": [{**row, "justification": ""} for row in exclusions]}
+    report["skip_review"] = template
+    if review is None:
+        if exclusions:
+            report["issues"].append("test exclusions require --skip-review")
+    else:
+        rows = review.get("exclusions")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and
+                isinstance(r.get("justification"), str) and r["justification"].strip() for r in rows):
+            report["issues"].append("each exclusion needs a written justification")
+        elif {**review, "exclusions": [{**r, "justification": ""} for r in rows]} != template:
+            report["issues"].append("skip review differs from candidate tree or exclusion inventory")
+        else:
+            report["skip_review"] = review
+    report["ok"] = not report["issues"]
+
+
 def read_object(path):
     value = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(value, dict):
@@ -303,16 +439,20 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--reports", type=Path, help="directory with raw JOB.log files and ARTIFACT.zip downloads")
     mode.add_argument("--jobs-only", action="store_true", help="check only tree and job status, without test evidence")
+    parser.add_argument("--skip-review", type=Path, help="reviewed exclusions for this tree")
     args = parser.parse_args(argv)
     try:
         platforms = {"Windows": read_object(args.windows), "macOS": read_object(args.macos)}
-        report = check(args.repo, args.nightly, read_object(args.pr), read_object(args.pr_checkouts),
-                       platforms)
+        pr, checkouts = read_object(args.pr), read_object(args.pr_checkouts)
+        report = check(args.repo, args.nightly, pr, checkouts, platforms)
         if args.reports:
             check_reports(report, args.reports, platforms)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if "nightly" in report["revisions"]:
+                check_linux(report, args.reports, pr, checkouts)
+                check_skip_review(report, read_object(args.skip_review) if args.skip_review else None)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
         report = {"ok": False, "revisions": {}, "issues": [str(error)], "optional_skips": []}
-    report["scope"] = "jobs-only" if args.jobs_only else "jobs-and-platform-reports"
+    report["scope"] = "jobs-only" if args.jobs_only else "jobs-and-platform-and-linux-reports"
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 

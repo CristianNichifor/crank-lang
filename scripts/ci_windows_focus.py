@@ -13,7 +13,16 @@ OUT = ROOT / 'outputs/platform'
 ALWAYS = {'test_windows_native_team.py', 'test_iocp_peers.py', 'test_shared_socket_peers.py',
           'test_msvc_emitted_c.py', 'test_net_batch_windows.py', 'test_windows_lto.py',
           'test_parallel_file_reads_cli.py', 'test_parallel_io_cli.py', 'test_connected_stream.py',
-          'test_net_wait.py'}
+          'test_net_wait.py', 'test_wasm_grant_slots.py', 'test_wasm_grants_file.py',
+          'test_wasm_worker_network.py'}
+REQUIRED_PROBES = (
+    'test_scoped_jobs_drain_cancel_and_retire_partial_startup',
+    'test_two_stalls_and_one_ready_peer',
+    'test_single_worker_rotates_stalled_grants',
+    'test_file_and_ready_write_progress_beside_stalled_read',
+    'test_alias_and_wrong_peer_are_rejected',
+    'test_two_instances_cannot_consume_the_same_grant',
+)
 SMOKE = 'tests/pass/native-byte-equality.crk'
 
 
@@ -58,9 +67,11 @@ def check_units(xml):
     root = ET.fromstring(xml)
     if any(int(suite.attrib[key]) for suite in root.iter('testsuite') for key in ('failures', 'errors')):
         raise ValueError('Windows PR tests failed')
-    if not any(case.get('name') == 'test_scoped_jobs_drain_cancel_and_retire_partial_startup'
-               and case.find('skipped') is None for case in root.iter('testcase')):
-        raise ValueError('Windows native team probe did not run')
+    passed = {case.get('name') for case in root.iter('testcase')
+              if case.find('skipped') is None and case.find('error') is None and case.find('failure') is None}
+    missing = set(REQUIRED_PROBES) - passed
+    if missing:
+        raise ValueError(f'Windows probes missing or unsuccessful: {sorted(missing)}')
 
 
 def main():

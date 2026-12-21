@@ -20,7 +20,7 @@ from crank_lang.semantics.function_effects import (
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
 from crank_lang.semantics.task_io import (
-    require_worker_network_peers, validate_worker_network, worker_io_groups, worker_io_right, worker_io_site,
+    require_worker_network_peers, validate_worker_network, worker_grant_rounds, worker_io_groups, worker_io_right, worker_io_site,
 )
 from crank_lang.semantics.task_file_candidates import native_file_read_groups
 
@@ -77,7 +77,20 @@ class WasmTaskBackend(CBackend):
                 handles = ", ".join(f"{file}->f_handle" for file, _ in files)
                 guards.append(f"uni_worker_file_group_safe((int[]){{{handles}}}, {len(files)})")
                 executor = "(" + " && ".join([executor, *guards]) + ")"
-        self.line(f"uni_task_group({group}, {len(frames)}, {executor});")
+        if self.worker_network == 'slots' and worker_grant_rounds(spawns, self.ir, self.worker_count):
+            turns = self.fresh("grant_turns")
+            self.line(f"uni_worker_turn {turns}[{len(frames)}];")
+            for i in range(len(frames)):
+                self.line(f"{turns}[{i}] = (uni_worker_turn){{{{uni_worker_step, 0}}, {group}[{i}]}};")
+                self.line(f"if ({executor}) {group}[{i}] = &{turns}[{i}].task;")
+            self.line("for (;;) {")
+            self.line(f"uni_task_group({group}, {len(frames)}, {executor});")
+            pending = " || ".join(f"{turns}[{i}].task.state == 1" for i in range(len(frames)))
+            self.line(f"if (!({pending})) break;")
+            self.line("uni_worker_grant_turn(2);")
+            self.line("}")
+        else:
+            self.line(f"uni_task_group({group}, {len(frames)}, {executor});")
         for frame, local, _ in frames:
             self.line(f"{local} = {frame}.result;")
         self.line("#endif")
@@ -86,6 +99,21 @@ class WasmTaskBackend(CBackend):
         text = super().runtime_text(name)
         if name == 'c_runtime.h':
             text += "\n" + super().runtime_text("c_wasm_tasks.h")
+            if self.worker_network == 'slots':
+                text += """
+#ifdef UNI_WASM_TASKS
+__attribute__((import_module("env"), import_name("net_grant_turn")))
+extern int uni_worker_grant_turn(int);
+typedef struct { uni_task task; uni_task *target; } uni_worker_turn;
+static void uni_worker_step(uni_task *task) {
+    if (task->state == 2) return;
+    uni_task *target = ((uni_worker_turn *)task)->target;
+    uni_worker_grant_turn(1);
+    target->run(target);
+    task->state = uni_worker_grant_turn(0);
+}
+#endif
+"""
             if self.worker_file_io:
                 text += """
 #ifdef UNI_WASM_TASKS
@@ -328,6 +356,7 @@ def build(checker, output, *, worker_only=True, workers=1, file_reads=False,
     backend.worker_cancellation = cancellation or network
     backend.worker_streams = streams
     backend.worker_network = network
+    backend.worker_count = workers
     backend.worker_file_io = file_writes or directory_ops or streams or cancellation or network
     backend.task_file_pair_experiment = file_reads or file_writes or directory_ops or streams or network
     sites = validate(backend.ir, file_reads=file_reads, file_writes=file_writes,
