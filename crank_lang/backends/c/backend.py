@@ -313,9 +313,9 @@ class CBackend(NativeBoundsFacts):
                 raise ValueError("borrowed dispatch needs a checker and uncached emission")
             ir = lower(checker, borrowed_dispatch=borrowed_dispatch)
         elif hasattr(checker, "exports"):
-            from crank_lang.ir.ir_verify import verify_ir
+            from crank_lang.ir.pass_verify import structural
             ir = checker
-            verify_ir(ir)
+            structural(ir, "C backend reused IR")
         else:
             # Owned lowering consumes the checker's function ASTs.
             ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
@@ -325,6 +325,11 @@ class CBackend(NativeBoundsFacts):
         # Called after verification by the public constructor and by the
         # private session factory that still owns its freshly verified IR.
         self._function_emission_reuse = _function_emission_reuse
+        from crank_lang.ir import pass_verify
+        audit = pass_verify.enabled()
+        if audit:
+            pass_verify.concrete_calls(ir, "C backend input")
+            pass_verify.task_handles(ir, "C backend input")
         self.ir = ir
         self.lock_sha256 = getattr(ir, "lock_sha256", None)
         self.foreign_functions = getattr(self.ir, "foreign_functions", {})
@@ -345,6 +350,8 @@ class CBackend(NativeBoundsFacts):
             if used is not self.ir: self.ir, self.arena_enabled = used, False
         if not whole:
             self.ir = without_unused_random(self.ir)
+        if audit:
+            pass_verify.pruned_functions(ir, self.ir, "C backend pruning")
         if _producer_owned and not self.arena_enabled:
             # On compiler-owned IR, uses_arena covers every authority type and
             # authority/fixed-region call the narrower walks would recognize.

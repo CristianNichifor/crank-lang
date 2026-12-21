@@ -552,6 +552,8 @@ def run_command(folders):
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--verify-ir", action="store_true",
+                   help="check compiler invariants at concrete transformation boundaries")
     s.add_argument("--build-facts", action="store_true",
                    help="Write build.json, the facts of the build, also without --release (which writes it)")
     s.add_argument("--reproduce-check", action="store_true",
@@ -973,7 +975,7 @@ def run_command(folders):
                     # Known from checking: lower and emit once, with the formatter in.
                     from crank_lang.backends.direct_wasm.direct_wasm import FLOAT_FORMATTER_MODULE
                     checker = recompile((FLOAT_FORMATTER_MODULE,))
-                if args.reuse_direct and not quiet:
+                if args.reuse_direct and not quiet and not args.verify_ir:
                     from crank_lang.backends.direct_wasm import artifact_reuse
                     reuse_key = artifact_reuse.identity(args, checker)
                     found = artifact_reuse.lookup(args.output, reuse_key)
@@ -1013,20 +1015,32 @@ def run_command(folders):
                                      build_facts=args.release or args.build_facts)
             return artifacts
 
+        def verified_build(args, *, quiet=False):
+            if not args.verify_ir:
+                return build_once(args, quiet=quiet)
+            from crank_lang.ir.pass_verify import verification
+            target = args.target
+            if args.wasm_backend == "direct":
+                target = "direct-wasm"
+            elif args.emit or args.native_artifact == "static":
+                target = "native"
+            with verification(target):
+                return build_once(args, quiet=quiet)
+
         if args.command == "build":
             if args.reproduce_check:
                 args.build_facts = True
                 # build_once resolves the target and output in place. Start both
                 # checks from the same user options, including implicit targets.
                 repeat = argparse.Namespace(**vars(args))
-            artifacts = build_once(args)
+            artifacts = verified_build(args)
             if artifacts is None: return 1
             if args.reproduce_check:
                 from tempfile import TemporaryDirectory
                 from crank_lang.backends.c.build_facts import check_reproduction
                 with TemporaryDirectory(prefix="crank-reproduce-") as folder:
                     repeat.output = Path(folder)
-                    second = build_once(repeat, quiet=True)
+                    second = verified_build(repeat, quiet=True)
                     if second is None: return 1
                     check_reproduction(artifacts, second)
             for path in artifacts: print(path)

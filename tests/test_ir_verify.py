@@ -178,3 +178,158 @@ fn read(p:ref Buffer(u8))->usize{return p.len}
         ir = self.compile('context C{n:mut i32} context D{n:mut i32} fn use()->i32 using C{return context.n}')
         ir.functions['use'].children[0].children[0].children[0].attrs['resolved']=Ty('D')
         self.malformed(ir)
+
+
+class PassVerificationTests(unittest.TestCase):
+    def checked(self, source):
+        _, _, checker, diagnostics = compile_source(source)
+        self.assertEqual(diagnostics, [])
+        return checker
+
+    def stage_error(self, operation, stage, text):
+        from crank_lang.ir.pass_verify import verification
+
+        with verification("direct-wasm"), self.assertRaises(IRInvariantError) as caught:
+            operation()
+        diagnostic = caught.exception.diagnostic
+        self.assertEqual(diagnostic.code, "I001")
+        self.assertIn(stage, diagnostic.message)
+        self.assertIn(text, diagnostic.message)
+        self.assertGreater(diagnostic.token.line, 0)
+        return diagnostic
+
+    def test_bad_specialization_is_reported_before_allocator_lowering(self):
+        from unittest.mock import patch
+        from crank_lang.frontend.frontend import Checker
+
+        checker = self.checked("fn id(x: i32) -> i32 { return x }\nfn main() -> i32 { return id(2) }")
+        original = Checker.check
+
+        def corrupt(compiler):
+            errors = original(compiler)
+            call = compiler.functions["main"].children[0].children[0]
+            call.children[1].attrs["resolved"] = Ty("bool")
+            return errors
+
+        with patch.object(Checker, "check", corrupt), patch("crank_lang.ir.allocator_lowering.lower_allocators") as later:
+            diagnostic = self.stage_error(lambda: lower(checker), "concrete specialization",
+                                          "concrete operand for id has type bool, expected i32")
+        self.assertEqual(diagnostic.token.line, 2)
+        later.assert_not_called()
+
+    def test_bad_reused_ir_is_checked_on_backend_entry(self):
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        ir = lower(self.checked("fn main() -> i32 { return 1 }"))
+        del ir.functions["main"].children[0].children[0].attrs["resolved"]
+        self.stage_error(lambda: DirectWasmBackend(ir), "Direct Wasm reused IR", "function main")
+
+    def test_missing_automatic_cleanup_is_reported_at_insertion(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from crank_lang.semantics import liveness
+        from crank_lang.frontend.modules import compile_path
+
+        _, program, diagnostics, _ = compile_path(Path(__file__).resolve().parents[1] / "examples/direct-ownership.crk")
+        self.assertEqual(diagnostics, [])
+        original = liveness.insert_last_use_drops
+
+        def omit(ir, *, record=None):
+            original(ir, record=record)
+            for fn in ir.functions.values():
+                for index, node in enumerate(fn.children):
+                    if node.kind == "drop" and node.attrs.get("automatic"):
+                        del fn.children[index]
+                        return
+            self.fail("fixture must insert a last-use drop")
+
+        with patch.object(liveness, "insert_last_use_drops", omit):
+            self.stage_error(lambda: lower(program), "drop insertion", "missing, duplicate or reordered")
+
+    def test_forged_slab_proof_is_replayed_without_mutating_the_ir(self):
+        from pathlib import Path
+        from crank_lang.ir.pass_verify import nodes, slab_proofs
+        from tools.checks.conformance import checked
+
+        ir = checked(Path(__file__).resolve().parents[1] / "tests/pass/str-elements.crk")
+        fn, node = next((name, node) for name, fn in ir.functions.items() for node in nodes(fn.children)
+                        if node.attrs.get("proof") == "slab-brand")
+        before = ir.dump()
+        slab_proofs(ir)
+        self.assertEqual(ir.dump(), before)
+        source = node.children[1].children[0]
+        source.attrs["binding"] = -100
+        self.stage_error(lambda: slab_proofs(ir), "slab-brand proof", f"function {fn}")
+        self.assertEqual(node.attrs["proof"], "slab-brand")
+
+    def test_deleted_join_is_reported_at_task_lowering(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from crank_lang.frontend.modules import compile_path
+        from crank_lang.ir import enum_lowering
+        from crank_lang.ir.pass_verify import nodes
+
+        source = Path(__file__).resolve().parents[1] / "tests/pass/task-arena-owners.crk"
+        _, checker, diagnostics, _ = compile_path(source)
+        self.assertEqual(diagnostics, [])
+        original = enum_lowering.lower_matches
+
+        def omit_join(ir, checker):
+            original(ir, checker)
+            for fn in ir.functions.values():
+                for node in nodes(fn.children):
+                    if "task_join" in node.attrs:
+                        del node.attrs["task_join"]
+                        node.value = "ref"
+                        return
+            self.fail("fixture must have a concrete task join")
+
+        with patch.object(enum_lowering, "lower_matches", omit_join):
+            self.stage_error(lambda: lower(checker), "task binding", "missing or duplicate join")
+
+    def test_pruning_rejects_missing_task_entry(self):
+        from dataclasses import replace
+        from crank_lang.ir.pass_verify import pruned_functions
+
+        ir = lower(self.checked("fn main() -> i32 { return 1 }"))
+        corrupted = replace(ir, task_functions={"lost_task"})
+        self.stage_error(lambda: pruned_functions(ir, corrupted, "task pruning", target="direct-wasm"),
+                         "task pruning", "task table names a missing definition")
+
+    def test_bad_wasm_rewrite_stops_before_publishing(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from crank_lang.backends.direct_wasm import direct_wasm
+        from crank_lang.backends.direct_wasm.wasm_binary import local_get
+
+        checker = self.checked("fn main() -> i32 { return 1 }")
+        with TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            with patch.object(direct_wasm, "fold_offsets", return_value=local_get(127)), \
+                    patch.object(direct_wasm, "forward_frame_cells") as later:
+                self.stage_error(lambda: direct_wasm.build(checker, output), "Wasm fold_offsets",
+                                 "Wasm local 127 is outside")
+            later.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_cli_build_emits_identical_artifacts_with_verification(self):
+        from pathlib import Path
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+
+        root = Path(__file__).resolve().parents[1]
+        source = root / "examples/function-values.crk"
+        with TemporaryDirectory() as temp:
+            for target in (("--emit", "c"), ("--target", "wasm", "--wasm-backend", "direct", "--dwarf")):
+                with self.subTest(target=target):
+                    output = Path(temp) / "output"
+                    command = [sys.executable, root / "crank", "build", source, "-o", output, *target]
+                    for flags in ([], ["--verify-ir"]):
+                        run = subprocess.run(command + flags, capture_output=True, text=True, timeout=30)
+                        self.assertEqual(run.returncode, 0, run.stderr)
+                        files = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
+                        if flags:
+                            self.assertEqual(files, baseline)
+                        else:
+                            baseline = files

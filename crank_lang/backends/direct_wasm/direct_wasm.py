@@ -89,12 +89,23 @@ TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
 from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
 
 
-def _rewritten(code, local_count, function_arity, debug_frames=()):
-    """(the code of a function after the rewrites every function gets, the
-    locals they add after its local_count parameters and locals)."""
-    code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(code)), local_count, function_arity, debug_frames)
-    return thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(
-        forward_loads(merge_frames(code)))))))), cells
+def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=None):
+    """Apply the Wasm instruction passes in order, returning code and added locals."""
+    code = fold_offsets(code)
+    if verify:
+        verify("fold_offsets", code, 0)
+    code = forward_frame_cells(code)
+    if verify:
+        verify("forward_frame_cells", code, 0)
+    code, cells = promote_frame_cells(code, local_count, function_arity, debug_frames)
+    if verify:
+        verify("promote_frame_cells", code, len(cells))
+    for rewrite in (merge_frames, forward_loads, flatten_or, mask_tests, drop_masked_range_checks,
+                    tee_pairs, reuse_checked_byte_loads, thread_width_chains):
+        code = rewrite(code)
+        if verify:
+            verify(rewrite.__name__, code, len(cells))
+    return code, cells
 
 
 def _line_mark_id(code, at=0):
@@ -222,8 +233,13 @@ class DirectWasmBackend:
             # Owned lowering consumes the checker's function ASTs.
             self.ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         if hasattr(checker, "exports"):
-            from crank_lang.ir.ir_verify import verify_ir
-            verify_ir(self.ir)
+            from crank_lang.ir.pass_verify import structural
+            structural(self.ir, "Direct Wasm reused IR")
+        from crank_lang.ir import pass_verify
+        self.audit_ir = pass_verify.enabled()
+        if self.audit_ir:
+            pass_verify.concrete_calls(self.ir, "Direct Wasm input")
+            pass_verify.task_handles(self.ir, "Direct Wasm input")
         self.profile = profile
         self.wasm_memory_pages = wasm_memory_pages
         self.memory_limit = memory_limit
@@ -232,14 +248,24 @@ class DirectWasmBackend:
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.program = drop_unused_parsers(self.ir)
+        if self.audit_ir:
+            pass_verify.pruned_functions(self.ir, self.program, "parser pruning", target="direct-wasm")
         self.graph = HostUses(self.program)
         self._start(whole)
 
     def _start(self, whole):
         """Begin an empty module of self.program; whole keeps the functions that no entry reaches."""
         keep = (self.float_formatter or {}).values()
-        self.ir, self.arena_enabled = ((self.program, uses_arena(self.program)) if whole else
-                                       direct_heap_calls(reached_program(self.program, keep, self.graph)))
+        if whole:
+            self.ir, self.arena_enabled = self.program, uses_arena(self.program)
+        else:
+            reached = reached_program(self.program, keep, self.graph)
+            if self.audit_ir:
+                from crank_lang.ir.pass_verify import pruned_functions
+                pruned_functions(self.program, reached, "Wasm reachability pruning", target="direct-wasm")
+            self.ir, self.arena_enabled = direct_heap_calls(reached)
+            if self.audit_ir:
+                pruned_functions(reached, self.ir, "Wasm heap specialization", target="direct-wasm")
         self.region_enabled = uses_fixed_regions(self.ir)
         self.region_only = self.profile == "freestanding" and self.region_enabled
         self.module = Module()
@@ -733,8 +759,14 @@ class DirectWasmBackend:
             if not self.memory and fn.attrs["return"] != VOID: code += OP["unreachable"]
             emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
         if self.left_out is not None: return None
+        from crank_lang.ir import pass_verify
         unreferenced = set()
         names = {index: name for name, index in self.functions.items()}
+        if self.audit_ir:
+            for index, function in emitted.items():
+                name = names[index]
+                pass_verify.wasm_body("Wasm function lowering", name, self.ir.functions[name], function.code,
+                                      len(function.params) + len(function.locals), self.module)
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
             # language code does.
@@ -750,20 +782,35 @@ class DirectWasmBackend:
                 emitted, keep, compact=self.formatter_function_indices(), debug=self if self.line_table else None)
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
+        if self.audit_ir and self.inline_calls:
+            for index, function in emitted.items():
+                if index not in unreferenced:
+                    name = names[index]
+                    pass_verify.wasm_body("Wasm call inlining", name, self.ir.functions[name], function.code,
+                                          len(function.params) + len(function.locals), self.module, dead=unreferenced)
         for index, function in emitted.items():
             retained = self.debug_frame_slots(function.code, names[index], debug_frames) if debug_frames else ()
-            code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
-                                     self.module.function_arity, retained)
+            local_count = len(function.params) + len(function.locals)
+            verify = None
+            if self.audit_ir:
+                name = names[index]
+                def verify(stage, body, added):
+                    pass_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
+                                          local_count + added, self.module)
+            code, cells = _rewritten(function.code, local_count, self.module.function_arity, retained, verify=verify)
             # Debuggers can read source locals even when guest code never does.
             # Keep line-table builds compatible with the standalone DWARF probe.
             if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
                 code = remove_local_copies(code)
             locals_ = tuple(function.locals) + cells
+            lines = ()
             if self.line_ids or self.location_marks:
                 code, lines = self.source_lines(code, names.get(index))
-                self.module.define_function(index, locals_, code, lines=lines)
-            else:
-                self.module.define_function(index, locals_, code)
+            if self.audit_ir:
+                name = names[index]
+                pass_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
+                                      len(function.params) + len(locals_), self.module, lines=lines)
+            self.module.define_function(index, locals_, code, lines=lines)
         if self.ir.exports and self.worker_stacks is None:
             from crank_lang.backends.direct_wasm.wasm_c_exports import define_c_exports
             define_c_exports(self)
@@ -806,6 +853,8 @@ class DirectWasmBackend:
             self.functions[name] for name in self.internal_results if name in self.functions)
         if self.trap_reports:
             self.set_debug_data()
+        if self.audit_ir:
+            pass_verify.wasm_module("Wasm module assembly", self)
         return self.module.encode(), self.manifest
 
     def report_path(self, file):

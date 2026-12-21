@@ -598,6 +598,10 @@ class Lowerer:
         if endless is None and len(self.ir.functions) > 1:
             from crank_lang.semantics.self_recursion import mutual_recursion
             endless = mutual_recursion(self.ir.functions)
+        from crank_lang.ir import pass_verify
+        audit = pass_verify.enabled()
+        if audit:
+            pass_verify.concrete_calls(self.ir, "concrete specialization", self.source_function_names)
         from crank_lang.ir.allocator_lowering import lower_allocators
         lower_allocators(self.ir, checked.allocating)
         from crank_lang.ir.enum_lowering import lower_matches
@@ -626,19 +630,29 @@ class Lowerer:
         from crank_lang.semantics.origins import analyze_origins
         with phase("liveness"):
             analyze_liveness(self.ir, stable=self.stable_bindings)
+        if audit:
+            pass_verify.task_handles(self.ir, "task binding")
         if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):
             from crank_lang.semantics.origins import analyze_brands
             brands = analyze_brands(self.ir)
+        if audit:
+            pass_verify.slab_proofs(self.ir)
         from crank_lang.semantics.arena_provenance import analyze_arena_provenance, verify_arena_cleanup
         with phase("arena provenance"):
             provenance = analyze_arena_provenance(self.ir)
         if self.ir.task_functions: refuse_extern(self.ir)
         if self._observe is not None: self._observe(self.ir, provenance, brands)
         with phase("drop insertion"):
-            insert_last_use_drops(self.ir)
+            if audit:
+                evidence = pass_verify.CleanupEvidence(self.ir)
+                insert_last_use_drops(self.ir, record=evidence.record)
+                evidence.verify(self.ir)
+                pass_verify.task_handles(self.ir, "drop insertion")
+            else:
+                insert_last_use_drops(self.ir)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
         if endless is not None: raise endless
@@ -651,9 +665,8 @@ class Lowerer:
             instance.name: repr(Ty(name, args=arguments)) for (name, arguments), instance in self.data.instances.items()}
         from crank_lang.frontend.key_policies import validate_effects
         validate_effects(self.ir)
-        from crank_lang.ir.ir_verify import verify_ir
         with phase("IR verification"):
-            verify_ir(self.ir)
+            pass_verify.structural(self.ir, "lowered IR structure")
         permissions = self.ir.permissions = getattr(self.checker, "permissions", None)
         if permissions is not None:
             from crank_lang.frontend.permissions import enforce
@@ -718,6 +731,9 @@ def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_r
         if borrowed_dispatch is not None:
             from crank_lang.ir.borrowed_dispatch import apply_borrowed_dispatch
             apply_borrowed_dispatch(lowerer, borrowed_dispatch)
+            from crank_lang.ir import pass_verify
+            if pass_verify.enabled():
+                pass_verify.concrete_calls(ir, "borrowed dispatch specialization")
         return ir
 
 
