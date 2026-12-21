@@ -2913,19 +2913,36 @@ class Checker(ViewTypes):
         elif pointee is None or not plain_pointee(pointee):
             self.fail("E370", f"{ty.name} cannot address {pointee if pointee is not None else 'this type'}", node,
                       "A raw pointer addresses Opaque or plain data: integers, floats, bool, fixed arrays of plain data, or another pointer.")
-    def function_value_part(self, ty, *, scalar_only=False):
+    def function_value_part(self, ty, *, scalar_only=False, nested=False):
         if ty.name in FUNCTION_VALUE_SCALARS and ty.elem is None:
             return True
-        if (scalar_only or ty.elem is not None or ty.args or ty.name in self.generics
-                or ty.name in self.data.applications or ty.name.startswith("@")):
+        if scalar_only:
             return False
-        record = self.records.get(ty.name)
-        return bool(record and record.kind == "type" and record.children
-                    and not any(record.attrs.get(key) for key in
-                                ("distinct", "variant_record", "c_layout", "capability", "intrinsic", "base_atomic"))
-                    and all(not field.attrs.get("private") and field.attrs["type"] in _FUNCTION_FIELD_TYPES
-                            for field in record.children)
-                    and self.plain_value(ty))
+        # Generated dispatch slots return independent trees through the result
+        # ABI. Visit repeated field types once, even in a very wide tree.
+        pending, seen = [ty], set()
+        while pending:
+            part = pending.pop()
+            if part in seen:
+                continue
+            seen.add(part)
+            if (part.elem is not None or part.args or part.name in self.generics
+                    or part.name in self.data.applications or part.name.startswith("@")):
+                return False
+            record = self.records.get(part.name)
+            if (not record or record.kind != "type" or not record.children
+                    or any(record.attrs.get(key) for key in
+                           ("distinct", "variant_record", "c_layout", "capability", "intrinsic", "base_atomic"))):
+                return False
+            for field in record.children:
+                if field.attrs.get("private"):
+                    return False
+                child = field.attrs["type"]
+                if child not in _FUNCTION_FIELD_TYPES:
+                    if not nested:
+                        return False
+                    pending.append(child)
+        return self.plain_value(ty)
     def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if ty.name == "error" and ty.size: self.error_enum(ty, node)
         if mentions_ref(ty):
@@ -2957,7 +2974,7 @@ class Checker(ViewTypes):
                 while result.name == "error":
                     result = result.elem
             if (any(not self.function_value_part(p, scalar_only=generated) for p in ty.args)
-                    or not (result == VOID or self.function_value_part(result))):
+                    or not (result == VOID or self.function_value_part(result, nested=generated))):
                 self.fail("E711", f"Function type {ty} requires scalars or plain scalar-field records", node,
                           "Pass numbers, bool, or a copyable record with public fields of those types.")
             # A record takes one address in the Wasm ABI, including a leading
