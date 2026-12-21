@@ -1,4 +1,4 @@
-import {closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, writeFileSync, writeSync} from 'node:fs';
+import {closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, statSync, writeFileSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
 import {nodeFiles} from './wasm-node-files.mjs';
 import {decodeOutput, formatFloat} from './wasm-runtime.mjs';
@@ -7,6 +7,14 @@ import {operationCancellation} from './wasm-task-cancel.mjs';
 const read = 1, write = 2, directory = 4;
 const invalid = -1, denied = -12;
 const slotCount = 1024, stride = 4;
+const windows = process.platform === 'win32';
+const posixGrants = ['linux', 'darwin'].includes(process.platform);
+
+function fileIdentity(stat) {
+    // An unavailable Windows file index must never authorize group dispatch.
+    if (windows && stat.ino === 0n) return null;
+    return `${stat.dev}:${stat.ino}`;
+}
 const rightsByFlag = new Map([
     ['--read-file', read],
     ['--read-dir', read | directory], ['--write-dir', read | write | directory],
@@ -93,16 +101,29 @@ export function preopen(args, workers) {
             const path = option === flag ? args[++i] : option;
             if (!rights || path === undefined) throw new Error(`invalid Wasm I/O grant: ${option}`);
             if (files.length === 32) throw new Error('expected at most 32 Wasm path grants');
-            if (!['linux', 'darwin'].includes(process.platform))
-                throw new Error(`${flag} requires Linux or macOS`);
-            const flags = rights & directory ? constants.O_RDONLY | constants.O_DIRECTORY
-                : constants.O_RDONLY;
-            const fd = openSync(path, flags | constants.O_NONBLOCK | constants.O_NOCTTY);
+            const isDirectory = Boolean(rights & directory);
+            if (!posixGrants && (!windows || isDirectory))
+                throw new Error(`${flag} requires ${isDirectory ? 'Linux or macOS' : 'Linux, macOS or Windows'}`);
+            const wrongKind = () => new Error(`${flag} requires a ${isDirectory ? 'directory' : 'regular file'}: ${path}`);
+            let expected;
+            if (windows) {
+                // Refuse special files before opening where the platform can
+                // identify them by name. Only the held descriptor grants access.
+                const stat = statSync(path, {bigint: true});
+                if (!stat.isFile()) throw wrongKind();
+                expected = fileIdentity(stat);
+            }
+            const flags = windows ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK |
+                constants.O_NOCTTY | (isDirectory ? constants.O_DIRECTORY : 0);
+            const fd = openSync(path, flags);
             files.push({fd, rights, name: Buffer.from(path).toString('hex')});
             const stat = fstatSync(fd, {bigint: true});
-            if (rights & directory ? !stat.isDirectory() : !stat.isFile())
-                throw new Error(`${flag} requires a ${rights & directory ? 'directory' : 'regular file'}: ${path}`);
-            const identity = `${stat.dev}:${stat.ino}`;
+            if (isDirectory ? !stat.isDirectory() : !stat.isFile()) throw wrongKind();
+            const identity = fileIdentity(stat);
+            if (identity === null || (windows && expected === null))
+                throw new Error(`${flag} requires a stable file identity: ${path}`);
+            if (windows && identity !== expected)
+                throw new Error(`${flag} file identity changed while opening: ${path}`);
             if (identities.has(identity)) throw new Error(`duplicate ${flag} identity: ${path}`);
             identities.add(identity);
         }
@@ -345,7 +366,7 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
                     if (rights & directory) return null;
                     try {
                         const stat = fstatSync(fd, {bigint: true});
-                        return stat.isFile() ? `${stat.dev}:${stat.ino}` : null;
+                        return stat.isFile() ? fileIdentity(stat) : null;
                     } catch { return null; }
                 });
                 if (identity === null || identities.has(identity)) return 0;

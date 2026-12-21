@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests' / 'fixtures'
-NODE_POSIX = shutil.which('node') and sys.platform in ('linux', 'darwin')
+NODE_FILE_GRANTS = shutil.which('node') and sys.platform in ('linux', 'darwin', 'win32')
 BACKENDS = ('direct', 'clang') if all(shutil.which(name) for name in ('clang', 'wasm-ld')) else ('direct',)
 
 WRITE_GATE = """
@@ -58,7 +58,7 @@ process.on('exit', () => {
 """
 
 
-@unittest.skipUnless(NODE_POSIX, 'needs Node and POSIX file grants')
+@unittest.skipUnless(NODE_FILE_GRANTS, 'needs Node file grants')
 class WorkerGrantParityTests(unittest.TestCase):
     def run_workers(self, folder, backend, name, *grants, preload=None):
         env = os.environ.copy()
@@ -132,3 +132,35 @@ class WorkerGrantParityTests(unittest.TestCase):
                 report = json.loads(fresh.stdout)
                 self.assertEqual((report['result'], report['submissions']), (131, 1))
                 self.assertEqual(report['fileReadsByLane'], [1, 1])
+
+    def test_read_grants_refuse_directory_and_ungranted_file(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'left').write_bytes(b'Ax')
+                (root / 'right').write_bytes(b'yB')
+                (root / 'directory').mkdir()
+                run = self.run_workers(root, backend, 'wasm-worker-file-reads.crk',
+                                       '--read-file', 'directory')
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stdout, '')
+                self.assertIn('--read-file requires a regular file', run.stderr)
+
+                run = self.run_workers(root, backend, 'wasm-worker-file-reads.crk',
+                                       '--read-file', 'left')
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stdout, '')
+                self.assertIn('no parallel group executed', run.stderr)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'needs Windows directory grant refusal')
+    def test_windows_refuses_directory_grants(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'output').mkdir()
+                run = self.run_workers(root, backend, 'wasm-worker-directory.crk',
+                                       '--write-dir', 'output')
+                self.assertEqual(run.returncode, 1)
+                self.assertEqual(run.stdout, '')
+                self.assertIn('--write-dir requires Linux or macOS', run.stderr)
+                self.assertEqual(list((root / 'output').iterdir()), [])
