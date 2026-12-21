@@ -617,3 +617,12 @@ checked sockets directly to the guest. Use `--clock` for interruptible
 readiness waits and `--parallel-io --threads N` for supported native task
 groups. The session timeout covers the guest process. This mode does not
 relay stdio or combine with the pipe-based network modes.
+
+
+On Windows, use `--network --shared-socket MODE --peer PEER` and add up to
+seven `--grant-shared PEER` arguments. The supervisor uses `socket.share(pid)`
+for each socket, with the launcher as the target process. Send the records
+on the launcher's stdin in grant order, prefix each with its unsigned
+two-byte little-endian length, and close stdin. Use `blocking` or
+`nonblocking` for the shared sockets' original mode. The launcher duplicates
+the validated sockets into the guest and restores that mode on exit.

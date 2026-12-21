@@ -1,0 +1,112 @@
+import "base:atomic"
+import "core:host"
+import "core:net"
+
+error Error { include net.TransferError, include net.ReadyError }
+
+fn meet(arrivals: ref atomic.AtomicCell(u32)) -> bool {
+    let previous = atomic.wrapping_add(ref arrivals, 1, atomic.MemoryOrder.sequentially_consistent)
+    for i in 0..20000000 {
+        if atomic.load(ref arrivals, atomic.MemoryOrder.sequentially_consistent) == 2 { return true }
+    }
+    return false
+}
+
+fn interrupt(arrivals: ref atomic.AtomicCell(u32), signal: ref net.CancelSignal) -> bool {
+    if !meet(ref arrivals) { return false }
+    net.request_cancel(ref signal)
+    return true
+}
+
+fn transfer(executor: task.Executor, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection, first_bytes: mut []u8, second_bytes: mut []u8, received_first: mut usize, received_second: mut usize, met: mut bool, clock: time.Clock) -> Error!void {
+    let stop = net.cancel_signal()
+    let keep = net.cancel_signal()
+    let arrivals = atomic.cell(u32, 0)
+    let deadline = time.now(clock) + time.from_seconds(6)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, net.read_exact_grant_suspending(mut first, mut first_bytes, mut received_first, ref stop, clock, deadline)
+        let b = try spawn group, net.read_exact_grant_suspending(mut second, mut second_bytes, mut received_second, ref keep, clock, deadline)
+        let marker = try spawn group, net.try_write_grant(mut ready, view("!"))
+        let one = try spawn group, meet(ref arrivals)
+        let two = try spawn group, interrupt(ref arrivals, ref stop)
+        let first_met = try task.join(move one)
+        let second_met = try task.join(move two)
+        met = first_met and second_met
+    }
+}
+
+fn transfer_output(executor: task.Executor, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection, output: []u8, second_bytes: mut []u8, sent: mut usize, received_second: mut usize, met: mut bool, clock: time.Clock) -> Error!void {
+    let stop = net.cancel_signal()
+    let keep = net.cancel_signal()
+    let arrivals = atomic.cell(u32, 0)
+    let deadline = time.now(clock) + time.from_seconds(6)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, net.write_all_grant_suspending(mut first, output, mut sent, ref stop, clock, deadline)
+        let b = try spawn group, net.read_exact_grant_suspending(mut second, mut second_bytes, mut received_second, ref keep, clock, deadline)
+        let marker = try spawn group, net.try_write_grant(mut ready, view("!"))
+        let one = try spawn group, meet(ref arrivals)
+        let two = try spawn group, interrupt(ref arrivals, ref stop)
+        let first_met = try task.join(move one)
+        let second_met = try task.join(move two)
+        met = first_met and second_met
+    }
+}
+
+fn output_mode(executor: task.Executor, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection, clock: time.Clock) -> i32 {
+    mut heap = system_allocator()
+    let bytes = buffer.fill(mut heap, 1048576, 'x' as u8) catch return 13
+    let output = view(bytes)
+    mut sent: usize = 0
+    mut received: usize = 0
+    mut met = false
+    mut input = [2]u8 { repeat 255 }
+    let allocations = live_allocations()
+    transfer_output(executor, mut first, mut second, mut ready, output, mut input, mut sent, mut received, mut met, clock) catch |why| {
+        if why != Error.Cancelled or !met { return 14 }
+        if sent == 0 or sent >= output.len { return 15 }
+        if received != 2 or input[0] != 'b' or input[1] != 'd' { return 16 }
+        if live_allocations() != allocations { return 17 }
+        print(sent)
+        let count = net.try_write_grant(mut ready, view("c")) catch return 18
+        if count != 1 { return 19 }
+        return 0
+    }
+    return 20
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 1
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 2
+    defer net.discard_grant(move second)
+    mut ready = net.claim_grant(mut grants, 2) catch return 3
+    defer net.discard_grant(move ready)
+    mut mode = [1]u8 { 0 }
+    let selected = net.try_read_grant(mut ready, mut mode) catch 0
+    if selected == 1 and mode[0] == 'w' {
+        return output_mode(executor, mut first, mut second, mut ready, clock)
+    }
+    mut first_bytes = [2]u8 { repeat 255 }
+    mut second_bytes = [2]u8 { repeat 255 }
+    mut received_first: usize = 0
+    mut received_second: usize = 0
+    mut met = false
+    let allocations = live_allocations()
+    transfer(executor, mut first, mut second, mut ready, mut first_bytes, mut second_bytes, mut received_first, mut received_second, mut met, clock) catch |why| {
+        if why != Error.Cancelled or !met { return 4 }
+        if received_first != 1 or first_bytes[0] != 'a' or first_bytes[1] != 255 { return 5 }
+        if received_second != 2 or second_bytes[0] != 'b' or second_bytes[1] != 'd' { return 6 }
+        if live_allocations() != allocations { return 7 }
+        let count = net.try_write_grant(mut ready, view("c")) catch return 8
+        if count != 1 { return 9 }
+        let fresh = net.cancel_signal()
+        let deadline = time.now(clock) + time.from_seconds(3)
+        net.read_exact_grant_suspending(mut first, mut first_bytes, mut received_first, ref fresh, clock, deadline) catch return 10
+        if received_first != 2 or first_bytes[0] != 'a' or first_bytes[1] != 'c' { return 11 }
+        return 0
+    }
+    return 12
+}

@@ -29,15 +29,15 @@ between four-engine behavior, worker execution and platform coverage.
 
 ## Finish the language before optimization
 
-The [delivery plan](docs/design/full-language.md) defines the proposed release scope.
+The [delivery plan](docs/design/full-language.md) defines the release scope.
 See the [principles review](docs/design/full-language-spec.md#fit-with-the-language-principles) for syntax decisions.
 The [original checklist](docs/status/completeness.md) stays separate. Of its
-25 entries, 24 are recorded as met. F23 still needs a decision about threads
-beyond `task.parallel`. There is no percentage estimate for language completion.
+25 entries, 24 are recorded as met. F23 tracks the release evidence for
+[scoped team reuse](docs/reference/work.md#reusing-a-scoped-team). There is no percentage estimate for language completion.
 
 | Order | Batch | Evidence required to move on |
 | --- | --- | --- |
-| 0 | Stabilize [#268](https://github.com/CristianNichifor/crank-lang/pull/268) | Fix the Windows SIMD test, validate the candidate and record the merged tree. |
+| 0 | Stabilize [#268](https://github.com/CristianNichifor/crank-lang/pull/268) | Complete. Merged as `46284ba7` after 31 PR checks and the Windows and macOS matrix passed. |
 | 1 | Language and execution (B) | A reusable scoped team usable from Crank, a written Wasm execution contract and checked effects at restricted boundaries. |
 | 2 | Host libraries (C) | Exercise cancellation, progress and grant isolation under backpressure. Close the named Windows and Wasm gaps in the plan. |
 | 3 | Compiler and developer tools (D) | Verified documentation, checked contracts, IR diagnostics and reproducible code generation budgets. |
@@ -54,7 +54,7 @@ the [draft specification](docs/design/full-language-spec.md) until implemented.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #267 from the #268 candidate.
+features merged through #269 from follow-up work on nightly.
 
 - [Native SIMD](docs/reference/simd-int.md) is enabled for hosted x86-64
   and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported

@@ -1,0 +1,25 @@
+// expect: E172
+import "core:work"
+
+error ItemError { Failed }
+error Error { include work.Error, include task.Error }
+type Slot = work.Result(ItemError, u32)
+
+fn worker(jobs: ref work.Batch, slots: mut []Slot) {
+    let claim = work.claim(ref jobs)
+    if claim.start != claim.end {
+        slots[claim.start as usize] = work.Result(ItemError, u32).Failed(ItemError.Failed)
+    }
+}
+
+fn main() -> Error!void {
+    let owner = work.team(task.sequential())
+    mut slots = [1]Slot { work.Result(ItemError, u32).Unstarted }
+    let plan = try work.result_batch(ItemError, u32, 1, 1, mut slots)
+    try task_scope group = task.scope(work.executor(ref owner), task.Policy.join_all) {
+        let pending = work.submit(move owner, move plan)
+        let running = try spawn group, worker(ref pending.jobs, mut slots[0..slots.len])
+        let premature = work.first_failure(view(slots))
+        try task.join(move running)
+    }
+}

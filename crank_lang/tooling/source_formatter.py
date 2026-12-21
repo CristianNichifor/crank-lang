@@ -144,7 +144,7 @@ def format_file(path, *, check=False, skip_invalid=False):
     from pathlib import Path
     from crank_lang.frontend.frontend import compile_source
     p = Path(path)
-    source = p.read_text()
+    source = p.read_text(encoding="utf-8")
     formatted = format_source(source)
     if formatted is None:
         if skip_invalid: return 0
@@ -156,7 +156,7 @@ def format_file(path, *, check=False, skip_invalid=False):
     if check:
         print(f"{path}: needs formatting", file=sys.stderr)
         return 1
-    p.write_text(formatted)
+    p.write_text(formatted, encoding="utf-8")
     return 0
 
 

@@ -1,0 +1,114 @@
+import "core:option"
+import "core:views"
+import "core:work"
+
+error JobError { Negative, Odd }
+error Error { include work.Error, include task.Error }
+
+type Slot = work.Result(JobError, i32)
+
+fn evaluate(input: i32) -> JobError!i32 {
+    if input < 0 { fail JobError.Negative }
+    if input % 2 == 1 { fail JobError.Odd }
+    return input * 2
+}
+
+fn evaluate_slot(input: i32) -> Slot {
+    let value = evaluate(input) catch |why| { return work.Result(JobError, i32).Failed(why) }
+    return work.Result(JobError, i32).Completed(value)
+}
+
+fn partition(jobs: ref work.Batch, input: []i32, output: mut []Slot) {
+    for index in 0..input.len {
+        let run = work.claim(ref jobs)
+        if run.start == run.end { return }
+        output[index] = evaluate_slot(input[index])
+    }
+}
+
+fn one_then_cancel(jobs: ref work.Batch, input: []i32, output: mut []Slot) {
+    let run = work.claim(ref jobs)
+    if run.start == run.end { return }
+    output[run.start as usize] = evaluate_slot(input[run.start as usize])
+    assert(work.cancel(ref jobs))
+    let stopped = work.claim(ref jobs)
+    assert_equal(stopped.start, stopped.end)
+}
+
+fn verify(scheduling: task.Executor) -> Error!void {
+    let owner = work.team(scheduling)
+    let input = [4]i32 { 4, -2, 1, 8 }
+    mut slots = [4]Slot { repeat work.Result(JobError, i32).Unstarted }
+    let first = try work.result_batch(JobError, i32, 4, 1, mut slots)
+    try task_scope group = task.scope(work.executor(ref owner), task.Policy.join_all) {
+        let run = work.submit(move owner, move first)
+        mut halves = views.split_mut(work.Result(JobError, i32), mut slots, 2)
+        // The later input fails in the task spawned first.
+        let right = try spawn group, partition(ref run.jobs, input[2..], mut halves.right)
+        let left = try spawn group, partition(ref run.jobs, input[0..2], mut halves.left)
+        try task.join(move right)
+        try task.join(move left)
+        let failure = work.first_failure(view(slots))
+        match failure {
+            option.Option.None { assert(false) }
+            option.Option.Some(first_failure) {
+                assert_equal(first_failure.index, 1)
+                assert_equal(first_failure.reason, JobError.Negative)
+            }
+        }
+        match slots[2] {
+            work.Result.Failed(why) { assert_equal(why, JobError.Odd) }
+            _ { assert(false) }
+        }
+        match slots[3] {
+            work.Result.Completed(value) { assert_equal(value, 16) }
+            _ { assert(false) }
+        }
+        let reuse = work.finish(move run)
+        let next = try work.result_batch(JobError, i32, 4, 1, mut slots)
+        let second = work.submit(move reuse, move next)
+        let worker = try spawn group, one_then_cancel(ref second.jobs, view(input), mut slots[0..slots.len])
+        try task.join(move worker)
+    }
+    let none = work.first_failure(view(slots))
+    assert(!option.is_some(ref none))
+    match slots[0] {
+        work.Result.Completed(value) { assert_equal(value, 8) }
+        _ { assert(false) }
+    }
+    for i in 1..slots.len {
+        match slots[i] {
+            work.Result.Unstarted {}
+            _ { assert(false) }
+        }
+    }
+}
+
+test "team drains all slots, selects input-order failure and resets cancelled work" {
+    try verify(task.sequential())
+}
+
+fn invalid(count: u32, grain: u32, slots: mut []Slot) -> work.Error {
+    let refused = work.result_batch(count, grain, mut slots) catch |why| { return why }
+    assert(false)
+    return work.Error.ZeroGrain
+}
+
+test "invalid batch sizes leave all slots untouched" {
+    mut slots = [2]Slot { work.Result(JobError, i32).Completed(22), work.Result(JobError, i32).Failed(JobError.Odd) }
+    assert_equal(invalid(2, 0, mut slots), work.Error.ZeroGrain)
+    assert_equal(invalid(1, 1, mut slots), work.Error.ResultCountMismatch)
+    assert_equal(invalid(3, 1, mut slots), work.Error.ResultCountMismatch)
+    match slots[0] {
+        work.Result.Completed(value) { assert_equal(value, 22) }
+        _ { assert(false) }
+    }
+    match slots[1] {
+        work.Result.Failed(why) { assert_equal(why, JobError.Odd) }
+        _ { assert(false) }
+    }
+}
+
+fn main(host: Host) -> Error!void {
+    try verify(task.parallel(host))
+}

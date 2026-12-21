@@ -93,9 +93,27 @@ drains its workers before releasing local storage.
 Use disjoint slices or other independently proven outputs. A claim
 reserves work indices and the ordinary borrow checker determines which
 output storage each worker can write. With `join_all`, scope exit drains
-all workers and reports unhandled task failures in spawn order. Keep
-per-input failures in caller-owned slots if a worker processes several
-inputs and the first failing input matters.
+all workers and reports unhandled task failures in spawn order.
+
+### Ordered per-input results
+
+When failures need to follow input order, use one caller-owned
+`work.Result(E, T)` slot per input. Prepare the submission with
+`work.result_batch(E, T, count, grain, mut slots)` in place of
+`work.batch`. It validates the grain and exact slot count before changing
+any slot, then resets each slot to `Unstarted`. The same storage can hold
+the next submission after the current workers drain.
+
+A worker writes `Completed(value)` or `Failed(reason)` to its result slot
+and continues draining its admitted work. Work that never writes a terminal
+result retains `Unstarted`. After joining, call
+`work.first_failure(view(slots))`. It returns an optional record containing
+the first failing index and its original typed reason. Successful and
+unstarted inputs do not affect that selection.
+
+See the [ordered results tests](../../tests/pass/work-team-results.crk)
+for multiple failures, failed preparation without writes, and reuse of the
+same slots after cancellation.
 
 The [team fixture](../../tests/fixtures/work-team.crk) cancels and drains
 one runtime-sized submission, then reuses that team for a second

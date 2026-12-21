@@ -211,6 +211,15 @@ must identify a distinct connected TCP socket. The launcher checks every
 numeric peer against its socket before starting the guest. The table contains
 the primary socket at slot 0 and the additional sockets in argument order.
 
+On Windows, use `--shared-socket blocking` or `--shared-socket nonblocking`
+with `--peer PEER` and up to seven additional `--grant-shared PEER` flags.
+Send one `socket.share(launcher_pid)` record per socket on the launcher's
+stdin and close the pipe. Prefix each record with its two-byte little-endian
+length. All grants use the supplied original socket mode. The launcher
+checks each connected socket, duplicates it into the guest, and restores
+the original mode when the guest exits. Windows readiness notifications
+wake the suspended wait through an I/O completion port.
+
 `net.take_grants(move host)` consumes the host capability.
 `net.claim_grant(mut grants, slot)` yields one affine
 `net.GrantedConnection` or `net.Error.NotGranted`. Each slot can be claimed
@@ -239,14 +248,40 @@ without consuming bytes or closing a socket. When both are observed,
 cancellation takes precedence. Obtain `clock` from the host before taking
 the grant table and launch with `--clock`.
 
-On Linux, `--parallel-io --threads 2` also admits adjacent direct spawns
+On Linux and Windows, `--parallel-io --threads 2` also admits adjacent direct spawns
 in supported native `join_all` scopes. A group can combine one interruptible
 readiness wait, nonblocking grant transfers on exclusive connection loans,
 and independent compute tasks. The readiness wait can cover several live
 sockets together while the other execution slot does ready work. The native
-wait holds one execution slot. Ordinary blocking transfers and Windows
-IOCP do not use the grant table. Other backends return `NotGranted` when
+wait holds one execution slot. Ordinary blocking transfers
+do not use the grant table. Other backends return `NotGranted` when
 claiming a slot.
+
+### Suspended exact transfers
+
+`net.read_exact_grant_suspending(mut conn, mut into, mut received, ref signal, clock, deadline)`
+and `net.write_all_grant_suspending(mut conn, data, mut sent, ref signal, clock, deadline)`
+accept an absolute `time.Instant`. Initialize the count to zero for a fresh
+operation or pass the count from a previous attempt on the same connection
+and buffer. A resumed transfer starts at that offset. A cancellation or
+deadline leaves the count at the number of bytes accepted so far and the
+connection open. A completed transfer succeeds. Cancellation takes precedence
+if a retry observes both cancellation and expiry.
+
+In a supported native Linux or Windows `join_all` scope with
+`--parallel-io --threads N`, these operations perform a single nonblocking
+transfer per runnable step. An unfinished step records its readiness
+interest and releases the execution slot. The coordinator waits for the
+combined interests after runnable work completes and retries parked steps
+with their original signals and deadlines. The task scope supplies bounded
+frames, and each transfer borrows caller-owned buffers and counters until
+join. The dispatcher allocates no heap storage.
+
+Use adjacent direct spawns with disjoint connection and mutable buffer
+loans. A group can also contain independent nonblocking grant transfers
+and eligible compute spawns. Outside such a group each call uses the
+calling execution slot for its bounded waits. This suspension applies
+only to the two exact grant operations on Linux and Windows.
 
 ## Temporary files with the stream relay
 

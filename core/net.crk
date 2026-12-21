@@ -458,3 +458,53 @@ export fn wait_grants_interruptible(grants: mut Grants, interests: GrantReady, s
         }
     }
 }
+
+// A managed native frame receives -2 when it has lent this interest to the
+// dispatcher. A direct call waits here with the same cancellation cadence.
+fn grant_wait_step(connection: ref GrantedConnection, writing: bool, clock: time.Clock, deadline: time.Instant) -> TransferError!bool {
+    let now = time.now(clock)
+    if deadline <= now { return true }
+    let remaining = deadline - now
+    mut millis: i32 = 10
+    if remaining < time.from_millis(10) {
+        millis = ((time.as_nanos(remaining) + 999999) / 1000000) as i32
+    }
+    let slot = host.network_handle(ref connection.access)
+    mut interest = int.wrapping_shift_left(1 as i32, slot)
+    if writing { interest *= 256 }
+    let result = host_net_grant_wait(interest, millis)
+    if result == -2 { return false }
+    if result < 0 { fail TransferError.NotGranted }
+    return true
+}
+
+/// Read from an initialized prefix, suspending eligible native spawns between steps.
+export fn read_exact_grant_suspending(connection: mut GrantedConnection, into: mut []u8, received: mut usize, signal: ref CancelSignal, clock: time.Clock, deadline: time.Instant) -> TransferError!void {
+    if received > into.len { fail TransferError.ReadFailed }
+    while received < into.len {
+        try check_signal(ref signal)
+        if clock == time.test_clock() { fail TransferError.ReadFailed }
+        if time.now(clock) >= deadline { fail TransferError.DeadlineExceeded }
+        let count = host_net_grant_read(host.network_handle(ref connection.access), mut into[received..])
+        if count == 0 { fail TransferError.UnexpectedEof }
+        if count < 0 and count != -2 { fail TransferError.ReadFailed }
+        if count > 0 { received += count as usize }
+        if received == into.len { return }
+        if !try grant_wait_step(ref connection, false, clock, deadline) { return }
+    }
+}
+
+/// Write from an accepted prefix, suspending eligible native spawns between steps.
+export fn write_all_grant_suspending(connection: mut GrantedConnection, data: []u8, sent: mut usize, signal: ref CancelSignal, clock: time.Clock, deadline: time.Instant) -> TransferError!void {
+    if sent > data.len { fail TransferError.WriteFailed }
+    while sent < data.len {
+        try check_signal(ref signal)
+        if clock == time.test_clock() { fail TransferError.WriteFailed }
+        if time.now(clock) >= deadline { fail TransferError.DeadlineExceeded }
+        let count = host_net_grant_write(host.network_handle(ref connection.access), data[sent..])
+        if count <= 0 and count != -2 { fail TransferError.WriteFailed }
+        if count > 0 { sent += count as usize }
+        if sent == data.len { return }
+        if !try grant_wait_step(ref connection, true, clock, deadline) { return }
+    }
+}

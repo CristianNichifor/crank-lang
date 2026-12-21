@@ -71,6 +71,46 @@ int main(int argc, char **argv) {
 """
 
 
+# Count calls from emitted C, excluding any allocations the C library makes
+# internally. The existing pool startup hook traces the thread-start path.
+UNUSED_HEAP_OBSERVATION = r"""
+#include <stdlib.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+static int heap_calls;
+static void *observe_malloc(size_t size) {
+    ++heap_calls;
+    return malloc(size);
+}
+static void *observe_realloc(void *ptr, size_t size) {
+    ++heap_calls;
+    return realloc(ptr, size);
+}
+#define malloc observe_malloc
+#define realloc observe_realloc
+"""
+
+UNUSED_TEAM_CHECK = r"""
+int main(void) {
+    int result = run_guest();
+    if (result != 7 || startup_attempts || worker_starts || heap_calls ||
+        uni_pool.started || uni_pool.count) {
+        fprintf(stderr, "result=%d startup=%d workers=%d heap=%d pool=%d queue=%u\n",
+                result, startup_attempts, worker_starts, heap_calls, uni_pool.started, uni_pool.count);
+        return 99;
+    }
+    /* Exercise the same allocation paths outside the measured guest run. */
+    void *block = uni_allocate(32);
+    if (!block) return 98;
+    void *grown = uni_resize(block, 64);
+    if (!grown) { uni_release(block); return 98; }
+    uni_release(grown);
+    return heap_calls == 2 ? 0 : 97;
+}
+"""
+
+
 class WorkBatchTests(unittest.TestCase):
     def cli(self, cwd, *args):
         return subprocess.run([sys.executable, ROOT / 'crank', *args], cwd=cwd,
@@ -90,6 +130,69 @@ class WorkBatchTests(unittest.TestCase):
         self.assertEqual(sites, {2: 2})
         source, _ = backend.generate()
         self.assertEqual(source.count('static void uni_task_run_'), 4)
+
+    def unused_team_sources(self):
+        main = 'fn main() -> i32 { return 7 }\n'
+        dormant = TEAM.read_text(encoding='utf-8')
+        self.assertEqual(dormant.count('fn main(host: Host)'), 1)
+        dormant = dormant.replace('fn main(host: Host)', 'fn unreachable_team(host: Host)')
+        return (('plain', main), ('imported', 'import "core:work"\n' + main),
+                ('unreachable', dormant + '\n' + main))
+
+    @unittest.skipUnless(shutil.which('clang'), 'needs Clang and its native toolchain')
+    def test_unused_team_has_no_native_startup_or_heap_calls(self):
+        target = host_target()
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder) / 'main.crk'
+            for variant, program in self.unused_team_sources():
+                with self.subTest(variant=variant):
+                    entry.write_text(program, encoding='utf-8')
+                    out = Path(folder) / variant
+                    built = self.cli(folder, 'build', entry, '--release', '--target', 'native',
+                                     '--threads', '2', '--native-lto', 'none', '-o', out)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    source = (out / 'module.c').read_text(encoding='utf-8')
+                    for before, after in POOL_OBSERVATION:
+                        self.assertEqual(source.count(before), 1, before)
+                        source = source.replace(before, after)
+                    traced = out / 'trace.c'
+                    traced.write_text(UNUSED_HEAP_OBSERVATION + source + UNUSED_TEAM_CHECK, encoding='utf-8')
+                    exe = out / ('trace-' + target.program_name)
+                    command = ['clang', '-std=c11', '-O2', *target.thread_options(2), traced, '-o', exe,
+                               *target.link_options(), *target.math_library()]
+                    subprocess.run(command, cwd=folder, check=True, timeout=60)
+                    done = subprocess.run([exe], cwd=folder, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+
+    def assert_unused_team_wasm(self, backend):
+        from crank_lang.backends.shared.resource_profile import _sections, verify_freestanding_wasm
+
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder) / 'main.crk'
+            baseline = None
+            for variant, program in self.unused_team_sources():
+                with self.subTest(backend=backend, variant=variant):
+                    entry.write_text(program, encoding='utf-8')
+                    out = Path(folder) / variant
+                    built = self.cli(folder, 'build', entry, '--release', '--target', 'wasm',
+                                     '--wasm-backend', backend, '-o', out)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    binary = (out / 'module.wasm').read_bytes()
+                    self.assertEqual(verify_freestanding_wasm(binary), {'imports': 0, 'memory_grow': 0})
+                    sections = _sections(binary)
+                    # Compare all core sections. Source filenames and debug
+                    # metadata can still differ in custom sections.
+                    if variant == 'plain':
+                        baseline = sections
+                    else:
+                        self.assertEqual(sections, baseline)
+
+    @unittest.skipUnless(all(shutil.which(name) for name in ('clang', 'wasm-ld')), 'needs Clang Wasm')
+    def test_unused_team_preserves_clang_wasm_core_sections(self):
+        self.assert_unused_team_wasm('clang')
+
+    def test_unused_team_preserves_direct_wasm_core_sections(self):
+        self.assert_unused_team_wasm('direct')
 
     def test_batch_is_never_copied_out_of_a_borrow(self):
         for body in [

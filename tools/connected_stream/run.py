@@ -422,7 +422,7 @@ def check_listener(stream):
     raise ValueError('expected a listening TCP socket')
 
 
-def read_share(available, read, deadline):
+def read_share(available, read, deadline, *, capacity=4096):
     """Read one bounded socket.share record from a private, EOF-terminated pipe."""
     record = bytearray()
     while True:
@@ -436,7 +436,7 @@ def read_share(available, read, deadline):
         if not count:
             time.sleep(min(remaining, 0.01))
             continue
-        if len(record) + count > 4096:
+        if len(record) + count > capacity:
             raise ValueError('oversized socket handoff')
         chunk = read(count)
         if not chunk:
@@ -949,6 +949,80 @@ def run_granted_slots(args, path):
         return status if status >= 0 else 128 - status
 
 
+def run_windows_granted_slots(args, path):
+    """Validate a bounded handoff, then duplicate each socket into the native guest."""
+    import _winapi
+    import msvcrt
+
+    peers = [args.peer, *args.grant_shared]
+    msvcrt.setmode(0, os.O_BINARY)
+    handoff = read_share(_pipe_available(0), lambda n: os.read(0, n),
+                         time.monotonic() + args.timeout, capacity=8 * (4096 + 2))
+    typed = program(path, 'native', network=True, clock=args.clock, parallel_io=args.parallel_io)
+    with ExitStack() as session:
+        streams = []
+        identities = set()
+        offset = 0
+        for peer in peers:
+            size = int.from_bytes(handoff[offset:offset + 2], 'little')
+            offset += 2
+            if not 0 < size <= 4096 or offset + size > len(handoff):
+                raise ValueError('invalid multi-socket handoff')
+            stream = session.enter_context(socket.fromshare(handoff[offset:offset + size]))
+            offset += size
+            stream.set_inheritable(False)
+            check_peer(stream, peer_grant(peer))
+            key = stream.getsockname(), stream.getpeername()
+            if key in identities:
+                raise ValueError('network grant slots must refer to distinct sockets')
+            identities.add(key)
+            streams.append(stream)
+        if offset != len(handoff):
+            raise ValueError('unexpected multi-socket handoff data')
+        folder = Path(session.enter_context(guest_directory()))
+        # Hold a full bootstrap even if the guest exits without claiming.
+        handle, sink = _winapi.CreatePipe(None, 32768)
+        session.callback(_winapi.CloseHandle, handle)
+        try:
+            sink_fd = msvcrt.open_osfhandle(sink, os.O_WRONLY | os.O_BINARY)
+        except OSError:
+            _winapi.CloseHandle(sink)
+            raise
+        writer = session.enter_context(os.fdopen(sink_fd, 'wb', buffering=0))
+        from crank_lang.backends.c.backend import build
+        from crank_lang.backends.c.native_build import host_target
+        build(typed, folder, target='native', _windows_network_grants=(handle, len(streams)),
+              parallel_io_threads=args.threads if args.parallel_io else None)
+        info = subprocess.STARTUPINFO()
+        info.lpAttributeList = {'handle_list': [handle]}
+        os.set_handle_inheritable(handle, True)
+        try:
+            child = subprocess.Popen([folder / host_target().program_name], cwd=folder,
+                                     stdin=subprocess.DEVNULL, startupinfo=info, close_fds=True)
+        finally:
+            os.set_handle_inheritable(handle, False)
+        with child:
+            try:
+                for stream in streams:
+                    record = stream.share(child.pid)
+                    if len(record) > 4096:
+                        raise ValueError('oversized guest socket handoff')
+                    while record:
+                        written = writer.write(record)
+                        if not written:
+                            raise OSError('socket bootstrap pipe closed')
+                        record = record[written:]
+                writer.close()
+                status = child.wait(timeout=args.timeout)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+                for stream in streams:
+                    stream.setblocking(args.shared_socket == 'blocking')
+        return status if status >= 0 else 128 - status
+
+
 @contextmanager
 def guest_directory():
     folder = tempfile.TemporaryDirectory(prefix='crank-stream-')
@@ -1178,6 +1252,8 @@ def main():
                            help='allow net.accept_once at this endpoint from --peer (requires --network)')
     parser.add_argument('--grant-fd', action='append', metavar='FD,PEER',
                         help='grant another independently connected socket (Linux native, up to 7)')
+    parser.add_argument('--grant-shared', action='append', metavar='PEER',
+                        help='grant another socket in a framed Windows socket.share handoff (up to 7)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
@@ -1215,6 +1291,12 @@ def main():
                 or args.request_bytes is not None or args.idle_timeout is not None
                 or args.scratch_files or args.next_peer or args.also_peer):
             parser.error('--grant-fd requires Linux native --network with distinct inherited TCP sockets')
+    if args.grant_shared:
+        if (len(args.grant_shared) > 7 or os.name != 'nt' or args.backend != 'native'
+                or not args.network or args.shared_socket is None or args.accept_local is not None
+                or args.request_bytes is not None or args.idle_timeout is not None
+                or args.scratch_files or args.next_peer or args.also_peer or args.workers is not None):
+            parser.error('--grant-shared requires Windows native --network with distinct shared TCP sockets')
     if args.parallel_io:
         if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin', 'win32'):
             parser.error('--parallel-io requires --backend native and --network on Linux, macOS or Windows')
@@ -1300,6 +1382,8 @@ def main():
         path = args.source.resolve()
         if args.grant_fd:
             return run_granted_slots(args, path)
+        if args.grant_shared:
+            return run_windows_granted_slots(args, path)
         if args.next_peer:
             return serve_peers(args, path, transfer)
         with ExitStack() as session:

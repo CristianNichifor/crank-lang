@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 
 from crank_lang.frontend.frontend import Parser
+from crank_lang.semantics.function_effects import effect_names
 from crank_lang.semantics.interface_facts import BORROW, EFFECTS, UNKNOWN
 from crank_lang.semantics.module_interface import DECLARED, Interface
 from crank_lang.tooling.source_formatter import format_source
@@ -135,9 +136,7 @@ def _notes(node, interface):
         summary = interface.may_effects.get(name)
         if summary is None:
             return [*notes, "inferred effects: unavailable"]
-        effects = ", ".join(sorted(flag.removeprefix("may_").replace("_", " ")
-                                   for flag, present in summary.items()
-                                   if flag.startswith("may_") and present))
+        effects = ", ".join(effect_names(summary))
         return [*notes, f"inferred effects: {effects or 'none tracked'}"]
 
     if node.kind == "fn": return function_notes(node.value)

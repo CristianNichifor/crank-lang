@@ -1,9 +1,9 @@
 # Crank language release plan
 
-**Proposal, 2026-12-21.** The baseline is [dev after #267](https://github.com/CristianNichifor/crank-lang/commit/04df60919c8ef51a759c1fdcfdeadcb471f5adf4).
+**Release plan, 2026-12-21.** The baseline is [dev after #268](https://github.com/CristianNichifor/crank-lang/commit/46284ba7293cf548c642d592867911638134cc68).
 The [checklist](../status/completeness.md) records 24 met entries and one
 partial entry, F23. It is an inventory of prerequisites. The batches below
-propose additional product commitments. They do not retroactively change
+define additional product commitments. They do not retroactively change
 what the first 24 criteria meant.
 
 A full language release means a developer can build the five checklist
@@ -45,13 +45,12 @@ there is evidence of infrastructure failure.
 
 ### 0. Stabilize the baseline
 
-[PR #268](https://github.com/CristianNichifor/crank-lang/pull/268) contains six
-candidate changes. Preserve their existing tests for TCP halves, WASI setup,
-Windows reads, borrowed slices, inline frames and floating-point reductions.
-Reproduce the Windows LLVM text failure with LF and CRLF, preserve the
-per-function SIMD assertions, and rerun on Windows. Record the merged commit
-and exact tested tree before marking these features available on dev.
-The next assignments may start locally against the candidate.
+[PR #268](https://github.com/CristianNichifor/crank-lang/pull/268) merged as
+`46284ba7` with tested tree `b5b7a7f6d2876b4693ed9cb292575d50f96dce04`.
+All 31 PR checks, the [Windows matrix](https://github.com/CristianNichifor/crank-lang/actions/runs/50829208852)
+and the [macOS matrix](https://github.com/CristianNichifor/crank-lang/actions/runs/50829214539)
+passed. The SIMD test accepts LF and CRLF in Clang's LLVM text while
+retaining per-function checks for both floating-point reductions.
 
 ### 1. Language and execution
 
@@ -68,6 +67,13 @@ scopes, not an additional thread authority. Do not count the C host API alone
 as completion. An alternative interpretation of F23 must be recorded explicitly
 before changing this criterion. Ship a team workload and demonstrate no pool
 startup, heap cost or host import for programs that do not use it.
+
+The [unused-team regression](../../tests/test_work_batch.py) compares a
+small program with the same entry point after importing `core:work` or
+adding an unreachable team workload. Its native build enables two threads
+and instruments pool startup and allocation calls in emitted C. Both Wasm
+emitters must preserve the baseline core sections, with zero imports and
+no memory growth.
 
 ### 2. Host libraries
 
@@ -89,7 +95,7 @@ arbitrary blocking foreign code to yield or a general WASI implementation.
 | Owner | Implementation order | Required demonstration |
 | --- | --- | --- |
 | IR | Instrument existing lowering, specialization and backend rewrites with stage-appropriate invariants before allowing new check elimination. | Inject one broken fixture per invariant. Identify the first failing stage. Compare successful artifacts with verification on and off. |
-| Contracts | Compare ordinary entry guards with candidate clauses on real loops. Keep one spelling for each obligation. Prototype entry and success-return predicates with runtime checks first. Add immutable value and interval facts only after differential tests pass. | On all engines test empty, last valid, first invalid, signed, overflow, early-return and typed-error cases. Show a redundant check disappears while the unproved control keeps its check. |
+| Contracts | Compare ordinary entry guards with candidate clauses on real loops. Keep one spelling for each obligation. Use the [ordinary runtime predicate prototype](full-language-spec.md#ordinary-syntax-runtime-prototype) before choosing a spelling. Add immutable value and interval facts only after differential tests pass. | On all engines test empty, last valid, first invalid, signed, overflow, early-return and typed-error cases. Show a redundant check disappears while the unproved control keeps its check. |
 | Documentation | Attach opt-in checked blocks, then resolve links and constants, then reuse the existing example runner and add JSON reporting. | Rename a symbol, invalidate a constant and detach a block. Check original spans, formatter round trips, ordinary comments and existing examples. |
 | Code generation | Parse fixture budgets in the test harness and count checks in the specified function and artifact. | Deliberately exceed each budget. Fail on missing metrics, ambiguous functions and unsupported requested targets. Show an unchanged release artifact for prose-only edits after excluding source metadata. |
 | Developer experience | Maintain [ownership](../../skills/ownership/SKILL.md), [bounds](../../skills/bounds/SKILL.md) and [grants](../../skills/grants/SKILL.md) recipes. Wire new diagnostics into CLI and editor results. | Run every recipe against a known fixture. Assert stable JSON codes, suggestions and ranges. No network service is required. |
