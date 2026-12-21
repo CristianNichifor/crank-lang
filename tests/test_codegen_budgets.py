@@ -1,0 +1,116 @@
+"""Fixture directives check concrete lowered functions on each backend."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from crank_lang.backends.direct_wasm.wasm_binary import Module
+from tools.checks.codegen_budgets import BudgetError, check_fixture, declared_locals, main, parse_budgets
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "codegen-budgets" / "lookup.crk"
+GENERIC = """
+fn lookup(comptime N: usize, items: [N]u8, index: usize) -> u8 {
+    return items[index]
+}
+
+export extern "C" fn probe(index: usize) -> u8 {
+    return lookup([1]u8 { 7 }, index)
+}
+"""
+
+
+class CodegenBudgetTests(unittest.TestCase):
+    def fixture(self, source):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "main.crk"
+        path.write_bytes(source.encode("utf-8"))
+        return path
+
+    def cli(self, path):
+        output, error = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(error):
+            status = main([str(path)])
+        return status, output.getvalue(), error.getvalue()
+
+    def test_passing_fixture_records_exact_metrics_targets_and_profile(self):
+        status, output, error = self.cli(FIXTURE)
+        self.assertEqual((status, error), (0, ""))
+        rows = json.loads(output)
+        self.assertEqual([(r["backend"], r["target"], r["function"], r["metric"], r["actual"]) for r in rows], [
+            ("native", "native", "lookup", "bounds", 0),
+            ("native", "native", "unchecked_lookup", "bounds", 1),
+            ("native", "native", "unchecked_range", "bounds", 1),
+            ("native", "native", "counted_range", "bounds", 1),
+            ("direct-wasm", "wasm", "lookup", "locals", 3),
+        ])
+        self.assertTrue(all(r["passed"] and r["profile"] == "hosted" for r in rows))
+
+    def test_failed_budgets_report_counts_and_return_one(self):
+        source = FIXTURE.read_text().replace("bounds==1", "bounds==0").replace("locals<=4", "locals<=0")
+        status, output, error = self.cli(self.fixture(source))
+        self.assertEqual((status, error), (1, ""))
+        rows = json.loads(output)
+        self.assertEqual([r["passed"] for r in rows], [True, False, False, False, False])
+        self.assertEqual([r["actual"] for r in rows], [0, 1, 1, 1, 3])
+
+    def test_strict_directive_validation(self):
+        examples = {
+            "// codegen: wasm function=f locals<=4": "unknown backend",
+            "// codegen: native function=f locals<=4": "unsupported metric",
+            "// codegen: direct-wasm function=f bounds<=4": "unsupported metric",
+            "// codegen: native function=f bounds<4": "malformed",
+            "// codegen: native function=f bounds==-1": "malformed",
+            "// codegen: native function=f bounds==1 // extra": "malformed",
+            "// codegen native function=f bounds==1": "malformed",
+            "// codegen: native function=f bounds==1\n// codegen: native function=f bounds<=3": "duplicate",
+            'fn main() { print("// codegen: native function=f bounds==1") }': "no codegen budgets",
+        }
+        for source, reason in examples.items():
+            with self.subTest(source=source), self.assertRaisesRegex(BudgetError, reason):
+                parse_budgets(source)
+
+    def test_crlf_and_tabs(self):
+        source = FIXTURE.read_text().replace("\n", "\r\n").replace("// codegen: ", "\t// codegen:\t")
+        self.assertEqual(check_fixture(self.fixture(source)), check_fixture(FIXTURE))
+
+    def test_missing_and_ambiguously_specialized_functions_error(self):
+        with self.assertRaisesRegex(BudgetError, r"missing has 0 specializations"):
+            check_fixture(self.fixture(FIXTURE.read_text().replace("function=lookup", "function=missing")))
+        directive = "// codegen: native function=lookup bounds==1\n"
+        rows = check_fixture(self.fixture(directive + GENERIC))
+        self.assertTrue(rows[0]["passed"])
+        self.assertRegex(rows[0]["specialization"], r"^lookup__ct_[0-9]+$")
+        multiple = GENERIC.replace("return lookup([1]u8 { 7 }, index)",
+                                   "return lookup([1]u8 { 7 }, index) + lookup([2]u8 { 7, 8 }, index)")
+        with self.assertRaisesRegex(BudgetError, r"lookup has 2 specializations"):
+            check_fixture(self.fixture(directive + multiple))
+
+    def test_omitted_direct_wasm_body_is_a_metric_error(self):
+        path = self.fixture("""// codegen: direct-wasm function=helper locals<=4
+fn helper(a: i32) -> i32 { return a }
+export extern "C" fn probe(a: i32) -> i32 { return helper(a) }
+""")
+        status, output, error = self.cli(path)
+        self.assertEqual((status, output), (2, ""))
+        self.assertIn("no locals metric for emitted function helper", error)
+
+    def test_unavailable_requested_backend_does_not_skip_the_budget(self):
+        with patch("tools.checks.codegen_budgets.DirectWasmBackend",
+                   side_effect=NotImplementedError("backend unavailable")):
+            status, output, error = self.cli(FIXTURE)
+        self.assertEqual((status, output), (2, ""))
+        self.assertIn("direct-wasm (hosted, wasm): backend unavailable", error)
+
+    def test_wasm_local_groups_count_slots_and_skip_imported_functions(self):
+        module = Module()
+        module.import_function("test", "imported", ("i32",), None)
+        first = module.declare_function(("i32", "i64"), None)
+        module.define_function(first, ("i32", "i32", "i64", "i32"), b"")
+        second = module.declare_function(("i32",), None)
+        module.define_function(second, (), b"")
+        self.assertEqual(declared_locals(module.encode()), {first: 4, second: 0})

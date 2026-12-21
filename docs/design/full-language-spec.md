@@ -252,16 +252,20 @@ that earlier ownership decisions were preserved.
 
 ## Code generation budgets
 
-Use test-only directives in designated fixtures. Proposed examples are
-`// codegen: native function=lookup bounds==0` and
-`// codegen: direct-wasm function=lookup locals<=4`. Resolve exactly one
-specialization and name the profile and target in the recorded result.
-Pin tool versions for LLVM text or assembly checks. Normalize line endings.
-A missing function, metric or requested backend is an error.
+Run `python3 -m tools.checks.codegen_budgets FIXTURE.crk` for explicitly
+selected test fixtures. Use one directive per backend, source function and
+metric. For example, `// codegen: native function=lookup bounds==0` checks
+an exact count, and `// codegen: direct-wasm function=lookup locals<=4`
+checks an upper limit. The harness resolves exactly one concrete
+specialization declared in the fixture, accepts either LF or CRLF line
+endings and records the backend, hosted profile and target with each result.
+Malformed directives and missing functions, metrics or backends are errors.
 
-Count surviving native bounds sites after lowering and declared local
-slots in the final Direct Wasm function, excluding parameters. Test both a
-passing and deliberately failing budget. Distinguish potential allocation
+The native budget counts retained element and range checks in C lowering,
+including inline bounds traps. The Direct Wasm budget reads the final
+function's local declarations and excludes parameters. Neither count needs
+LLVM text, assembly, or a native toolchain. The test suite checks passing
+and deliberately failing budgets. Distinguish potential allocation
 effects from executed allocations. Defer allocation counts until instrumented
 execution can identify the workload and allocator. Keep wall time outside
 source assertions. Existing workload count gates still apply independently.
