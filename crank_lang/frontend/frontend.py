@@ -1303,7 +1303,7 @@ def substitute_constant_sizes(ty, constants, token, shadowed=frozenset()):
     return Ty(ty.name, elem, size, args)
 
 
-def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
+def resolve_aliases_and_constants(nodes, diagnostics, exports=None, *, item_docs=None):
     """Replace transparent type aliases and module constants in one module.
 
     Aliases are substituted into every type; constant references become
@@ -1413,6 +1413,9 @@ def resolve_aliases_and_constants(nodes, diagnostics, exports=None):
 
     constants = {name: (values[name], declarations[name].attrs["type"]) for name in values}
     constants.update({name: (table, table.ty) for name, table in tables.items()})
+    if item_docs is not None:
+        item_docs["constants"].update(constants)
+        item_docs["aliases"].update(resolved_aliases)
     def rewrite(value, shadowed):
         return replace_constant_names(value, constants, lambda ty, hidden: substitute_type(ty, value.token, hidden), shadowed)
 
@@ -1645,7 +1648,7 @@ class Parser:
                 if not self.accept(","): break
             attrs["bounds"] = bounds
         return attrs
-    def program(self):
+    def program(self, *, item_docs=None):
         if self.internal_name is not None:
             self.diagnostics.append(Fault("E236", f"{self.internal_name.text} is internal to the closure lowering", self.internal_name,
                                           "An own fn value's environment pointer is not source syntax.").diagnostic)
@@ -1655,6 +1658,8 @@ class Parser:
             self.variant_records = []
             try:
                 nodes.append(self.decl())
+                if item_docs is not None:
+                    item_docs["declarations"].append((self.tokens[start], nodes[-1].kind, nodes[-1].value))
                 if self.caught:
                     from crank_lang.frontend.error_handlers import misplaced
                     raise misplaced(self.caught[0])
@@ -1670,7 +1675,8 @@ class Parser:
             check_operation_lists(nodes, self.diagnostics)
         exports = {}
         if any(n.kind in _MODULE_CONSTANT_KINDS for n in nodes):
-            nodes = resolve_aliases_and_constants(nodes, self.diagnostics, exports)
+            nodes = resolve_aliases_and_constants(
+                nodes, self.diagnostics, exports, item_docs=item_docs)
         from crank_lang.frontend.traits import expand
         attrs = dict(exports)
         from crank_lang.frontend.error_handlers import enums_read

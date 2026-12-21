@@ -473,6 +473,8 @@ def run_command(folders):
             s.add_argument("--docs", action="store_true",
                            help="Run the `crk test` examples of FILE instead: a .md document, the /// comments of a "
                                 ".crk file, or every such file in a folder")
+            s.add_argument("--check-items", action="store_true",
+                           help="With --docs, also validate /// attachments, symbol links and constants in selected .crk files")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
                            help="Link a trusted native ELF or Mach-O .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
@@ -790,10 +792,13 @@ def run_command(folders):
                 p.error("--native-coverage requires --backend native without --docs")
             from crank_lang.tooling import native_coverage
             native_lines = native_coverage.NativeLines(args.file)
+        if args.command == "test" and args.check_items and not args.docs:
+            p.error("--check-items requires --docs")
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
             return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json,
-                                 backend=args.backend, text=args.filter, timeout_ms=args.compiled_timeout_ms)
+                                 backend=args.backend, text=args.filter, timeout_ms=args.compiled_timeout_ms,
+                                 check_items=args.check_items)
         if args.command == "demo": return demo()
         if args.command == "play": return play()
         if args.command == "lsp":

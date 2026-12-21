@@ -1,4 +1,5 @@
 """crank test --docs: which blocks are examples, what each must do, and the repository's own."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -86,6 +87,87 @@ class DocTests(unittest.TestCase):
     def test_doc_comments_of_a_module(self):
         found = doc_tests.examples(self.document(MODULE, "module.crk"))
         self.assertEqual([(e.line, e.source, e.expected) for e in found], [(4, "fn main() { print(2 * 21) }\n", "42")])
+
+    def test_checked_items_use_visible_symbols_and_folded_constants(self):
+        self.document('pub type Ticket { cents: i32, private hidden: i32 }\n'
+                      'pub const LIMIT: i32 = 6\n'
+                      'pub const LABEL: str = "caf\u00e9"\n'
+                      'const SECRET: i32 = 9\n', 'prices.crk')
+        source = (
+            'import prices.{Ticket, LIMIT, LABEL}\n'
+            'const MAX: i32 = LIMIT + 2\n'
+            'type Price = Ticket\n'
+            '/// caf\u00e9 [Price.cents] [Ticket] {MAX} {LABEL}\n'
+            '/// [Guide](guide.md) [Guide][url] `[ignored] {ignored}` \\[literal] \\{literal}\n'
+            '/// [url]: guide.md\n'
+            '/// ```crk\n'
+            '/// [ignored] {ignored}\n'
+            '/// ```\n'
+            '/// ```crk test no-run\n'
+            '/// fn zero() -> i32 { return 0 }\n'
+            '/// fn main() { print(1 / zero()) }\n'
+            '/// ```\n'
+            'pub\n'
+            'fn item() {}\n'
+        ).replace('\n', '\r\n').encode()
+        path = self.folder / 'api.crk'
+        path.write_bytes(source)
+
+        status, text = crank_docs(path, '--check-items', '--json')
+        self.assertEqual(status, 0, text)
+        result = json.loads(text)
+        self.assertEqual(result['diagnostics'], [])
+        self.assertEqual(result['passed'], 1)
+        self.assertEqual(result['examples'][0]['actions'], ['check'])
+        item, = result['items']
+        self.assertEqual((item['kind'], item['name'], item['line']), ('fn', 'item', 14))
+        first, second, maximum, label = item['mentions']
+        self.assertEqual((first['symbol'], second['symbol']), ('Price.cents', 'Ticket'))
+        self.assertEqual((first['line'], first['column'], first['byte_offset']),
+                         (4, 10, source.index(b'[Price.cents]')))
+        self.assertEqual((maximum['rendered'], label['rendered']), ('8', '"caf\u00e9"'))
+
+    def test_checked_items_report_attachment_visibility_and_substitution_errors(self):
+        self.document('pub type Ticket { private hidden: i32 }\n'
+                      'const SECRET: i32 = 9\n', 'prices.crk')
+        path = self.document(
+            'import prices.{Ticket}\n'
+            'const TABLE: [2]i32 = [2]i32 { 4, 5 }\n'
+            '// [ignored] {ignored}\n'
+            '/// [Missing] [Ticket.hidden] {SECRET} {TABLE} {1 + 1}\n'
+            'fn item() {}\n'
+            '/// Detached\n'
+            '\n'
+            'fn another() {\n'
+            '    /// Local\n'
+            '    let value = 2\n'
+            '}\n'
+            '/// Dangling\n', 'api.crk')
+        status, text = crank_docs(path, '--check-items', '--json')
+        self.assertEqual(status, 1, text)
+        diagnostics = json.loads(text)['diagnostics']
+        self.assertEqual([(fault['line'], fault['code']) for fault in diagnostics],
+                         [(4, 'E821'), (4, 'E821'), (4, 'E822'), (4, 'E822'), (4, 'E822'),
+                          (6, 'E820'), (9, 'E820'), (12, 'E820')])
+        self.assertEqual(crank_docs(path), (0, "0/0 doc examples passed\n"))
+
+    def test_checked_item_resolution_reads_current_imports(self):
+        declaration = self.document('pub type Price { cents: i32 }\n', 'prices.crk')
+        path = self.document('import prices.{Price}\n/// [Price.cents]\nfn item() {}\n', 'api.crk')
+        self.assertEqual(crank_docs(path, '--check-items')[0], 0)
+        declaration.write_text('pub type Price { amount: i32 }\n')
+        status, text = crank_docs(path, '--check-items')
+        self.assertEqual(status, 1, text)
+        self.assertIn('error[E821]', text)
+
+    def test_checked_items_reject_ambiguous_constant_names(self):
+        path = self.document('const AMOUNT: i32 = 1\n'
+                             'const AMOUNT: i32 = 2\n'
+                             '/// [AMOUNT] {AMOUNT}\n'
+                             'fn item() {}\n', 'api.crk')
+        status, text = crank_docs(path, '--check-items', '--json')
+        self.assertEqual(status, 1, text)
+        self.assertEqual([fault['code'] for fault in json.loads(text)['diagnostics']], ['E821', 'E822'])
 
     def test_unknown_option_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "doc.md:1: unknown example option 'norun'"):

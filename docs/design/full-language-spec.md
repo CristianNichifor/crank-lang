@@ -190,10 +190,13 @@ the existing `--no-trap` checks independently.
 already run `crk test` examples in Markdown and `///` comments, including
 `crk test no-run` and expected output. Keep ordinary fragments and legacy
 examples unchanged. A plain fence never gains executable meaning by accident.
+Run `crank test FILE.crk --docs --check-items` to validate item blocks and
+run that file's examples. With `--json`, the result includes attached items,
+links, rendered constants and diagnostics. Item and mention locations use
+one-based lines and columns and zero-based UTF-8 byte offsets.
 
-**Proposal.** Keep `///` for items and Markdown for module guides.
-Prototype strict checking through the documentation tool on selected files
-before including those checks in the normal build. A checked item block
+**Design.** Keep `///` for items and Markdown for module guides.
+Strict checking remains opt-in through the documentation tool. A checked item block
 must immediately precede one top-level declaration, including modifiers.
 Diagnose checked blocks on locals, dangling blocks or a blank line before
 the item. Preserve ordinary `//` handling. Defer a separate module
