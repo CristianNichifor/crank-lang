@@ -200,7 +200,7 @@ class LaneParityTests(unittest.TestCase):
                     for opcode in (0xf0, 0xf4, 0xf5):
                         self.assertTrue(any(body[0x0d] == 1 and opcode in body for body in bodies))
                     names = {prices[op][0] for op in seen - additional.keys()}
-                    required = {'v128.load', 'v128.store', 'v128.any_true', 'v128.const'}
+                    required = {'v128.load32_splat', 'v128.load', 'v128.store', 'v128.any_true', 'v128.const'}
                     for shape in ('i8x16', 'i16x8', 'i32x4', 'i64x2', 'f32x4', 'f64x2'):
                         required.update(f'{shape}.{op}' for op in ('splat', 'replace_lane', 'ne', 'eq'))
                         if shape.startswith('i'):
@@ -215,8 +215,7 @@ class LaneParityTests(unittest.TestCase):
                             required.add(shape + '.extract_lane')
                     required.update(('i16x8.extmul_low_i8x16_u', 'i16x8.extmul_high_i8x16_u', 'i8x16.shuffle'))
                     self.assertEqual(names, required)
-                    with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
-                        profile.instrument(binary)
+                    profile.instrument(binary)
                     with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
                         profile.instrument(binary, simd_model="simd-v1")
                 else:

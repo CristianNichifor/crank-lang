@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -38,10 +40,10 @@ class WasmFeatureTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
 
     def test_requirements_track_emission_and_build_digests(self):
-        baseline, exports = build(self.checker, self.output, build_facts=True)
+        baseline, exports = build(self.checker, self.output, build_facts=True, wasm_simd=False)
         self.assertFalse(self.features.exists())
         original = {path: path.read_bytes() for path in baseline}
-        for options in ({"experimental_simd": True},
+        for options in ({}, {"experimental_simd": True},
                         {"experimental_float_v128": True, "wasm_memory_pages": 4}):
             with self.subTest(options=options):
                 artifacts, manifest = build(self.checker, self.output, build_facts=True, **options)
@@ -53,9 +55,22 @@ class WasmFeatureTests(unittest.TestCase):
                 facts = json.loads((self.output / "build.json").read_text())
                 self.assertTrue(facts["wasm"]["simd128"])
                 self.assertEqual(facts["outputs"][self.features.name], digest_file(self.features))
-                restored, _ = build(self.checker, self.output, build_facts=True)
+                restored, _ = build(self.checker, self.output, build_facts=True, wasm_simd=False)
                 self.assertFalse(self.features.exists())
                 self.assertEqual({path: path.read_bytes() for path in restored}, original)
+
+    def test_cli_build_default_and_scalar_override(self):
+        crank = Path(__file__).resolve().parents[1] / "crank"
+        command = [sys.executable, crank, "build", self.source, "--target", "wasm",
+                   "--wasm-backend", "direct", "--release", "--reproduce-check", "-o", self.output]
+        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        manifest = (self.output / "module.json").read_bytes()
+        self.assertIn(b"target_features", self.binary.read_bytes())
+        self.assertEqual(json.loads(self.features.read_text()), {"required": ["simd128"]})
+        subprocess.run([*command, "--scalar"], check=True, capture_output=True, timeout=60)
+        self.assertEqual((self.output / "module.json").read_bytes(), manifest)
+        self.assertNotIn(b"target_features", self.binary.read_bytes())
+        self.assertFalse(self.features.exists())
 
     def test_unreachable_operations_clear_previous_requirements(self):
         artifacts, _ = build(self.checker, self.output, experimental_simd=True)
@@ -70,7 +85,7 @@ class WasmFeatureTests(unittest.TestCase):
         self.assertNotIn(b"target_features", self.binary.read_bytes())
 
     def test_failed_feature_publication_keeps_previous_scalar_binary(self):
-        build(self.checker, self.output)
+        build(self.checker, self.output, wasm_simd=False)
         previous = self.binary.read_bytes()
         self.features.mkdir()
         with self.assertRaises(OSError):
@@ -101,7 +116,7 @@ class WasmFeatureTests(unittest.TestCase):
         manifest.unlink()
         manifest.mkdir()
         with self.assertRaises(OSError):
-            build(self.checker, self.output)
+            build(self.checker, self.output, wasm_simd=False)
         self.assertNotIn(b"target_features", self.binary.read_bytes())
         self.assertFalse(self.features.exists())
 

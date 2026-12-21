@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_connected_stream import HOST, launch, pair, receive
+from test_connected_stream import launch, pair, receive
 from tools.connected_stream import run
 
 
@@ -38,16 +38,12 @@ class NetworkWaitTests(unittest.TestCase):
                         if host.poll() is None:
                             host.kill()
 
-    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'requires hosted native parallel I/O')
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin', 'win32'), 'requires hosted native parallel I/O')
     def test_sibling_interrupts_stalled_read_and_preserves_partial_frame(self):
         source = GUEST.with_name('stream-net-signal.crk')
         with pair() as (stream, peer, name):
-            fd = stream.fileno()
-            argv = [sys.executable, HOST, source, '--peer', name, '--fd', str(fd),
-                    '--backend', 'native', '--network', '--clock', '--parallel-io',
-                    '--threads', '2', '--timeout', '15']
-            with subprocess.Popen(argv, pass_fds=(fd,), stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE) as host:
+            with launch(stream, name, 'native', source, network=True, clock=True,
+                        parallel_io_threads=2) as host:
                 stream.close()
                 try:
                     peer.sendall(b'!ab')
@@ -56,6 +52,10 @@ class NetworkWaitTests(unittest.TestCase):
                     peer.shutdown(socket.SHUT_WR)
                     out, err = host.communicate(timeout=20)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                except ConnectionResetError as exc:
+                    out, err = host.communicate(timeout=20)
+                    exc.add_note(f"stream host exited {host.returncode}, stdout={out!r}, stderr={err!r}")
+                    raise
                 finally:
                     if host.poll() is None:
                         host.kill()

@@ -28,8 +28,9 @@ host start-up costs, which no round-count export can measure.
     python3 tools/profiling/wasm_instruction_profile.py PROGRAM --main [--input FILE] [--engine E] [--json]
 v8_summary() runs the unmodified module under default tiering and reports
 which functions reached TurboFan and what --trace-wasm-inlining decided.
---simd-model simd-v1 opts into a fixed set of 74 SIMD128 prices for this
-profile only. It never requests vector code generation.
+The default simd-v2 schedule prices emitted SIMD128 instructions. Select
+--simd-model simd-v1 to reproduce the original 74 prices, or
+--simd-model scalar for the historical scalar-only measurement.
 Unknown opcodes (including GC and exceptions) and unpriced SIMD instructions
 raise instead of being guessed.
 """
@@ -75,7 +76,7 @@ OP_WEIGHTS = {
     0x11: 4,                                        # call_indirect
     0x40: 100,                                      # memory.grow
 }
-# Opt-in model for standard SIMD128. Keep this table self-contained because
+# Versioned models for standard SIMD128. Keep these tables self-contained because
 # the benchmark harness loads this file against earlier compiler trees.
 # A new schedule requires a new identifier. Scalar weights are unchanged.
 SIMD_MODEL = 'simd-v1'
@@ -94,6 +95,23 @@ SIMD_WEIGHTS = MappingProxyType({
     ), 1),
     0xe3: 24, 0xe7: 24,  # f32x4.sqrt, div at 4 * 6
     0xef: 16, 0xf3: 16,  # f64x2.sqrt, div at 2 * 8
+})
+DEFAULT_SIMD_MODEL = 'simd-v2'
+SIMD_V2_WEIGHTS = MappingProxyType({
+    **SIMD_WEIGHTS,
+    **dict.fromkeys((
+        0x25, 0x26, 0x29, 0x2a,  # i8x16 signed and unsigned lt/le
+        0x2f, 0x30, 0x33, 0x34,  # i16x8 signed and unsigned lt/le
+        0x39, 0x3a, 0x3d, 0x3e,  # i32x4 signed and unsigned lt/le
+        0xd8, 0xda,              # i64x2 signed lt/le
+        0x43, 0x45, 0x49, 0x4b,  # f32x4 and f64x2 lt/le
+        0x64, 0x84, 0xa4, 0xc4,  # integer bitmask
+        0x4e, 0x50, 0x51, 0x52,  # v128.and, or, xor, bitselect
+    ), 1),
+})
+_SIMD_MODELS = MappingProxyType({
+    SIMD_MODEL: SIMD_WEIGHTS,
+    DEFAULT_SIMD_MODEL: SIMD_V2_WEIGHTS,
 })
 COUNTER_PREFIX = '__profile_block_'
 BYTES_PREFIX = '__profile_copy_bytes_'
@@ -446,13 +464,13 @@ def _model_tag(simd_model):
     return {} if simd_model is None else {'simd_model': simd_model}
 
 
-def instrument(binary, stack_global=0, *, simd_model=None):
+def instrument(binary, stack_global=0, *, simd_model=DEFAULT_SIMD_MODEL):
     """Return (instrumented module, blocks, defined function indices)."""
     weights = OP_WEIGHTS
     if simd_model is not None:
-        if simd_model != SIMD_MODEL:
+        if simd_model not in _SIMD_MODELS:
             raise ValueError(f'Unknown SIMD cost model {simd_model!r}')
-        weights = {**OP_WEIGHTS, **{(0xfd, op): price for op, price in SIMD_WEIGHTS.items()}}
+        weights = {**OP_WEIGHTS, **{(0xfd, op): price for op, price in _SIMD_MODELS[simd_model].items()}}
     parts = sections(binary)
     present = {identifier for identifier, _ in parts}
     imported, imported_globals, types, declared = [], 0, [], []
@@ -507,7 +525,7 @@ def instrument(binary, stack_global=0, *, simd_model=None):
     return bytes(out), blocks, [len(imported) + i for i in range(len(declared))]
 
 
-def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None, simd_model=None):
+def run(binary, symbol, rounds, *, stack_global=0, node=None, names=None, simd_model=DEFAULT_SIMD_MODEL):
     """Execute symbol(rounds...) on one instance; return one profile per call."""
     node = node or shutil.which('node')
     if not node: raise RuntimeError('Node.js is required')
@@ -550,7 +568,7 @@ def _per_function(blocks, functions, record, names):
     return per_function
 
 
-def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=(), simd_model=None):
+def run_main(binary, data=b'', *, stack_global=0, node=None, names=None, runtime=None, timeout=600, args=(), files=(), simd_model=DEFAULT_SIMD_MODEL):
     """Execute uni_run once with DATA on stdin: {'status', 'stdout', 'consumed', 'functions'}.
 
     With args or files, (name, bytes) pairs, the program gets the arguments and
@@ -687,7 +705,7 @@ def clang_module(source, directory):
     return (Path(directory) / 'module.wasm').read_bytes(), json.loads((Path(directory) / 'module.json').read_text())
 
 
-def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=False, *, simd_model=None):
+def profile_source(source, function, low, high, engines=('direct', 'clang'), v8=False, *, simd_model=DEFAULT_SIMD_MODEL):
     result = {}
     source = Path(source)
     prebuilt = source.suffix == '.wasm' or source.is_dir()
@@ -728,7 +746,7 @@ def load_program(program, engine, directory):
     return binary, names, stack_global
 
 
-def count(program, data=b'', args=(), engine='direct', timeout=600, *, simd_model=None):
+def count(program, data=b'', args=(), engine='direct', timeout=600, *, simd_model=DEFAULT_SIMD_MODEL):
     """Run PROGRAM's main once with DATA on stdin, like native_instruction_profile.count().
 
     Returns {'status', 'stdout', 'consumed', 'instructions', 'op_weight',
@@ -776,8 +794,8 @@ def main():
                         help='Run uni_run (main) once instead of an export taking a round count')
     parser.add_argument('--input', type=Path, help='--main mode: file fed to stdin (default: empty); implies --main')
     parser.add_argument('--function', default='verify', help='Function name or exact export name for prebuilt Wasm')
-    parser.add_argument('--simd-model', choices=(SIMD_MODEL,),
-                        help='Opt into versioned SIMD instruction prices without changing code generation')
+    parser.add_argument('--simd-model', choices=(*_SIMD_MODELS, 'scalar'), default=DEFAULT_SIMD_MODEL,
+                        help='Select a cost model (default: %(default)s)')
     parser.add_argument('--rounds', nargs=2, type=int, default=(0, 1024), metavar=('LOW', 'HIGH'))
     parser.add_argument('--engine', action='append', choices=('direct', 'clang'))
     parser.add_argument('--limit', type=int, help='Show only the heaviest N functions')
@@ -785,6 +803,8 @@ def main():
                         help='Also report TurboFan tier-up and inlining decisions under default tiering')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args()
+    if args.simd_model == 'scalar':
+        args.simd_model = None
     if args.simd_model and not args.json:
         print(f'SIMD cost model: {args.simd_model}')
     if args.main or args.input:

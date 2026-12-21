@@ -8,6 +8,7 @@ import struct
 import sys
 import threading
 from crank_lang.frontend.error_handlers import failure_code, shown_name
+from crank_lang.frontend.frontend import HOST_CANCELLABLE_IO
 from crank_lang.frontend.frontend import (
     BUFFER_INDEXED_MUTATION_INTRINSICS, BUFFER_MUTATION_INTRINSICS, Ty, Fault, VOID, NUMBERS,
     NUMERIC_INTRINSICS,
@@ -1438,6 +1439,22 @@ class Interpreter:
                 bindings[p.value] = Cell(self.adapt(value, arg.attrs["resolved"], ty, arg))
             return self.invoke(fn, bindings)
         name, args = self.checker.call_parts(n)
+        if name == "host_stream_write_cancel":
+            import sys
+            handle, data = self.expr(args[0]), bytes(self.expr(args[1]))
+            try:
+                if handle == 1 and self.byte_writer is not None:
+                    self.byte_writer(data)
+                elif handle == 2:
+                    sys.stderr.buffer.write(data)
+                    sys.stderr.buffer.flush()
+                else:
+                    return -1
+            except OSError:
+                return -1
+            return 0
+        if name in HOST_CANCELLABLE_IO:
+            name, args = HOST_CANCELLABLE_IO[name], args[:-1]
         if name == "system_allocator": return SystemAllocator()
         if name == "allocator_of": return self.ref(args[0].children[0]).get().arena or SystemAllocator()
         if name in {"allocator_reserve", "allocator_slab_reserve", "allocator_byte_builder_with_capacity"}:

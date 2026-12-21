@@ -509,7 +509,14 @@ def run_command(folders):
     s.add_argument("--timeout-ms", type=int, default=30000,
                    help="Stop the Node invocation after 1 to 30000 milliseconds (default 30000, excludes compilation)")
     s.add_argument("--read-file", action="append", default=[], metavar="PATH",
-                   help="Grant one stable regular file for read-only access by its exact path (Clang only, repeatable)")
+                   help="Grant read access to a stable regular file by its exact path (repeatable)")
+    s.add_argument("--read-dir", action="append", default=[], metavar="PATH",
+                   help="Grant read access to a directory by its exact path (repeatable)")
+    s.add_argument("--write-dir", action="append", default=[], metavar="PATH",
+                   help="Grant write access to a directory by its exact path (repeatable)")
+    s.add_argument("--stdin", "--allow-stdin", action="store_true", help="Grant input from inherited stdin")
+    s.add_argument("--stdout", "--allow-stdout", action="store_true", help="Grant output to inherited stdout")
+    s.add_argument("--stderr", "--allow-stderr", action="store_true", help="Grant output to inherited stderr")
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
@@ -568,9 +575,11 @@ def run_command(folders):
                    help="Allow 2 to 8 independent regular-file reads on hosted native Linux, macOS or Windows "
                         "with --threads N (N >= 2). Windows requires exclusively held "
                         "synchronous local binary files. Requires stable files and permits access-time reordering")
-    s.add_argument("--native-simd", action="store_true",
-                   help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
-                        "(hosted --target native on x86-64 or AArch64)")
+    simd = s.add_mutually_exclusive_group()
+    simd.add_argument("--native-simd", action=argparse.BooleanOptionalAction, default=None,
+                      help="Control Clang SIMD lowering (on by default for hosted native x86-64 and AArch64 builds)")
+    simd.add_argument("--scalar", action="store_true",
+                      help="Use portable scalar lowering for hosted native and Direct Wasm builds")
     s.add_argument("--target-cpu", metavar="NAME",
                    help="Native release only: tune for a CPU (Clang -march/-mcpu, e.g. native, x86-64-v3); default portable")
     s.add_argument("--native-lto", choices=["auto", "none", "thin", "full"], default="auto",
@@ -866,8 +875,6 @@ def run_command(folders):
         source = Path(args.file).read_text()
         if args.command == "run-wasm-workers":
             if args.wasm_backend == "direct":
-                if args.read_file:
-                    raise ValueError("--read-file requires the Clang Wasm worker backend")
                 from crank_lang.backends.direct_wasm.wasm_worker_pool import run as run_wasm_workers
             else:
                 from crank_lang.backends.c.wasm_tasks import run as run_wasm_workers
@@ -876,7 +883,9 @@ def run_command(folders):
             if diagnostics:
                 for d in diagnostics: print(d.render(source, args.file), file=sys.stderr)
                 return 1
-            grants = {"read_files": args.read_file} if args.read_file else {}
+            grants = dict(read_files=args.read_file,
+                          read_dirs=args.read_dir, write_dirs=args.write_dir,
+                          stdin=args.stdin, stdout=args.stdout, stderr=args.stderr)
             print(run_wasm_workers(checker, timeout_ms=args.timeout_ms, workers=args.workers, **grants), end="")
             return 0
         if args.command == "api":
@@ -968,6 +977,7 @@ def run_command(folders):
                                      borrowed_dispatch=selection,
                                      _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, wasi_socket=args.wasi_socket, recompile=recompile,
                                      trap_reports=not args.release, component=args.component, line_table=args.line_table, dwarf=args.dwarf,
+                                     wasm_simd=False if args.scalar else None,
                                      build_facts=args.release or args.build_facts)
                 if reuse_key is not None:
                     artifact_reuse.remember(args.output, reuse_key, artifacts)
@@ -983,7 +993,7 @@ def run_command(folders):
                                      parallel_file_threads=args.threads if args.parallel_file_reads else None,
                                      parallel_io_threads=args.threads if args.parallel_io else None,
                                      parallel_write_threads=args.threads if args.parallel_file_writes else None,
-                                     native_simd=args.native_simd, borrowed_dispatch=selection,
+                                     native_simd=False if args.scalar else args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
                                      _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi, wasi_socket=args.wasi_socket,
@@ -1054,11 +1064,11 @@ def run_command(folders):
             if selected == "direct-wasm":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
                 folder = folder / "direct-wasm"
-                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit,trap_reports=True)
+                _,manifest=build_direct(checker,folder,memory_limit=args.memory_limit,trap_reports=True,wasm_simd=False)
             else:
                 separate = wasm_checker is not checker
                 _,manifest=build(checker,folder,target="both" if selected=="all" and not separate else "native" if separate else selected,
-                                 memory_limit=getattr(args, "memory_limit", None),_native_lines=native_lines,**linked)
+                                 memory_limit=getattr(args, "memory_limit", None),_native_lines=native_lines,native_simd=False,**linked)
                 wasm_manifest = build(wasm_checker,wasm_folder,target="wasm",memory_limit=args.memory_limit)[1] if separate else manifest
             if args.command=="run":
                 from crank_lang.backends.c.native_build import host_target
@@ -1092,7 +1102,7 @@ def run_command(folders):
                 for line in native_coverage.render(report): show(line)
             if selected=="all":
                 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-                try: _,manifest=build_direct(wasm_checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True)
+                try: _,manifest=build_direct(wasm_checker,folder/"direct-wasm",memory_limit=args.memory_limit,trap_reports=True,wasm_simd=False)
                 except Fault as e:
                     if e.diagnostic.code != "W001": raise
                     show(f"SKIP [direct-wasm] {e.diagnostic.render(source,args.file).splitlines()[0]}")

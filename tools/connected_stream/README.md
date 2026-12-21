@@ -495,9 +495,9 @@ open for normal duplex use until the session ends.
 
 ## File tasks on a TCP stream
 
-On Linux with `/proc/self/fd`, `--scratch-files` supplies a new empty
-working directory for each guest. This adds the `files` effect for
-directory-relative operations. The launcher continues to reject `anywhere`,
+On Linux with `/proc/self/fd` and with the native backend on Windows,
+`--scratch-files` supplies a new empty working directory for each guest.
+This adds the `files` effect for directory-relative operations. The launcher continues to reject `anywhere`,
 including `fs.open_path`. Project permissions still apply. The guest sees
 neither the source directory nor build artifacts through its directory
 token. The launcher removes the temporary tree after the guest exits,
@@ -525,9 +525,9 @@ file. It joins each positioned read before sending that record. This
 uses at most 1,020 bytes of file contents. The host can read ahead on
 the connection. It does not schedule guest I/O on worker threads.
 
-For native guest I/O scheduling on Linux or macOS, pass
+For native guest I/O scheduling on Linux, macOS or Windows, pass
 `--backend native --network --parallel-io --threads 2`.
-On Linux, add `--scratch-files` if the guest needs files. The thread
+On Linux or Windows, add `--scratch-files` if the guest needs files. The thread
 budget belongs to the guest. The caller inside the guest runs one
 stream transfer, while workers can run independent file operations
 or compute tasks from the same `join_all` scope. See

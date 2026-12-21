@@ -106,6 +106,29 @@ host waits for the peer. The caller must still consume the connection with
 [four-byte echo fixture](../../tests/fixtures/stream-net-exact.crk) for an
 example that closes the connection after either success or failure.
 
+## Full-duplex transfers
+
+Use `net.split(move connection)` when separate tasks need to read and write
+a single connection. The resulting `net.Duplex` contains a `net.Reader` and
+a `net.Writer`. Destructure the pair into separate bindings before lending
+them to tasks.
+
+```crk
+let halves = net.split(move connection)
+let net.Duplex { reader: input, writer: output } = move halves
+mut reader = move input
+mut writer = move output
+// net.read_half(mut reader, mut into)
+// net.write_half(mut writer, data)
+let connection = net.reunite(move reader, move writer)
+```
+
+The half operations transfer once, with the same byte count and error
+rules as `net.read` and `net.write`. Join the tasks before reuniting the
+halves. Reunion performs no I/O and gives back the connection for further
+transfers or close. Hosts without parallel network scheduling can still
+use the half operations in serial order.
+
 ## Cancellation and deadlines
 
 Pass a `task.Cancel` as the last argument to either helper.

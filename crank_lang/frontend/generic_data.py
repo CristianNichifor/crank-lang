@@ -459,6 +459,7 @@ class GenericData(ViewTypes):
         fields = self.fields(declaration, arguments, frozenset())
         self.concrete[instance.name] = Node(declaration.kind, declaration.token, instance.name,
                                             fields, {"display_name": display,
+                                                     "type_arguments": arguments,
                                                      "module_id": declaration.attrs.get("module_id", 0),
                                                      **_atomic_mark(declaration), **_variant_mark(declaration, display)})
         return instance

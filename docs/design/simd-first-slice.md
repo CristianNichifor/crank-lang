@@ -149,14 +149,14 @@ PR #235 landed the standard SIMD128 binary decoder in the
 [execution-count profiler](../../tools/profiling/wasm_instruction_profile.py).
 Its tests cover immediate decoding, opcode coverage against engine validation,
 and refusal to instrument unpriced instructions even in unreachable code.
-The [simd-v1 model](../../tools/profiling/simd_pricing_probe/pricing.md#opt-into-simd-v1)
-offers explicit opt-in measurement of 74 standard SIMD128 instructions.
-Default benchmark prices are unchanged. The profiler decoder is independent
-of Direct Wasm lowering.
+The [simd-v2 model](../../tools/profiling/simd_pricing_probe/pricing.md)
+covers 100 packed opcodes by default. The older 74-opcode schedule remains
+available as `simd-v1`. The profiler decoder is independent of Direct Wasm
+lowering. Compare runs with the same schedule.
 
-The internal Python build APIs accept `experimental_simd=True`. Default
-builds retain scalar lowering. Both modes keep the aggregate ABI and
-the flat export manifest.
+Supported hosted native and core Direct Wasm builds use SIMD by default.
+Use `--scalar` for portable lane lowering. Both modes retain the aggregate
+ABI and flat export manifest.
 
 - Direct Wasm supports hosted core modules without WASI. Integer operations
   across all eight shapes use SIMD128. The independent internal option
@@ -168,13 +168,13 @@ the flat export manifest.
   copies lane bits through `v128.bitselect`. Unsigned 64-bit ordering biases
   both operands by their sign bit before the packed comparison. The float
   option also lowers `reduce_add` with the adjacent-pair tree and
-  `reduce_min` and `reduce_max` with the source-order fold. Scalar operations
-  already work on the compact mask word for `bitmask`, `bit_and`, `bit_or`,
-  `bit_xor`, `bit_not`, `count`, `any` and `all`.
-  The `simd-v1` profiler rejects modules using the 25 newly emitted
-  comparison, bitmask and vector bitwise opcodes until they are priced.
+  `reduce_min` and `reduce_max` with the source-order fold. Packed helpers load a four-byte mask word,
+  clip unused bits and return the same compact ABI. Boolean combinations
+  use vector bitwise operations. Counting uses `i32.popcnt` on the
+  extracted clipped word. The additional comparison, bitmask and vector
+  bitwise instructions require `simd-v2` for profiling.
   Modules that emit vector instructions declare `+simd128` in the
-  `target_features` custom section. For an opted-in build, `build.json`,
+  `target_features` custom section. For a SIMD build, `build.json`,
   when requested, records both the option and actual SIMD128 use.
 - [Hosted native Clang builds](../reference/simd-int.md#native-integer-simd)
   support `--target native --native-simd` on x86-64 and AArch64 for integer

@@ -22,6 +22,11 @@ _KNOWN_NODES = _EFFECT_NODES | {"static_table", "c_function", "c_null"}
 # Every intrinsic that reaches the host has exactly one name here.
 HOST_FUNCTIONS = {
     "host_path_open": "anywhere", "host_process_run": "process", "host_process_read": "process", "host_process_close": "process",
+    "host_file_read_cancel": "files",
+    "host_file_read_at_cancel": "files",
+    "host_file_write_cancel": "files",
+    "host_stdin_read_cancel": "input",
+    "host_stream_write_cancel": "output",
     "host_file_read": "files", "host_file_read_at": "files", "host_file_write": "files", "host_file_sync": "files", "host_file_size": "files", "host_file_kind": "files", "host_file_truncate": "files", "host_file_close": "files",
     "host_dir_create": "files", "host_dir_change": "files", "host_dir_rename": "files", "host_dir_mode": "files", "host_dir_open": "files", "host_dir_open_file": "files", "host_dir_list": "files", "allocator_read_file": "files",
     "host_net_read_cancel": "network", "host_net_write_cancel": "network",

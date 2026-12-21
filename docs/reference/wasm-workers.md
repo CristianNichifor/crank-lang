@@ -3,7 +3,7 @@
 Use `crank run-wasm-workers` to run a trusted Crank program
 once with up to eight Node workers. Clang Wasm is the default. Select
 Direct Wasm with `--wasm-backend direct`. Ordinary `crank run` and
-`crank build` keep their existing defaults. Worker file reads require explicit grants.
+`crank build` keep their existing defaults. Worker I/O requires explicit grants.
 
 Save this example as `sum.crk`. It computes the sums of two consecutive
 ranges and returns zero when their combined result is correct.
@@ -126,8 +126,8 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
   pool-eligible spawns. Check the task report with `crank effects sum.crk --target wasm`.
 - Use direct calls with integers, floats, booleans, fixed arrays, slices,
   plain records as above and `base:atomic` cells. Both backends reject
-  allocation, foreign code, exports, nested task groups and host effects
-  other than thread selection and the Clang file reads described below. Each checks its supported
+  worker-side allocation, foreign code, exports, nested task groups and host effects
+  outside thread selection and the explicitly granted I/O below. Each checks its supported
   instructions and compares generated groups with the compiler's task report.
   A refusal ends the command before worker startup.
 - Workers take tasks from the end of the group, starting with the last
@@ -145,8 +145,8 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
 
 ## Independent file reads on Node
 
-Clang Wasm on Linux and macOS can run groups of two to eight direct
-`fs.read` or `fs.read_at` calls. Use `task.parallel(host)` in a `join_all`
+Clang and Direct Wasm on Linux and macOS can run groups of two to 32 direct
+`fs.read` or `fs.read_at` calls, subject to the backend’s stack and group checks. Use `task.parallel(host)` in a `join_all`
 scope with adjacent spawns and implicit joins. Each operation requires its
 own mutable file token and output storage. The group completes before the
 caller uses those tokens or buffers again. A positioned read leaves its
@@ -171,11 +171,47 @@ With file grants, `fileReadsByLane` counts successful nonempty read
 requests on the caller first, then on each configured worker slot.
 This pair produces `[1,1]` with the default of one worker.
 
-The runner supports caller-side open, close and bounded reads. It rejects
-writes, directory operations, streams, read deadlines and worker-side
-file operations outside the direct read groups. Direct Wasm, browser and
-WASI worker file I/O remain open. The invocation timeout applies to the
-entire Node process. There is no per-read cancellation.
+### Other I/O grants
+
+Both backends support file and directory grants on Linux and macOS, and
+stream grants on Linux, macOS and Windows. Repeat a path flag for each path
+the program needs. Use `--write-dir` to create writable files beneath
+a granted directory. `fs.open_path` always returns a read-only handle.
+The [concurrent write example](../../tests/fixtures/wasm-worker-file-writes.crk)
+uses separate files and buffers. The runner checks each file handle and
+verifies distinct regular-file identities before dispatch. Direct calls to
+`fs.write` and `fs.sync` can join the same checked groups as reads.
+If the identity or rights check fails, the group runs on the caller in
+spawn order.
+
+A `join_all` group can combine one direct `io.read` or
+`io.write_stream` call, including their cancellable forms, with eligible
+compute work or independent file operations. Hosted Node workers do
+not accept network grants. Native TCP scheduling uses
+[parallel I/O](../design/threads-and-task-io.md#parallel-file-io).
+
+| Flag | Grant |
+| --- | --- |
+| `--read-dir PATH` | Read access through a directory |
+| `--write-dir PATH` | Write access through a directory |
+| `--stdin` | Read inherited standard input |
+| `--stdout` | Write inherited standard output |
+| `--stderr` | Write inherited standard error |
+
+On Linux and macOS, the caller can list a granted directory with
+`dir.entries`. Files opened beneath the grant can be used in direct
+`fs.size` and `fs.kind` tasks in the same kind of grouped scope. The
+runner dispatches such groups when their handles refer to distinct regular
+files. Listing and directory mutations run on the caller.
+
+The stream flags also accept the spellings `--allow-stdin`,
+`--allow-stdout`, and `--allow-stderr`. When the guest writes to
+stdout, those bytes precede the JSON report on the command's stdout.
+Project permissions still apply to every operation.
+
+The invocation timeout bounds the entire Node process, including
+worker startup and shutdown. Programs can use supported task
+cancellation operations without an additional CLI grant.
 
 ## Direct Wasm stack and task limits
 
@@ -216,3 +252,28 @@ frame lifetime, ticket ownership and failure tests.
 
 This command is for trusted inputs. It provides no sandbox and does not
 expose a browser or WASI worker interface.
+
+## Cancellable file and stream operations
+
+Pass a `task.Cancel` to `fs.read_cancellable`, `fs.read_at_cancellable`,
+`fs.write_cancellable`, `io.read_cancellable`, or
+`io.write_stream_cancellable`. The usual file and stream rights still
+apply. The functions return `fs.TransferError` or `io.TransferError`
+respectively, which include `task.Error`.
+
+Each call checks the captured token before starting I/O. Both Node worker
+backends also honor a live monotonic deadline while waiting for a granted
+pipe on Linux or macOS, or on an inherited Windows byte pipe. The Windows
+input pipe must have a single reader. Windows output pipes must allow the
+launcher to query and set the pipe mode. The launcher temporarily changes
+inherited stream modes on macOS and for Windows output pipes. Give the
+invocation exclusive use of those stream ends until it exits and the
+launcher restores their modes.
+The wait returns `DeadlineExceeded` to the guest and the invocation can
+continue. For regular files, the host checks the token before
+starting a transfer and between write attempts. A synchronous host call that
+is already in progress may finish. An accepted write prefix remains written.
+
+A token captured before scope cancellation keeps its captured state. A live
+monotonic deadline advances independently. Outside the Node worker command,
+these functions check the token before dispatching ordinary host I/O.

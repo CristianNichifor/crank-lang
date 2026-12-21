@@ -46,27 +46,39 @@ python3 tools/profiling/wasm_instruction_profile.py benchmarks/simd-int/main.crk
 
 ## Native integer SIMD
 
-On an x86-64 or AArch64 host, select Clang vector operations for a hosted
-native build with `--native-simd`. For example, this program prints `1143174`.
+Hosted native builds on x86-64 and AArch64 use Clang vectors by default.
+This program prints `1143174`.
 
 ```sh
-./crank build benchmarks/simd-int/main.crk --target native --native-simd --release -o outputs/simd-int
+./crank build benchmarks/simd-int/main.crk --target native --release -o outputs/simd-int
 outputs/simd-int/program
 ```
 
-The option covers the three wrapping operations above, whole-vector
+Native SIMD lowering covers the three wrapping operations above, whole-vector
 `==` and `!=`, and the [mask operations](simd-mask.md) `equal`, `less`,
 `less_equal` and `select` on all eight 128-bit integer shapes. Mask
 comparisons use the signedness of the lane type and pack lane zero into
 the low bit.
-The option preserves the aggregate ABI, lane order and overflow rules.
+Vector lowering preserves the aggregate ABI, lane order and overflow rules.
 Clang can scalarize operations. Whole-vector comparisons use scalar
 code when Clang lacks vector reduction support.
-The same flag selects [floating-point operations](simd-float.md#native-floating-point-simd).
-Measure your workload before enabling it.
+It also covers [floating-point operations](simd-float.md#native-floating-point-simd).
 
-Omit the flag for the default scalar lowering. The option requires
-`--target native` and the hosted profile, and excludes `--emit c`.
-It works in debug and release builds. The compile flags in `build.json`
-record `-DUNI_NATIVE_SIMD=1` when selected. Both modes can reuse the same
-output directory because their object cache keys are distinct.
+Use `--scalar` or `--no-native-simd` to select scalar lowering.
+`--native-simd` explicitly requests vector lowering and requires a hosted
+`--target native` build on x86-64 or AArch64 without `--emit c`.
+Both modes work in debug and release builds and can share an output
+directory because their native object cache keys are distinct.
+The compile flags in `build.json` record `-DUNI_NATIVE_SIMD=1` when
+the build emits native vectors or explicitly requests native SIMD.
+
+## Direct Wasm SIMD
+
+Hosted core modules built with `--target wasm --wasm-backend direct` use
+standard SIMD128 for supported integer, floating-point and mask operations.
+A module that contains SIMD128 instructions declares the requirement in
+`module.features.json`. Build with `--scalar` for engines without SIMD128.
+
+Clang Wasm, WASI, component, dual native and Wasm builds, non-hosted
+profiles, and C source emission use scalar lowering. The `crank run` and
+`crank test` commands also use scalar lowering.

@@ -45,7 +45,7 @@ typedef struct {
 static pthread_t owner;
 static unsigned ordered, finished;
 static int serial;
-enum mode { POOL, ALIAS, CANCEL, REFUSE };
+enum mode { POOL, ALIAS, CANCEL, REFUSE, MIXED, MIXED_REFUSE, OVERSUBSCRIBED };
 
 static void execute(uni_task *task) {
     operation *op = (operation *)task;
@@ -87,17 +87,29 @@ static void batch(int *files, unsigned count, enum mode mode) {
         tasks[i] = &ops[i].task;
         assert(lseek(files[i], 0, SEEK_SET) == 0);
     }
-    serial = mode != POOL;
+    serial = mode != POOL && mode != MIXED;
     stop_on_last = mode == CANCEL;
     ordered = finished = lookups = 0;
     uni_task_file_control control = {.wake=&wake};
     uni_task_file_requested = stop_on_last ? &control : NULL;
     uni_u8 executor = uni_task_file_prepare(slots, count, 1, 0, 0, 0);
     assert(executor);
-    uni_task_file_group(tasks, files, count, executor);
+    if (mode == MIXED || mode == MIXED_REFUSE) {
+        /* Include the highest task bit and the last worker dispatch slot. */
+        assert(count == 32);
+        uni_task_mixed_group(tasks, files + 1, count - 2, count, 0x80000001u, executor);
+    } else if (mode == OVERSUBSCRIBED) {
+        /* Three blocking sites cannot be admitted on the two-thread pool. */
+        uni_task_mixed_group(tasks, files + 3, count - 3, count, 7u, executor);
+    } else {
+        uni_task_file_group(tasks, files, count, executor);
+    }
     uni_task_file_requested = NULL;
     assert(finished == count && ordered == (serial ? count : 0));
-    assert(lookups == count);
+    unsigned expected_lookups = count;
+    if (mode == MIXED || mode == MIXED_REFUSE) expected_lookups -= 2;
+    if (mode == OVERSUBSCRIBED) expected_lookups = 0;
+    assert(lookups == expected_lookups);
     for (unsigned i = 0; i < count; ++i) {
         assert(ops[i].visits == 1);
         if (stop_on_last) assert(control.results[i] == UNI_CANCEL_READ_CANCELLED);
@@ -126,10 +138,13 @@ int main(int argc, char **argv) {
     assert(!uni_task_files_distinct(files, 33));
     if (refuse) {
         for (unsigned n = 2; n <= 32; ++n) batch(files, n, REFUSE);
+        batch(files, 32, MIXED_REFUSE);
         assert(uni_pool.started < 0);
     } else {
         for (unsigned round = 0; round < 12; ++round) batch(files, 32, POOL);
         assert(uni_pool.started == 1);
+        batch(files, 32, MIXED);
+        batch(files, 32, OVERSUBSCRIBED);
         int last = files[31];
         files[31] = dup(files[0]);
         assert(files[31] >= 0);

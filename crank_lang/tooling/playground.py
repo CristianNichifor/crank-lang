@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
                 with tempfile.TemporaryDirectory(prefix="build-",dir=directory) as tmp:
                     if backend == "direct":
                         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
-                        artifacts,manifest=build_direct(checker,tmp)
+                        artifacts,manifest=build_direct(checker,tmp,wasm_simd=False)
                     else:
                         artifacts,manifest=build(checker,tmp,target="wasm")
                     wasm=(Path(tmp)/"module.wasm").read_bytes()

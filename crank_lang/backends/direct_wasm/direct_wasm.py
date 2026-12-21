@@ -44,6 +44,8 @@ from crank_lang.ir.monotone_offsets import module_monotone_offsets
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
                  "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                  "host_net_read_cancel", "host_net_write_cancel",
+                 "host_file_read_cancel", "host_file_read_at_cancel", "host_file_write_cancel",
+                 "host_stdin_read_cancel", "host_stream_write_cancel",
                  "allocator_read_stdin", "allocator_read_file", "host_random_fill",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
@@ -156,6 +158,9 @@ class DirectWasmBackend:
     # globals during validation. Its ticketed entry replaces C wrappers,
     # whose fixed stack reset would put every instance on page zero.
     worker_stacks = None
+
+    def install_worker_storage(self):
+        pass
     worker_emitter = None
     worker_targets = frozenset()
 
@@ -448,13 +453,17 @@ class DirectWasmBackend:
         from crank_lang.frontend.field_alignment import heap_alignment
         return heap_alignment(buffer_ty.elem, self.ir.records)
 
+    def allocator_owner_guard(self):
+        return b""
+
     def install_allocator(self):
         """Install the shared allocator after static data has fixed its heap base."""
         from crank_lang.backends.direct_wasm.wasm_allocator import install_allocator, install_enlarge, install_region_allocator
         arena_table = self.arena_table if self.arena_enabled else None
         self.allocator = (install_region_allocator(self.module, arena_table) if self.region_only
                           else install_allocator(self.module, self.free_lists, arena_table=arena_table,
-                                                 memory_limit=self.memory_limit))
+                                                 memory_limit=self.memory_limit,
+                                                 owner_guard=self.allocator_owner_guard()))
         if self.needs_enlarge:
             buffer = self.layouts.layout(Ty("buffer", Ty("u8")), "wasm32")
             self.allocator.aligned_enlarge = {}
@@ -637,6 +646,7 @@ class DirectWasmBackend:
         if self.memory_limit is not None:
             # Static data ends at pool_end, above the stack below STACK_TOP.
             self.wasm_memory_pages = memory_limit_pages(self.memory_limit, static_pages(align(self.pool_end)))
+        self.install_worker_storage()
         # WASI preview 1 hosts read and write through the exported "memory".
         if self.worker_stacks is None and (
                 self.memory or self.wasm_memory_pages is not None or self.wasi or self.trap_reports):
@@ -671,7 +681,7 @@ class DirectWasmBackend:
             if self.internal_results:
                 self.result_globals = {ty: self.module.declare_global(ty, 0) for ty in ("i32", "i64")}
             for data, offset in self.strings.items():
-                if data:
+                if data and self.worker_stacks is None:
                     self.module.add_data(offset, data)
             for offset, data in self.tables.values():
                 if data:
@@ -1710,7 +1720,7 @@ class FunctionEmitter:
 
 def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_limit=None, fuse_try_push=True,
           _owned_lowering=False, wasi=False, wasi_socket=False, recompile=None, no_trap=False, trap_reports=False, component=False,
-          line_table=False, build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False, borrowed_dispatch=None):
+          line_table=False, build_facts=False, experimental_simd=None, experimental_float_v128=None, dwarf=False, borrowed_dispatch=None, wasm_simd=None):
     """Build a module; recompile(implicit_modules) returns a fresh checker when
     the program needs a bundled module compiled in (float output under --wasi).
     trap_reports makes a hosted module a debug one whose failed checks name
@@ -1722,19 +1732,27 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
         raise ValueError("dwarf must be a bool")
     if dwarf and (not line_table or not trap_reports or no_trap or profile != "hosted" or component):
         raise ValueError("dwarf requires a hosted core debug module with a line table")
-    if type(experimental_simd) is not bool:
+    if experimental_simd is not None and type(experimental_simd) is not bool:
         raise ValueError("experimental_simd must be a bool")
-    if type(experimental_float_v128) is not bool:
+    if experimental_float_v128 is not None and type(experimental_float_v128) is not bool:
         raise ValueError("experimental_float_v128 must be a bool")
-    if (experimental_simd or experimental_float_v128) and (profile != "hosted" or component or wasi):
-        raise ValueError("experimental SIMD requires a hosted core Wasm module without WASI")
+    if wasm_simd is not None and type(wasm_simd) is not bool:
+        raise ValueError("wasm_simd must be a bool")
+    supports_simd = profile == "hosted" and not (component or wasi or wasi_socket)
+    experimental = experimental_simd is not None or experimental_float_v128 is not None
+    if not supports_simd and (experimental_simd or experimental_float_v128 or wasm_simd):
+        raise ValueError("SIMD requires a hosted core Wasm module without WASI")
+    if wasm_simd and experimental:
+        raise ValueError("wasm_simd cannot be combined with experimental SIMD options")
+    if wasm_simd is None:
+        wasm_simd = supports_simd and not experimental
     try:
         return _build(checker, output, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                       fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi, wasi_socket=wasi_socket,
                       can_recompile=recompile is not None, no_trap=no_trap, trap_reports=trap_reports, component=component,
                       line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
                       experimental_float_v128=experimental_float_v128, dwarf=dwarf,
-                      borrowed_dispatch=borrowed_dispatch)
+                      borrowed_dispatch=borrowed_dispatch, wasm_simd=wasm_simd)
     except FloatFormatterRequired:
         if recompile is None:
             from crank_lang.backends.shared.wasi_target import float_output_error
@@ -1744,12 +1762,12 @@ def build(checker, output, *, profile="hosted", wasm_memory_pages=None, memory_l
                       _owned_lowering=_owned_lowering, wasi=wasi, wasi_socket=wasi_socket, no_trap=no_trap, trap_reports=trap_reports, component=component,
                       line_table=line_table, build_facts=build_facts, experimental_simd=experimental_simd,
                       experimental_float_v128=experimental_float_v128, dwarf=dwarf,
-                      borrowed_dispatch=borrowed_dispatch)
+                      borrowed_dispatch=borrowed_dispatch, wasm_simd=wasm_simd)
 
 
 def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned_lowering, wasi, wasi_socket=False,
            memory_limit=None, can_recompile=False, no_trap=False, trap_reports=False, component=False, line_table=False,
-           build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False, borrowed_dispatch=None):
+           build_facts=False, experimental_simd=False, experimental_float_v128=False, dwarf=False, borrowed_dispatch=None, wasm_simd=False):
     if line_table and not trap_reports:
         raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
@@ -1770,7 +1788,8 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter = DirectWasmBackend(checker, profile=profile, wasm_memory_pages=wasm_memory_pages, memory_limit=memory_limit,
                                 fuse_try_push=fuse_try_push, _owned_lowering=_owned_lowering, wasi=wasi, wasi_socket=wasi_socket,
                                 borrowed_dispatch=borrowed_dispatch,
-                                experimental_v128=experimental_simd, experimental_float_v128=experimental_float_v128)
+                                experimental_v128=wasm_simd or bool(experimental_simd),
+                                experimental_float_v128=wasm_simd or bool(experimental_float_v128))
     emitter.no_trap = no_trap
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     emitter.component = component
@@ -1849,7 +1868,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
             **({"dwarf": True} if dwarf else {}),
             **({"experimental_simd": True} if experimental_simd else {}),
             **({"experimental_float_v128": True} if experimental_float_v128 else {}),
-            **({"simd128": emitter.module.uses_simd128} if experimental_simd or experimental_float_v128 else {}),
+            **({"simd128": emitter.module.uses_simd128} if wasm_simd or experimental_simd or experimental_float_v128 else {}),
             "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
             **({"wasi_socket": wasi_socket} if wasi_socket else {}),
             "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)},

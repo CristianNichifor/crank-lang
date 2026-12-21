@@ -17,7 +17,8 @@ class WindowsFocusTests(unittest.TestCase):
     def test_baseline_and_changed_modules(self):
         baseline, smoke = self.plan('README.md')
         self.assertEqual(smoke, [focus.SMOKE])
-        for name in ('windows_native_team', 'windows_new', 'iocp_peers', 'task_file_windows_identity'):
+        for name in ('windows_native_team', 'windows_new', 'iocp_peers', 'task_file_windows_identity',
+                     'connected_stream', 'net_wait'):
             self.assertIn(f'tests/test_{name}.py', baseline)
         self.assertNotIn('tests/test_run_folders.py', baseline)
         selected, fixtures = self.plan('tests/test_run_folders.py', 'tests/pass/changed.crk',
