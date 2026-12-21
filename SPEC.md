@@ -1911,9 +1911,12 @@ native builds are **P001**.
 - `net.split(move conn) -> net.Duplex` consumes a connection and gives
   the two directions to separate affine `MustConsume` tokens. Destructure
   the pair to use its `net.Reader` and `net.Writer`. A mutable loan of the
-  reader permits only `net.read_half`, and a mutable loan of the writer
-  permits only `net.write_half`. They follow the same count, empty-slice
-  and EOF rules as `net.read` and `net.write`. Tasks may borrow the two
+  reader permits `net.read_half`, `net.read_exact_half_cancellable` and
+  `net.read_exact_half_interruptible`. A mutable loan of the writer permits
+  `net.write_half`, `net.write_all_half_cancellable` and
+  `net.write_all_half_interruptible`. The half operations follow the same
+  progress, empty-slice, EOF, cancellation and deadline rules as their
+  corresponding whole-connection operations. Tasks may borrow the two
   directions independently. After the loans end, calling
   `net.reunite(move reader, move writer) -> net.Connection` consumes both
   tokens and recovers the connection without performing I/O. Only the
