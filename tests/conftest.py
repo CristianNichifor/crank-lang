@@ -32,7 +32,7 @@ WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
-MACOS_NODE_DIR = "the Node Wasm host requires Linux /proc/self/fd for descriptor-relative directory operations"
+MACOS_NODE_DIR = "descriptor-relative directory operations need the opt-in macOS Node addon"
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
@@ -171,28 +171,30 @@ PLATFORM_GAPS = {
         "tests/test_provider_profile_integration.py::ProviderProfileIntegrationTests::test_imported_provider_artifacts_and_cache_are_profile_independent": "Mach-O debug maps include build paths",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_full_lto": "Mach-O debug maps include build paths",
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_thin_lto": "Mach-O debug maps include build paths",
-        # the Node Wasm host requires Linux /proc/self/fd for descriptor-relative directory operations: 23 tests
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_a_walk_agrees_on_all_backends": MACOS_NODE_DIR,
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": MACOS_NODE_DIR,
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_and_escapes_agree_on_all_backends": MACOS_NODE_DIR,
-        "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": MACOS_NODE_DIR,
-        "tests/test_dir_changes.py::CapabilityTests::test_a_directory_for_reading_gives_no_write": MACOS_NODE_DIR,
-        "tests/test_dir_changes.py::DirChangeTests": MACOS_NODE_DIR,
-        "tests/test_fs_metadata.py::FileMetadataTests::test_size_and_resize_agree_on_all_backends": MACOS_NODE_DIR,
-        "tests/test_host_capabilities.py::HostCapabilityTests::test_file_handles_stream_in_chunks_on_all_backends": MACOS_NODE_DIR,
-        "tests/test_host_capabilities.py::HostCapabilityTests::test_files_write_read_back_and_missing_file": MACOS_NODE_DIR,
-        "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": MACOS_NODE_DIR,
-        "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": MACOS_NODE_DIR,
-        "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": MACOS_NODE_DIR,
-        "tests/test_kv.py::StoreTests::test_one_writer_at_a_time_and_readers_at_any": MACOS_NODE_DIR,
-        "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": MACOS_NODE_DIR,
-        "tests/test_link_check.py::LinkCheckTests::test_a_tree_with_links_and_odd_names": MACOS_NODE_DIR,
-        "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": MACOS_NODE_DIR,
-        "tests/test_must_consume.py::MustConsumeTests::test_every_exit_releases_a_host_handle_on_four_backends": MACOS_NODE_DIR,
-        "tests/test_search.py::SearchTests::test_a_place_that_the_user_names": MACOS_NODE_DIR,
-        "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": MACOS_NODE_DIR,
-        "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
-        "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
+        # Enable these when testing with the macOS Node directory addon.
+        **({} if os.environ.get("CRANK_NODE_DIR_ADDON") else {
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_a_walk_agrees_on_all_backends": MACOS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": MACOS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_and_escapes_agree_on_all_backends": MACOS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": MACOS_NODE_DIR,
+            "tests/test_dir_changes.py::CapabilityTests::test_a_directory_for_reading_gives_no_write": MACOS_NODE_DIR,
+            "tests/test_dir_changes.py::DirChangeTests": MACOS_NODE_DIR,
+            "tests/test_fs_metadata.py::FileMetadataTests::test_size_and_resize_agree_on_all_backends": MACOS_NODE_DIR,
+            "tests/test_host_capabilities.py::HostCapabilityTests::test_file_handles_stream_in_chunks_on_all_backends": MACOS_NODE_DIR,
+            "tests/test_host_capabilities.py::HostCapabilityTests::test_files_write_read_back_and_missing_file": MACOS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": MACOS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": MACOS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": MACOS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_one_writer_at_a_time_and_readers_at_any": MACOS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": MACOS_NODE_DIR,
+            "tests/test_link_check.py::LinkCheckTests::test_a_tree_with_links_and_odd_names": MACOS_NODE_DIR,
+            "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": MACOS_NODE_DIR,
+            "tests/test_must_consume.py::MustConsumeTests::test_every_exit_releases_a_host_handle_on_four_backends": MACOS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_a_place_that_the_user_names": MACOS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_a_tree_with_unreadable_and_odd_files": MACOS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
+        }),
         # bindgen knows integer sizes only for 64-bit Linux: 9 tests
         "tests/test_bindgen.py::BindgenTest": "bindgen knows integer sizes only for 64-bit Linux",
         # native executables differ between two builds on macOS (ld64 output, not yet traced): 8 tests

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, symlinkSync} from 'node:fs';
 
+delete process.env.CRANK_NODE_DIR_ADDON;
 if (process.platform !== 'darwin') Object.defineProperty(process, 'platform', {value: 'darwin'});
 const {nodeFiles: files} = await import('../../runtime/js/wasm-node-files.mjs');
 const name = Buffer.from('store');

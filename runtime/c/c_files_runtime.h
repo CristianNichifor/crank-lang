@@ -319,6 +319,7 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) {
 #endif
 }
 #endif
+#ifndef UNI_FILE_DESCRIPTORS_ONLY
 static int uni_file_read_some(uni_i32 file, uni_u8 *data, uni_u64 capacity) {
     int got=uni_file_input(file,data,capacity>0xffffffffULL ? 0xffffffffu : (uni_u32)capacity);
     if (got>0 && (uni_u64)got>capacity) uni_trap();
@@ -353,3 +354,4 @@ static uni_str uni_read_file_from(uni_u64 authority, uni_i32 file, uni_u8 **out,
     return uni_read_open_file_arena(file,authority,out,length);
 }
 #endif
+#endif /* UNI_FILE_DESCRIPTORS_ONLY */
