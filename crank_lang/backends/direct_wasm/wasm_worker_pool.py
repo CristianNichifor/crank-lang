@@ -298,7 +298,6 @@ class TaskEmitter(MemoryEmitter):
             # Join each round before resubmitting its pending frames.
             for _, frame in tasks:
                 code += frame + i32(1) + memory_op('i32.store', offset=4)
-            code += OP['loop'] + BLOCK_VOID
         if file_tasks:
             fds = self.slot(Ty('array', Ty('i32'), len(file_tasks)))
             allowed = self.local(Ty('bool'))
@@ -314,8 +313,14 @@ class TaskEmitter(MemoryEmitter):
                     code += i32(right) + OP['i32.and']
                     code += OP['i32.eqz'] + OP['i32.eqz'] + local_get(allowed) + OP['i32.and'] + local_set(allowed)
             code += local_get(allowed) + fds + i32(len(file_tasks)) + call(self.backend.file_group_safe) + OP['i32.and']
+            if rounds:
+                # Check once before publication. A refusal keeps all rounds
+                # sequential on the caller, including unfinished socket turns.
+                code += local_set(allowed) + OP['loop'] + BLOCK_VOID + local_get(allowed)
             code += OP['if'] + VALTYPE['i32'] + begin + OP['else'] + i32(0) + OP['end']
         else:
+            if rounds:
+                code += OP['loop'] + BLOCK_VOID
             code += begin
         code += local_set(active)
         code += invoke(self.backend, *tasks[0])
