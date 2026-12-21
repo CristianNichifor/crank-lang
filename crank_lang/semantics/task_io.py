@@ -1,5 +1,7 @@
 """Checked groups for opt-in parallel file I/O. Live files still need a runtime guard."""
 
+from dataclasses import replace
+
 from crank_lang.frontend.frontend import TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, core_module_path
 from crank_lang.frontend.traits import source_name
 from crank_lang.integer_types import LANGUAGE_INTEGERS
@@ -137,8 +139,29 @@ _CANCELLABLE = {"read_cancellable": ("read", 3), "read_at_cancellable": ("read_a
                 "write_cancellable": ("write", 3)}
 
 
+def _deadline_operand(spawn, ir):
+    """Expose the underlying call for analysis only. Emit the real gate."""
+    if spawn.kind != "bind" or len(spawn.children) != 1: return None
+    call = spawn.children[0]
+    if call.kind != "call" or "indirect" in call.attrs or not call.attrs.get("task_spawn"): return None
+    gate, args = ir.call_parts(call)
+    wrapper = ir.functions.get(gate)
+    target = wrapper.attrs.get("task_deadline_target") if wrapper else None
+    if target not in ir.functions or gate != "__task_spawn_deadline_" + target or not args: return None
+    inner = ir.functions[target]
+    result = inner.attrs["return"]
+    name = replace(call.children[0], value=target)
+    direct = replace(call, children=[name, *args[1:]], attrs={**call.attrs, "callee": target, "resolved": result})
+    return replace(spawn, children=[direct], attrs={**spawn.attrs, "resolved": result})
+
+
 def worker_io_site(spawn, ir):
     """The normalized worker operation and its FileAccess argument index."""
+    if (operand := _deadline_operand(spawn, ir)) is not None:
+        site = worker_io_site(operand, ir)
+        if site is None: return None
+        operation, index = site
+        return operation, None if index is None else index + 1
     operation = io_operation(spawn, ir)
     if operation in _RIGHTS:
         return operation, 0
@@ -339,13 +362,71 @@ def native_io_groups(body, ir, *, windows_files=False):
     return placed_file_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files))
 
 
+
+def _worker_deadline_group(scope, ir, *, streams):
+    """Validate a full deadline scope while leaving all clock and token refreshes in place."""
+    if not _file_scope(scope) or not scope.attrs.get("task_worker_deadline") or scope.attrs.get("latched"):
+        return None
+    body = scope.attrs.get("body", ())
+    if not body or not _parallel_executor(body[0], ir): return None
+    executor, *remaining = body
+    start = next((i for i, node in enumerate(remaining)
+                  if not (node.attrs.get("task_deadline_setup") or node.attrs.get("task_cancel_token"))), len(remaining))
+    setup = remaining[:start]
+    if not any(node.attrs.get("task_deadline_setup") for node in setup): return None
+    if any(node.attrs.get("task_wait") for node in setup): return None
+    tokens = {node.attrs["binding"] for node in setup if node.attrs.get("task_cancel_token")}
+    spawns, operands = [], []
+    refreshed = False
+    tail = remaining[start:]
+    for index, node in enumerate(tail):
+        if node.attrs.get("task_deadline_refresh"):
+            if node.attrs.get("task_wait"): return None
+            refreshed = True
+            continue
+        operand = _deadline_operand(node, ir) if refreshed else None
+        if operand is None: break
+        if io_operation(operand, ir) != "compute":
+            # A delayed launch can cross the deadline after the gate flag
+            # was captured. Require a live same-scope token in every I/O call.
+            target, args = ir.call_parts(operand.children[0])
+            fn = ir.functions[target]
+            name = source_name(fn.value)
+            cancellable = (core_module_path(fn.token) == "fs" and name in _CANCELLABLE
+                           or core_module_path(fn.token) == "io" and
+                           name in _STREAMS and _STREAMS[name][1] == 3)
+            if not cancellable or args[-1].attrs.get("binding") not in tokens: return None
+        spawns.append(node)
+        operands.append(operand)
+        refreshed = False
+    else:
+        return None
+    count = len(spawns)
+    joins = tail[index:]
+    if refreshed or not 2 <= count <= MAX_IO_GROUP or len(joins) != count: return None
+    handles = {spawn.value for spawn in spawns}
+    implicit = []
+    for join, spawn in zip(joins, spawns, strict=True):
+        if set(join.attrs.get("task_wait", ())) - handles: return None
+        attrs = {key: value for key, value in join.attrs.items() if key != "task_wait"}
+        join = replace(join, attrs=attrs)
+        if not _implicit_join(join, spawn.attrs.get("binding")): return None
+        implicit.append(join)
+    checked = replace(scope, attrs={**scope.attrs, "body": [executor, *operands, *implicit],
+                                    "task_join_all": True})
+    group = io_group(checked, ir, worker_cancellation=True, worker_streams=streams, worker_metadata=True)
+    return (executor, *spawns) if group is not None else None
+
 def worker_io_groups(body, ir, *, cancellation=False, streams=False):
-    """Select worker groups backed only by independently held regular files."""
-    return {
-        scope: group for scope, group in placed_file_groups(
-            body, lambda scope: io_group(scope, ir, worker_cancellation=cancellation, worker_streams=streams, worker_metadata=True)).items()
-        if all(worker_io_site(spawn, ir) is not None for spawn in group[1:])
-    }
+    """Select complete worker groups with independent loans and I/O."""
+    def select(scope):
+        if cancellation and scope.attrs.get("task_worker_deadline"):
+            return _worker_deadline_group(scope, ir, streams=streams)
+        return io_group(scope, ir, worker_cancellation=cancellation,
+                        worker_streams=streams, worker_metadata=True)
+
+    return {scope: group for scope, group in placed_file_groups(body, select).items()
+            if all(worker_io_site(spawn, ir) is not None for spawn in group[1:])}
 
 
 def worker_io_right(spawn, ir):

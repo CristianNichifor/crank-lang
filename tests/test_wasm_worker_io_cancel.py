@@ -42,9 +42,16 @@ assert.equal(operationCancellation().status(), 0);
 
     @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "needs supported standard input pipes")
     def test_worker_stdin_deadline_leaves_runner_live(self):
+        self.check_stdin_deadline('wasm-worker-io-cancel.crk')
+
+    @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "needs supported standard input pipes")
+    def test_worker_stdin_deadline_from_its_own_scope(self):
+        self.check_stdin_deadline('wasm-worker-io-scope-deadline.crk')
+
+    def check_stdin_deadline(self, fixture):
         for backend in BACKENDS:
             with self.subTest(backend=backend), subprocess.Popen(
-                [sys.executable, ROOT / 'crank', 'run-wasm-workers', FIXTURES / 'wasm-worker-io-cancel.crk',
+                [sys.executable, ROOT / 'crank', 'run-wasm-workers', FIXTURES / fixture,
                  '--wasm-backend', backend, '--workers', '1', '--stdin', '--stderr',
                  '--timeout-ms', '5000'],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -62,6 +69,13 @@ assert.equal(operationCancellation().status(), 0);
 
     @unittest.skipUnless(sys.platform in {"linux", "darwin"}, "needs POSIX file grants")
     def test_expired_file_read_preserves_sibling_result(self):
+        self.check_file_deadline('wasm-worker-file-cancel.crk', [1, 0])
+
+    @unittest.skipUnless(sys.platform in {"linux", "darwin"}, "needs POSIX file grants")
+    def test_expired_scope_gates_both_file_reads(self):
+        self.check_file_deadline('wasm-worker-file-scope-deadline.crk', [0, 0])
+
+    def check_file_deadline(self, fixture, reads):
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
@@ -69,11 +83,27 @@ assert.equal(operationCancellation().status(), 0);
                 (folder / 'right').write_bytes(b'xB')
                 run = subprocess.run(
                     [sys.executable, ROOT / 'crank', 'run-wasm-workers',
-                     FIXTURES / 'wasm-worker-file-cancel.crk', '--wasm-backend', backend,
+                     FIXTURES / fixture, '--wasm-backend', backend,
                      '--workers', '1', '--read-file', 'left', '--read-file', 'right'],
                     cwd=folder, capture_output=True, text=True, timeout=45,
                 )
                 self.assertEqual(run.returncode, 0, run.stderr)
                 report = json.loads(run.stdout)
                 self.assertEqual((report['result'], report['submissions']), (42, 1))
-                self.assertEqual(report['fileReadsByLane'], [1, 0])
+                self.assertEqual(report['fileReadsByLane'], reads)
+
+    def test_scope_deadline_requires_live_token_on_worker_io(self):
+        source = (FIXTURES / 'wasm-worker-io-scope-deadline.crk').read_text()
+        source = source.replace('mut into, token)', 'mut into, task.never_cancelled())')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'unobserved.crk'
+            path.write_text(source)
+            for backend in BACKENDS:
+                with self.subTest(backend=backend):
+                    run = subprocess.run(
+                        [sys.executable, ROOT / 'crank', 'run-wasm-workers', path,
+                         '--wasm-backend', backend, '--stdin', '--stderr'],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=45,
+                    )
+                    self.assertNotEqual(run.returncode, 0)
+                    self.assertIn('independent direct I/O', run.stderr)
