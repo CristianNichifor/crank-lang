@@ -248,7 +248,7 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
     documents = files(paths)
     found, items, diagnostics, details = [], [], [], {}
     if check_items:
-        from crank_lang.tooling.item_docs import check
+        from crank_lang.tooling.item_docs import check, diagnostic_text
     for file in documents:
         if check_items and file.suffix == ".crk":
             checked, faults, attached = check(file)
@@ -261,7 +261,7 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
             found.extend(examples(file))
     if check_items and not as_json:
         for fault in diagnostics:
-            show("{file}:{line}:{column}: error[{code}]: {message}".format(**fault))
+            show(diagnostic_text(fault))
         show(f"{len(items)} item doc blocks checked, {len(diagnostics)} errors")
     if silent_when_none and not found and not diagnostics: return 0
     selected = [example for example in found if text is None or text in f"{example.file}:{example.line}"]
