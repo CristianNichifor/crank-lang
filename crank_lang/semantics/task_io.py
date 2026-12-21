@@ -23,7 +23,8 @@ _NETWORK = _NETWORK_HALF_READS | _NETWORK_HALF_WRITES | _NETWORK_SINGLE | {
 _WORKER_NETWORK = _NETWORK | {"net.read_exact_cancellable", "net.write_all_cancellable"}
 NETWORK_GRANT_STEPS = {"net.try_read_grant", "net.try_write_grant"}
 _NETWORK_GRANT_WAIT = "net.wait_grants_interruptible"
-NETWORK_GRANT_SUSPENDING = {"net.read_exact_grant_suspending", "net.write_all_grant_suspending"}
+_GRANT_SINGLE = {"net.read_grant_suspending", "net.write_grant_suspending"}
+NETWORK_GRANT_SUSPENDING = _GRANT_SINGLE | {"net.read_exact_grant_suspending", "net.write_all_grant_suspending"}
 _NETWORK_GRANT_OPERATIONS = NETWORK_GRANT_STEPS | NETWORK_GRANT_SUSPENDING | {_NETWORK_GRANT_WAIT}
 _METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
@@ -60,7 +61,7 @@ def _network_spawn(spawn, ir, operation):
     suspending = operation in NETWORK_GRANT_SUSPENDING
     interruptible = operation.endswith("_interruptible") or suspending
     cancellable = operation.endswith("_cancellable")
-    payload_count = 2 if operation in _NETWORK_SINGLE | NETWORK_GRANT_STEPS else 3
+    payload_count = 2 if operation in _NETWORK_SINGLE | NETWORK_GRANT_STEPS | _GRANT_SINGLE else 3
     control_count = 3 if suspending else 2 if interruptible else int(cancellable)
     if len(args) != payload_count + control_count: return None
     writes = operation.startswith("net.write") or operation == "net.try_write_grant"
@@ -75,8 +76,8 @@ def _network_spawn(spawn, ir, operation):
         exclusive.update(info.get("origins") or ())
     shared = set()
     if interruptible:
-        signal = _capture_roots(args[3], ir, "ref")
-        clock = args[4]
+        signal = _capture_roots(args[payload_count], ir, "ref")
+        clock = args[payload_count + 1]
         if signal is None or clock.attrs.get("resolved") != TIME_CLOCK: return None
         clock_roots = _capture_roots(clock, ir)
         if clock_roots is None: return None
@@ -92,8 +93,8 @@ def _network_spawn(spawn, ir, operation):
     if interruptible:
         shared.update(clock_roots)
     if suspending:
-        deadline = _capture_roots(args[5], ir)
-        if deadline is None or args[5].attrs.get("resolved") != TIME_INSTANT: return None
+        deadline = _capture_roots(args[-1], ir)
+        if deadline is None or args[-1].attrs.get("resolved") != TIME_INSTANT: return None
         shared.update(deadline)
     if cancellable:
         cancel = _cancel_capture(args[3], ir)

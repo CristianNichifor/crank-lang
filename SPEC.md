@@ -4495,6 +4495,12 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   before additional network transfers. The scope retains all loans until
   completion. Failed admission keeps source order on the caller, so a
   protocol must allow serial execution or provide bounded waits.
+- On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
+  direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
+  in an eligible parallel I/O group can release their execution slot while
+  waiting for readiness. Each returns the byte count of the first successful
+  transfer, including a short transfer. The exact variants retain caller
+  progress across steps. A parked frame keeps its loans until join.
 - On hosted Windows, the file options require exclusive, stable, synchronous
   local disk files opened in binary mode. Windows compares the volume
   serial and full 128-bit file ID of each held file. Missing or uncertain

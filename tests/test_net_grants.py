@@ -92,6 +92,27 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     if host.poll() is None:
                         host.kill()
 
+    def test_short_read_and_eof_release_both_slots_for_a_ready_write(self):
+        source = SOURCE.with_name('stream-native-grants-short.crk')
+        options = ('--clock', '--parallel-io', '--threads', '2')
+        with ExitStack() as stack:
+            first, second, ready = [stack.enter_context(pair()) for _ in range(3)]
+            with self.launch(first, [second, ready], source=source, options=options) as host:
+                try:
+                    for stream, _, _ in (first, second, ready):
+                        stream.close()
+                    # Neither read can complete until the third task writes.
+                    observed = receive(ready[1], 1)
+                    if observed == b'!':
+                        first[1].sendall(b'a')
+                        second[1].shutdown(socket.SHUT_WR)
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    self.assertEqual(observed, b'!')
+                finally:
+                    if host.poll() is None:
+                        host.kill()
+
     def test_two_suspended_read_frames_release_the_two_slots(self):
         source = SOURCE.with_name('stream-native-grants-suspend.crk')
         options = ('--clock', '--parallel-io', '--threads', '2')

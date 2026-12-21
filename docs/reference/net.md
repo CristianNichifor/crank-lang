@@ -257,7 +257,16 @@ wait holds one execution slot. Ordinary blocking transfers
 do not use the grant table. Other backends return `NotGranted` when
 claiming a slot.
 
-### Suspended exact transfers
+### Suspended grant transfers
+
+`net.read_grant_suspending(mut conn, mut into, ref signal, clock, deadline)`
+and `net.write_grant_suspending(mut conn, data, ref signal, clock, deadline)`
+wait for one successful transfer and return its byte count as a `usize`.
+A short transfer completes the call. A zero read on a nonempty destination
+means EOF. Empty buffers return zero immediately. Pass an absolute
+`time.Instant` and a monotonic clock. Cancellation and expiry are checked
+before each nonempty attempt. The [short transfer example](../../tests/fixtures/stream-native-grants-short.crk)
+runs a ready write alongside two waiting reads on two execution slots.
 
 `net.read_exact_grant_suspending(mut conn, mut into, mut received, ref signal, clock, deadline)`
 and `net.write_all_grant_suspending(mut conn, data, mut sent, ref signal, clock, deadline)`

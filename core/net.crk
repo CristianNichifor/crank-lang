@@ -508,3 +508,32 @@ export fn write_all_grant_suspending(connection: mut GrantedConnection, data: []
         if !try grant_wait_step(ref connection, true, clock, deadline) { return }
     }
 }
+
+/// Wait for one read. A short read succeeds and EOF returns zero.
+export fn read_grant_suspending(connection: mut GrantedConnection, into: mut []u8, signal: ref CancelSignal, clock: time.Clock, deadline: time.Instant) -> TransferError!usize {
+    if into.len == 0 { return 0 }
+    while true {
+        try check_signal(ref signal)
+        if clock == time.test_clock() { fail TransferError.ReadFailed }
+        if time.now(clock) >= deadline { fail TransferError.DeadlineExceeded }
+        let count = host_net_grant_read(host.network_handle(ref connection.access), mut into)
+        if count >= 0 { return count as usize }
+        if count != -2 { fail TransferError.ReadFailed }
+        // A parked frame's return value is replaced on resumption before join.
+        if !try grant_wait_step(ref connection, false, clock, deadline) { return 0 }
+    }
+}
+
+/// Wait for one write, returning the accepted prefix without retrying its suffix.
+export fn write_grant_suspending(connection: mut GrantedConnection, data: []u8, signal: ref CancelSignal, clock: time.Clock, deadline: time.Instant) -> TransferError!usize {
+    if data.len == 0 { return 0 }
+    while true {
+        try check_signal(ref signal)
+        if clock == time.test_clock() { fail TransferError.WriteFailed }
+        if time.now(clock) >= deadline { fail TransferError.DeadlineExceeded }
+        let count = host_net_grant_write(host.network_handle(ref connection.access), data)
+        if count > 0 { return count as usize }
+        if count != -2 { fail TransferError.WriteFailed }
+        if !try grant_wait_step(ref connection, true, clock, deadline) { return 0 }
+    }
+}
