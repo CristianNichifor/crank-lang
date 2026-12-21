@@ -325,7 +325,7 @@ class TaskEmitter(MemoryEmitter):
         value = OP[width + '.reinterpret_' + integer] if floating else b''
         # Each instruction family starts with i32 and i64, then packed
         # byte and halfword forms. Packed results are zero-extended.
-        size = row.bits if row else 8 if ty.name == 'bool' else int(width[1:])
+        size = self.layout(ty).size * 8
         offset, align = {8: (2, 0), 16: (3, 1), 32: (0, 2), 64: (1, 3)}[size]
         if row and row.signed and size < 32:
             value = OP[f'i32.extend{size}_s']
