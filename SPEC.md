@@ -1902,6 +1902,18 @@ native builds are **P001**.
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
 
+- `net.split(move conn) -> net.Duplex` consumes a connection and gives
+  the two directions to separate affine `MustConsume` tokens. Destructure
+  the pair to use its `net.Reader` and `net.Writer`. A mutable loan of the
+  reader permits only `net.read_half`, and a mutable loan of the writer
+  permits only `net.write_half`. They follow the same count, empty-slice
+  and EOF rules as `net.read` and `net.write`. Tasks may borrow the two
+  directions independently. After the loans end, calling
+  `net.reunite(move reader, move writer) -> net.Connection` consumes both
+  tokens and recovers the connection without performing I/O. Only the
+  whole connection can be closed. The one-shot host grant prevents a
+  guest from holding halves from different connections at the same time.
+
 On POSIX and Windows, [ordered batches](docs/reference/net.md#ordered-batches) allow
 two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
