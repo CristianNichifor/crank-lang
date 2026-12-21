@@ -3,11 +3,12 @@ from contextlib import ExitStack
 import os
 from pathlib import Path
 import socket
+import sys
 import subprocess
 import tempfile
 import unittest
 
-from test_connected_stream import launch, pair, receive
+from test_connected_stream import HOST, launch, pair, receive
 from tools.connected_stream import run
 
 
@@ -36,6 +37,51 @@ class NetworkWaitTests(unittest.TestCase):
                     finally:
                         if host.poll() is None:
                             host.kill()
+
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'requires hosted native parallel I/O')
+    def test_sibling_interrupts_stalled_read_and_preserves_partial_frame(self):
+        source = GUEST.with_name('stream-net-signal.crk')
+        with pair() as (stream, peer, name):
+            fd = stream.fileno()
+            argv = [sys.executable, HOST, source, '--peer', name, '--fd', str(fd),
+                    '--backend', 'native', '--network', '--clock', '--parallel-io',
+                    '--threads', '2', '--timeout', '15']
+            with subprocess.Popen(argv, pass_fds=(fd,), stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as host:
+                stream.close()
+                try:
+                    peer.sendall(b'!ab')
+                    self.assertEqual(receive(peer, 2), b'ab')
+                    peer.sendall(b'cd')
+                    peer.shutdown(socket.SHUT_WR)
+                    out, err = host.communicate(timeout=20)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                finally:
+                    if host.poll() is None:
+                        host.kill()
+
+    @unittest.skipUnless(sys.platform == 'linux', 'requires Linux pipe short-write behavior')
+    def test_sibling_interrupts_write_after_pipe_accepts_a_prefix(self):
+        source = GUEST.with_name('stream-net-signal.crk')
+        with tempfile.TemporaryDirectory() as root, ExitStack() as stack:
+            pipes = run.NetworkPipes(stack)
+            argv = run.command(source, 'native', Path(root, 'build'), pipes.handles,
+                               clock=True, parallel_io_threads=2)
+            fd = pipes.writer.fileno()
+            window = os.fpathconf(fd, 'PC_PIPE_BUF')
+            os.set_blocking(fd, False)
+            written = 0
+            with self.assertRaises(BlockingIOError):
+                while True:
+                    written += os.write(fd, bytes(window))
+            self.assertEqual(pipes.from_guest.read(window), bytes(window))
+            os.set_blocking(fd, True)
+            pipes.into_guest.write(b'w')
+            result = subprocess.run(argv, pass_fds=pipes.handles, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
+            self.assertTrue(os.get_blocking(fd))
+            pipes.writer.close()
+            self.assertEqual(pipes.from_guest.read(), bytes(written - window) + b'x' * window)
 
     @unittest.skipUnless(os.name == 'posix', 'requires POSIX pipe descriptors')
     def test_native_full_output_pipe_returns_without_consuming_a_retry(self):

@@ -147,6 +147,27 @@ a failed file task suppresses the following socket write. On the success
 path the guest stages a file before reading and joins the read before
 lending the same connection to the write task.
 
+## Interrupting a stalled transfer
+
+Create a one-shot `net.CancelSignal` with `net.cancel_signal()` and share it
+by reference. A sibling task can call `net.request_cancel(ref signal)`.
+The signal stays set for the rest of its lifetime. It carries no payload.
+
+| Call | Counter on cancellation |
+| --- | --- |
+| `net.read_exact_interruptible(mut conn, mut into, mut received, ref signal, clock)` | Bytes already read into the start of `into` |
+| `net.write_all_interruptible(mut conn, data, mut sent, ref signal, clock)` | Bytes already accepted by the host |
+
+Obtain `clock` with `time.monotonic(host)` before consuming the host and grant
+`--network --clock`. These helpers reset the counter to zero and complete
+empty slices immediately. Each bounds the next host wait with a fresh
+10 ms deadline and checks the signal before retrying or transferring more
+bytes. Cancellation returns `net.TransferError.Cancelled` with the connection
+still open. An operation that finishes before observing the signal succeeds.
+Actual wake-up time depends on the adapter and scheduling. Use an adapter
+that supports live monotonic deadlines, as listed above. The connection and
+byte counter remain exclusive to the transfer task.
+
 ## Temporary files with the stream relay
 
 On Linux, [file tasks on a TCP stream](../../tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)

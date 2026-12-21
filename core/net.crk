@@ -1,5 +1,6 @@
 module core.net
 
+import "base:atomic"
 import "base:cleanup"
 import "core:host"
 import "core:net_address"
@@ -131,6 +132,70 @@ export fn write_all_cancellable(connection: mut Connection, data: []u8, sent: mu
         try task.check(cancel)
         let n = host_net_write_cancel(data[sent..], cancel)
         if n == -2 { fail TransferError.DeadlineExceeded }
+        if n <= 0 { fail TransferError.WriteFailed }
+        sent += n as usize
+    }
+}
+
+/// A one-shot cancellation signal shared by reference with another task.
+pub type CancelSignal { private cancelled: atomic.AtomicCell(bool) }
+
+export fn cancel_signal() -> CancelSignal {
+    return CancelSignal { cancelled: atomic.cell(bool, false) }
+}
+
+export fn request_cancel(signal: ref CancelSignal) {
+    atomic.store(ref signal.cancelled, true, atomic.MemoryOrder.relaxed)
+}
+
+fn check_signal(signal: ref CancelSignal) -> task.Error!void {
+    if atomic.load(ref signal.cancelled, atomic.MemoryOrder.relaxed) {
+        fail task.Error.Cancelled
+    }
+}
+
+// Bound each host wait so a stalled peer cannot prevent the next signal check.
+fn poll_deadline(clock: time.Clock) -> task.Error!task.Cancel {
+    mut deadline = task.never_cancelled()
+    try task_scope poll = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(poll, clock, time.from_millis(10))
+        let cancel = task.cancel_token(poll)
+        deadline = cancel
+    }
+    try task.check(deadline)
+    return deadline
+}
+
+/// Fill the slice while checking a shared signal between bounded host waits.
+export fn read_exact_interruptible(connection: mut Connection, into: mut []u8, received: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
+    received = 0
+    while received < into.len {
+        try check_signal(ref signal)
+        if clock == time.test_clock() { fail TransferError.ReadFailed }
+        let deadline = poll_deadline(clock) catch |why| {
+            if why == task.Error.DeadlineExceeded { continue }
+            fail why
+        }
+        let n = host_net_read_cancel(mut into[received..], deadline)
+        if n == -2 { continue }
+        if n < 0 { fail TransferError.ReadFailed }
+        if n == 0 { fail TransferError.UnexpectedEof }
+        received += n as usize
+    }
+}
+
+/// Write the entire slice while checking a shared signal between bounded host waits.
+export fn write_all_interruptible(connection: mut Connection, data: []u8, sent: mut usize, signal: ref CancelSignal, clock: time.Clock) -> TransferError!void {
+    sent = 0
+    while sent < data.len {
+        try check_signal(ref signal)
+        if clock == time.test_clock() { fail TransferError.WriteFailed }
+        let deadline = poll_deadline(clock) catch |why| {
+            if why == task.Error.DeadlineExceeded { continue }
+            fail why
+        }
+        let n = host_net_write_cancel(data[sent..], deadline)
+        if n == -2 { continue }
         if n <= 0 { fail TransferError.WriteFailed }
         sent += n as usize
     }

@@ -1886,6 +1886,17 @@ native builds are **P001**.
   before attempting the transfer. See [network deadlines](docs/reference/net.md#cancellation-and-deadlines)
   for host coverage. A copied token cannot observe a later cancellation
   request in a different task.
+- `net.cancel_signal()` constructs a fresh `net.CancelSignal` that can be shared
+  by reference. `net.request_cancel(ref signal)` sets its atomic flag
+  permanently. `net.read_exact_interruptible` and `net.write_all_interruptible`
+  take the exact transfer arguments followed by `ref signal` and a host
+  `time.Clock`. They return `net.TransferError!void`. For each nonempty
+  transfer they check the signal and bound the host wait with a fresh 10 ms
+  monotonic deadline. A wait deadline triggers another signal check and retry.
+  On observation of the signal, they return `Cancelled` with the transferred
+  prefix counted and the connection still open. An empty slice succeeds
+  with a zero counter. The test clock or an adapter without bounded waits
+  reports `ReadFailed` or `WriteFailed` before any host transfer.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores

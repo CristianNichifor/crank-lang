@@ -24,9 +24,17 @@ fn main(system: host.Host) -> i32 {
         net.write_all(mut conn, frame[0..got], mut sent) catch return 5
         // Resume on the same connection. No timed-out operation may
         // race this untimed read for the remainder of the frame.
-        net.read_exact(mut conn, mut frame[2..], mut got) catch return 6
-        net.write_all(mut conn, view(frame), mut sent) catch return 7
-        return 0
+        let signal = net.cancel_signal()
+        net.read_exact_interruptible(mut conn, mut frame[2..], mut got, ref signal, clock) catch return 6
+        net.write_all_interruptible(mut conn, view(frame), mut sent, ref signal, clock) catch return 7
+        net.request_cancel(ref signal)
+        net.read_exact_interruptible(mut conn, mut frame[0..0], mut got, ref signal, clock) catch return 9
+        if got != 0 { return 10 }
+        net.write_all_interruptible(mut conn, frame[0..1], mut sent, ref signal, clock) catch |err| {
+            if err == net.TransferError.Cancelled and sent == 0 { return 0 }
+            return 11
+        }
+        return 12
     }
     return 8
 }
