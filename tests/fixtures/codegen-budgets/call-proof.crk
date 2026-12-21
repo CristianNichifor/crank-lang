@@ -1,0 +1,33 @@
+// codegen: native function=clamped bounds==0
+// codegen: native function=independent bounds==1
+// codegen: direct-wasm function=clamped locals<=9
+// codegen: direct-wasm function=clamped body_bytes<=95
+// codegen: direct-wasm function=independent body_bytes<=95
+
+fn clamp(items: []u8, index: usize) -> usize {
+    if index < items.len { return index }
+    return items.len - 1
+}
+
+export extern "C" fn clamped(items: []u8, index: usize) -> u8 {
+    if items.len == 0 { return 0 }
+    let at = clamp(items, index)
+    return items[at]
+}
+
+export extern "C" fn independent(items: []u8, other: []u8, index: usize) -> u8 {
+    if other.len == 0 { return 0 }
+    let at = clamp(other, index)
+    return items[at]
+}
+
+test "clamp uses the last available byte" {
+    assert_equal(clamped("", 0), 0)
+    assert_equal(clamped("ab", 0), 'a')
+    assert_equal(clamped("ab", 2), 'b')
+    assert_equal(independent("ab", "x", 2), 'a')
+}
+
+test "a proof for another slice keeps the check" traps index_out_of_bounds {
+    print(independent("x", "ab", 2))
+}
