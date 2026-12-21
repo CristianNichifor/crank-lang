@@ -1,8 +1,9 @@
 # Bounded channels
 
-`core:sync` provides typed FIFOs with one receiver. Single-sender rings
-support scalars, records and blocks. Multi-sender rings support scalars. Operations return immediately with a value, success or a typed
-`sync.Error`. They never wait for another task. The same calls work in
+`core:sync` provides typed FIFOs with one receiver and one to eight senders.
+Both single-sender and multi-sender rings support scalars, records and
+fixed-width blocks. Operations return immediately with a value, success or
+a typed error. They never wait for another task. The same calls work in
 ordinary sequential code, in a sequential task scope and on a native pool.
 
 ```crk test
@@ -202,6 +203,47 @@ Both operations check for an exact slice length first and report
 The sender publishes the tail once after copying all elements. The receiver
 advances the head once after copying them out. See the [parallel block
 example](../../tests/pass/sync-channel-blocks.crk).
+
+### Multiple block producers
+
+Use `sync.multi_block_channel(T, width, capacity, senders, mut allocator)`
+when several producers publish frames of the same width. All producers
+share one capacity measured in complete blocks. The constructor uses
+one buffer of `(capacity + 1) * width` atomic cells from the supplied
+allocator and eight inline producer state words.
+
+```crk test
+import "core:sync"
+
+test "frames from different senders drain in publication order" {
+    mut backing = [512]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try sync.multi_block_channel(u8, 2, 2, 2, mut space)
+    let a = try sync.multi_block_sender(ch, 0)
+    let b = try sync.multi_block_sender(ch, 1)
+    let rx = try sync.multi_block_receiver(ch)
+    try sync.send_multi_block(a, view("AB"))
+    try sync.send_multi_block(b, view("CD"))
+    try sync.close_multi_block_sender(a)
+    try sync.close_multi_block_sender(b)
+    mut frame = [2]u8 { repeat 0 }
+    try sync.receive_multi_block(rx, mut frame)
+    assert_equal(frame[0], 'A')
+    try sync.receive_multi_block(rx, mut frame)
+    assert_equal(frame[0], 'C')
+    try sync.close_multi_block_receiver(rx)
+}
+```
+
+The [producer lease rules](#multiple-producers) apply to each
+`MultiBlockSender(T)`. Each sender checks the width, claims its own lease
+for the operation and tries the shared publication gate once. A competing
+sender can get `Busy` without writing any cells. The gate holder copies
+the whole frame before advancing the tail. The single `MultiBlockReceiver(T)`
+drains published blocks before reporting `Closed` when all producers have
+closed. As with single-sender blocks, transfers use `sync.BlockError` and
+leave the destination unchanged on failure. See the [competing producers
+example](../../tests/pass/sync-channel-multi-blocks.crk).
 
 ## Capacity and lifetime
 

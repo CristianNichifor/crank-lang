@@ -451,13 +451,18 @@ pub type BlockReceiver(comptime T: Type) {
     private width: usize
 }
 
-export fn block_channel(comptime T: Type, width: usize, capacity: usize, allocator: mut Allocator) -> Error!BlockChannel(T)
-where T: Payload {
+// The scalar constructors add one cell. Leave one whole block spare.
+fn block_slots(width: usize, capacity: usize) -> Error!usize {
     if width == 0 or capacity == 0 or capacity == 18446744073709551615 { fail Error.InvalidCapacity }
     let count = capacity + 1
     if width > 18446744073709551615 / count { fail Error.InvalidCapacity }
-    // channel_of adds the last cell itself.
-    let ring = try channel_of(T, width * count - 1, mut allocator)
+    return width * count - 1
+}
+
+export fn block_channel(comptime T: Type, width: usize, capacity: usize, allocator: mut Allocator) -> Error!BlockChannel(T)
+where T: Payload {
+    let slots = try block_slots(width, capacity)
+    let ring = try channel_of(T, slots, mut allocator)
     return BlockChannel(T) { ring: move ring, width }
 }
 
@@ -478,15 +483,20 @@ fn next_block(offset: usize, width: usize, length: usize) -> usize {
 
 export fn send_block(comptime T: Type, tx: ref BlockSender(T), values: []T) -> BlockError!void {
     if values.len != tx.width { fail BlockError.WrongWidth }
-    let cells = view(tx.end.lease.cells)
+    try publish_block(T, tx.end.lease.cells, tx.end.slots, values)
+}
+
+// The publication gate covers the complete copy, including the final tail store.
+fn publish_block(comptime T: Type, cells: []atomic.AtomicCell(u64), slots: []atomic.AtomicCell(T),
+    values: []T) -> BlockError!void {
     try enter(cells, TX, BUSY)
     defer store(cells, TX, LIVE)
     if load(cells, RX) == CLOSED { fail BlockError.Closed }
     let tail = load(cells, TAIL) as usize
-    let after = next_block(tail, tx.width, tx.end.slots.len)
+    let after = next_block(tail, values.len, slots.len)
     if after == load(cells, HEAD) as usize { fail BlockError.Full }
-    for i in 0..tx.width {
-        atomic.store(T, tx.end.slots[tail + i], values[i], atomic.MemoryOrder.sequentially_consistent)
+    for i in 0..values.len {
+        atomic.store(T, slots[tail + i], values[i], atomic.MemoryOrder.sequentially_consistent)
     }
     store(cells, TAIL, after as u64)
 }
@@ -516,9 +526,93 @@ export fn close_block_receiver(comptime T: Type, rx: ref BlockReceiver(T)) -> Er
     try close_receiver(rx.end)
 }
 
+pub type MultiBlockChannel(comptime T: Type) {
+    private ring: MultiChannel(T),
+    private width: usize
+}
+pub type MultiBlockSender(comptime T: Type) {
+    private end: MultiSender(T),
+    private width: usize
+}
+pub type MultiBlockReceiver(comptime T: Type) {
+    private end: BlockReceiver(T),
+    private states: []atomic.AtomicCell(u64)
+}
+
+export fn multi_block_channel(comptime T: Type, width: usize, capacity: usize, senders: usize,
+    allocator: mut Allocator) -> Error!MultiBlockChannel(T) where T: Payload {
+    let slots = try block_slots(width, capacity)
+    let ring = try multi_channel(T, slots, senders, mut allocator)
+    return MultiBlockChannel(T) { ring: move ring, width }
+}
+
+export fn multi_block_sender(comptime T: Type, ch: ref MultiBlockChannel(T),
+    index: usize) -> Error!MultiBlockSender(T) {
+    let end = try multi_sender(ch.ring, index)
+    return MultiBlockSender(T) { end: move end, width: ch.width }
+}
+
+export fn multi_block_receiver(comptime T: Type, ch: ref MultiBlockChannel(T)) -> Error!MultiBlockReceiver(T) {
+    let end = try receiver(ch.ring.ring)
+    let states = ch.ring.states[0..ch.ring.count]
+    return MultiBlockReceiver(T) { end: BlockReceiver(T) { end: move end, width: ch.width }, states }
+}
+
+export fn send_multi_block(comptime T: Type, tx: ref MultiBlockSender(T), values: []T) -> BlockError!void {
+    if values.len != tx.width { fail BlockError.WrongWidth }
+    try enter(tx.end.lease.states, tx.end.lease.index, BUSY)
+    defer store(tx.end.lease.states, tx.end.lease.index, LIVE)
+    try publish_block(T, tx.end.cells, tx.end.slots, values)
+}
+
+export fn receive_multi_block(comptime T: Type, rx: ref MultiBlockReceiver(T), values: mut []T) -> BlockError!void {
+    let closed = producers_closed(rx.states)
+    receive_block(rx.end, mut values) catch |why| {
+        if why == BlockError.Empty and closed { fail BlockError.Closed }
+        fail why
+    }
+}
+
+export fn close_multi_block_sender(comptime T: Type, tx: ref MultiBlockSender(T)) -> Error!void {
+    try close_multi_sender(tx.end)
+}
+
+export fn close_multi_block_receiver(comptime T: Type, rx: ref MultiBlockReceiver(T)) -> Error!void {
+    try close_block_receiver(rx.end)
+}
+
 fn block_refused(result: BlockError!void, expected: BlockError) -> bool {
     result catch |why| { return why == expected }
     return false
+}
+
+test "a losing block producer releases its own lease without publishing another sender's prefix" {
+    mut backing = [512]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try multi_block_channel(u8, 2, 1, 2, mut space)
+    let tx = try multi_block_sender(ch, 0)
+    let other = try multi_block_sender(ch, 1)
+    let rx = try multi_block_receiver(ch)
+    mut out = [2]u8 { repeat 255 }
+    let cells = view(tx.end.cells)
+    try enter(tx.end.lease.states, 0, BUSY)
+    try enter(cells, TX, BUSY)
+    atomic.store(u8, tx.end.slots[0], 1, atomic.MemoryOrder.sequentially_consistent)
+    assert(block_refused(send_multi_block(other, view("hi")), BlockError.Busy))
+    assert_equal(load(cells, TX), BUSY)
+    expect_busy(close_multi_block_sender(tx))
+    try close_multi_block_sender(other)
+    assert(block_refused(receive_multi_block(rx, mut out), BlockError.Empty))
+    assert_equal(out[0], 255)
+    atomic.store(u8, tx.end.slots[1], 2, atomic.MemoryOrder.sequentially_consistent)
+    store(cells, TAIL, 2)
+    store(cells, TX, LIVE)
+    store(tx.end.lease.states, 0, LIVE)
+    try close_multi_block_sender(tx)
+    try receive_multi_block(rx, mut out)
+    assert_equal(out[0], 1)
+    assert_equal(out[1], 2)
+    assert(block_refused(receive_multi_block(rx, mut out), BlockError.Closed))
 }
 
 test "partial blocks stay invisible until publication and an occupied end refuses entry" {
