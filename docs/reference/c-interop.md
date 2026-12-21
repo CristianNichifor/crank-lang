@@ -246,11 +246,15 @@ link time.
 
 ## Pinned LLVM bitcode inputs
 
-`--foreign-bitcode PATH` (Python API: `foreign_bitcode=`) links a trusted raw
+`--foreign-bitcode PATH` (Python API: `foreign_bitcode=`) links a trusted
 LLVM bitcode module (`.bc`, for example `clang -O3 -flto=thin -c kernel.c -o
 kernel.bc`) so the link-time optimiser can inline across the `extern "C"`
 boundary. It satisfies the explicit native opt-in like `--foreign-object`, is
 hashed, staged and verified the same way, and changes no `unsafe` rule.
+Native LTO accepts raw LLVM bitcode. Native macOS also accepts the version-zero
+LLVM wrapper that Clang emits for Darwin. Crank checks the wrapper bounds and
+padding, applies the same compiler pin to the enclosed module, and hashes and
+stages the complete file.
 
 - **E320**: bitcode needs `--target native` and `--native-lto thin|full`.
 - **E321**: the input is not a regular `.bc` file holding a readable module.

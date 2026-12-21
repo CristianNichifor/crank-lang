@@ -50,6 +50,56 @@ class MachOObjects(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "macOS platform"):
             native_build._macho_object_inputs([ios], "arm64")
 
+    @unittest.skipUnless(shutil.which("llvm-bcanalyzer"), "requires LLVM bitcode reader")
+    def test_darwin_wrapper_keeps_compiler_pin_and_staged_bytes(self):
+        module = self.root / "sample.bc"
+        subprocess.run(["clang", "--target=arm64-apple-macos11", "-emit-llvm", "-c",
+                        "-x", "c", "-", "-o", module],
+                       input=b"int value(void) { return 7; }", timeout=30, check=True)
+        data = module.read_bytes()
+        pin = native_build.bitcode_identity(module)
+        with patch.object(native_build, "compiler_bitcode_identity", return_value=pin) as compiler_pin:
+            def read():
+                return native_build.foreign_bitcode_inputs([module], "clang", "full")[0]
+
+            with patch.object(native_build, "host_target", return_value=native_build.ELF):
+                with self.assertRaisesRegex(ValueError, "E321"):
+                    read()
+            with patch.object(native_build, "host_target", return_value=native_build.MACHO):
+                inputs = read()
+                self.assertEqual(inputs[0]["sha256"], sha256(data).hexdigest())
+                staged, = native_build.stage_foreign_objects(inputs, self.root)
+                self.assertEqual(staged.read_bytes(), data)
+                compiler_pin.return_value = {**pin, "producer": "LLVM99"}
+                with self.assertRaisesRegex(ValueError, "E322"):
+                    read()
+                for offset in (0, 4, 8, 12, 20):
+                    invalid = bytearray(data)
+                    invalid[offset] ^= 1
+                    module.write_bytes(invalid)
+                    with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, "E321"):
+                        read()
+                module.write_bytes(data[:-1])
+                with self.assertRaisesRegex(ValueError, "E321"):
+                    read()
+
+    def test_receipt_key_uses_published_object_paths_on_cache_miss_and_hit(self):
+        from crank_lang.backends.c.backend import _foreign_receipt_key
+        output = self.root / "published"
+        obj = output / ".native-cache" / "unit.o"
+
+        def key(stage, cached):
+            root = stage / ".debug-map"
+            path = obj if cached else root / obj.relative_to(obj.anchor)
+            options = ["-Xlinker", "-oso_prefix", "-Xlinker", str(root)]
+            command = ["clang", *options, str(path), "-o", str(stage / "program")]
+            receipt = {"link_options": options, "commands": [command]}
+            result = _foreign_receipt_key(receipt, stage, output)
+            self.assertIn(str(path), receipt["commands"][0])
+            return result
+
+        self.assertEqual(key(self.root / "first", False), key(self.root / "second", True))
+
     def test_empty_intel_translation_unit_has_no_symbols(self):
         obj = self.root / "empty.o"
         subprocess.run(["clang", "--target=x86_64-apple-macos11", "-c", "-x", "c", "-", "-o", obj],

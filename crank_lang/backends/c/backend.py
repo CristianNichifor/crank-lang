@@ -4940,6 +4940,23 @@ def _macho_staged_objects(objects, staging, published):
     return inputs, ["-Xlinker", "-oso_prefix", "-Xlinker", str(root)]
 
 
+def _foreign_receipt_key(receipt, staging, published):
+    """Key the actual link by its published paths, independent of cache hits."""
+    from crank_lang.backends.c.native_build import content_key
+    mirror = str(staging / ".debug-map")
+
+    def canonical(arg):
+        # A fresh Darwin object is mirrored under the temporary root. A
+        # cached one is already at the absolute path ld64 records for both.
+        if arg.startswith(mirror + os.sep):
+            return str(Path(published.anchor) / arg[len(mirror) + 1:])
+        return arg.replace(str(staging), str(published))
+
+    return content_key({**receipt,
+                        "link_options": [canonical(arg) for arg in receipt["link_options"]],
+                        "commands": [[canonical(arg) for arg in cmd] for cmd in receipt["commands"]]})
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
@@ -5080,7 +5097,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         added = len(thinlto_cache_entries(output) - cached_before)
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
     if foreign_inputs or foreign_bitcode or libraries:
-        from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, content_key, digest_file
+        from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, digest_file
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                    "tool": tool_identity(compiler), "link_options": link_options,
                    "target": "native", "optimize": optimize, "native_artifact": native_artifact,
@@ -5096,9 +5113,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             receipt["native_providers"] = {"abi_version": 1,
                 "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
                 "abi_header_sha256": digest_file(output / "uni_allocator_provider.h")}
-        receipt["key"] = content_key({**{k: v for k, v in receipt.items() if k != "commands"},
-                                      "commands": [[arg.replace(str(output), str(debug_dir or output))
-                                                    for arg in command] for command in links]})
+        receipt["key"] = _foreign_receipt_key(receipt, output, debug_dir or output)
         path = output / "module.native.json"
         path.write_text(json.dumps(receipt, indent=2) + "\n")
         artifacts.append(path)

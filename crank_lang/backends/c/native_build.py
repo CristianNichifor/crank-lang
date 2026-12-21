@@ -862,6 +862,18 @@ def compiler_bitcode_identity(compiler):
         return bitcode_identity(probe.name)
 
 
+def _darwin_bitcode_wrapper(data):
+    """Clang for Darwin writes a version-zero LLVM wrapper and zero alignment padding."""
+    import struct
+    if len(data) < 24 or data[:4] != b"\xde\xc0\x17\x0b":
+        return False
+    version, offset, size = struct.unpack_from("<III", data, 4)
+    end = offset + size
+    return (version == 0 and offset == 20 and size >= 4 and size % 4 == 0
+            and data[offset:offset + 4] == b"BC\xc0\xde"
+            and len(data) == (end + 15) // 16 * 16 and not any(data[end:]))
+
+
 def foreign_bitcode_inputs(paths, compiler, native_lto):
     """Validate explicit LLVM bitcode modules against the build's Clang.
 
@@ -882,8 +894,8 @@ def foreign_bitcode_inputs(paths, compiler, native_lto):
         if invocation.suffix != ".bc" or not stat.S_ISREG(resolved.stat().st_mode):
             raise ValueError(f"E321: foreign bitcode must be a regular .bc file: {invocation}")
         data = resolved.read_bytes()
-        if data[:4] != b"BC\xc0\xde":
-            raise ValueError(f"E321: foreign bitcode is not a raw LLVM bitcode module: {invocation}")
+        if data[:4] != b"BC\xc0\xde" and not (host_target() == MACHO and _darwin_bitcode_wrapper(data)):
+            raise ValueError(f"E321: foreign bitcode is not an LLVM bitcode module: {invocation}")
         identity = bitcode_identity(resolved)
         for key, label in (("producer", "producer"), ("target_triple", "target triple"),
                            ("data_layout", "data layout")):
