@@ -58,6 +58,9 @@ def _argument_type(want, got):
 
 
 def concrete_calls(ir, stage, source_functions=()):
+    if ir.imported:
+        from crank_lang.ir.origin_verify import imported_origins
+        imported_origins(ir, stage)
     for name, fn in ir.functions.items():
         for node in nodes(fn.children):
             if node.kind == "function_ref" and node.value not in ir.functions and node.value not in ir.imported:
