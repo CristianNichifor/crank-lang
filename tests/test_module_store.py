@@ -410,16 +410,37 @@ class ModuleStoreTests(unittest.TestCase):
                 self.check()
                 self.assertEqual([found[0] for found in whole(self.folder / "main.crk")], [code] if code else [])
 
-    def test_the_corpus_has_the_same_first_diagnostic(self):
+
+class CorpusDiagnosticTests(unittest.TestCase):
+    # Interleave the folders so each test includes cheap rejection cases
+    # and larger applications. Keep each group below the Windows traceback
+    # watchdog while retaining the whole-program comparison for every input.
+    def check_partition(self, index):
+        paths = [path for folder in ("reject", "pass", "exit") for form in ("*.crk", "*/main.crk")
+                 for path in sorted((ROOT / "tests" / folder).glob(form))]
         accepted = refused = 0
-        for path in [path for folder in ("reject", "pass", "exit") for form in ("*.crk", "*/main.crk") for path in sorted((ROOT / "tests" / folder).glob(form))]:
+        for path in paths[index::4]:
             found = alone(path)
             if isinstance(found, str) and found != "ok": continue  # it needs the whole program, and says so
             expected = whole(path)
-            with self.subTest(str(path.relative_to(ROOT))): self.assertEqual([] if found == "ok" else [found], expected[:1])
-            accepted += found == "ok"; refused += found != "ok"
-        self.assertGreater(accepted, 200)
-        self.assertGreater(refused, 900)
+            with self.subTest(str(path.relative_to(ROOT))):
+                self.assertEqual([] if found == "ok" else [found], expected[:1])
+            accepted += found == "ok"
+            refused += found != "ok"
+        self.assertGreater(accepted, 200 // 4)
+        self.assertGreater(refused, 900 // 4)
+
+    def test_corpus_first_diagnostic_0(self):
+        self.check_partition(0)
+
+    def test_corpus_first_diagnostic_1(self):
+        self.check_partition(1)
+
+    def test_corpus_first_diagnostic_2(self):
+        self.check_partition(2)
+
+    def test_corpus_first_diagnostic_3(self):
+        self.check_partition(3)
 
 
 if __name__ == "__main__":
