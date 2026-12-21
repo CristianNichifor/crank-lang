@@ -4149,8 +4149,7 @@ class CBackend(NativeBoundsFacts):
         structs = ""
         if self.c_records:
             from crank_lang.frontend.c_interop import c_struct_definitions
-            # usize has 64 bits on wasm32 too, where size_t has 32.
-            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records, self.c_arrays)).replace("{ size_t ", "{ uint64_t ").replace("; size_t ", "; uint64_t ") + "\n"
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records, self.c_arrays)) + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"

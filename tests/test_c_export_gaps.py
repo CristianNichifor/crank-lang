@@ -39,6 +39,25 @@ int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.run_tool('./host').returncode, 2)
 
+    def test_usize_storage_matches_native_size_t_and_stays_wide_on_wasm32(self):
+        from crank_lang.backends.shared.backend_layouts import SCALARS
+
+        for target, storage in (("arm64-apple-macos11", "size_t"),
+                                ("x86_64-apple-macos11", "size_t"),
+                                ("wasm32-unknown-unknown", "uint64_t")):
+            with self.subTest(target=target):
+                source = f'''#define UNI_FREESTANDING 1
+#include "c_runtime.h"
+#include <stddef.h>
+#include <stdint.h>
+_Static_assert(_Generic(({SCALARS["usize"].ctype} *)0, {storage} *: 1, default: 0), "usize storage");
+_Static_assert(_Generic(({SCALARS["u64"].ctype} *)0, uint64_t *: 1, default: 0), "u64 storage");
+'''
+                (self.folder / "storage.c").write_text(source)
+                done = self.run_tool("clang", "-target", target, "-ffreestanding", "-std=c11",
+                                     "-fsyntax-only", "-I", ROOT / "runtime/c", "storage.c")
+                self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_c_stores_are_seen_after_link_time_optimization(self):
         types = {'i64': 'int64_t', 'u64': 'uint64_t', 'usize': 'size_t', 'i32': 'int32_t', 'u32': 'uint32_t'}
         (self.folder / 'set.c').write_text('#include <stddef.h>\n#include <stdint.h>\n' + ''.join(
@@ -63,6 +82,7 @@ int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
         self.built('out', 'extern "C" type P { a: i64 }\nexport extern "C" fn next(p: P) -> P { mut q = p q.a = 5 return q }\n')
         self.built('program', 'extern "C" type P { a: i64, b: u64, c: usize }\nfn main() {\n    mut q = P { a: 1, b: 2, c: 3 }\n'
                               '    q.a = 9\n    q.b = 8\n    q.c = 7\n    print(q.a, q.b, q.c)\n}\n')
+        self.assertIn("uni_usize f_c;", (self.folder / "program/module.c").read_text())
         self.assertEqual(self.run_tool('program/program').stdout, '9 8 7\n')
         for backend in ('clang', 'direct'):
             done = self.run_tool(sys.executable, ROOT / 'crank', 'build', 'program.crk', '--target', 'wasm', '--wasm-backend', backend, '-o', backend)
