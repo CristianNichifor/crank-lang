@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +16,8 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.backends.c.native_build import host_target
+from crank_lang.tooling.run_tests import native_trap_status
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
 from crank_lang.ir.ir_verify import IRInvariantError, verify_ir
@@ -25,6 +26,7 @@ from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
+WINDOWS = sys.platform == 'win32'
 FOREIGN = 'extern "C" fn foreign_value(x:i32)->i32;\n'
 DECL = 'import "base:mem"\nerror Error { include mem.Error }\n' + FOREIGN
 
@@ -253,19 +255,34 @@ class NativeScalarCTests(ScalarCTestCase):
         path = self.root / (name + '.c')
         path.write_text('#include <stdint.h>\n#include <math.h>\n' + source)
         obj = self.root / (name + '.o')
-        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', path, '-o', obj],
+        subprocess.run([CLANG, '-std=c11', *([] if WINDOWS else ['-fPIC']), '-c', path, '-o', obj],
                        check=True, capture_output=True, timeout=30)
         return obj
 
     def native(self, source, objects=(), **options):
         ir = self.compile(source)
+        if WINDOWS and objects:
+            # The hosted compiler accepts ELF objects only. Exercise the same
+            # guest and separately compiled C through the external linker API.
+            _, manifest = build(ir, self.output, target='native', emit='c', **options)
+            emitter = CBackend(ir)
+            emitter.generate()
+            (self.output / 'module.imports.h').write_text(emitter.foreign_header())
+            (self.output / 'module.json').write_text(json.dumps(manifest))
+            command = [CLANG, '-std=c11', '-O2' if options.get('optimize') else '-O0',
+                       self.output / 'module.c', *objects, *host_target().link_options()]
+            subprocess.run([*command, '-o', self.output / host_target().program_name], check=True, timeout=60)
+            if 'probe' in manifest:
+                subprocess.run([*command, '-shared', '-Wl,/noimplib', '-Wl,/export:' + manifest['probe']['symbol'],
+                                '-o', self.output / 'module.so'], check=True, timeout=60)
+            return ir
         with patch('crank_lang.backends.c.native_build.run', wraps=subprocess.run) as compiler:
             build(ir, self.output, target='native', foreign_objects=objects, **options)
         self.commands = [c.args[0] for c in compiler.call_args_list]
         return ir
 
     def execute(self, expected=0, stdout=''):
-        result = subprocess.run([self.output / 'program'], capture_output=True,
+        result = subprocess.run([self.output / host_target().program_name], capture_output=True,
                                 text=True, timeout=10)
         self.assertEqual((result.returncode, result.stdout), (expected, stdout), result.stderr)
         return result
@@ -441,17 +458,19 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
                        check=True, capture_output=True, timeout=15)
 
     def test_foreign_reentry_through_public_guest_export_traps(self):
-        import resource
-        def no_core():
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        no_core = None
+        if not WINDOWS:
+            import resource
+            def no_core():
+                resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         obj = self.object('extern int32_t probe(void);\n'
                           'int32_t reenter(void) {return probe();}')
         self.native('''extern "C" fn reenter()->i32;
             export extern "C" fn probe()->i32 {unsafe {return reenter()}}
             fn main()->i32 {return probe()}''', [obj])
-        result = subprocess.run([self.output / 'program'], capture_output=True,
+        result = subprocess.run([self.output / host_target().program_name], capture_output=True,
                                 timeout=10, preexec_fn=no_core)
-        self.assertIn(result.returncode, (-signal.SIGILL, -signal.SIGTRAP))
+        self.assertTrue(native_trap_status(result.returncode), result)
 
     def test_invalid_or_missing_object_optin_does_not_create_output(self):
         ir = self.compile(DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}')
@@ -462,6 +481,8 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         wrong_machine = bytearray(valid.read_bytes())
         if sys.platform == 'darwin':
             wrong_machine[4:8] = bytes(4)  # Mach-O cputype
+        elif WINDOWS:
+            wrong_machine[:2] = bytes(2)  # COFF Machine
         else:
             wrong_machine[18:20] = bytes(2)  # ELF e_machine
         invalid = {

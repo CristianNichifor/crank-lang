@@ -7,13 +7,16 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crank_lang.backends.c.native_build import macos_sdk
+from crank_lang.backends.c.native_build import host_target, macos_sdk
 from crank_lang.frontend.c_interop import C_SCALAR_TYPES
 from crank_lang.integer_types import INTEGER_TYPES
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG, GCC, ZLIB = shutil.which('clang'), shutil.which('gcc'), Path('/usr/include/zlib.h')
-COMPILERS = [compiler for compiler in (CLANG, GCC) if compiler]
+WINDOWS = sys.platform == 'win32'
+# MinGW GCC uses a separate C runtime and SDK from the runner's MSVC toolchain.
+COMPILERS = [CLANG] if WINDOWS else [compiler for compiler in (CLANG, GCC) if compiler]
+PIC = [] if WINDOWS else ['-fPIC']
 SMALL = ('i8', 'i16', 'u8', 'u16', 'usize', 'bool')
 
 
@@ -160,12 +163,37 @@ class CTypesTests(unittest.TestCase):
         return subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native', *options,
                                '-o', self.root / 'out', self.root / 'main.crk'], capture_output=True, text=True, timeout=120)
 
+    def check_headers(self, program, headers):
+        # The Windows system headers are resolved by Clang through the SDK.
+        # Use the same declaration and layout probe as --foreign-header.
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.frontend.c_interop import foreign_prototype, run_foreign_header_probe
+        from crank_lang.frontend.modules import compile_path
+        source = self.root / 'main.crk'
+        source.write_text(program)
+        _, checker, diagnostics, _ = compile_path(source, target='native')
+        self.assertFalse(diagnostics, diagnostics)
+        emitter = CBackend(checker)
+        emitter.generate()
+        declarations = [foreign_prototype(fn, fn.attrs['c_symbol']) + ';'
+                        for fn in emitter.foreign_functions.values()]
+        run_foreign_header_probe(CLANG, declarations, emitter.c_records, headers, self.root)
+
     def run_both(self, program, *options, link=()):
         """The output of the program as Clang built it, and as GCC builds its module.c."""
+        release = '--release' in options
+        if WINDOWS:
+            # The compiler does not ingest COFF objects. Give them directly
+            # to the external linker alongside the emitted translation unit.
+            self.check_headers(program, [options[i+1] for i, flag in enumerate(options) if flag == '--foreign-header'])
+            options = ('--emit', 'c')
         built = self.build(program, *options)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-        programs = [self.root / 'out/program']
-        if GCC:
+        programs = [self.root / 'out' / host_target().program_name]
+        if WINDOWS:
+            subprocess.run([CLANG, '-std=c11', '-O2' if release else '-O0', self.root / 'out/module.c',
+                            *link, *host_target().link_options(), '-o', programs[0]], check=True, timeout=120)
+        elif GCC:
             programs.append(self.root / 'gcc-program')
             subprocess.run([GCC, '-std=c11', '-O2', '-ffp-contract=off', '-w', self.root / 'out/module.c', *link, '-lm',
                             '-o', programs[1]], check=True, capture_output=True, text=True, timeout=120)
@@ -188,7 +216,7 @@ class CTypesTests(unittest.TestCase):
             for level in ('-O0', '-O2'):
                 for release in ((), ('--release',)):
                     with self.subTest(compiler=compiler, level=level, release=release):
-                        subprocess.run([compiler, '-std=c11', level, '-fPIC', '-c', self.root / 'small.c', '-o', self.root / 'small.o'],
+                        subprocess.run([compiler, '-std=c11', level, *PIC, '-c', self.root / 'small.c', '-o', self.root / 'small.o'],
                                        check=True, capture_output=True, text=True)
                         outputs = list(self.run_both(program, *release, '--foreign-object', self.root / 'small.o',
                                                      '--foreign-header', self.root / 'small.h', link=[self.root / 'small.o']))
@@ -197,7 +225,7 @@ class CTypesTests(unittest.TestCase):
     def test_char_pointers_cross_in_every_place(self):
         (self.root / 'text.h').write_text('#include <stddef.h>\n' + TEXT_H)
         (self.root / 'text.c').write_text('#include "text.h"\n' + TEXT_C)
-        subprocess.run([CLANG, '-fPIC', '-c', self.root / 'text.c', '-o', self.root / 'text.o'], check=True)
+        subprocess.run([CLANG, *PIC, '-c', self.root / 'text.c', '-o', self.root / 'text.o'], check=True)
         outputs = self.run_both(TEXT, '--foreign-object', self.root / 'text.o', *(option for header in (
             self.root / 'text.h', self.libc_header('string.h'), self.libc_header('stdlib.h')) for option in ('--foreign-header', header)),
             link=[self.root / 'text.o'])
@@ -214,8 +242,11 @@ class CTypesTests(unittest.TestCase):
                 self.assertRegex(built.stderr, r'error\[E\d+\]: ')
                 self.assertNotIn('@c.', built.stderr)
 
-    @staticmethod
-    def libc_header(name):
+    def libc_header(self, name):
+        if WINDOWS:
+            header = self.root / ('sdk-' + name)
+            header.write_text(f'#include <{name}>\n')
+            return header
         prefix = macos_sdk() if sys.platform == 'darwin' else Path('/')
         return prefix / 'usr/include' / name
 
@@ -248,6 +279,11 @@ class CTypesTests(unittest.TestCase):
 
     def test_a_byte_pointer_is_not_a_char_pointer(self):
         source = LIBRARIES.replace('Ptr(c.Char)', 'Ptr(u8)').replace('c.cast(c.pointer_of(text), c.Char)', 'c.pointer_of(text)')
+        if WINDOWS:
+            with self.assertRaisesRegex(ValueError, 'E213') as error:
+                self.check_headers(source, [self.libc_header('string.h')])
+            self.assertIn('strlen is declared with a different signature in the header', str(error.exception))
+            return
         built = self.build(source, '--link-library', 'c', '--foreign-header', self.libc_header('string.h'))
         self.assertIn('E213', built.stderr)
         self.assertIn('strlen is declared with a different signature in the header', built.stderr)
@@ -266,14 +302,20 @@ class CTypesTests(unittest.TestCase):
         # Each runs code as it loads, so the program need not call it.
         loads = '__attribute__((constructor)) static void load(void) {}\n'
         (self.root / 'load.c').write_text(loads)
-        subprocess.run([CLANG, '-fPIC', '-c', self.root / 'load.c', '-o', self.root / 'load.o'], check=True)
-        subprocess.run(['ar', 'rcs', self.root / 'load.a', self.root / 'load.o'], check=True)
+        subprocess.run([CLANG, *PIC, '-c', self.root / 'load.c', '-o', self.root / 'load.o'], check=True)
+        subprocess.run(['llvm-ar' if WINDOWS else 'ar', 'rcs', self.root / 'load.a', self.root / 'load.o'], check=True)
         for option, value in (('--link-library', 'c'), ('--foreign-object', self.root / 'load.o'), ('--foreign-object', self.root / 'load.a')):
             for limits, accepted in (('[]', False), ('["extern"]', True)):
                 (self.root / 'crank.toml').write_text(f'[permissions]\nproject = {limits}\n')
                 with self.subTest(option=option, value=value, limits=limits):
                     built = self.build('fn main() {}\n', option, value)
-                    self.assertEqual(built.returncode, 0 if accepted else 1, built.stderr)
+                    if WINDOWS and accepted:
+                        # The permission check succeeds before target rejection.
+                        self.assertEqual(built.returncode, 1, built.stderr)
+                        message = 'the linker finds no libc' if option == '--link-library' else 'Linux native ELF'
+                        self.assertIn(message, built.stderr)
+                    else:
+                        self.assertEqual(built.returncode, 0 if accepted else 1, built.stderr)
                     self.assertEqual(f'E410]: {option} {value} uses extern' in built.stderr, not accepted, built.stderr)
         (self.root / 'crank.toml').write_text('[permissions]\nproject = []\n')
         built = self.build('fn main() {}\n', '--release', '--native-lto', 'thin', '--foreign-bitcode', self.root / 'absent.bc')
