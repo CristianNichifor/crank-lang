@@ -402,11 +402,12 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     if trait not in DERIVABLE:
         report("E220", f"Only {', '.join(sorted(DERIVABLE))} can be implemented from fields", n.token); return False
     decl = decls.get(head.name)
-    if trait in {"Describe", "Hash", "Ordered"} and n.attrs["generics"]:
-        if decl is None or decl.kind != "type" or not decl.attrs.get("type_params"):
-            report("E220", f"A generic {trait} impl from fields needs a generic record declared in this module",
+    if n.attrs["generics"]:
+        if decl is None or not decl.attrs.get("type_params") or (trait == "Describe" and decl.kind != "type"):
+            kind = "record" if trait == "Describe" else "record or enum"
+            report("E220", f"A generic {trait} impl from fields needs a generic {kind} declared in this module",
                    n.token); return False
-    elif n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
+    elif decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
     sites = {}
