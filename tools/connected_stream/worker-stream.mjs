@@ -1,3 +1,4 @@
+import {openSlots} from '../../runtime/js/wasm-task-grants.mjs';
 import {readFileSync} from 'node:fs';
 import {preopen} from '../../runtime/js/wasm-task-files.mjs';
 import {openNetwork} from '../../runtime/js/wasm-task-network.mjs';
@@ -9,7 +10,7 @@ try {
     const ready = windowsNowait && options.at(-2) === '--windows-network-ready'
         ? options.splice(-2)[1] : undefined;
     const workers = Number(slots);
-    const opened = openNetwork(Number(readFd), Number(writeFd), windowsNowait, ready,
+    const opened = mode === 'slots' ? openSlots(readFd, Number(writeFd)) : openNetwork(Number(readFd), Number(writeFd), windowsNowait, ready,
         ['preconnected', 'request', 'batch'].indexOf(mode));
     let files;
     try {

@@ -600,7 +600,7 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
 def worker_command(typed, backend, folder, pipes, workers, read_files, request):
     from crank_lang.backends.shared.wasm_worker_launch import grant_arguments
 
-    mode = 'batch' if request == 2 else 'request' if request else 'preconnected'
+    mode = {0: 'preconnected', 1: 'request', 2: 'batch', 'slots': 'slots'}[request]
     if backend == 'wasm':
         from crank_lang.backends.c.wasm_tasks import build
         build(typed, folder, workers=workers, file_reads=bool(read_files), cancellation=True, network=mode)
@@ -938,8 +938,10 @@ def register_grant(stream, identities):
 
 
 def run_granted_slots(args, path):
-    """Launch a native POSIX guest with only explicitly validated connected sockets."""
-    typed = program(path, 'native', network=True, clock=args.clock, parallel_io=args.parallel_io)
+    """Launch a guest with only explicitly validated connected sockets."""
+    workers = getattr(args, 'workers', None)
+    typed = program(path, 'wasm' if workers else 'native', network=True, clock=args.clock,
+                    parallel_io=args.parallel_io or bool(workers))
     descriptors = []
     streams = []
     grants = [(args.fd, args.peer)]
@@ -958,6 +960,12 @@ def run_granted_slots(args, path):
             streams.append(stream)
             descriptors.append(stream.fileno())
         folder = Path(session.enter_context(guest_directory()))
+        if workers:
+            from tools.connected_stream._worker_grants import launch
+            def command(fds):
+                return worker_command(typed, args.backend, folder, [','.join(map(str, fds)), '-'],
+                                      workers, (), 'slots')
+            return launch(streams, command, args.timeout)
         from crank_lang.backends.c.backend import build
         from crank_lang.backends.c.native_build import host_target
         build(typed, folder, target='native', _network_grants=tuple(descriptors),
@@ -975,7 +983,7 @@ def run_granted_slots(args, path):
 
 
 def run_windows_granted_slots(args, path):
-    """Validate a bounded handoff, then duplicate each socket into the native guest."""
+    """Validate a bounded handoff before launching either kind of guest."""
     import _winapi
     import msvcrt
 
@@ -983,7 +991,9 @@ def run_windows_granted_slots(args, path):
     msvcrt.setmode(0, os.O_BINARY)
     handoff = read_share(_pipe_available(0), lambda n: os.read(0, n),
                          time.monotonic() + args.timeout, capacity=8 * (4096 + 2))
-    typed = program(path, 'native', network=True, clock=args.clock, parallel_io=args.parallel_io)
+    workers = getattr(args, 'workers', None)
+    typed = program(path, 'wasm' if workers else 'native', network=True, clock=args.clock,
+                    parallel_io=args.parallel_io or bool(workers))
     with ExitStack() as session:
         streams = []
         identities = set()
@@ -1002,6 +1012,10 @@ def run_windows_granted_slots(args, path):
         if offset != len(handoff):
             raise ValueError('unexpected multi-socket handoff data')
         folder = Path(session.enter_context(guest_directory()))
+        if workers:
+            from tools.connected_stream._worker_grants import launch_stdio
+            argv = worker_command(typed, args.backend, folder, ['stdio', len(streams)], workers, (), 'slots')
+            return launch_stdio(streams, argv, args.timeout, args.shared_socket == 'blocking')
         # Hold a full bootstrap even if the guest exits without claiming.
         handle, sink = _winapi.CreatePipe(None, 32768)
         session.callback(_winapi.CloseHandle, handle)
@@ -1273,7 +1287,7 @@ def main():
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (requires --network)')
     parser.add_argument('--grant-fd', action='append', metavar='FD,PEER',
-                        help='grant another independently connected socket (Linux or macOS native, up to 7)')
+                        help='grant another independently connected socket (Linux or macOS native or Wasm workers, up to 7)')
     parser.add_argument('--grant-shared', action='append', metavar='PEER',
                         help='grant another socket in a framed Windows socket.share handoff (up to 7)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
@@ -1308,17 +1322,19 @@ def main():
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
     if args.grant_fd:
-        if (len(args.grant_fd) > 7 or sys.platform not in ('linux', 'darwin') or args.backend != 'native'
+        if (len(args.grant_fd) > 7 or sys.platform not in ('linux', 'darwin')
+                or (args.backend != 'native' and not args.workers) or args.read_file
                 or not args.network or args.fd is None or args.accept_local is not None
                 or args.request_bytes is not None or args.idle_timeout is not None
                 or args.scratch_files or args.next_peer or args.also_peer):
-            parser.error('--grant-fd requires Linux or macOS native --network with distinct inherited TCP sockets')
+            parser.error('--grant-fd requires Linux or macOS native or Wasm workers with --network and distinct inherited TCP sockets')
     if args.grant_shared:
-        if (len(args.grant_shared) > 7 or os.name != 'nt' or args.backend != 'native'
+        if (len(args.grant_shared) > 7 or os.name != 'nt'
+                or (args.backend != 'native' and not args.workers) or args.read_file
                 or not args.network or args.shared_socket is None or args.accept_local is not None
                 or args.request_bytes is not None or args.idle_timeout is not None
-                or args.scratch_files or args.next_peer or args.also_peer or args.workers is not None):
-            parser.error('--grant-shared requires Windows native --network with distinct shared TCP sockets')
+                or args.scratch_files or args.next_peer or args.also_peer):
+            parser.error('--grant-shared requires Windows native or Wasm workers with --network and distinct shared TCP sockets')
     if args.parallel_io:
         if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin', 'win32'):
             parser.error('--parallel-io requires --backend native and --network on Linux, macOS or Windows')

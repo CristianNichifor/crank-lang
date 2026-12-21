@@ -109,7 +109,12 @@ An `if` comparing two immutable integer names can also establish their
 order for the duration of each branch. Inside `if end <= start`, a call
 may borrow `mut data[0..end]` and `mut data[start..]` together. The
 `else` branch knows `start < end`, so it may split at `start + 1` and
-`end`. The same rule works for record fields. A new binding that shadows
+`end`. The same rule works for record fields. Direct immutable integer
+copies preserve the split point. Comparisons compose through nested
+guards, a true conjunction or a false disjunction. For example, with
+`let mid = b`, the guard `a < mid and b < c` separates `data[0..a + 2]`
+from `data[c..]`. The checker composes up to 32 active comparisons.
+A new binding that shadows
 either name cannot use the original comparison. See the
 [guarded splits](../../tests/fixtures/guarded-subslices.crk).
 

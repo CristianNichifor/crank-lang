@@ -1,5 +1,8 @@
 """Offline batch 4 receipt checks against real Git trees."""
+import hashlib
 import json
+from xml.etree import ElementTree as ET
+import zipfile
 from pathlib import Path
 import subprocess
 import sys
@@ -159,7 +162,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 path.write_text(json.dumps(data))
             command = [sys.executable, checkout / "scripts/check_release_evidence.py", "--repo", self.repo,
                        "--nightly", self.nightly, "--pr", files[0], "--pr-checkouts", files[1],
-                       "--windows", files[2], "--macos", files[3]]
+                       "--windows", files[2], "--macos", files[3], "--jobs-only"]
             run = subprocess.run(command, capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 0, run.stderr or run.stdout)
             self.assertEqual(json.loads(run.stdout)["optional_skips"], ["PR: compiler correctness / optional test"])
@@ -167,3 +170,80 @@ class ReleaseEvidenceTests(unittest.TestCase):
             run = subprocess.run(command, capture_output=True, text=True, timeout=15)
             self.assertEqual(run.returncode, 1, run.stderr or run.stdout)
             self.assertFalse(json.loads(run.stdout)["ok"])
+
+    def reports(self, *, omit=None, skipped=None, duplicate=None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        for run_id, (host, run) in enumerate(self.platforms.items(), 1):
+            run["databaseId"] = run_id
+            for index, job in enumerate(run["jobs"]):
+                job_id = job["databaseId"] = run_id * 100 + index
+                artifact = job_id + 1000
+                corpus = job["name"].startswith("corpus")
+                shard = 0 if corpus else int(job["name"].split("/")[0][-1])
+                prefix = (f"macos-{shard}" if host == "macOS" else
+                          "corpus-0-windows" if corpus else f"units-{shard}-windows")
+                archive = directory / f"{artifact}.zip"
+                with zipfile.ZipFile(archive, "w") as report:
+                    if not corpus:
+                        root = ET.Element("testsuites")
+                        suite = ET.SubElement(root, "testsuite", errors="0", failures="0")
+                        cases = ["tests.optional.host_test"]
+                        if shard == 0:
+                            cases.extend(sorted(evidence.TEAM_CASES - {omit}))
+                            if duplicate:
+                                cases.append(duplicate)
+                        for case in cases:
+                            cls, name = case.rsplit(".", 1)
+                            node = ET.SubElement(suite, "testcase", classname=cls, name=name)
+                            if case in (skipped, "tests.optional.host_test"):
+                                ET.SubElement(node, "skipped", message="no host")
+                        suite.set("tests", str(len(cases) + 2))  # includes passing subtests
+                        suite.set("skipped", str(len(suite.findall("testcase/skipped"))))
+                        report.writestr("junit.xml", ET.tostring(root))
+                    if corpus or host == "macOS":
+                        backends = ("all", "direct-wasm") if host == "macOS" else ("interpreter", "native", "wasm", "direct-wasm")
+                        path = "other" if shard else "work-team-results"
+                        lines = [f"ok   tests/pass/{path}.crk [{b}] 0.1 s" for b in backends]
+                        lines.append(f"{len(lines)} of {len(lines)} runs passed; 0 file runs skipped by named backend gaps")
+                        report.writestr("corpus.log", "\n".join(lines))
+                digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                (directory / f"{job_id}.log").write_text(
+                    f"{self.promotion}\nHomebrew clang version 23.1.7\nLLD 23.1.7\nv24.11.1\nPython 3.14.0\n"
+                    f"SHA256 digest of uploaded artifact zip is {digest}\n"
+                    f"Artifact platform-{prefix}-{run_id}-2.zip successfully finalized. Artifact ID {artifact}\n")
+        return directory
+
+    def audit(self, directory):
+        report = self.check()
+        evidence.check_reports(report, directory, self.platforms)
+        return report
+
+    def test_platform_reports_record_tool_versions_and_unrelated_skips(self):
+        report = self.audit(self.reports())
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(len(report["platform_reports"]), 7)
+        mac = report["platform_reports"]["units and corpus 0/2 (macos-latest)"]
+        self.assertEqual(mac["tools"]["clang"], "23.1.7")
+        self.assertEqual(mac["skips"], [{"test": "tests.optional.host_test", "reason": "no host"}])
+
+    def test_required_f23_test_must_pass_once_on_each_host(self):
+        case = sorted(evidence.TEAM_CASES)[0]
+        for failure in ("omit", "skipped", "duplicate"):
+            with self.subTest(failure):
+                report = self.audit(self.reports(**{failure: case}))
+                self.assertFalse(report["ok"])
+                self.assertIn(case, str(report["issues"]))
+
+    def test_stale_log_missing_version_and_replaced_archive_fail(self):
+        directory = self.reports()
+        log = directory / "100.log"
+        saved = log.read_text()
+        for old, new in ((self.promotion, self.nightly), ("v24.11.1", ""), ("windows-1-", "windows-4-")):
+            with self.subTest(old):
+                log.write_text(saved.replace(old, new))
+                self.assertFalse(self.audit(directory)["ok"])
+        log.write_text(saved)
+        (directory / "1100.zip").write_bytes(b"other run")
+        self.assertIn("ZIP digest differs", str(self.audit(directory)["issues"]))

@@ -45,3 +45,35 @@ test "ordering never suppresses a range trap" traps index_out_of_bounds {
     mut data = [3]u8 { repeat 0 }
     ordered(mut data[0..], 2, 5)
 }
+
+fn across(data: mut []u8, end: usize, pivot: usize, start: usize) {
+    let edge = end
+    let saved = edge
+    if pivot < start {
+        if saved < pivot {
+            let from = start
+            stamp(mut data[0..end + 2], mut data[from..])
+        }
+    }
+}
+
+test "strict steps accumulate through aliases in reverse guard order" {
+    mut data = [6]u8 { repeat 0 }
+    across(mut data[0..], 1, 2, 3)
+    assert_equal(data[2], 12)
+    assert_equal(data[3], 34)
+}
+
+fn split_copy(data: mut []u8, cut: usize) -> Parts {
+    let copy_at = cut
+    return Parts { head: data[0..cut], tail: data[copy_at..] }
+}
+
+test "a copied split point separates fields" {
+    mut data = [3]u8 { repeat 0 }
+    mut pair = split_copy(mut data[0..], 1)
+    pair.head[0] = 42
+    pair.tail[0] = 19
+    assert_equal(data[0], 42)
+    assert_equal(data[1], 19)
+}

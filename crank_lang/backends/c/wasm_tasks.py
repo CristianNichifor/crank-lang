@@ -11,7 +11,7 @@ from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.backend_arena import reached_program
 from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
-from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
+from crank_lang.frontend.frontend import HOST_NETWORK_GRANT_INTRINSICS, FLOAT_BITS_INTRINSICS, NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.function_effects import (
@@ -58,7 +58,9 @@ class WasmTaskBackend(CBackend):
                                     streams=self.worker_streams, network=self.worker_network)
         return super().task_file_groups(fn)
 
-    def task_file_wait(self, frames, spawns, deadline=None):
+    def task_file_wait(self, frames, spawns, deadline=None, *, pipe_steps=()):
+        if pipe_steps:
+            raise AssertionError("native pipe steps cannot run on Wasm workers")
         # The host grants distinct regular files and issues each handle once.
         # Checked source loans keep each FileAccess and output buffer exclusive.
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
@@ -227,6 +229,10 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     def check_type(ty, worker):
         if ty is None or owner_io:
             return
+        if (network == 'slots' and ty.name in ir.records
+                and core_module_path(ir.records[ty.name].token) == 'net'
+                and source_name(ir.records[ty.name].value) in {'Grants', 'GrantedConnection', 'GrantReady'}):
+            return
         if (cancellation or network) and ty in (TASK_CANCEL, TIME_CLOCK):
             return
         if (file_io or streams) and ty.name == 'str':
@@ -278,10 +284,13 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                 network_intrinsic = network and module == 'net' and target in {
                     'host_net_take', 'host_net_close', 'host_net_read', 'host_net_write',
                     'host_net_read_cancel', 'host_net_write_cancel'}
+                if network == 'slots' and module == 'net' and target in HOST_NETWORK_GRANT_INTRINSICS:
+                    network_intrinsic = True
                 clock_intrinsic = ((cancellation or network) and fn.attrs.get('compiler_helper')
                                    and target == '__time_monotonic_ns')
                 builtin = ((file_io or streams or network) and target == 'view') or (streams and target == 'print')
-                if network and target in {'int.wrapping_add', 'int.wrapping_mul'}:
+                if (network and target in {'int.wrapping_add', 'int.wrapping_mul'}
+                        or network == 'slots' and target == 'int.wrapping_shift_left'):
                     builtin = True
                 owner_builtin = (owner_io and target in _KNOWN_INTRINSICS
                                  and target not in {'read_stdin', 'allocator_read_file'})

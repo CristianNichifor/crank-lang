@@ -18,6 +18,67 @@ def _place(node):
     return node.attrs.get("binding") if node.kind == "name" else None
 
 
+def _carries_view(ir, ty, known):
+    if ty.name == "error":
+        ty = ty.elem
+    return ty.name == "slice" or (ty.name in ir.records and holds_view(
+        ty, lambda value: ir.records.get(value.name),
+        lambda value: [(field, field.attrs["type"]) for field in ir.records[value.name].children],
+        known))
+
+
+def imported_origins(ir, stage, *, lowered=False):
+    """Check separately compiled interfaces before using their parameter indices.
+
+    The exporting unit checked the body. The caller has only a typed stub
+    and a frozen interface, so it can validate and replay that contract but
+    cannot infer a stronger one. Static storage is never an operand index.
+    """
+    from crank_lang.semantics.origins import STATIC
+
+    known, returned = {}, {}
+    for name, facts in ir.imported.items():
+        fn = ir.functions.get(name)
+        if fn is None:
+            failure(stage, name, None, "import has no concrete declaration")
+        if fn.children:
+            failure(stage, name, fn, "imported declaration unexpectedly has a body")
+        result = fn.attrs["return"]
+        origins = facts.origins
+        if not (borrowed_type(result) or _carries_view(ir, result, known)):
+            if origins is not None or (lowered and "return_origins" in fn.attrs):
+                failure(stage, name, fn, "non-view import advertises return origins")
+            continue
+        if not isinstance(origins, tuple):
+            failure(stage, name, fn, "imported view lacks an origin contract")
+        params = fn.attrs["params"]
+        for index in origins:
+            if type(index) is not int or (index != STATIC and not 0 <= index < len(params)):
+                failure(stage, name, fn, "invalid imported backing parameter")
+            if index == STATIC:
+                continue
+            param = params[index]
+            ty = param.attrs["type"]
+            if fn.attrs.get("mut_result"):
+                if not param.attrs["mutable"]:
+                    failure(stage, name, param, "mutable imported result requires a mutable lender")
+            elif param.attrs["mutable"]:
+                record = ir.records.get(result.name)
+                writable = record and record.kind == "type" and any(
+                    f.attrs["type"].name == "slice" and f.attrs.get("mutable") for f in record.children)
+                if ty.name != "slice" or not writable:
+                    failure(stage, name, param, "imported result cannot borrow this mutable operand")
+            elif not (param.attrs.get("readonly") or borrowed_type(ty) or ty.name in {"slice", "str"}
+                      or (not borrowed_type(result) and _carries_view(ir, ty, known))):
+                failure(stage, name, param, "imported result borrows a by-value operand")
+        if origins != tuple(sorted(set(origins))):
+            failure(stage, name, fn, "noncanonical imported return origins")
+        if lowered and fn.attrs.get("return_origins") != list(origins):
+            failure(stage, name, fn, "imported return origins disagree with the interface")
+        returned[name] = set(origins) - {STATIC}
+    return returned
+
+
 class OriginEvidence:
     def __init__(self, ir, stage, *, verify_drops=False):
         self.ir, self.stage = ir, stage
@@ -25,7 +86,7 @@ class OriginEvidence:
         self.view_origins = {}
         self.aliases = set()
         self.loans_after = {}
-        self.returned = {}
+        self.returned = imported_origins(ir, stage, lowered=True) if ir.imported else {}
         self.view_types = {}
         self.replay_view_results()
         for name, function in ir.functions.items():
@@ -39,12 +100,7 @@ class OriginEvidence:
                 self.check_drops(function)
 
     def carries_view(self, ty):
-        if ty.name == "error":
-            ty = ty.elem
-        return ty.name == "slice" or (ty.name in self.ir.records and holds_view(
-            ty, lambda value: self.ir.records.get(value.name),
-            lambda value: [(field, field.attrs["type"]) for field in self.ir.records[value.name].children],
-            self.view_types))
+        return _carries_view(self.ir, ty, self.view_types)
 
     def replay_view_results(self):
         """Infer slice and aggregate lenders from concrete bodies, including recursive calls.
@@ -65,7 +121,7 @@ class OriginEvidence:
                 if node.kind == "call" and not node.attrs.get("indirect"):
                     callers[self.ir.call_parts(node)[0]].add(name)
 
-        work = deque(self.returned)
+        work = deque(redirects)
         queued = set(work)
         while work:
             name = work.popleft()

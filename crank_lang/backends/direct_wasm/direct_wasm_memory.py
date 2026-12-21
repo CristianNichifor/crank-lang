@@ -1745,6 +1745,9 @@ class MemoryEmitter(FunctionEmitter):
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.bound_aliases)
                                            | transitive_facts(left, saved)
                                    if not fact_written(fact, right, may_write)}
+            if self.backend.audit_ir:
+                from crank_lang.backends.direct_wasm import guard_audit
+                guard_audit.edge(self, left, True, self.proven - saved, prior=saved, right=right)
             # Its temporaries exist only when the left was true, so they end here.
             self.cleanup.push()
             code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
@@ -1763,6 +1766,9 @@ class MemoryEmitter(FunctionEmitter):
             self.proven = (saved | refuted_indexes(left, n, self.slice_fields)
                            | {fact for fact in bound_facts(left, self.slice_fields, self.bound_aliases, holds=False)
                               if not fact_written(fact, right, may_write)})
+            if self.backend.audit_ir:
+                from crank_lang.backends.direct_wasm import guard_audit
+                guard_audit.edge(self, left, False, self.proven - saved, right=right)
             self.cleanup.push()
             code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()
@@ -3271,6 +3277,9 @@ class MemoryEmitter(FunctionEmitter):
         if not n.attrs.get("match_scope"):
             self.proven = saved | branch_facts(n, self.slice_fields, self.bound_aliases, holds)
             if holds: self.proven = self.proven | transitive_facts(n.children[0], saved)
+            if self.backend.audit_ir:
+                from crank_lang.backends.direct_wasm import guard_audit
+                guard_audit.edge(self, n.children[0], holds, self.proven - saved, prior=saved if holds else ())
         return saved
 
     def leave_branch(self, saved):
@@ -3297,6 +3306,9 @@ class MemoryEmitter(FunctionEmitter):
         if self.backend.audit_ir:
             bounds_audit.retained(self.fn.value, (n,), self.proven, target="direct-wasm")
         self.bound_aliases = retained_guard_aliases(self.bound_aliases, n, written)
+        if self.backend.audit_ir and self.bound_aliases:
+            from crank_lang.backends.direct_wasm import guard_audit
+            guard_audit.retained_aliases(self, n)
         self.element_addresses = {key: local for key, local in self.element_addresses.items()
                                   if not written(n, key[1])}
         code = self.cache_element_addresses(n)
@@ -3305,6 +3317,9 @@ class MemoryEmitter(FunctionEmitter):
         if n.kind == "while":
             self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.bound_aliases)
                                        | transitive_facts(n.children[0], self.proven))
+            if self.backend.audit_ir:
+                from crank_lang.backends.direct_wasm import guard_audit
+                guard_audit.edge(self, n.children[0], True, self.pending_loop_facts[1] - saved, prior=saved)
         code += self.statement_body(n)
         if self.backend.audit_ir and n.kind == "bind" and "binding" in n.attrs:
             self.audited_bound_declarations[n.attrs["binding"]] = n
@@ -3315,10 +3330,22 @@ class MemoryEmitter(FunctionEmitter):
         self.sure_indexes, self.learned = outer_sure, outer_learned
         self.pending_loop_facts, self.element_addresses = None, saved_addresses
         results = call_result_facts(n, self.slice_fields, self.result_below_parameters) if self.slice_fields else set()
+        if self.backend.audit_ir:
+            from crank_lang.backends.direct_wasm import guard_audit
+            from crank_lang.ir import call_bounds_audit
+            guard_audit.checked_reads(self.fn.value, n, learned)
+            call_bounds_audit.bound(self.fn.value, self.backend.ir, n, self.slice_fields, results, target="direct-wasm")
         input_facts = saved | learned | stepped | results
         self.proven = set(facts_after_statement(n, input_facts, self.slice_fields, self.bound_aliases, written))
         if self.backend.audit_ir:
             bounds_audit.learned(self.fn.value, n, input_facts, self.proven, target="direct-wasm")
+            fresh = self.proven - input_facts
+            if fresh:
+                assertion = n.kind == "expr"
+                guard = n.children[0].children[1] if assertion else n.children[0]
+                holds = assertion or (n.kind == "if" and not (
+                    n.attrs["body"] and n.attrs["body"][-1].kind in {"return", "break", "continue"}))
+                guard_audit.edge(self, guard, holds, fresh)
         length = length_fact(n, self.slice_fields) or sum_fact(n, saved)
         if length is not None and length[1] not in self.fact_blockers:
             self.proven.add(length)
@@ -3334,12 +3361,18 @@ class MemoryEmitter(FunctionEmitter):
         self.loop_end_facts = None
         alias = guard_alias(n, self.slice_fields, self.bound_aliases, self.address_taken)
         if alias is not None:
+            if self.backend.audit_ir:
+                guard_audit.alias_source(self, n, alias)
             self.bound_aliases[n.attrs["binding"]] = alias
         return code
 
     def proven_index(self, source, index):
         """The unchecked i64 index when a fact puts it below the length, else None."""
         if call_index_proven(source.attrs.get("binding"), index, self.result_below_parameters):
+            if self.backend.audit_ir:
+                from crank_lang.ir import call_bounds_audit
+                call_bounds_audit.index(self.fn.value, self.backend.ir, source.attrs.get("binding"), index,
+                                        target="direct-wasm")
             return self.index_value(index)
         view = source.attrs.get("binding")
         if self.backend.no_trap:
