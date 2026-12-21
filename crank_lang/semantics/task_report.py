@@ -46,12 +46,15 @@ def _io_candidates(body, ir, windows_files):
         spawns = group[1:]
         operations = [io_operation(node, ir) for node in spawns]
         condition = _file_condition("--parallel-io", "required rights on each handle", windows_files)
-        if any(op.startswith("net.") for op in operations):
-            condition = ("--parallel-io, hosted Linux or macOS with at least two threads, "
-                         "enabled executor, no memory limit, available worker")
-            if any(op in ("read", "read_at", "write", "sync") for op in operations):
-                condition += ", required rights on each handle, distinct regular held files verified by device and inode"
-            condition += ", one stream transfer on the caller"
+        transfers = sum(op.startswith("net.") for op in operations)
+        if transfers:
+            if all(op.startswith("net.") or op == "compute" for op in operations):
+                hosts = "Windows" if windows_files else "Linux, macOS or Windows"
+                condition = (f"--parallel-io, hosted {hosts} with at least two threads, "
+                             "enabled executor, no memory limit, available worker")
+            condition += ", first stream transfer on the caller"
+            if transfers > 1:
+                condition += ", additional transfers use available task threads"
         if any(op in ("write", "sync") for op in operations):
             condition += ", exclusive files, independent storage budgets, unobservable inter-file order"
         for spawn, op in zip(spawns, operations):

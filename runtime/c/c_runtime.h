@@ -500,8 +500,9 @@ static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned
     uni_run_task(tasks[0]);
     for (unsigned i = 1 + queued; i < n; i++) uni_run_task(tasks[i]);
     if (!queued) return;
-    /* Take back one unstarted task at a time, last queued first (workers pop from the head): a
-       short first task must not let the caller claim the whole batch before a worker wakes. */
+    /* Reclaim ordinary groups from the tail so workers get a chance to start.
+       Mixed groups reclaim from the head, keeping finite work ahead of
+       additional blocking transfers even after the caller's first transfer. */
     /* State only advances from queued to running to done, so no claimed
        task needs a second look until the final wait for worker completion. */
     unsigned remaining = queued;
@@ -510,7 +511,8 @@ static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned
         UNI_POOL_LOCK();
         if (finished) finished->state = 2;
         while (remaining) {
-            unsigned i = remaining--;
+            unsigned i = tasks == source ? remaining : 1 + queued - remaining;
+            remaining--;
             if (tasks[i]->state) continue;
             /* A queued task cannot move. Popping or reclaiming its slot
                changes its state under this same lock before any reuse. */

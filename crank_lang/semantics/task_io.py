@@ -12,7 +12,8 @@ from crank_lang.semantics.task_file_writes import _literal_bytes, _write_input, 
 
 MAX_IO_GROUP = 32
 _COMPUTE_SCALARS = LANGUAGE_INTEGERS | {"bool"}
-_NETWORK = {"net.read", "net.write", "net.read_exact", "net.write_all",
+_NETWORK_SINGLE = {"net.read", "net.write", "net.read_half", "net.write_half"}
+_NETWORK = _NETWORK_SINGLE | {"net.read_exact", "net.write_all",
             "net.read_exact_interruptible", "net.write_all_interruptible"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
 
@@ -46,7 +47,7 @@ def _network_spawn(spawn, ir, operation):
             or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int):
         return None
     interruptible = operation.endswith("_interruptible")
-    arity = 5 if interruptible else 2 if operation in {"net.read", "net.write"} else 3
+    arity = 5 if interruptible else 2 if operation in _NETWORK_SINGLE else 3
     if len(args) != arity: return None
     writes = operation.startswith("net.write")
     payload = args[:3] if interruptible else args
@@ -120,7 +121,8 @@ def _compute_spawn(spawn, ir, executor):
         if roots is None: return None
         shared.update(roots)
     held = set(call.attrs.get("task_holds") or ())
-    if not held <= shared or ir.binding_info.get(spawn.attrs.get("binding"), {}).get("origins") != held:
+    handle = ir.binding_info.get(spawn.attrs.get("binding"))
+    if handle is None or not held <= shared or set(handle.get("origins") or ()) != held:
         return None
     return call.attrs["task_spawn"][1], set(), shared
 
@@ -138,7 +140,7 @@ def io_group(scope, ir, *, windows_files=False):
     operations = [io_operation(spawn, ir) for spawn in group[1:]]
     network_count = sum(operation in _NETWORK for operation in operations)
     if network_count:
-        if windows_files or network_count != 1 or not scope.attrs.get("task_join_all"): return None
+        if not scope.attrs.get("task_join_all"): return None
         if not (_parallel_executor(executor, ir) or _captured_executor(executor, ir)): return None
         # A wait before an admitted spawn may mention pending compute tasks
         # from this prefix. All other waits remain source-order boundaries.

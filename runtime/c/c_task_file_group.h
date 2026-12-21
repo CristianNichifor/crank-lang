@@ -17,20 +17,24 @@ static inline void uni_task_file_group(uni_task **tasks, const int *files, unsig
     uni_task_group(tasks,count,executor);
 }
 
-#if UNI_TASK_FILE_IDENTITY_SUPPORTED && defined(UNI_TASK_GROUP_ORDERED) && !defined(_WIN32)
+#if UNI_TASK_FILE_IDENTITY_SUPPORTED && defined(UNI_TASK_GROUP_ORDERED)
 static inline void uni_task_mixed_group(uni_task **tasks, const int *files, unsigned file_count,
-                                        unsigned count, unsigned network, uni_u8 executor) {
+                                        unsigned count, uni_u32 network_mask, uni_u8 executor) {
     if (!executor || (file_count && !uni_task_files_distinct(files, file_count))) {
         uni_task_group(tasks, count, 0);
         return;
     }
-    /* The caller can block in the one network operation while workers
-       drain the file queue. Keep source order for traps and fallback. */
+    /* Reserve the caller for one transfer. Workers pick up the finite work
+       before taking additional transfers that could block. The separate
+       source list still governs traps and source-order fallback. */
     uni_task *dispatch[UNI_TASK_FILE_LIMIT];
+    unsigned network = (unsigned)__builtin_ctz(network_mask);
     dispatch[0] = tasks[network];
     unsigned next = 1;
     for (unsigned i = 0; i < count; ++i)
-        if (i != network) dispatch[next++] = tasks[i];
+        if (!(network_mask & ((uni_u32)1 << i))) dispatch[next++] = tasks[i];
+    for (unsigned i = network + 1; i < count; ++i)
+        if (network_mask & ((uni_u32)1 << i)) dispatch[next++] = tasks[i];
     uni_task_group_ordered(dispatch, tasks, count, executor);
 }
 #endif

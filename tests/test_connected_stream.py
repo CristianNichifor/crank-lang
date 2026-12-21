@@ -342,7 +342,15 @@ class NetworkGuestTests(unittest.TestCase):
                          or (sys.platform == 'linux' and Path('/proc/self/fd').is_dir()),
                          'requires Linux or native Windows scratch file grants')
     def test_mixed_file_write_finishes_while_network_read_is_stalled(self):
-        source = run.ROOT / 'tests/support/parallel-mixed-io.crk'
+        self.check_mixed_stream('parallel-mixed-io.crk')
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and Path('/proc/self/fd').is_dir(),
+                         'scratch file grants require Linux')
+    def test_duplex_transfer_and_file_write_finish_while_read_is_stalled(self):
+        self.check_mixed_stream('parallel-duplex-io.crk', outgoing=b'hello')
+
+    def check_mixed_stream(self, filename, outgoing=b''):
+        source = run.ROOT / 'tests/support' / filename
         with tempfile.TemporaryDirectory() as tmp, listening() as (server, _, target, _):
             args = [*outbound_command(target, target, 'native', source), '--network',
                     '--scratch-files', '--parallel-io', '--threads', '2']
@@ -352,6 +360,9 @@ class NetworkGuestTests(unittest.TestCase):
                 try:
                     server.settimeout(20)
                     with server.accept()[0] as peer:
+                        peer.settimeout(8)
+                        if outgoing:
+                            self.assertEqual(receive(peer, len(outgoing)), outgoing)
                         deadline = time.monotonic() + 8
                         written = b''
                         while time.monotonic() < deadline:

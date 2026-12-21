@@ -3337,14 +3337,15 @@ class CBackend(NativeBoundsFacts):
             self.indent += 1
         # The generated deadline gate prepends its captured expiry flag.
         argument = "a1" if deadline else "a0"
-        network = None
+        network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
             from crank_lang.semantics.task_io import io_operation
             operations = [io_operation(spawn, self.ir) for spawn in spawns]
-            network = next((i for i, operation in enumerate(operations) if operation.startswith("net.")), None)
-            file_sites = [site for i, site in enumerate(file_sites)
-                          if i != network and operations[i] != "compute"]
+            network_mask = sum(1 << i for i, operation in enumerate(operations)
+                               if operation.startswith("net."))
+            file_sites = [site for site, operation in zip(file_sites, operations, strict=True)
+                          if operation != "compute" and not operation.startswith("net.")]
         files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle")
                  for (frame, _, _), _ in file_sites]
         # Check all rights before a single identity query. On refusal each
@@ -3370,7 +3371,7 @@ class CBackend(NativeBoundsFacts):
             executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
                         f"{clock}, {limit}, {scope_only})")
         # Windows uses the same all-or-caller guard for pairs and larger groups.
-        if count == 2 and not self.windows_files and network is None:
+        if count == 2 and not self.windows_files and not network_mask:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
         else:
@@ -3378,10 +3379,10 @@ class CBackend(NativeBoundsFacts):
             tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
             self.line(f"uni_task *{group}[] = {{{tasks}}};")
             descriptors = f"(int[]){{{', '.join(files)}}}" if files else "0"
-            if network is None:
+            if not network_mask:
                 self.line(f"uni_task_file_group({group}, {descriptors}, {count}, {executor});")
             else:
-                self.line(f"uni_task_mixed_group({group}, {descriptors}, {len(files)}, {count}, {network}, {executor});")
+                self.line(f"uni_task_mixed_group({group}, {descriptors}, {len(files)}, {count}, {network_mask:#x}u, {executor});")
         for i, (frame, local, _) in enumerate(frames):
             self.line(f"{local} = {frame}.result;")
             if deadline:
@@ -4100,8 +4101,7 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
             raise ValueError("--parallel-io requires 2 to 32 adjacent direct I/O operations "
-                             "in a supported parallel join_all scope"
-                             + (" (Windows requires file operations)" if self.windows_files else ""))
+                             "in a supported parallel join_all scope")
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
                              "in a top-level parallel join_all scope with implicit joins")
