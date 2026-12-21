@@ -145,9 +145,16 @@ Capture the PR rollup and both full platform runs as JSON.
 
 ```sh
 gh pr view "$pr" --json headRefOid,statusCheckRollup > pr.json
-gh run view "$windows_run" --json headSha,workflowName,event,status,conclusion,jobs > windows.json
-gh run view "$macos_run" --json headSha,workflowName,event,status,conclusion,jobs > macos.json
-python3 scripts/check_release_evidence.py --nightly "$nightly_sha" \
+gh run view "$windows_run" --json databaseId,headSha,workflowName,event,status,conclusion,jobs > windows.json
+gh run view "$macos_run" --json databaseId,headSha,workflowName,event,status,conclusion,jobs > macos.json
+# Keep the raw log and the original ZIP bytes for every full matrix job.
+mkdir -p reports
+jq -r '.jobs[].databaseId' windows.json macos.json | while read -r job; do
+  gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/jobs/$job/logs" > "reports/$job.log"
+  artifact=$(sed -nE 's/.*successfully finalized[.] Artifact ID ([0-9]+).*/\1/p' "reports/$job.log")
+  gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/artifacts/$artifact/zip" > "reports/$artifact.zip"
+done
+python3 scripts/check_release_evidence.py --reports reports --nightly "$nightly_sha" \
   --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json
 ```
 
@@ -159,9 +166,17 @@ available in the local repository and preserve the captured JSON with the
 logs. Run the verifier again if the PR head or any cited run changes.
 
 The verifier reports tree mismatches, missing evidence, unsuccessful required
-jobs and optional skipped jobs. It checks the CI result and tree identity.
-Review per-test skips, supported-host exclusions, tool versions, logs, showcase
-results and cost reports separately before closing the release.
+jobs and optional skipped jobs. With `--reports`, it pairs each platform job
+with its checkout, shard upload and original ZIP digest. It records Clang,
+wasm-ld, Node and Python versions and every reported JUnit skip. On each host
+the required scoped-team tests must pass exactly once and the ordered-results
+example must run on each assigned backend. Download the artifacts before
+their retention window expires. Treat the captured logs as trusted inputs.
+
+Use `--jobs-only` for a preliminary CI tree comparison without artifacts.
+Neither mode certifies the release. Review other skips, files excluded before
+collection, Linux phase reuse, tool compatibility, showcase results and cost
+reports separately before closing the release.
 
 ### Batch record
 
