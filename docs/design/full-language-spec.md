@@ -286,8 +286,10 @@ with `crank build --verify-ir` checks call targets, task joins, cleanup
 insertion, slab proofs and selected backend rewrites. The table below
 defines the broader target. C and Direct Wasm compare structured exit
 actions with the live scope state, including early returns and typed
-failure propagation. Independent ownership replay across every exit
-and validation of backend bounds elision remain open.
+failure propagation. Both emitters audit tracked bounds facts at writes
+and guard fall-throughs and recheck slice indices against live facts before
+omitting checks. Independent ownership replay, full bounds provenance and
+backend-specific check elimination remain open.
 
 Current [lowering](../../crank_lang/ir/ir.py) already invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory
