@@ -148,6 +148,8 @@ reject the import with E209. WASI Preview 1 uses the separate
 | `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
 | `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or `-1` on failure |
 | `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or `-1` on failure |
+| `net_read_cancel` | `(i32 pointer, i32 capacity, i64 cancel) -> i32` | As for `net_read`, plus `-2` on deadline expiry |
+| `net_write_cancel` | `(i32 pointer, i32 length, i64 cancel) -> i32` | As for `net_write`, plus `-2` on deadline expiry |
 | `net_close` | `(i32 handle) -> i32` | Consume handle 1 and return 0 on success or `-1` on failure |
 
 One claim attempt consumes the grant, including a failed attempt.
@@ -162,6 +164,16 @@ short. A nonempty write returning zero fails with `WriteFailed`.
 The guest skips empty transfers. Batch payloads are limited to 65,535
 bytes per command by their separate two-byte length field.
 
+The last argument of each cancellable operation is the raw `task.Cancel`
+token from [the specification](SPEC.md). The guest checks it before
+every nonempty transfer. A running token (0) or an even test-clock token
+at least 4 uses ordinary I/O. For an odd token at least 5, the absolute
+deadline in monotonic nanoseconds is `(cancel >> 1) - 2`. The host must
+bound the wait and leave no pending operation on return. A transfer
+that already made progress reports its count. A host without bounded
+waits returns `-1` for a live deadline. This includes the blocking WASI
+socket adapter.
+
 ### JavaScript provider
 
 Set `options.network` to an explicit provider and pass the options as
@@ -171,6 +183,13 @@ The provider implements synchronous `take()`, `read(bytes)`,
 above. All four must be present for a grant. Supply a separate provider
 for each instance. Without an explicit provider, ordinary standard
 stream callbacks supply no network authority.
+
+Live deadlines use additional synchronous `readUntil(bytes, until)` and
+`writeUntil(bytes, until)` callbacks. The absolute deadline `until` is a
+BigInt in the same clock domain as `monotonic_ns()`. Missing callbacks
+fail that operation. On POSIX, `crank-stream --network --clock` provides
+both callbacks using nonblocking private pipes. The Windows pipe
+launcher currently supports ordinary and test-clock transfers only.
 
 The adapter validates the guest range and passes a temporary
 `Uint8Array` to each transfer callback. A read fills the array and

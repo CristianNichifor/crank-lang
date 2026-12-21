@@ -1,6 +1,6 @@
 """One explicitly granted, blocking stream or request channel on WASI Preview 1."""
 from crank_lang.backends.direct_wasm.wasi_files import WASI_MODULE, answer, either, i32, when
-from crank_lang.backends.direct_wasm.wasm_binary import OP, call, global_get, global_set, local_get, memory_op
+from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, global_get, global_set, local_get, memory_op
 
 
 _OPERATIONS = {
@@ -9,7 +9,8 @@ _OPERATIONS = {
     "net_write": ("sock_send", 5),
     "net_close": ("fd_close", 1),
 }
-SOCKET_OPS = frozenset(_OPERATIONS)
+_TIMED = {"net_read_cancel": "net_read", "net_write_cancel": "net_write"}
+SOCKET_OPS = frozenset(_OPERATIONS) | _TIMED.keys()
 _SOCKET_STREAM = 6
 _NONBLOCK = 4
 _READ_WRITE = (1 << 1) | (1 << 6)
@@ -22,6 +23,7 @@ def import_wasi_net(backend, needed):
         if backend.wasi_socket == "requests":
             raise ValueError("E214 --wasi-requests cannot share the WASI filesystem descriptor table")
         raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
+    needed = needed | {_TIMED[name] for name in needed & _TIMED.keys()}
     for operation, (name, count) in _OPERATIONS.items():
         if operation in needed:
             if not backend.wasi_socket:
@@ -30,6 +32,8 @@ def import_wasi_net(backend, needed):
 
 
 def install_wasi_net(backend, needed):
+    timed = needed & _TIMED.keys()
+    needed = needed | {_TIMED[name] for name in timed}
     if not needed.intersection(_OPERATIONS):
         return {}
     # Reuse the aligned 24-byte fdstat for one iovec, byte count and recv flags.
@@ -82,4 +86,14 @@ def install_wasi_net(backend, needed):
             + when(transfer, answer(-1))
             + (when(i32(base + 12) + memory_op("i32.load16_u"), answer(-1)) if receive else b"")
             + either(count + local_get(1) + OP["i32.gt_u"], i32(-1), count)))
+    for name in sorted(timed):
+        # Preview 1 requires blocking sockets here. Never start a blocking
+        # operation under a live deadline. Test clocks still use normal I/O.
+        index = backend.module.declare_function(("i32", "i32", "i64"), "i32")
+        token = local_get(2)
+        code = (when(token + const(2, "i64") + OP["i64.eq"], answer(-2))
+                + when(token + const(1, "i64") + OP["i64.and"] + OP["i32.wrap_i64"], answer(-1))
+                + local_get(0) + local_get(1) + call(functions[_TIMED[name]]))
+        backend.module.define_function(index, (), code)
+        functions[name] = index
     return functions

@@ -17,6 +17,8 @@ IMPORTS = {
     "net_take": ((), "i32"),
     "net_read": (("i32", "i32"), "i32"),
     "net_write": (("i32", "i32"), "i32"),
+    "net_read_cancel": (("i32", "i32", "i64"), "i32"),
+    "net_write_cancel": (("i32", "i32", "i64"), "i32"),
     "net_close": (("i32",), "i32"),
     "write_bytes": (("i32", "i32"), "i32"),
     "monotonic_ns": ((), "i64"),
@@ -47,6 +49,8 @@ FILE_IMPORTS = {
     "host_net_take": "net_take",
     "host_net_read": "net_read",
     "host_net_write": "net_write",
+    "host_net_read_cancel": "net_read_cancel",
+    "host_net_write_cancel": "net_write_cancel",
     "host_net_close": "net_close",
     "host_path_open": "path_open",
     "host_file_read": "file_read",
@@ -498,11 +502,13 @@ def emit_file(emitter, name, args):
     request = call(emitter.backend.io_imports[FILE_IMPORTS[name]])
     if name == "host_net_take":
         return request
-    if name in {"host_net_read", "host_net_write"}:
+    if name in {"host_net_read", "host_net_write", "host_net_read_cancel", "host_net_write_cancel"}:
         # The host owns the single connection. Each call transfers at most
         # 64 KiB, even when the caller supplied a larger slice.
-        view = args[0].children[0] if name == "host_net_read" else args[0]
+        view = args[0].children[0] if name.startswith("host_net_read") else args[0]
         code, data = emit_bytes(emitter, view, limit=65536)
+        if name.endswith("_cancel"):
+            data += emitter.expr(args[1])
         return code + data + request
     if name == "host_stdin_read":
         code, into = emit_into(emitter, args[0].children[0])
