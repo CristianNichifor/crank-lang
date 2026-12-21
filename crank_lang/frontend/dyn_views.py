@@ -86,9 +86,13 @@ def _exclusive_arguments(checker, arg, args, params):
     for sibling, param in zip(args, params):
         if sibling is arg:
             continue
-        if (not _scalar_argument(sibling) or param.attrs["type"].name not in _PLAIN_SCALARS
-                or param.attrs.get("readonly") or param.attrs["mutable"]):
-            checker.fail("E171", "Pass only scalar names, literals or arithmetic by value beside a mutable trait view", sibling)
+        ty = param.attrs["type"]
+        if not (param.attrs.get("readonly") or param.attrs["mutable"]):
+            if ty.name in _PLAIN_SCALARS and _scalar_argument(sibling):
+                continue
+            if sibling.kind == "name" and ty.name in checker.records and _view_width(checker, ty):
+                continue
+        checker.fail("E171", "Pass a named plain record or scalar name, literal or arithmetic by value beside a mutable trait view", sibling)
 
 
 def _shared_argument(arg, param):
@@ -144,6 +148,13 @@ def argument(checker, param, arg, args, params):
     if not exclusive and any(a is not arg and not _shared_argument(a, p) for a, p in zip(args, params)):
         checker.fail("E171", "Bind other arguments before borrowing a trait receiver", arg)
     place = loan.children[0]
+    # The generated maker consumes the exclusive loan inside a nested call.
+    # Reject a direct sibling read here before that boundary hides the place.
+    # The ordinary loan checker handles distinct names aliasing the same place.
+    if exclusive:
+        for sibling in args:
+            if sibling.kind == "name" and sibling.value == place.value:
+                checker.fail("E171", "Copy the record before borrowing it as a mutable trait view", sibling)
     concrete = checker.lookup(place.value, place).ty
     record = checker.records.get(concrete.name)
     # Distinct types are represented as hidden records until erasure. Their

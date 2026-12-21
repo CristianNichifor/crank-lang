@@ -5027,8 +5027,11 @@ For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
 A mutable capture is rejected (E171). These restrictions apply in either
 argument order, before implicit conversions and constant folding.
 When creating or forwarding an exclusive view, other arguments must be
-by-value scalars. A method call through an exclusive view may also take
-records by name. In both cases scalar arguments may use names, literals,
+by-value scalars or named plain records with the same field restrictions
+as method arguments below. A record argument cannot read the exclusive
+receiver (E171) or overlap its loan through an alias (E172). A separate
+copy bound before the call is allowed. A method call through an exclusive
+view also accepts named records. Scalar arguments may use names, literals,
 unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
 Ordinary typing and loan rules still apply. In particular a scalar name
 cannot read through a live alias of the exclusively borrowed record (E172).

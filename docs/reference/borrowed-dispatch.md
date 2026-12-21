@@ -42,7 +42,7 @@ named plain record. Bind other argument expressions first so each sibling
 of a shared `dyn(...)` argument is a literal or name. A callback literal
 for a `ref fn` parameter may use `copy` and `ref` captures. The same rules
 apply when forwarding the callback through another function. An exclusive
-view permits only scalar arguments beside it.
+view permits scalars and named plain records by value beside it.
 
 Use an immutable local with an explicit `ref dyn` type to reuse a shared
 view. Initialize it directly from the named record. The record stays
@@ -150,8 +150,10 @@ test "mutation reaches the original record" {
 
 The [two-receiver example](../../tests/pass/dyn-mutable.crk) also calls
 a shared method inherited from a parent trait. When creating or forwarding
-an exclusive view, pass only scalars by value alongside the view. To pass a
-record to a method through the view, bind it to a local name first.
+an exclusive view, you can pass a [named record](../../tests/pass/dyn-nested-record.crk)
+by value alongside it, including a nested record with public scalar leaves.
+Bind the record before the call. If the receiver also supplies the argument,
+make a separate copy with `let snapshot = value` before borrowing `mut value`.
 Scalar names and literals can be combined with unary negation and the
 arithmetic operators `+`, `-`, `*`, `/` and `%`. Bind calls and field reads
 before the loan starts. Even in arithmetic, reading through a live alias

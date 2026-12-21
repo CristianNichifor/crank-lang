@@ -81,3 +81,20 @@ test "the caller snapshots each tree once in source order" {
     assert_equal(Check.digits(item, next(mut n), 4, next(mut n)), 142)
     assert_equal(n, 2)
 }
+
+fn update_with(c: Change, target: mut dyn Apply) -> Update!void {
+    try Apply.apply(mut target, c)
+}
+
+fn forward_update(target: mut dyn Apply, c: Change) -> Update!void {
+    try update_with(c, mut target)
+}
+
+test "named records accompany new and forwarded exclusive views in either order" {
+    mut counter = Counter { count: 6 }
+    let step = change(2, true)
+    try forward_update(dyn(Apply, mut counter), step)
+    assert_equal(counter.count, 37)
+    try update_with(step, dyn(Apply, mut counter))
+    assert_equal(counter.count, 68)
+}
