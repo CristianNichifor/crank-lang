@@ -1,6 +1,21 @@
 import "base:atomic"
 
 fn exercise() {
+    let signed = atomic.cell(i8, -1)
+    let change = atomic.compare_exchange(signed, -1, 127, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)
+    assert(change.swapped)
+    assert_equal(change.observed, -1)
+    assert_equal(atomic.wrapping_add(signed, 1, atomic.MemoryOrder.relaxed), 127)
+    assert_equal(atomic.load(signed, atomic.MemoryOrder.relaxed), -128)
+    let half = atomic.cell(i16, -32768)
+    assert_equal(atomic.swap(half, 32767, atomic.MemoryOrder.relaxed), -32768)
+    atomic.store(half, -2, atomic.MemoryOrder.relaxed)
+    assert_equal(atomic.load(half, atomic.MemoryOrder.relaxed), -2)
+    let flag = atomic.cell(false)
+    assert(!atomic.swap(flag, true, atomic.MemoryOrder.relaxed))
+    assert(atomic.load(flag, atomic.MemoryOrder.relaxed))
+    let count = atomic.cell(usize, 4294967296)
+    assert_equal(atomic.load(count, atomic.MemoryOrder.relaxed), 4294967296)
     let zero = f32_from_bits(2147483648)
     let cell = atomic.cell(f32, zero)
     let miss = atomic.compare_exchange(cell, 0.0, 7.0, atomic.MemoryOrder.sequentially_consistent, atomic.MemoryOrder.relaxed)

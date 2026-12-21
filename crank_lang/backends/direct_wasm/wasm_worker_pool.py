@@ -22,14 +22,11 @@ from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
 from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
-from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
+from crank_lang.integer_types import INTEGER_TYPES
 from crank_lang.semantics.function_effects import check_compute_worker_effects, check_worker_host_effects
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
-
-
-WORKER_ATOMICS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits in (32, 64))
 
 
 def i32(n):
@@ -316,9 +313,9 @@ class TaskEmitter(MemoryEmitter):
         if len(cell.children) != 1:
             raise ValueError(f'unsupported worker atomic layout {target}')
         ty = cell.children[0].attrs['type']
-        narrow = ty.name == 'bool' and self.backend.worker_network
+        row = INTEGER_TYPES.get(ty.name)
         floating = ty.name in {'f32', 'f64'}
-        if (not narrow and not floating and ty.name not in WORKER_ATOMICS) or self.layout(target).offset('f_value') != 0:
+        if (row is None and not floating and ty.name != 'bool') or self.layout(target).offset('f_value') != 0:
             raise ValueError(f'unsupported worker atomic cell {ty}')
         width = value_type(ty)
         # Wasm has integer atomic instructions only. Reinterpret the bits
@@ -326,10 +323,14 @@ class TaskEmitter(MemoryEmitter):
         integer = {'f32': 'i32', 'f64': 'i64'}.get(width, width)
         bits = OP[integer + '.reinterpret_' + width] if floating else b''
         value = OP[width + '.reinterpret_' + integer] if floating else b''
-        wide = int(integer == 'i64')
+        # Each instruction family starts with i32 and i64, then packed
+        # byte and halfword forms. Packed results are zero-extended.
+        size = row.bits if row else 8 if ty.name == 'bool' else int(width[1:])
+        offset, align = {8: (2, 0), 16: (3, 1), 32: (0, 2), 64: (1, 3)}[size]
+        if row and row.signed and size < 32:
+            value = OP[f'i32.extend{size}_s']
         op = {'load': 0x10, 'store': 0x17, 'wrapping_add': 0x1e, 'swap': 0x41, 'compare_exchange': 0x48}
-        instruction = bytes([0xfe, op[operation] + (2 if narrow else wide),
-                             0 if narrow else 2 + wide, 0])
+        instruction = bytes([0xfe, op[operation] + offset, align, 0])
         if operation != 'compare_exchange':
             operand = local_get(1) + bits if operation != 'load' else b''
             return local_get(0) + operand + instruction + (value if operation != 'store' else b'')
@@ -338,7 +339,7 @@ class TaskEmitter(MemoryEmitter):
         code = local_get(1) + local_get(2) + bits + local_get(3) + bits + instruction + value + local_set(observed)
         code += local_get(0) + local_get(observed) + bits + local_get(2) + bits + OP[integer + '.eq']
         code += memory_op('i32.store8', offset=result.offset('f_swapped'))
-        store = 'i32.store8' if narrow else width + '.store'
+        store = row.wasm_store if row else 'i32.store8' if ty.name == 'bool' else width + '.store'
         return code + local_get(0) + local_get(observed) + memory_op(store, offset=result.offset('f_observed'))
 
 
