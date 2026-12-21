@@ -631,6 +631,8 @@ class Lowerer:
         with phase("liveness"):
             analyze_liveness(self.ir, stable=self.stable_bindings)
         if audit:
+            from crank_lang.ir.ownership_verify import verify_moves
+            verify_moves(self.ir, "bound ownership replay")
             pass_verify.task_handles(self.ir, "task binding")
         if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
@@ -650,6 +652,7 @@ class Lowerer:
                 evidence = pass_verify.CleanupEvidence(self.ir)
                 insert_last_use_drops(self.ir, record=evidence.record)
                 evidence.verify(self.ir)
+                verify_moves(self.ir, "drop insertion ownership replay")
                 pass_verify.task_handles(self.ir, "drop insertion")
             else:
                 insert_last_use_drops(self.ir)

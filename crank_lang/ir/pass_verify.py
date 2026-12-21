@@ -49,7 +49,7 @@ def _argument_type(want, got):
         return want.elem == got.elem
     if want.name == got.name == "array":
         return want.size == got.size and _argument_type(want.elem, got.elem)
-    if want.name == "error" and got.name != "error":
+    if want.name == "error":
         return _argument_type(want.elem, got)
     if want.name in {"Ptr", "MutPtr", "NullablePtr", "NullableMutPtr", "CFn"}:
         from crank_lang.frontend.c_interop import pointer_converts
@@ -110,13 +110,32 @@ class CleanupEvidence:
     """Compare the planned last-use actions with what the pass actually inserts."""
 
     def __init__(self, ir):
-        self.before = {name: tuple(nodes(fn.children)) for name, fn in ir.functions.items()}
+        from crank_lang.semantics.liveness import live_block
+
+        self.before = {}
+        self.retained = {}
         self.planned = {}
+        for name, fn in ir.functions.items():
+            body = tuple(nodes(fn.children))
+            self.before[name] = body
+            # Recompute the obligation on private nodes instead of accepting
+            # the live_after metadata the drop planner is about to consume.
+            copied = deepcopy(fn.children)
+            live_block(copied)
+            for original, replayed in zip(body, nodes(copied), strict=True):
+                if "live_after" in replayed.attrs:
+                    self.retained[id(original)] = (
+                        set(replayed.attrs["live_after"])
+                        | set(replayed.attrs["deferred_live"])
+                        | set(original.attrs.get("task_keeps", ()))
+                    )
 
     def record(self, statement, binding):
         self.planned.setdefault(id(statement), []).append(binding)
 
     def verify(self, ir):
+        from crank_lang.semantics.liveness import effective_live
+
         stage = "drop insertion"
         for name, original in self.before.items():
             fn = ir.functions[name]
@@ -126,6 +145,18 @@ class CleanupEvidence:
             # The evidence comparison is done block by block to retain that edge.
             if retained != [id(node) for node in original]:
                 failure(stage, name, fn, "cleanup rewrite removed or reordered source operations")
+            for node in original:
+                actions = self.planned.get(id(node))
+                if actions is None:
+                    continue
+                obligation = self.retained.get(id(node))
+                if obligation is None:
+                    failure(stage, name, node, "automatic cleanup lacks liveness evidence")
+                live = effective_live(ir, obligation)
+                for binding in actions:
+                    if binding in live:
+                        label = ir.binding_info[binding]["name"]
+                        failure(stage, name, node, f"automatic cleanup would destroy live binding {label!r}")
             self._verify_blocks(name, fn.children)
 
     def _verify_blocks(self, name, body):

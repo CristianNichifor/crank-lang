@@ -280,6 +280,11 @@ IR on entry as well.
 
 The checks cover concrete call signatures, task handle joins, planned
 last-use drops, slab-brand proofs and surviving function references.
+The verifier replays explicit moves and drops using concrete binding
+identities. It checks uses after a possible move, moves of borrowed
+storage and moves that invalidate a defer. Before accepting a last-use
+drop, it recomputes liveness on a private copy and follows recorded
+view and arena origins to the owners they keep alive.
 At C and Direct Wasm emission, each structured exit checks deferred
 actions and live owners in scope order. A propagating typed failure
 checks that pending temporaries are handled before their scope's
@@ -289,8 +294,8 @@ Direct Wasm also checks instruction references and control nesting after
 inlining and each instruction rewrite, then checks final references and
 statement offsets. The mandatory structural and source safety checks
 continue to run in every build. Cleanup verification uses the owner's
-state at emission. Independent replay of ownership across every exit
-and verification of the optimized machine cleanup code remain open.
+state at emission. Implicit consumption, full loan and origin replay,
+and verification of optimized machine cleanup code remain open.
 
 ### Debug a native program
 

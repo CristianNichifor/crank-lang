@@ -325,8 +325,11 @@ defines the broader target. C and Direct Wasm compare structured exit
 actions with the live scope state, including early returns and typed
 failure propagation. Both emitters audit tracked bounds facts at writes
 and guard fall-throughs and recheck slice indices against live facts before
-omitting checks. Independent ownership replay, full bounds provenance and
-backend-specific check elimination remain open.
+omitting checks. Concrete ownership replay follows explicit moves and
+drops across structured control flow. Last-use cleanup checks recomputed
+liveness and the retained view and arena roots before it can destroy an
+owner. Implicit ownership transfers, full loan and origin replay, full
+bounds provenance and backend-specific check elimination remain open.
 
 Current [lowering](../../crank_lang/ir/ir.py) already invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory
