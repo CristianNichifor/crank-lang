@@ -38,18 +38,21 @@ class ReleaseEvidenceTests(unittest.TestCase):
         cls.different = git("rev-parse", "HEAD")
 
     def setUp(self):
+        runs = {name: str(i) for i, name in enumerate(sorted({w for w, _ in evidence.PR_REQUIRED}), 100)}
         self.pr = {
             "headRefOid": self.promotion,
             "statusCheckRollup": [
                 completed(workflowName=workflow, name=job,
-                          detailsUrl=f"https://github.com/example/crank/actions/runs/{run}/job/900")
-                for run, (workflow, job) in enumerate(sorted(evidence.PR_REQUIRED), 100)
+                          detailsUrl=f"https://github.com/example/crank/actions/runs/{runs[workflow]}/job/{job_id}")
+                for job_id, (workflow, job) in enumerate(sorted(evidence.PR_REQUIRED), 900)
             ],
         }
-        self.checkouts = {str(run): self.nightly for run in range(100, 100 + len(evidence.PR_REQUIRED))}
+        self.checkouts = dict.fromkeys(runs.values(), self.nightly)
         self.platforms = {
             host: completed(workflowName=f"platforms {host}", event="workflow_dispatch", headSha=self.promotion,
-                            jobs=[completed(name=job) for job in sorted(jobs)])
+                            jobs=[completed(name=job, steps=[completed(name=step) for step in
+                                                            sorted(evidence.platform_steps(host, job))])
+                                  for job in sorted(jobs)])
             for host, jobs in evidence.PLATFORMS.items()
         }
 
@@ -96,6 +99,53 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.assertIn("Windows full run: expected a dispatch or scheduled full run", issues)
         self.assertIn("Windows full run: missing required units 0/4 (windows-latest)", issues)
         self.assertIn("macOS full run: duplicate units and corpus", issues)
+
+    def test_conclusion_in_status_field_does_not_count_as_completed(self):
+        self.platforms["Windows"]["jobs"][0]["steps"][0]["status"] = "success"
+        self.assertIn("invalid status success", "\n".join(self.check()["issues"]))
+
+    def test_green_summaries_do_not_cover_missing_or_skipped_linux_jobs(self):
+        missing = {"units (x64 shards 3 7 11) / phase", "corpus (arm64 shards 1 3) / phase",
+                   "Wasmtime (x64) / phase", "tools (arm64) / tool versions", "kernel K0 checks (x64)"}
+        checks = self.pr["statusCheckRollup"]
+        checks[:] = [row for row in checks if row["name"] not in missing]
+        for row in checks:
+            if row["name"] == "kernel check cache (x64)":
+                row["conclusion"] = "SKIPPED"
+        report = self.check()
+        for job in missing:
+            self.assertIn(f"PR: missing required compiler correctness / {job}", report["issues"])
+        self.assertIn("PR: compiler correctness / kernel check cache (x64): skipped", report["issues"])
+        self.assertFalse(report["optional_skips"])
+
+    def test_platform_steps_must_cover_the_assigned_work_even_on_green_jobs(self):
+        cases = [
+            ("Windows", "units 0/4", "Node worker directory grants"),
+            ("Windows", "units 3/4", "Unit tests"),
+            ("Windows", "corpus", "crank test over the pass corpus"),
+            ("macOS", "units and corpus 0/2", "Build and load the Node directory adapter"),
+            ("macOS", "units and corpus 1/2", "crank test over the pass corpus"),
+            ("macOS", "units and corpus 1/2", "Unit tests"),
+            ("macOS", "units and corpus 1/2", "Show the tools"),
+        ]
+        for host, prefix, step in cases:
+            job = next(row for row in self.platforms[host]["jobs"] if row["name"].startswith(prefix))
+            entry = next(row for row in job["steps"] if row["name"] == step)
+            entry["conclusion"] = "skipped"
+        report = self.check()
+        self.assertEqual(len(report["issues"]), len(cases))
+        for host, prefix, step in cases:
+            self.assertTrue(any(f"{host} full run: {prefix}" in issue and issue.endswith(f"{step}: skipped")
+                                for issue in report["issues"]))
+
+    def test_missing_and_duplicate_steps_fail_but_unassigned_skips_are_normal(self):
+        corpus = next(job for job in self.platforms["Windows"]["jobs"] if job["name"].startswith("corpus"))
+        corpus["steps"].append(completed(name="Unit tests", conclusion="skipped"))
+        self.assertTrue(self.check()["ok"])
+        corpus["steps"] = [completed(name="Show the tools")] * 2
+        report = self.check()
+        self.assertTrue(any("duplicate Show the tools" in issue for issue in report["issues"]))
+        self.assertTrue(any("missing required Keep the report" in issue for issue in report["issues"]))
 
     def test_cli_records_optional_skips_and_returns_nonzero_for_absent_input(self):
         self.pr["statusCheckRollup"].append({

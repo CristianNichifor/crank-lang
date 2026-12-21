@@ -13,20 +13,51 @@ import subprocess
 
 PR_REQUIRED = {
     ("format", "crank fmt --check"),
-    ("compiler correctness", "correctness (x64)"),
-    ("compiler correctness", "correctness (arm64)"),
+    ("compiler correctness", "detect docs-only change"),
+    ("compiler correctness", "code changes"),
+    ("compiler correctness", "reuse tested inputs"),
+    ("compiler correctness", "kernel K0 checks (x64)"),
+    ("compiler correctness", "kernel check cache (x64)"),
+    ("benchmark cachegrind", "tools (x64) / tool versions"),
+    ("benchmark cachegrind", "reuse tested inputs"),
     ("platforms Windows", "focused (windows-latest)"),
     ("Windows ARM64 native teams", "Scoped worker runtime (windows-11-arm)"),
     ("benchmark changes", "compiler throughput (x64)"),
     ("benchmark changes", "benchmark changed paths (x64)"),
     ("benchmark cachegrind", "cachegrind and paired timing (x64)"),
 }
+# Aggregate correctness jobs can pass without running every phase. Require
+# the individual jobs as well, even when validating a saved partial rollup.
+for arch in ("x64", "arm64"):
+    PR_REQUIRED.update(("compiler correctness", job) for job in (
+        f"correctness ({arch})",
+        f"tools ({arch}) / tool versions",
+        f"Wasmtime ({arch}) / phase",
+        *(f"units ({arch} shards {i} {i+4} {i+8}) / phase" for i in range(4)),
+        *(f"corpus ({arch} shards {i} {i+2}) / phase" for i in range(2)),
+    ))
+
 PLATFORMS = {
     "Windows": {"corpus (windows-latest)", *(f"units {index}/4 (windows-latest)" for index in range(4))},
     "macOS": {f"units and corpus {index}/2 (macos-latest)" for index in range(2)},
 }
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 JOB_URL = re.compile(r"https://github\.com/[^/]+/[^/]+/actions/runs/([1-9][0-9]*)/job/[1-9][0-9]*")
+
+
+def platform_steps(platform, name):
+    # The Windows workflow includes steps for all parts of its matrix.
+    # Only the assigned part should run, while macOS runs both on each shard.
+    required = {"Show the tools", "Keep the report"}
+    if platform == "macOS":
+        required.update({"Build and load the Node directory adapter", "Unit tests", "crank test over the pass corpus"})
+    elif name.startswith("corpus "):
+        required.add("crank test over the pass corpus")
+    else:
+        required.add("Unit tests")
+        if name.startswith("units 0/"):
+            required.add("Node worker directory grants")
+    return required
 
 
 def rows(value, label, issues):
@@ -43,7 +74,7 @@ def status(row):
     conclusion = str(row.get("conclusion") or "").lower()
     if state == "completed":
         return conclusion or "missing conclusion"
-    return state or "missing status"
+    return f"invalid status {state}" if state in {"success", "skipped"} else state or "missing status"
 
 
 def check_jobs(jobs, required, label, issues, optional_skips):
@@ -121,6 +152,15 @@ def check(repo, nightly, pr, pr_checkouts, platforms):
         jobs = rows(run.get("jobs"), f"{label} jobs", issues)
         check_jobs([(str(row.get("name") or "<unnamed>"), row) for row in jobs],
                    expected, label, issues, optional_skips)
+        for job in jobs:
+            name = str(job.get("name"))
+            if name not in expected or status(job) != "success":
+                continue
+            step_label = f"{label}: {name} steps"
+            steps = rows(job.get("steps"), step_label, issues)
+            required_steps = platform_steps(platform, name)
+            check_jobs([(step["name"], step) for step in steps if str(step.get("name")) in required_steps],
+                       required_steps, step_label, issues, optional_skips)
 
     return {"ok": not issues, "revisions": revisions, "issues": issues, "optional_skips": optional_skips}
 
