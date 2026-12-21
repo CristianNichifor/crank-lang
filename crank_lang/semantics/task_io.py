@@ -361,6 +361,10 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         # The round dispatcher must finish every runnable task before polling.
         # Only suspended grant frames and finite sibling work may enter it.
         allowed = NETWORK_GRANT_SUSPENDING | NETWORK_GRANT_STEPS | {"compute"}
+        # Node reserves a lane per mixed operation. A regular file read
+        # can block its lane without stalling the native round dispatcher.
+        if worker_metadata:
+            allowed |= {"read", "read_at"}
         if any(operation not in allowed for operation in operations): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None

@@ -250,8 +250,16 @@ With `--network --workers N`, both Node runners accept two to eight
 Supply the primary socket and one or more additional `--grant-fd FD,PEER`
 on Linux or macOS, or use the Windows framed handoff with `--grant-shared PEER`.
 Every socket must be distinct and match its declared numeric peer.
-Use `--clock` for operations with deadlines. File grants and ordered guest
-requests cannot be combined with independent slots in this launcher.
+Use `--clock` for operations with deadlines. Ordered guest requests cannot
+be combined with independent slots.
+
+Add `--read-file PATH` once per regular file, up to 32 files. Open the
+file before consuming the host with `net.take_grants`. Only explicitly
+granted paths can be opened. In a mixed group each `fs.read` or
+`fs.read_at` and each socket transfer needs its own execution lane.
+The [mixed example](../../tests/fixtures/worker-grants-file.crk) uses
+`--workers 2 --clock --read-file payload` alongside two TCP grants.
+A synchronous file read can outlast the socket deadline.
 
 Each slot can be claimed once across all worker instances. The supervisor
 keeps the TCP sockets. POSIX uses a private control socket per slot.

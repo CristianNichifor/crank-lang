@@ -1,0 +1,47 @@
+import "core:fs"
+import "core:host"
+import "core:net"
+
+fn transfer(executor: task.Executor, clock: time.Clock, first: mut net.GrantedConnection, second: mut net.GrantedConnection, file: mut host.FileAccess) -> net.TransferError!bool {
+    let signal = net.cancel_signal()
+    let deadline = time.now(clock) + time.from_seconds(6)
+    mut socket_byte = [1]u8 { 0 }
+    mut file_byte = [1]u8 { 0 }
+    mut got: usize = 0
+    mut sent: usize = 0
+    mut loaded: usize = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let read = try spawn group, net.read_grant_suspending(mut first, mut socket_byte, ref signal, clock, deadline)
+        let load = try spawn group, fs.read(mut file, mut file_byte)
+        let marker = try spawn group, net.write_grant_suspending(mut second, view("!"), ref signal, clock, deadline)
+        got = try task.join(move read)
+        loaded = task.join(move load) catch 0
+        sent = try task.join(move marker)
+    }
+    if got != 1 or loaded != 1 or sent != 1 or socket_byte[0] != 's' { return false }
+    return try net.write_grant_suspending(mut second, view(file_byte), ref signal, clock, deadline) == 1
+}
+
+fn denied(access: ref host.AnywhereAccess) -> bool {
+    let file = fs.open_path(ref access, "other") catch |why| {
+        return why == fs.Error.NotGranted
+    }
+    fs.discard(move file)
+    return false
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    if !denied(system.anywhere) { return 7 }
+    mut file = fs.open_path(system.anywhere, "payload") catch return 1
+    defer fs.discard(move file)
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 2
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 3
+    defer net.discard_grant(move second)
+    let ok = transfer(executor, clock, mut first, mut second, mut file) catch return 4
+    if !ok { return 5 }
+    return 0
+}

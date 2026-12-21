@@ -14,7 +14,7 @@ from test_connected_stream import HOST, pair, receive, run
 SOURCE = Path(__file__).parent / 'fixtures' / 'stream-native-grants.crk'
 
 
-def launch_grants(primary, grants, *, source=SOURCE, options=(), backend='native'):
+def launch_grants(primary, grants, *, source=SOURCE, options=(), backend='native', cwd=None):
     stream, _, peer = primary
     argv = [sys.executable, HOST, source, '--backend', backend, '--network',
             '--peer', peer, '--timeout', '10', *options]
@@ -23,7 +23,7 @@ def launch_grants(primary, grants, *, source=SOURCE, options=(), backend='native
         argv += ['--shared-socket', mode]
         for _, _, allowed in grants:
             argv += ['--grant-shared', allowed]
-        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             for granted, _, _ in [primary, *grants]:
                 record = granted.share(child.pid)
@@ -38,7 +38,7 @@ def launch_grants(primary, grants, *, source=SOURCE, options=(), backend='native
     argv += ['--fd', str(stream.fileno())]
     for granted, _, allowed in grants:
         argv += ['--grant-fd', f'{granted.fileno()},{allowed}']
-    return subprocess.Popen(argv, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
+    return subprocess.Popen(argv, cwd=cwd, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
