@@ -308,7 +308,11 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 `max` propagate NaN and order negative zero below positive zero.
 `select_less(a, b)` takes `b` only where `b < a`. The reductions
 `reduce_min` and `reduce_max` follow the same extrema rules.
-`reduce_add` sums adjacent pairs before adding their sums.
+`reduce_add` sums adjacent pairs before adding their sums. `reduce_mul`
+multiplies adjacent pairs before multiplying their products. For two
+lanes each reduction performs just one operation. `dot(a, b)` is
+`reduce_add(mul(a, b))`. Every intermediate rounds to the lane precision,
+including the products before addition.
 
 Hosted `--target native` builds on x86-64 and AArch64 use Clang vectors
 for integer vector wrapping addition, subtraction and multiplication,
@@ -320,8 +324,8 @@ Both integer and floating-point vectors support native
 whole-vector equality and inequality, the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
 bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
-`simd_float.reduce_add` adds the two adjacent pairs in parallel before
-adding their sums. The four-lane extrema reductions compare adjacent pairs
+`simd_float.reduce_add` and `simd_float.reduce_mul` combine the two adjacent
+pairs in parallel before combining their rounded results. The four-lane extrema reductions compare adjacent pairs
 in parallel, preserving NaN propagation and signed-zero order. Vector
 lowering preserves the value representation and scalar lane semantics.
 

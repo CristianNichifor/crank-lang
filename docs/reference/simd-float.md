@@ -12,7 +12,8 @@ import "core:simd_float" as vf
 test "sum of squared differences" {
     let a = simd.from_array([4]f32 { 4.0, 3.0, 1.0, 1.0 })
     let delta = vf.sub(a, simd.splat(f32, 4, 1.0))
-    assert_equal(vf.reduce_add(vf.mul(delta, delta)), 13.0)
+    assert_equal(vf.dot(delta, delta), 13.0)
+    assert_equal(vf.reduce_mul(a), 12.0)
 }
 ```
 
@@ -24,6 +25,8 @@ test "sum of squared differences" {
 | `min(a, b)`, `max(a, b)` | Propagate NaN from either operand. For opposite signed zeros, choose negative zero for the minimum and positive zero for the maximum. |
 | `select_less(a, b)` | Copy the bits of `b` where `b < a`. Keep `a` on ties and unordered comparisons. |
 | `reduce_add(a)` | Return `(a0 + a1) + (a2 + a3)` for four lanes or `a0 + a1` for two, without an initial positive zero. |
+| `reduce_mul(a)` | Return `(a0 * a1) * (a2 * a3)` for four lanes or `a0 * a1` for two. |
+| `dot(a, b)` | Multiply corresponding lanes and apply `reduce_add` to the rounded products. |
 | `reduce_min(a)`, `reduce_max(a)` | Return the minimum or maximum across all lanes with the same NaN and signed-zero rules. |
 
 The sign and payload of a computed NaN are unspecified. Integer vector
@@ -48,7 +51,8 @@ If either input is NaN, that lane returns a quiet NaN. The vector
 `__builtin_elementwise_sqrt`.
 
 For four `f32` lanes, `reduce_add` computes `a[0] + a[1]` and
-`a[2] + a[3]` in parallel, then adds the two rounded sums. Four-lane
+`a[2] + a[3]` in parallel, then adds the two rounded sums.
+`reduce_mul` uses the same grouping for multiplication. Four-lane
 `reduce_min` and `reduce_max` compare adjacent pairs in parallel and combine
 the results with the same NaN and signed-zero rules. Two-lane `f64`
 reductions use scalar operations.

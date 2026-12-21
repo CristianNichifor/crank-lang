@@ -1542,9 +1542,9 @@ class CBackend(NativeBoundsFacts):
         name = match[1]
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
-        pair_sum = name == "reduce_add"
+        pair_op = {"reduce_add": "+", "reduce_mul": "*"}.get(name)
         reduce_extreme = name in {"reduce_min", "reduce_max"}
-        unary = pair_sum or reduce_extreme or name in {"abs", "square_root"}
+        unary = pair_op or reduce_extreme or name in {"abs", "square_root"}
         mask_select = name == "select"
         saturating = {"saturating_add": "__builtin_elementwise_add_sat",
                       "saturating_sub": "__builtin_elementwise_sub_sat"}.get(name)
@@ -1572,7 +1572,7 @@ class CBackend(NativeBoundsFacts):
         shape = record.attrs.get("simd_shape") if record else None
         if not shape:
             return False
-        if pair_sum or reduce_extreme:
+        if pair_op or reduce_extreme:
             # Two f64 lanes have only one pair to combine.
             if shape.elem.name != "f32" or shape.size != 4 or result != shape.elem:
                 return False
@@ -1595,15 +1595,15 @@ class CBackend(NativeBoundsFacts):
             self.line("#ifdef UNI_USE_VECTOR_BUILTIN")
             self.line("#undef UNI_USE_VECTOR_BUILTIN")
         self.line("{")
-        if pair_sum:
-            # Match the scalar tree exactly. Keep the final addition separate
+        if pair_op:
+            # Match the scalar tree exactly. Keep the final operation separate
             # so rounding occurs after each of the two adjacent pairs.
             x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
             pairs = self.fresh("pairs")
             even = f"__builtin_shufflevector({x}, {x}, 0, 2)"
             odd = f"__builtin_shufflevector({x}, {x}, 1, 3)"
-            self.line(f"__typeof__({even}) {pairs} = {even} + {odd};")
-            self.line(f"return {pairs}[0] + {pairs}[1];")
+            self.line(f"__typeof__({even}) {pairs} = {even} {pair_op} {odd};")
+            self.line(f"return {pairs}[0] {pair_op} {pairs}[1];")
         elif reduce_extreme:
             # NaN propagation and signed-zero order are independent of grouping.
             x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)

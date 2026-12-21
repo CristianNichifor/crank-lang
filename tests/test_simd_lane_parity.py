@@ -118,6 +118,14 @@ fn check_{ty}() -> i32 {{
     let min_nan = vf.reduce_min(a)
     let max_nan = vf.reduce_max(a)
     if min_nan == min_nan or max_nan == max_nan {{ return 15 }}
+    let ones = simd.splat({ty}, {n}, 1.0)
+    let mul_nan = vf.reduce_mul(a)
+    let dot_nan = vf.dot(ones, a)
+    if mul_nan == mul_nan or dot_nan == dot_nan {{ return 16 }}
+    if {ty}_to_bits(vf.dot(negative, ones)) != {sign} {{ return 17 }}
+    if {ty}_to_bits(vf.reduce_mul(mixed)) != {sign} {{ return 18 }}
+    if vf.dot(pair, ones) != {expected} {{ return 19 }}
+    if vf.reduce_mul(simd.splat({ty}, {n}, 2.0)) != {2**n}.0 {{ return 20 }}
     return 0
 }}
 '''
@@ -205,9 +213,9 @@ class LaneParityTests(unittest.TestCase):
                     self.assertEqual(seen - prices.keys(), additional.keys())
                     # The packed reductions pair arithmetic with shuffles in
                     # the same body, unlike element-wise arithmetic.
-                    for opcode in (0xe4, 0xe8, 0xe9):
+                    for opcode in (0xe4, 0xe6, 0xe8, 0xe9):
                         self.assertTrue(any(body[0x0d] >= 2 and opcode in body for body in bodies))
-                    for opcode in (0xf0, 0xf4, 0xf5):
+                    for opcode in (0xf0, 0xf2, 0xf4, 0xf5):
                         self.assertTrue(any(body[0x0d] == 1 and opcode in body for body in bodies))
                     names = {prices[op][0] for op in seen - additional.keys()}
                     required = {'v128.load32_splat', 'v128.load', 'v128.store', 'v128.any_true', 'v128.const'}
@@ -218,7 +226,7 @@ class LaneParityTests(unittest.TestCase):
                             if shape != 'i8x16':
                                 required.add(shape + '.mul')
                         else:
-                            required.update(f'{shape}.{op}' for op in ('add', 'min', 'max'))
+                            required.update(f'{shape}.{op}' for op in ('add', 'mul', 'min', 'max'))
                         if shape in ('i8x16', 'i16x8'):
                             required.update((shape + '.extract_lane_s', shape + '.extract_lane_u'))
                         else:

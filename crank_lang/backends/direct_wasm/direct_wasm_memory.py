@@ -167,14 +167,13 @@ def packed_float_reduction(name, shape, vector_local):
     extract = v128_op(V128_FLOAT_LANES[lane][1]) + b"\x00"
     vector = local_get(vector_local)
     code = local_get(0) + V128_LOAD + local_tee(vector_local)
-    if name == "reduce_add":
-        add = v128_op(V128_FLOAT_OPS["add"][lane == "f64"])
-        # Adjacent pairs first, then the two pair sums for f32x4.
-        code += vector + vector + v128_shuffle([i ^ 1 for i in range(count)], stride) + add
+    op = v128_op(V128_FLOAT_OPS[name.removeprefix("reduce_")][lane == "f64"])
+    if name in {"reduce_add", "reduce_mul"}:
+        # Adjacent pairs first, then combine the two results for f32x4.
+        code += vector + vector + v128_shuffle([i ^ 1 for i in range(count)], stride) + op
         if count == 4:
-            code += local_tee(vector_local) + vector + vector + v128_shuffle([2, 3, 0, 1], stride) + add
+            code += local_tee(vector_local) + vector + vector + v128_shuffle([2, 3, 0, 1], stride) + op
     else:
-        op = v128_op(V128_FLOAT_OPS[name.removeprefix("reduce_")][lane == "f64"])
         # Keep the source's left fold and use lane zero as its accumulator.
         for i in range(1, count):
             code += vector + vector + v128_shuffle([i] * count, stride) + op
@@ -227,7 +226,7 @@ def packed_simd_body(emitter):
                  and [(field.value, field.attrs["type"]) for field in rec.children] == [("bits", Ty("u32"))]}
         body = packed_mask_body(name, types, result, shape, masks, lane)
     elif (module == "simd_float" and floating and types == [vector] and result == shape.elem
-          and name in {"reduce_add", "reduce_min", "reduce_max"}):
+          and name in {"reduce_add", "reduce_mul", "reduce_min", "reduce_max"}):
         vector_local = emitter.param_count + len(emitter.locals)
         emitter.locals.append("v128")
         body = packed_float_reduction(name, shape, vector_local)
