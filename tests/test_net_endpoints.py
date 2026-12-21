@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, call, patch
 
+from crank_lang.frontend.frontend import Fault
 from crank_lang.interpreter.runtime import Interpreter
 from tools.checks.conformance import checked
 from tools.connected_stream import run
@@ -61,6 +62,80 @@ def exchange(peer):
     peer.shutdown(socket.SHUT_WR)
     with peer.makefile('rb') as reply:
         return reply.read()
+
+
+DUPLEX_GUEST = """import "core:host"
+import "core:net"
+
+fn main(system: host.Host) -> i32 {
+    let conn = net.take(move system) catch return 1
+    let halves = net.split(move conn)
+    let net.Duplex { reader: input, writer: output } = move halves
+    mut reader = move input
+    mut writer = move output
+    mut data = [1]u8 { 0 }
+    let count = net.read_half(mut reader, mut data) catch 0
+    let sent = net.write_half(mut writer, view(data)) catch 0
+    mut whole = net.reunite(move reader, move writer)
+    defer net.discard(move whole)
+    let eof = net.read(mut whole, mut data) catch return 3
+    if count == 1 and sent == 1 and eof == 0 { return 0 }
+    return 2
+}
+"""
+
+
+class DuplexTests(unittest.TestCase):
+    def test_halves_transfer_then_reunite_on_every_backend(self):
+        with ExitStack() as resources:
+            folder = resources.enter_context(tempfile.TemporaryDirectory())
+            path = Path(folder) / 'duplex.crk'
+            path.write_text(DUPLEX_GUEST)
+            server, endpoint = bound(resources)
+            server.listen(1)
+            for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+                with self.subTest(backend=backend):
+                    command = [sys.executable, run.ROOT / 'crank-stream', path, '--backend', backend,
+                               '--network', '--connect', endpoint, '--peer', endpoint]
+                    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as guest:
+                        try:
+                            with server.accept()[0] as remote:
+                                remote.settimeout(15)
+                                remote.sendall(b'x')
+                                remote.shutdown(socket.SHUT_WR)
+                                self.assertEqual(remote.recv(1), b'x')
+                            _, error = guest.communicate(timeout=15)
+                            self.assertEqual(guest.returncode, 0, error)
+                        finally:
+                            if guest.poll() is None:
+                                guest.kill()
+
+    def test_split_connection_and_halves_cannot_be_reused_or_forged(self):
+        before = DUPLEX_GUEST[:DUPLEX_GUEST.index('    let count')]
+        before = before.replace('-> i32', '-> net.TransferError!i32')
+        cases = [
+            ('    net.discard(move conn)\n    return 0\n}', 'E160'),
+            ('    let forged = net.Reader { access: 0 }\n    return 0\n}', 'E206'),
+            ('    return 0\n}', 'E331'),
+            ('    let whole = net.reunite(move reader, move writer)\n'
+             '    net.discard(move whole)\n'
+             '    let count = net.read_half(mut reader, mut data) catch 0\n'
+             '    return 0\n}', 'E160'),
+            ('    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {\n'
+             '        let reading = try spawn group, net.read_half(mut reader, mut data)\n'
+             '        let whole = net.reunite(move reader, move writer)\n'
+             '        net.discard(move whole)\n'
+             '    }\n'
+             '    return 0\n}', 'E172'),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'duplex.crk'
+            for ending, code in cases:
+                with self.subTest(code=code):
+                    path.write_text(before + ending)
+                    with self.assertRaises(Fault) as caught:
+                        checked(path)
+                    self.assertEqual(caught.exception.diagnostic.code, code)
 
 
 class GuestClaimTests(unittest.TestCase):

@@ -397,9 +397,16 @@ PORTABLE_TRAPS = {"integer_overflow": "R002", "index_out_of_bounds": "R004", "di
                   "invalid_pointer": "R030", "pointer_out_of_bounds": "R031"}
 ALLOCATOR_INTRINSICS = {"native_allocator", "system_allocator", "allocator_of", "allocator_read_stdin", "allocator_read_file"} | set(ALLOCATOR_FORMS.values())
 # Core-only host I/O primitives (HOST-ABI.md).
+HOST_CANCELLABLE_IO = {
+    "host_file_read_cancel": "host_file_read",
+    "host_file_read_at_cancel": "host_file_read_at",
+    "host_file_write_cancel": "host_file_write",
+    "host_stdin_read_cancel": "host_stdin_read",
+    "host_stream_write_cancel": "host_file_write",
+}
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                                   "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
-                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_run", "host_process_read", "host_process_close"})
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_run", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
     """Whether this is the Host record of core.host: the capability type with these fields."""
@@ -5773,6 +5780,11 @@ class Checker(ViewTypes):
         their respective error enums."""
         if not (self.current is not None and self.current.attrs.get("core_module")):
             self.fail("E204", f"{name} is reserved to core.* modules", n, "Use core.fs, core.io or core.random with a host capability.")
+        if name in HOST_CANCELLABLE_IO:
+            if not args: self.fail("E108", f"{name} requires a cancellation token", n)
+            self.host_file_call(HOST_CANCELLABLE_IO[name], args[:-1], n)
+            self.check_as(TASK_CANCEL, args[-1])
+            return Ty("i32")
         arity = {"host_net_take": 0, "host_net_close": 1, "host_net_read": 1, "host_net_write": 1,
                  "host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)

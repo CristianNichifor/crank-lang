@@ -36,7 +36,7 @@ def _isolated(instruction):
 
 def _reject(binary, diagnostic, label, *, exact=False):
     try:
-        profile.instrument(binary)
+        profile.instrument(binary, simd_model=None)
     except ValueError as error:
         if str(error) == diagnostic or (not exact and diagnostic in str(error)):
             return

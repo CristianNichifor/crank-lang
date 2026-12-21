@@ -1,0 +1,30 @@
+import "core:host"
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+error InspectError { include fs.Error, include path.Error, include task.Error }
+
+fn inspect(system: ref Host) -> InspectError!i32 {
+    let root = try dir.open_path(system.anywhere, "tree")
+    defer dir.discard(move root)
+    mut space = system_allocator()
+    let list = try dir.entries(root, mut space)
+    if dir.count(list) != 3 { return -1 }
+    if dir.name(list, 0) != view("a") or dir.kind(list, 0) != dir.Kind.File { return -2 }
+    if dir.name(list, 1) != view("link") or dir.kind(list, 1) != dir.Kind.Link { return -3 }
+    if dir.name(list, 2) != view("z") or dir.kind(list, 2) != dir.Kind.Directory { return -4 }
+    let left_path = try path.parse(mut space, "a")
+    let right_path = try path.parse(mut space, "z/b")
+    let left = try dir.open_read(root, left_path)
+    defer fs.discard(move left)
+    let right = try dir.open_read(root, right_path)
+    defer fs.discard(move right)
+    try task_scope workers = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn workers, fs.size(left)
+        let second = try spawn workers, fs.kind(right)
+    }
+    return 42
+}
+
+fn main(system: Host) -> i32 { return inspect(ref system) catch -5 }

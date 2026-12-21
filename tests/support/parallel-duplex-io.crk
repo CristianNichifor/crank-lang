@@ -1,0 +1,48 @@
+import "core:dir"
+import "core:fs"
+import "core:net"
+import "core:path"
+
+error Error { include fs.Error, Network = "network", include path.Error, include task.Error }
+
+fn release(reader: net.Reader, writer: net.Writer) {
+    let whole = net.reunite(move reader, move writer)
+    net.discard(move whole)
+}
+
+fn sum(rounds: i32) -> i32 {
+    mut total: i32 = 0
+    for i in 0..rounds {
+        total += i
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let p = try path.parse(mut heap, "result")
+    mut file = try dir.append(host.files, p)
+    defer fs.discard(move file)
+    let executor = task.parallel(host)
+    let connection = net.take(move host) catch |why| { fail Error.Network }
+    let halves = net.split(move connection)
+    let net.Duplex { reader: input, writer: output } = move halves
+    mut reader = move input
+    mut writer = move output
+    defer release(move reader, move writer)
+    mut bytes = [1]u8 { 0 }
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let read_task = try spawn tasks, net.read_half(mut reader, mut bytes)
+        let write_task = try spawn tasks, net.write_half(mut writer, "hello")
+        let compute = try spawn tasks, sum(10000)
+        let other_compute = try spawn tasks, sum(10001)
+        let file_write = try spawn tasks, fs.write(mut file, "ready")
+        let received = task.join(move read_task) catch 0
+        let sent = task.join(move write_task) catch 0
+        assert_equal(received, 1)
+        assert_equal(sent, 5)
+        assert_equal(try task.join(move compute), 49995000)
+        assert_equal(try task.join(move other_compute), 50005000)
+    }
+    print(bytes[0])
+}

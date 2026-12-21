@@ -16,7 +16,7 @@ import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
-                      error_messages, HOST_FILE_INTRINSICS)
+                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
@@ -272,6 +272,7 @@ class CBackend(NativeBoundsFacts):
     _native_vector_compare_widths = ()
     _native_simd_int = False
     _native_simd = False
+    _native_vectors_emitted = False
 
     def __init__(self, checker, *, profile="hosted", _function_emission_reuse=None,
                  _owned_lowering=False, borrowed_dispatch=None, whole=False, experimental_narrow_add=False,
@@ -1477,6 +1478,7 @@ class CBackend(NativeBoundsFacts):
 
     def native_vector_inputs(self, ctype, *inputs, select_lanes=None):
         # Keep the aggregate ABI. Never alias lane storage through a vector pointer.
+        self._native_vectors_emitted = True
         vector = self.fresh("vector")
         # Clang's per-lane conditional operator requires an extended vector.
         layout = f"ext_vector_type({select_lanes})" if select_lanes else "vector_size(16)"
@@ -2387,6 +2389,28 @@ class CBackend(NativeBoundsFacts):
             value = self.expr(data)
             cancel = f",{self.expr(args[1])}" if len(args) == 2 else ""
             return self.temporary(ty, f"uni_{name[5:]}({value}.data,{self.length(value, self.ty(data))}{cancel})")
+        if name in HOST_CANCELLABLE_IO:
+            if name == "host_stdin_read_cancel":
+                data = args[0].children[0]
+                value = self.expr(data)
+                length = self.length(value, self.ty(data))
+                params = f"{value}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length})"
+            else:
+                handle = self.expr(args[0])
+                reading = name in {"host_file_read_cancel", "host_file_read_at_cancel"}
+                data = args[1].children[0] if reading else args[1]
+                value = self.expr(data)
+                length = self.length(value, self.ty(data))
+                if name == "host_stream_write_cancel":
+                    length = f"(uni_u32){length}"
+                else:
+                    self.uses_files = True
+                params = f"{handle},{value}.data,{length}"
+                if name == "host_file_read_at_cancel":
+                    self.reads_at = True
+                    params += f",{self.expr(args[2])}"
+            token = self.expr(args[-1])
+            return self.temporary(ty, f"uni_{name[5:]}({params},{token})")
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
@@ -3337,14 +3361,15 @@ class CBackend(NativeBoundsFacts):
             self.indent += 1
         # The generated deadline gate prepends its captured expiry flag.
         argument = "a1" if deadline else "a0"
-        network = None
+        network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
             from crank_lang.semantics.task_io import io_operation
             operations = [io_operation(spawn, self.ir) for spawn in spawns]
-            network = next((i for i, operation in enumerate(operations) if operation.startswith("net.")), None)
-            file_sites = [site for i, site in enumerate(file_sites)
-                          if i != network and operations[i] != "compute"]
+            network_mask = sum(1 << i for i, operation in enumerate(operations)
+                               if operation.startswith("net."))
+            file_sites = [site for site, operation in zip(file_sites, operations, strict=True)
+                          if operation != "compute" and not operation.startswith("net.")]
         files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle")
                  for (frame, _, _), _ in file_sites]
         # Check all rights before a single identity query. On refusal each
@@ -3370,7 +3395,7 @@ class CBackend(NativeBoundsFacts):
             executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
                         f"{clock}, {limit}, {scope_only})")
         # Windows uses the same all-or-caller guard for pairs and larger groups.
-        if count == 2 and not self.windows_files and network is None:
+        if count == 2 and not self.windows_files and not network_mask:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
         else:
@@ -3378,10 +3403,10 @@ class CBackend(NativeBoundsFacts):
             tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
             self.line(f"uni_task *{group}[] = {{{tasks}}};")
             descriptors = f"(int[]){{{', '.join(files)}}}" if files else "0"
-            if network is None:
+            if not network_mask:
                 self.line(f"uni_task_file_group({group}, {descriptors}, {count}, {executor});")
             else:
-                self.line(f"uni_task_mixed_group({group}, {descriptors}, {len(files)}, {count}, {network}, {executor});")
+                self.line(f"uni_task_mixed_group({group}, {descriptors}, {len(files)}, {count}, {network_mask:#x}u, {executor});")
         for i, (frame, local, _) in enumerate(frames):
             self.line(f"{local} = {frame}.result;")
             if deadline:
@@ -4100,8 +4125,7 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
             raise ValueError("--parallel-io requires 2 to 32 adjacent direct I/O operations "
-                             "in a supported parallel join_all scope"
-                             + (" (Windows requires file operations)" if self.windows_files else ""))
+                             "in a supported parallel join_all scope")
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
                              "in a top-level parallel join_all scope with implicit joins")
@@ -4387,7 +4411,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False, wasi_socket=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
-          native_simd=False, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
+          native_simd=None, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
@@ -4446,18 +4470,22 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("experimental_add64 must be a bool")
     if type(experimental_simd_int) is not bool:
         raise ValueError("experimental_simd_int must be a bool")
-    if type(native_simd) is not bool:
+    if native_simd is not None and type(native_simd) is not bool:
         raise ValueError("native_simd must be a bool")
     experimental = (experimental_simd or experimental_narrow_compare or experimental_wide_compare
                     or experimental_add32 or experimental_add64 or experimental_simd_int)
-    if native_simd:
-        if experimental:
-            raise ValueError("--native-simd cannot be combined with experimental SIMD options")
-        if target != "native" or emit is not None or profile != "hosted":
-            raise ValueError("--native-simd requires hosted --target native without --emit c")
+    explicit_native_simd = native_simd is True
+    if target == "native" and emit is None and profile == "hosted":
         machine = platform.machine().lower()
-        if machine not in {"x86_64", "amd64", "aarch64", "arm64"}:
+        supported_simd = machine in {"x86_64", "amd64", "aarch64", "arm64"}
+        if native_simd is True and not supported_simd:
             raise ValueError(f"--native-simd is not supported on host architecture {machine}")
+        if native_simd is None:
+            native_simd = supported_simd and not experimental
+    elif native_simd:
+        raise ValueError("--native-simd requires hosted --target native without --emit c")
+    if native_simd and experimental:
+        raise ValueError("--native-simd cannot be combined with experimental SIMD options")
     if experimental and (target != "native" or emit is not None or profile != "hosted"):
         raise ValueError("experimental SIMD requires hosted native compilation")
     if emit not in {None, "c"}: raise ValueError(f"Unknown output to emit: {emit}")
@@ -4563,6 +4591,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_simd_int=native_simd or experimental_simd_int)
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
+    emitter._explicit_native_simd = explicit_native_simd
     emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
     if _network_pipes is not None:
@@ -4998,10 +5027,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # The flag is part of every object's compile command, so it is part of
     # every object cache key; the default stays a portable build.
     native_common += target_cpu_option(target_cpu, target, optimize)
-    # Record the public mode or the individual probe switches in every
-    # object key, including units whose generated C happens to be identical.
+    # Keep explicit SIMD selections and probes in the compile facts and cache
+    # keys. Automatic selection with no vector emission can share scalar objects.
     if emitter._native_simd:
-        native_common.append("-DUNI_NATIVE_SIMD=1")
+        if emitter._explicit_native_simd or emitter._native_vectors_emitted:
+            native_common.append("-DUNI_NATIVE_SIMD=1")
     else:
         if 8 in emitter._native_vector_add_widths:
             native_common.append("-DUNI_EXPERIMENTAL_SIMD_NARROW_ADD=1")

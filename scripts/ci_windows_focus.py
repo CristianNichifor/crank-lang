@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'outputs/platform'
 ALWAYS = {'test_windows_native_team.py', 'test_iocp_peers.py', 'test_shared_socket_peers.py',
           'test_msvc_emitted_c.py', 'test_net_batch_windows.py', 'test_windows_lto.py',
-          'test_parallel_file_reads_cli.py', 'test_parallel_io_cli.py'}
+          'test_parallel_file_reads_cli.py', 'test_parallel_io_cli.py', 'test_connected_stream.py',
+          'test_net_wait.py'}
 SMOKE = 'tests/pass/native-byte-equality.crk'
 
 
@@ -35,7 +36,7 @@ def select(changed, units, fixtures):
     names = {path.name for path in units if 'windows' in path.name or path.as_posix() in changed}
     names.update(ALWAYS)
     if any(p.startswith('tools/connected_stream/') or 'net' in p or 'socket' in p for p in changed):
-        names.update({'test_connected_stream.py', 'test_net_batch.py', 'test_net_endpoints.py',
+        names.update({'test_net_batch.py', 'test_net_endpoints.py',
                       'test_wasm_net.py', 'test_parallel_peers.py', 'test_stream_workers.py'})
     if any(p.startswith(('runtime/c/', 'crank_lang/backends/c/')) or 'windows' in p for p in changed):
         names.update({'test_native_lto.py', 'test_native_parallel.py', 'test_native_subprocess.py',

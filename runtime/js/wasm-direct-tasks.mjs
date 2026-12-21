@@ -1,17 +1,19 @@
 // Synchronous Direct Wasm task groups. One caller, at most eight
 // persistent workers, one ticket and one terminal report per worker.
+import {fileImports} from './wasm-task-files.mjs';
 import {once} from 'node:events';
 import {performance} from 'node:perf_hooks';
 import {isMainThread, parentPort, threadId, Worker, workerData} from 'node:worker_threads';
 
-const page = 65536, event = 2, nextFrame = 3, endFrame = 4, limit = 5000;
+const page = 65536, event = 2, nextFrame = 3, endFrame = 4, abort = 5, limit = 5000;
 const running = 1, done = 2, cancelled = 3, trapped = 4, stop = 7;
 
-function workerLoop({module, memory, slot}) {
+function workerLoop({module, memory, slot, grants}) {
     const words = new Int32Array(memory.buffer);
     const word = slot * (page / 4) + 1;
     const forbidden = () => { throw new Error('nested task submission'); };
     const guest = new WebAssembly.Instance(module, {env: {
+        ...fileImports(memory, grants, slot, () => Atomics.load(words, abort) !== 0),
         memory, begin_group: forbidden, join_group: forbidden,
     }}).exports;
     if (guest.claim_stack(slot) !== 1) throw new Error('worker stack claim failed');
@@ -38,6 +40,7 @@ function workerLoop({module, memory, slot}) {
             ++count;
         } catch (error) {
             // Prevent new queue claims even while the caller is still in Wasm.
+            Atomics.store(words, abort, 1);
             Atomics.store(words, nextFrame, page);
             // A trap leaves the instance unusable. Only its exact claim
             // can be failed. The caller might be waiting for another peer.
@@ -55,9 +58,9 @@ function workerLoop({module, memory, slot}) {
 
 if (!isMainThread) workerLoop(workerData);
 
-function start(peer, module, memory) {
+function start(peer, module, memory, grants) {
     const {slot} = peer;
-    const worker = peer.worker = new Worker(new URL(import.meta.url), {workerData: {module, memory, slot}});
+    const worker = peer.worker = new Worker(new URL(import.meta.url), {workerData: {module, memory, slot, grants}, trackUnmanagedFds: false});
     peer.threadId = worker.threadId;
     worker.on('error', error => { peer.error = error; });
     worker.on('message', report => {
@@ -79,10 +82,11 @@ async function shutdown(peer, words) {
         throw new Error('worker shutdown or completion report mismatch');
 }
 
-export async function execute(module, workers) {
+export async function execute(module, workers, grants) {
     if (!Number.isInteger(workers) || workers < 1 || workers > 8)
         throw new Error('expected 1 to 8 Direct Wasm workers');
-    const pages = workers + 1;
+    const [layout] = WebAssembly.Module.customSections(module, 'crank.worker.static-pages');
+    const pages = workers + 1 + (layout ? new DataView(layout).getUint32(0, true) : 0);
     const memory = new WebAssembly.Memory({initial: pages, maximum: pages, shared: true});
     const words = new Int32Array(memory.buffer);
     const peers = [];
@@ -94,7 +98,7 @@ export async function execute(module, workers) {
         for (let slot = first + 1; slot <= count; ++slot) {
             const peer = {slot, word: slot * (page / 4) + 1, count: 0, last: 0, reports: 0};
             peers.push(peer);
-            start(peer, module, memory);
+            start(peer, module, memory, grants);
         }
         // No ticket can be claimed until every new stack is ready.
         for (let i = first; i < count; ++i) {
@@ -161,16 +165,20 @@ export async function execute(module, workers) {
         }
     }
 
-    const guest = new WebAssembly.Instance(module, {env: {memory, begin_group, join_group}}).exports;
+    const guest = new WebAssembly.Instance(module, {env: {
+        ...fileImports(memory, grants, 0, () => Atomics.load(words, abort) !== 0),
+        memory, begin_group, join_group,
+    }}).exports;
     if (guest.claim_stack(0) !== 1 || Atomics.load(words, 1) !== workers)
         throw new Error('caller stack or worker count mismatch');
     try {
         const result = guest.uni_run();
-        if (!submissions || active) throw new Error('no completed parallel invocation');
+        if (!submissions || active) throw new Error('no parallel group executed');
         await Promise.all(peers.map(peer => shutdown(peer, words)));
         const threadIds = peers.map(peer => peer.threadId);
         return {result, submissions, threadIds};
     } catch (error) {
+        Atomics.store(words, abort, 1);
         Atomics.store(words, nextFrame, page);
         // Pending work loses its claim. A running peer can still write:
         // discard the entire invocation and await actual termination.

@@ -362,8 +362,8 @@ undo a write. No operation is replayed. See the
 
 #### Mix a stream transfer with file or compute tasks
 
-On hosted Linux and macOS, `--parallel-io` also accepts one direct
-stream transfer in a `join_all` scope with 2 to 32 adjacent spawns.
+On hosted Linux, macOS and Windows, `--parallel-io` accepts direct
+stream transfers in a `join_all` scope with 2 to 32 adjacent spawns.
 The other spawns may be the file operations above or tasks that
 ordinarily qualify for the pool and take only simple copied scalars
 or shared references. The compiler checks the loans of the entire
@@ -373,18 +373,22 @@ checks.
 Get `let executor = task.parallel(host)` before `net.take(move host)`.
 Use that executor in `task.scope(executor, task.Policy.join_all)`.
 Supported stream calls include `net.read`, `net.write`,
-`net.read_exact` and `net.write_all`. Use named mutable bindings for
-the connection and destinations, and a literal or a named byte slice
-for a write. The spawns must precede the scope's joins. An explicit
-join can handle a network error where the containing function uses a
-different error enum.
+`net.read_exact` and `net.write_all`. For simultaneous send and
+receive on the same connection, use `net.split` and spawn
+`net.read_half` and `net.write_half` on their respective bindings.
+Use named mutable bindings for the connection or halves and destinations.
+Pass a literal or a named byte slice for a write. The spawns must precede
+the scope's joins. An explicit join can handle a network error where the
+containing function uses a different error enum.
 
-The caller handles the stream while workers can finish independent
-file and compute work. The group retains every loan until all tasks
-finish. For example, a file can finish while a peer delays its reply,
-and the scope waits for that reply before proceeding to its joins.
+The caller handles the first stream transfer. Workers pick up file and
+compute work before the other direction of a split connection. A native group
+can contain one whole-connection transfer or one transfer per split direction.
+The group retains every
+loan until all tasks finish and publishes the results in spawn order.
 A disabled executor, failed file guard or unavailable pool selects
-source-order execution on the caller.
+source-order execution on the caller. A protocol used with these guards
+must be able to progress in source order or use bounded waits.
 
 Run the [mixed example](../../tests/support/parallel-mixed-io.crk)
 through `crank-stream` with `--backend native --network --parallel-io

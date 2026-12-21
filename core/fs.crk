@@ -227,3 +227,37 @@ export fn close(file: host.FileAccess) -> Error!void {
 export fn discard(file: host.FileAccess) {
     let ignored = host_file_close(host.file_handle(file))
 }
+
+pub error TransferError { include Error, include task.Error }
+
+/// Read at most into.len bytes. A worker host can end a wait at the token's deadline.
+export fn read_cancellable(file: mut host.FileAccess, into: mut []u8, cancel: task.Cancel) -> TransferError!usize {
+    if !host.file_can_read(file) { fail TransferError.NoReadRight }
+    try task.check(cancel)
+    let count = host_file_read_cancel(host.file_handle(file), mut into, cancel)
+    if count == -2 { fail TransferError.DeadlineExceeded }
+    if count == -3 { fail TransferError.Cancelled }
+    if count < 0 { fail TransferError.ReadFailed }
+    return count as usize
+}
+
+/// Read from position without moving the cursor.
+export fn read_at_cancellable(file: mut host.FileAccess, into: mut []u8, position: u64, cancel: task.Cancel) -> TransferError!usize {
+    if !host.file_can_read(file) { fail TransferError.NoReadRight }
+    try task.check(cancel)
+    let count = host_file_read_at_cancel(host.file_handle(file), mut into, position, cancel)
+    if count == -2 { fail TransferError.DeadlineExceeded }
+    if count == -3 { fail TransferError.Cancelled }
+    if count < 0 { fail TransferError.ReadFailed }
+    return count as usize
+}
+
+/// Write every byte or fail. An accepted prefix remains written on failure.
+export fn write_cancellable(file: mut host.FileAccess, data: []u8, cancel: task.Cancel) -> TransferError!void {
+    if !host.file_can_write(file) { fail TransferError.NoWriteRight }
+    try task.check(cancel)
+    let status = host_file_write_cancel(host.file_handle(file), data, cancel)
+    if status == -2 { fail TransferError.DeadlineExceeded }
+    if status == -3 { fail TransferError.Cancelled }
+    if status != 0 { fail TransferError.WriteFailed }
+}

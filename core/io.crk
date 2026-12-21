@@ -135,3 +135,27 @@ export fn copy_file_to_stream(file: mut host.FileAccess, output: ref host.Stream
     }
     return copied
 }
+
+pub error TransferError { include Error, include task.Error }
+
+/// Read at most into.len bytes, or return 0 at end of input.
+export fn read_cancellable(input: ref host.Stream, into: mut []u8, cancel: task.Cancel) -> TransferError!usize {
+    if !host.can_read(input) or host.stream_handle(input) != 0 { fail TransferError.NoInputRight }
+    try task.check(cancel)
+    let count = host_stdin_read_cancel(mut into, cancel)
+    if count == -2 { fail TransferError.DeadlineExceeded }
+    if count == -3 { fail TransferError.Cancelled }
+    if count < 0 { fail TransferError.InputFailed }
+    return count as usize
+}
+
+/// Write every byte or fail. An accepted prefix remains written on failure.
+export fn write_stream_cancellable(output: ref host.Stream, data: []u8, cancel: task.Cancel) -> TransferError!void {
+    let handle = host.stream_handle(output)
+    if !host.can_write(output) or (handle != 1 and handle != 2) { fail TransferError.NoOutputRight }
+    try task.check(cancel)
+    let status = host_stream_write_cancel(handle, data, cancel)
+    if status == -2 { fail TransferError.DeadlineExceeded }
+    if status == -3 { fail TransferError.Cancelled }
+    if status != 0 { fail TransferError.OutputFailed }
+}

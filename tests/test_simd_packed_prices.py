@@ -71,7 +71,7 @@ class PackedPriceTests(unittest.TestCase):
             with self.subTest(op=hex(sub)):
                 binary = isolated(uleb(sub) + bytes(immediate_size(sub)))
                 with self.assertRaises(ValueError):
-                    profile.instrument(binary)
+                    profile.instrument(binary, simd_model=None)
                 if sub in PRICED:
                     _, blocks, _ = profile.instrument(binary, simd_model=MODEL)
                     self.assertFalse(any('simd' in b or b['op_weight'] for b in blocks))
@@ -129,6 +129,6 @@ class PackedPriceTests(unittest.TestCase):
                 self.assertEqual(profile.totals(profile.whole_run(record))['op_weight'], extra)
                 if integer or floating:
                     with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
-                        profile.instrument(binary)
+                        profile.instrument(binary, simd_model=None)
                 else:
-                    self.assertEqual(profile.instrument(binary), profile.instrument(binary, simd_model=MODEL))
+                    self.assertEqual(profile.instrument(binary, simd_model=None), profile.instrument(binary, simd_model=MODEL))

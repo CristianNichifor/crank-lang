@@ -79,8 +79,10 @@ static void check(int enabled, int expected, int total) {
 }
 int main(void) {
     for (int i=1; i<=8; ++i) { ids[i].VolumeSerialNumber=1; ids[i].FileId.Identifier[15]=i; }
-    assert(!uni_task_files_distinct(files,1) && !uni_task_files_distinct(files,9));
-    assert(!lookups && uni_task_files_independent(1,8));
+    assert(!uni_task_files_distinct(files,0) && !uni_task_files_distinct(files,9));
+    assert(!lookups && uni_task_files_distinct(files,1) && lookups==1);
+    pipe_fd=1; assert(!uni_task_files_distinct(files,1)); pipe_fd=0;
+    assert(uni_task_files_independent(1,8));
     check(1,1,8); check(0,0,0);
     files[7]=1; check(1,0,0);
     files[7]=-1; check(1,0,0);

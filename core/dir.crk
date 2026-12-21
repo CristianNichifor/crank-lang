@@ -259,8 +259,12 @@ export fn entries(dir: ref host.DirectoryAccess, space: mut Allocator) -> fs.Err
     if is_working(dir) {
         let opened = try open_beneath(dir, "")
         defer discard(move opened)
-        return entries(opened, mut space)
+        return opened_entries(opened, mut space)
     }
+    return opened_entries(dir, mut space)
+}
+
+fn opened_entries(dir: ref host.DirectoryAccess, space: mut Allocator) -> fs.Error!Entries {
     let bytes = try listing(dir, mut space)
     mut total: usize = 0
     for byte in bytes { if byte == 0 { total += 1 } }

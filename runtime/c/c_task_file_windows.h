@@ -32,7 +32,7 @@ static inline int uni_task_win_disk_id(int file, FILE_ID_INFO *identity) {
 }
 
 static inline int uni_task_files_distinct(const int *files, unsigned count) {
-    if (count < 2 || count > UNI_TASK_FILE_LIMIT) return 0;
+    if (!count || count > UNI_TASK_FILE_LIMIT) return 0;
     for (unsigned i = 0; i < count; ++i) {
         if (files[i] < 0) return 0;
         for (unsigned j = 0; j < i; ++j)

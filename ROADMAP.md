@@ -18,7 +18,10 @@ hosted TCP grants, record calls and checked guard normalization.
 [#263](https://github.com/CristianNichifor/crank-lang/pull/263) added POSIX polling,
 WASI preconnected TCP, Windows ARM64 validation and additional proof checks.
 [#264](https://github.com/CristianNichifor/crank-lang/pull/264) added Windows IOCP peer scheduling,
-WASI guest TCP requests and slice proof validation. Nightly changes have separate tests.
+WASI guest TCP requests and slice proof validation.
+[#265](https://github.com/CristianNichifor/crank-lang/pull/265) merged the
+experimental Direct Wasm compute runner and further native platform work.
+The open #266 promotion and staged P0 changes have separate tests.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
 target. It leaves the rest of that prerequisite open.
@@ -38,12 +41,13 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #264, nightly additions and private experiments.
+features merged through #265, the open #266 promotion and staged P0 work.
 
-- [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
-  floating-point arithmetic and comparisons. Scalar execution remains the
-  default. The [Wasm price audit](tools/profiling/simd_pricing_probe/pricing.md)
-  covers 74 packed opcodes in the opt-in `simd-v1` profiler model.
+- [Native SIMD](docs/reference/simd-int.md) is enabled for hosted x86-64
+  and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported
+  operations. Use `--scalar` for portable lowering. The
+  [Wasm profiler](tools/profiling/simd_pricing_probe/pricing.md) defaults
+  to `simd-v2` and retains `simd-v1` for historical comparisons.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
   `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
   be bound to explicitly typed locals through their last use. Mutable
@@ -64,13 +68,14 @@ features merged through #264, nightly additions and private experiments.
   The [borrow checker](docs/reference/stored-views.md) can prove more slices
   disjoint using arithmetic on immutable bounds. Nightly also allows
   records to borrow from multiple disjoint mutable slice parameters.
-- [Wasm workers](docs/reference/wasm-workers.md) run compute groups with
-  up to eight Node workers alongside the caller. Nightly adds
-  `--wasm-backend direct` to `crank run-wasm-workers`. Clang remains the
-  default. Both runners accept integers, booleans, `f32`, `f64` and flat records of
-  those types. Shared atomic cells remain integer-only. On Linux and macOS, Clang Wasm workers can read
-  independently granted files. Direct Wasm workers remain compute-only.
-- Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
+- [Wasm workers](docs/reference/wasm-workers.md) run eligible groups with
+  up to eight Node workers alongside the caller. Clang remains the default.
+  #265 merged the experimental Direct Wasm compute runner. The open #266
+  promotion adds guarded Clang regular-file reads. Staged P0 adds checked
+  file and stream groups to both runners, including directory-derived file
+  metadata. Both accept scalar floats and flat records. Shared atomic
+  cells remain integer-only, and regular-file grants require Linux or macOS.
+- Hosted Linux, macOS and Windows builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
   eligible single-task reads from an exclusively held pipe. Nightly builds
@@ -79,8 +84,10 @@ features merged through #264, nightly additions and private experiments.
   [guarded write option](docs/design/threads-and-task-io.md#guarded-writes)
   requires stable files and independent storage budgets.
   `--parallel-io` schedules 2–32 independent reads, positioned reads,
-  writes and syncs together. The compiler reports eligible spawns in
-  `crank effects`. Arbitrary blocking calls still occupy a thread.
+  writes and syncs together. In staged P0, native `--parallel-io` also
+  schedules split TCP receive and send with independent files and compute.
+  The compiler reports eligible spawns in `crank effects`. Arbitrary
+  blocking calls still occupy a thread.
 - [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on
   POSIX and Windows submit bounded batches to a Crank export, cancel
   unclaimed jobs and join in input order.

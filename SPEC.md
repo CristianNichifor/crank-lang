@@ -267,11 +267,10 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 `reduce_min` and `reduce_max` follow the same extrema rules.
 `reduce_add` sums adjacent pairs before adding their sums.
 
-Default builds use scalar lane operations on all backends. Hosted native
-builds on x86-64 and AArch64 can select [`--native-simd`](docs/reference/simd-int.md#native-integer-simd)
+Hosted `--target native` builds on x86-64 and AArch64 use Clang vectors
 for integer vector wrapping addition, subtraction and multiplication,
 and for floating-point vector addition, subtraction, multiplication
-and division. The option also selects native floating-point `min`, `max`,
+and division. This mode also selects native floating-point `min`, `max`,
 `select_less`, `abs` and, on Clang with `__builtin_elementwise_sqrt`,
 `square_root`.
 Both integer and floating-point vectors support native
@@ -279,10 +278,16 @@ whole-vector equality and inequality, the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
 bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
 `simd_float.reduce_add` adds the two adjacent pairs in parallel before
-adding their sums. The option preserves the value representation and
-scalar lane semantics.
-Wasm SIMD emission remains experimental pending target coverage and
-review of instruction costs.
+adding their sums. Vector lowering preserves the value representation
+and scalar lane semantics.
+
+Hosted core builds with `--target wasm --wasm-backend direct` emit
+standard SIMD128 for supported integer, floating-point, and mask
+operations. If the module uses SIMD128, it advertises that requirement
+in `module.features.json` and the Wasm `target_features` section. `--scalar`
+selects scalar lowering in both build modes. Other targets and profiles,
+dual-target builds, WASI and component builds, C source emission, and the
+`crank run` and `crank test` commands keep scalar lowering.
 
 Array lengths and integer compile-time arguments accept literals, integer comptime
 parameters, addition, subtraction, and multiplication with a constant operand.
@@ -1901,6 +1906,18 @@ native builds are **P001**.
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
+
+- `net.split(move conn) -> net.Duplex` consumes a connection and gives
+  the two directions to separate affine `MustConsume` tokens. Destructure
+  the pair to use its `net.Reader` and `net.Writer`. A mutable loan of the
+  reader permits only `net.read_half`, and a mutable loan of the writer
+  permits only `net.write_half`. They follow the same count, empty-slice
+  and EOF rules as `net.read` and `net.write`. Tasks may borrow the two
+  directions independently. After the loans end, calling
+  `net.reunite(move reader, move writer) -> net.Connection` consumes both
+  tokens and recovers the connection without performing I/O. Only the
+  whole connection can be closed. The one-shot host grant prevents a
+  guest from holding halves from different connections at the same time.
 
 On POSIX and Windows, [ordered batches](docs/reference/net.md#ordered-batches) allow
 two to eight connections in the same guest. `net.batch(move system)`
@@ -4259,20 +4276,33 @@ workers. Clang Wasm is the default. `--wasm-backend direct` selects Direct
 Wasm. Both use shared memory and Wasm atomic instructions for
 `base:atomic` cell loads, stores, swaps, compare-exchanges and wrapping adds.
 Workers can receive and return plain, non-affine records whose fields
-are integers, floats or booleans. The command rejects allocation and nested
-groups. Ordinary Wasm builds remain sequential.
+are integers, floats or booleans. Workers reject nested groups and worker-side
+allocation. The caller has bounded storage for directory paths. Ordinary
+Wasm builds remain sequential.
 
-With explicit `--read-file PATH` grants, Clang Wasm on Linux and macOS also
-runs groups of two to eight adjacent, implicitly joined direct `fs.read` or
-`fs.read_at` spawns in a `task.parallel(host)` and `join_all` scope. File
-and output loans must be independent. Each exact path grants one open of a
-distinct stable regular file through `fs.open_path`. The Node runner pins
-read-only descriptors until worker teardown.
+On Linux and macOS, both Node runners support independent file reads,
+positioned reads, writes, syncs and metadata queries. Use `--read-file PATH`
+for one read-only open of a stable file. Use `--read-dir PATH` or
+`--write-dir PATH` for directory access. Open writable files through a
+writable directory grant. Path grants use exact host spellings and the
+host rejects duplicate preopened file identities. Before dispatch, the
+host checks that grouped file handles refer to distinct regular files.
+Groups must have independent loans and disjoint writable storage. The
+caller can list a granted directory with `dir.entries`, and directory
+operations retain the rights of their parent.
+
+`--stdin`, `--stdout` and `--stderr` grant individual streams. A group
+can combine one supported stream call with independent compute and file
+operations where the host supports their grants. `fs.read_cancellable`,
+`fs.read_at_cancellable`, `fs.write_cancellable`, `io.read_cancellable`
+and `io.write_stream_cancellable` check a captured `task.Cancel` before
+starting I/O. The [worker I/O contract](docs/reference/wasm-workers.md#cancellable-file-and-stream-operations)
+describes which waits support live deadlines. A completed prefix of a
+write is never rolled back.
 
 Clang excludes recursion. Direct supports guarded recursion on a separate
 64,512-byte stack per participant. The caller initializes fresh fixed shared
-memory once. Workers start on demand. Only the Clang read groups can pass
-exclusive file loans to workers.
+memory once. Workers start on demand.
 Cancellation tokens carry their value at spawn. Published work is never
 retried. After 65,535 submissions, later groups run on the caller. A worker
 trap, timeout or invalid completion fails the invocation. Its shared memory
@@ -4328,7 +4358,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   the bound depends on their order. The `module.so` of such a build stays loaded
   after `dlclose`, because its workers never end.
 - With `crank build --target native --threads N --parallel-io`, hosted
-  Linux and macOS builds may run groups of 2 to 32 independent file
+  Linux, macOS and Windows builds may run groups of 2 to 32 independent file
   operations together. A group can repeat or mix direct calls to the
   bundled `fs.read`, `fs.read_at`, `fs.write` and `fs.sync`. A complete
   `task.parallel(host)` scope must use `join_all`, adjacent spawns and
@@ -4350,7 +4380,7 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   in spawn order. No call is replayed or rolled back. See
   [parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io).
 - With `crank build --target native --threads N --parallel-file-reads`,
-  hosted Linux and macOS builds may run two to eight independent reads
+  hosted Linux, macOS and Windows builds may run two to eight independent reads
   together. The flag requires at least two threads and excludes
   `--memory-limit` and `--emit c`. It grants no permissions. The entire
   `join_all` scope must use `task.parallel(host)` and consist of two to eight
@@ -4365,16 +4395,22 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
-- On hosted Windows, the same `--parallel-file-reads` and `--parallel-io`
-  rules and bounds apply only to entire groups of direct `fs.read` calls.
-  Use exclusive, stable, synchronous local disk files opened in binary mode
-  and allow reordered access times. Windows compares the volume serial
-  number and full 128-bit file ID of every held file. Missing or uncertain
-  identity keeps the whole group on the caller. A scope containing
-  `fs.read_at` retains ordinary execution. Windows does not support
-  `--parallel-file-writes` or `--file-read-deadlines`.
+- On hosted Linux, macOS and Windows, native `--parallel-io` also accepts
+  [mixed groups](docs/design/threads-and-task-io.md) of adjacent direct
+  network operations, independent file operations and
+  eligible computation under `join_all`. Separate `net.Reader` and
+  `net.Writer` loans allow concurrent receive and send. The caller runs
+  the first network transfer. The pool queues file and compute tasks
+  before additional network transfers. The scope retains all loans until
+  completion. Failed admission keeps source order on the caller, so a
+  protocol must allow serial execution or provide bounded waits.
+- On hosted Windows, the file options require exclusive, stable, synchronous
+  local disk files opened in binary mode. Windows compares the volume
+  serial and full 128-bit file ID of each held file. Missing or uncertain
+  identity keeps the group on the caller. A positioned read preserves
+  the cursor. A synchronous disk read in progress can outlast its deadline.
 - With `crank build --target native --threads N --parallel-file-writes`,
-  hosted Linux and macOS builds may run two to eight independent literal
+  hosted Linux, macOS and Windows builds may run two to eight independent literal
   writes together. Use this option only with exclusive, stable ordinary
   files, independent storage and failure budgets, and no observation of
   inter-file order, including timestamps. In particular a shared quota

@@ -1,0 +1,38 @@
+import "core:host"
+import "core:fs"
+
+fn expired_token() -> task.Error!task.Cancel {
+    mut token = task.never_cancelled()
+    try task_scope timer = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(timer, time.test_clock(), time.from_nanos(0))
+        let cancel = task.cancel_token(timer)
+        token = cancel
+    }
+    return token
+}
+
+fn transfer(system: ref Host, left: mut host.FileAccess, right: mut host.FileAccess,
+    a: mut []u8, b: mut []u8, live: task.Cancel, expired: task.Cancel) -> fs.TransferError!void {
+    try task_scope group = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn group, fs.read_cancellable(mut left, mut a, live)
+        let second = try spawn group, fs.read_at_cancellable(mut right, mut b, 1, expired)
+    }
+}
+
+fn read_pair(system: ref Host) -> fs.TransferError!i32 {
+    mut left = try fs.open_path(system.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(system.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let live = task.never_cancelled()
+    let expired = try expired_token()
+    transfer(ref system, mut left, mut right, mut a, mut b, live, expired) catch |why| {
+        if why == fs.TransferError.DeadlineExceeded and a[0] == 65 and b[0] == 0 { return 42 }
+        return -1
+    }
+    return -2
+}
+
+fn main(system: Host) -> i32 { return read_pair(ref system) catch -3 }

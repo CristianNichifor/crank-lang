@@ -31,6 +31,14 @@ async function drain(peer) {
         throw new Error('worker report, claim or shutdown mismatch');
 }
 
+export function taskLaneCancelled(words) {
+    for (let slot = 0; slot < words.length; ++slot) {
+        const state = Atomics.load(words, slot) & 65535;
+        if (state === 3 || state === 5) return true;
+    }
+    return false;
+}
+
 export async function execute(module, threaded = true, workers = 1, grants) {
     if (!Number.isInteger(workers) || workers < 1 || workers > 8)
         throw new Error('expected 1 to 8 Wasm workers');
@@ -45,7 +53,7 @@ export async function execute(module, threaded = true, workers = 1, grants) {
     let workerError;
     const guest = new WebAssembly.Instance(module, {env: {
         memory,
-        ...fileImports(memory, grants),
+        ...fileImports(memory, grants, 0, () => taskLaneCancelled(words)),
         start_worker(selector, ticket) {
             const slot = selector - 1;
             const peer = peers[slot];
@@ -64,6 +72,7 @@ export async function execute(module, threaded = true, workers = 1, grants) {
             if (!threaded) return -1;
             if (!peer.worker) {
                 peer.worker = new Worker(new URL('wasm-task-worker.mjs', import.meta.url), {
+                    trackUnmanagedFds: false,
                     workerData: {module, memory, slot, grants, workerStackTop: peer.workerStackTop},
                 });
                 peer.threadId = peer.worker.threadId;
@@ -89,7 +98,10 @@ export async function execute(module, threaded = true, workers = 1, grants) {
         await Promise.all(active.map(drain));
         const report = {result, submissions, threadId: peers[0].threadId};
         if (workers > 1) report.threadIds = active.map(peer => peer.threadId);
-        if (grants) report.fileReadsByLane = Array.from(grants.reads);
+        if (grants) {
+            report.fileReadsByLane = Array.from(grants.reads);
+            if (grants.writes.some(Boolean)) report.fileWritesByLane = Array.from(grants.writes);
+        }
         return report;
     } catch (error) {
         // Retire all pending frames before reporting any trap. A peer can

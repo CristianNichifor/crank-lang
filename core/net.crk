@@ -18,6 +18,41 @@ pub error Error {
 pub type Connection { private access: host.NetworkAccess }
 impl cleanup.MustConsume for Connection {}
 
+/// An exclusive read capability for a split connection.
+pub type Reader { private access: host.NetworkReader }
+impl cleanup.MustConsume for Reader {}
+
+/// An exclusive write capability for a split connection.
+pub type Writer { private access: host.NetworkWriter }
+impl cleanup.MustConsume for Writer {}
+
+pub type Duplex { reader: Reader, writer: Writer }
+
+/// Consume the connection and grant each direction to a separate owner.
+export fn split(connection: Connection) -> Duplex {
+    let Connection { access } = move connection
+    let halves = host.split_network(move access)
+    let host.NetworkDuplex { reader, writer } = move halves
+    return Duplex { reader: Reader { access: move reader }, writer: Writer { access: move writer } }
+}
+
+/// Recover the connection after both directions finish.
+export fn reunite(reader: Reader, writer: Writer) -> Connection {
+    let Reader { access: input } = move reader
+    let Writer { access: output } = move writer
+    return Connection { access: host.reunite_network(move input, move output) }
+}
+
+/// Read from the read half. Zero on nonempty input means EOF.
+export fn read_half(reader: mut Reader, into: mut []u8) -> Error!usize {
+    return read_bytes(mut into)
+}
+
+/// Write once to the write half, returning the accepted byte count.
+export fn write_half(writer: mut Writer, data: []u8) -> Error!usize {
+    return write_bytes(data)
+}
+
 /// Consume the host and claim its single preconnected stream.
 export fn take(system: host.Host) -> Error!Connection {
     return claim(move system, host_net_take(), 0)
@@ -77,6 +112,10 @@ fn negotiate(connection: mut Connection, operation: u8, local: net_address.Endpo
 
 /// Read at most into.len bytes. A zero result on nonempty input means EOF.
 export fn read(connection: mut Connection, into: mut []u8) -> Error!usize {
+    return read_bytes(mut into)
+}
+
+fn read_bytes(into: mut []u8) -> Error!usize {
     if into.len == 0 { return 0 }
     let count = host_net_read(mut into)
     if count < 0 { fail Error.ReadFailed }
@@ -85,6 +124,10 @@ export fn read(connection: mut Connection, into: mut []u8) -> Error!usize {
 
 /// Write once. The caller retains responsibility for any unsent suffix.
 export fn write(connection: mut Connection, data: []u8) -> Error!usize {
+    return write_bytes(data)
+}
+
+fn write_bytes(data: []u8) -> Error!usize {
     if data.len == 0 { return 0 }
     let count = host_net_write(data)
     if count <= 0 { fail Error.WriteFailed }

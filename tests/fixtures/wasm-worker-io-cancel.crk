@@ -1,0 +1,42 @@
+import "core:host"
+import "core:io"
+
+fn deadline(system: ref Host) -> task.Error!task.Cancel {
+    mut token = task.never_cancelled()
+    try task_scope timer = task.scope(task.sequential(), task.Policy.join_all) {
+        time.cancel_after(timer, time.monotonic(system), time.from_millis(750))
+        let cancel = task.cancel_token(timer)
+        token = cancel
+    }
+    return token
+}
+
+fn compute(n: i32) -> i32 {
+    mut total: i32 = 0
+    mut i: i32 = 0
+    while i < n {
+        total += i
+        i += 1
+    }
+    return total
+}
+
+fn read_group(system: ref Host, input: ref host.Stream, token: task.Cancel, into: mut []u8) -> io.TransferError!void {
+    try task_scope group = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn group, compute(40)
+        let second = try spawn group, io.read_cancellable(input, mut into, token)
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut data = [1]u8 { 0 }
+    let token = deadline(ref system) catch return -3
+    read_group(ref system, system.stdin, token, mut data) catch |why| {
+        if why != io.TransferError.DeadlineExceeded or data[0] != 0 { return -1 }
+        io.write_stream(system.stderr, view("expired\n")) catch return -4
+        let count = io.read(system.stdin, mut data) catch return -5
+        if count == 1 and data[0] == 'x' { return 42 }
+        return -6
+    }
+    return -2
+}

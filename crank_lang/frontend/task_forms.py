@@ -423,6 +423,7 @@ class _Rewriter:
             raise Fault("E110", f"Cancel token {statement.value!r} is read-only", statement.token,
                         "Bind it with let; task.request_cancel(scope) is how a scope is cancelled.")
         statement.children[0] = self.token_value(scope, statement.token)
+        statement.attrs["task_cancel_token"] = True
         scope.tokens.append((statement.value, statement))
 
     def helper(self, name, params, result, body):
@@ -595,6 +596,7 @@ class _Rewriter:
         return Node("if", token, children=[Node("literal", token, True)], attrs={
             "body": [*executor, *flag, *body, *joins], "else": [], "match_scope": True,
             "task_join_all": not scope.fail_fast and not scope.requests and not scope.observed,
+            "task_worker_deadline": scope.deadline is not None and not scope.fail_fast and not scope.requests,
         })
 
     def clock(self, token, value):
@@ -751,6 +753,8 @@ class _Rewriter:
         for name, token_bind in scope.tokens:
             token_bind.attrs["mutable"] = True
             follow.append(Node("assign", token, "=", [Node("name", token, name), self.token_value(scope, token)], {"task_follow_up": True}))
+        for node in (first, *follow):
+            node.attrs["task_deadline_setup"] = True
         return first, follow
 
     def expired(self, scope, token, names=None):
@@ -763,6 +767,8 @@ class _Rewriter:
         for name, token_bind in scope.tokens:
             token_bind.attrs["mutable"] = True
             update.append(Node("assign", token, "=", [Node("name", token, name), self.token_value(scope, token)], {"task_follow_up": True}))
+        for node in update:
+            node.attrs["task_deadline_refresh"] = True
         return update
 
     def deadline_gate(self, target, scope):
@@ -775,8 +781,10 @@ class _Rewriter:
         if key not in self.wrappers:
             name = lambda text: Node("name", token, text)
             params = [Node("param", p.token, p.value, attrs=dict(p.attrs)) for p in inner.attrs["params"]]
-            arguments = [Node("prefix", token, "mut" if p.attrs["mutable"] else "move", [name(p.value)])
-                         if p.attrs["mutable"] or _owned(p.attrs["type"]) else name(p.value) for p in params]
+            arguments = [name(p.value) if p.attrs.get("readonly") or
+                         not (p.attrs["mutable"] or _owned(p.attrs["type"])) else
+                         Node("prefix", token, "mut" if p.attrs["mutable"] else "move", [name(p.value)])
+                         for p in params]
             result = inner.attrs["return"]
             value_type = result.elem if result.name == "error" else result
             call = Node("call", token, children=[name(inner.value), *arguments])
@@ -789,7 +797,8 @@ class _Rewriter:
                 body += [Node("bind", token, _VALUE, [call], {"mutable": False, "type": None}), Node("return", token, children=[_result(token, value_type)])]
             params.insert(0, Node("param", token, "__task_expired", attrs={"type": BOOL, "mutable": False, "comptime": False}))
             self.wrappers[key] = Node("fn", token, f"__task_spawn_deadline_{inner.value}", body,
-                                      {"params": params, "return": Ty("error", value_type, error), "using": None, "constraints": []})
+                                      {"params": params, "return": Ty("error", value_type, error), "using": None,
+                                       "constraints": [], "task_deadline_target": inner.value})
         return Node("call", token, children=[Node("name", token, self.wrappers[key].value), Node("name", token, scope.deadline[2]), *target.children[1:]])
 
     def check_exits(self, body, loops):

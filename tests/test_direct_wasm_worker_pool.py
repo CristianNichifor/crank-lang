@@ -13,6 +13,7 @@ from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
 from crank_lang.backends.direct_wasm.wasm_worker_pool import TaskEmitter
 from crank_lang.backends.shared.resource_profile import verify_wasm_memory
 from crank_lang.frontend.modules import compile_path
+from crank_lang.ir.ir import lower
 from tools.checks.wasm_thread_probe import direct_pool
 from tools.checks.wasm_thread_probe.test_program import MULTI, PROGRAM
 from tools.profiling import wasm_instruction_profile as profile
@@ -57,6 +58,22 @@ class DirectTaskValidation(unittest.TestCase):
                 binary, slots = wasm_worker_pool.build(checker(source), workers=8)
                 self.assertEqual(slots, expected)
                 self.assertEqual(binary, direct_pool.build(source, expected))
+
+    def test_repeat_emission_preserves_unreachable_task_functions(self):
+        source = MULTI.split('fn check(')[0] + '''
+fn main(host: Host) -> i32 { return weighted(task.parallel(host), 2) catch -1 }
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'repeat.crk'
+            path.write_text(source)
+            ir = lower(checker(path))
+            functions, task_functions = dict(ir.functions), set(ir.task_functions)
+            self.assertIn('compute', task_functions)
+            first = wasm_worker_pool.build(ir, io=True)
+            self.assertEqual(wasm_worker_pool.build(ir, io=True), first)
+            self.assertEqual(ir.functions, functions)
+            self.assertEqual(ir.task_functions, task_functions)
+            self.assertFalse(hasattr(ir, 'include_tests'))
 
     def test_failed_or_silent_launch_is_terminal(self):
         for code, reason in [(1, 'lost worker'), (0, 'missing Direct Wasm worker report')]:

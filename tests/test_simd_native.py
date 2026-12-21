@@ -204,7 +204,7 @@ fn main() {
                 options = dict(zip(switches, enabled)) if seen else {}
                 operations = sum(count for flag, (_, count) in zip(enabled, switches.values()) if flag)
                 _, manifest = build(checker, output, target="native", native_artifact="static",
-                                    optimize=True, **options)
+                                    optimize=True, native_simd=False, **options)
                 source = (output / "module.c").read_text()
                 self.assertEqual(source.count("vector_size(16)"), operations)
                 facts = json.loads((output / "build.json").read_text())

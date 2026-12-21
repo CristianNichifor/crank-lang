@@ -43,6 +43,14 @@ IMPORTS = {
     "args": (("i32", "i32"), "i32"),
     "env": (("i32", "i32", "i32", "i32"), "i32"),
 }
+CANCEL_IMPORTS = {
+    "host_file_read_cancel": ("file_read_cancel", "file_read", ("i32", "i32", "i32", "i64")),
+    "host_file_read_at_cancel": ("file_read_at_cancel", "file_read_at", ("i32", "i32", "i32", "i64", "i64")),
+    "host_file_write_cancel": ("file_write_cancel", "file_write", ("i32", "i32", "i32", "i64")),
+    "host_stdin_read_cancel": ("read_cancel", "read", ("i32", "i32", "i64")),
+    "host_stream_write_cancel": ("stream_write_cancel", None, ("i32", "i32", "i32", "i64")),
+}
+IMPORTS.update({name: (params, "i32") for name, _, params in CANCEL_IMPORTS.values()})
 OS_QUERIES = {"os.args": "args", "os.env": "env"}
 # The env import behind each handle primitive of core.fs, core.dir, core.io and core.net.
 FILE_IMPORTS = {
@@ -122,6 +130,14 @@ def install_io_imports(backend):
             needed.add("wall_ns")
         elif name == "__time_sleep_ns":
             needed.add("sleep_ns")
+        elif name in CANCEL_IMPORTS:
+            interruptible, ordinary, _ = CANCEL_IMPORTS[name]
+            if getattr(backend, "worker_io", False):
+                needed.add(interruptible)
+            elif ordinary is not None:
+                needed.add(ordinary)
+            else:
+                needed.update(("write_bytes", "write_error"))
         elif name in FILE_IMPORTS:
             needed.add(FILE_IMPORTS[name])
         elif name in {"write_stdout", "write_stderr"}:
@@ -497,6 +513,35 @@ def allocator_token(emitter, target):
     return emitter.capture(emitter.place(target.children[0]) + load(Ty("u64")), Ty("u64"))
 
 
+def emit_cancel(emitter, name, args):
+    imports = emitter.backend.io_imports
+    requested, ordinary, _ = CANCEL_IMPORTS[name]
+    values, token = args[:-1], args[-1]
+    if name == "host_stdin_read_cancel":
+        code, destination = emit_into(emitter, values[0].children[0])
+        operands = destination
+    else:
+        code, handle = emitter.capture(emitter.expr(values[0]), Ty("i32"))
+        if name in {"host_file_read_cancel", "host_file_read_at_cancel"}:
+            part, data = emit_into(emitter, values[1].children[0])
+        else:
+            part, data = emit_bytes(emitter, values[1])
+        code += part
+        operands = local_get(handle) + data
+        if name == "host_file_read_at_cancel":
+            operands += emitter.expr(values[2])
+    if requested in imports:
+        return code + operands + emitter.expr(token) + call(imports[requested])
+    # Evaluate the token in source order even when the ordinary host cannot
+    # interrupt a syscall. The bundled wrapper already checked the token.
+    if ordinary is not None:
+        return code + operands + emitter.expr(token) + OP["drop"] + call(imports[ordinary])
+    return (code + emitter.expr(token) + OP["drop"] + local_get(handle) + const(2, "i32")
+            + OP["i32.eq"] + OP["if"] + bytes([0x7f])
+            + data + call(imports["write_error"]) + OP["else"]
+            + data + call(imports["write_bytes"]) + OP["end"])
+
+
 def emit_file(emitter, name, args):
     """One handle primitive: its env import, whose i32 status is the value."""
     request = call(emitter.backend.io_imports[FILE_IMPORTS[name]])
@@ -594,6 +639,8 @@ def emit_io(emitter, node, into=None):
             code += local_get(slot) + call(backend.printers[arg.attrs["resolved"]])
         return code + text_write(backend, "\n", node)
 
+    if name in CANCEL_IMPORTS:
+        return emit_cancel(emitter, name, args)
     if name in HOST_FILE_INTRINSICS:
         return emit_file(emitter, name, args)
     ty = node.attrs["resolved"]

@@ -153,7 +153,7 @@ class PricingProbeTests(unittest.TestCase):
         self.assertIsNot(review.OP_WEIGHTS, original)
         review.instrument(binary)
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-            probe.profile.instrument(binary)
+            probe.profile.instrument(binary, simd_model=None)
         del prices[0x8e]
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction 0xfd 0x8e'):
             dynamic.candidate_profiler(prices).instrument(binary)
@@ -174,7 +174,7 @@ class PricingProbeTests(unittest.TestCase):
             dynamic.measure(review, binary)
         self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-            probe.profile.instrument(binary)
+            probe.profile.instrument(binary, simd_model=None)
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_division_prices_follow_executed_branch(self):
@@ -193,7 +193,7 @@ class PricingProbeTests(unittest.TestCase):
             dynamic.measure_divisions(review, binary)
         self.assertEqual(probe.profile.OP_WEIGHTS, snapshot)
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-            probe.profile.instrument(binary)
+            probe.profile.instrument(binary, simd_model=None)
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_division_probe_checks_classes_even_when_costs_match(self):
@@ -219,7 +219,7 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual([r['raw'] for r in rows], [r['weighted'] for r in rows])
         self.assertGreater(rows[2]['raw'], rows[1]['raw'])
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-            probe.profile.instrument(binary)
+            probe.profile.instrument(binary, simd_model=None)
 
     @unittest.skipUnless(shutil.which('node'), 'requires Node')
     def test_checksum_attribution_detects_missing_unit_price_opcode(self):
@@ -240,7 +240,7 @@ class PricingProbeTests(unittest.TestCase):
             dynamic.measure_checksum(review, binary, partial, prices)
         self.assertEqual(review.OP_WEIGHTS, original)
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-            probe.profile.instrument(binary)
+            probe.profile.instrument(binary, simd_model=None)
 
     def test_direct_simd_debug_names_precede_llvm_target_features(self):
         from crank_lang.backends.direct_wasm.direct_wasm import build
@@ -335,7 +335,7 @@ class PricingProbeTests(unittest.TestCase):
         self.assertEqual(review.OP_WEIGHTS, weights)
         self.assertEqual(probe.profile.OP_WEIGHTS, production)
         with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-            probe.profile.instrument(vector.read_bytes())
+            probe.profile.instrument(vector.read_bytes(), simd_model=None)
         for key in ('0x15 i8x16.extract_lane_s', '0x18 i16x8.extract_lane_s'):
             self.assertEqual(on['opcodes'][key]['explicit'], 1)
         for key in ('0x1f f32x4.extract_lane', '0x21 f64x2.extract_lane'):

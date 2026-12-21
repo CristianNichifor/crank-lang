@@ -1,0 +1,52 @@
+import "core:dir"
+import "core:fs"
+import "core:path"
+import "core:host" as core_host
+
+error Error { include task.Error, include fs.Error, include path.Error }
+
+fn populate(host: ref Host, folder: ref core_host.DirectoryAccess, first: ref path.Path, scratch: ref path.Path) -> Error!void {
+    mut left = try dir.create_new(folder, first)
+    defer fs.discard(move left)
+    mut right = try dir.create_new(folder, scratch)
+    defer fs.discard(move right)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let left_task = try spawn tasks, fs.write(mut left, view("directory payload"))
+        let right_task = try spawn tasks, fs.write(mut right, view("scratch"))
+    }
+}
+
+fn check_tree(host: ref Host) -> Error!i32 {
+    let output = try dir.open_path(host.anywhere, "output")
+    defer dir.discard(move output)
+    mut heap = system_allocator()
+    let folder_name = try path.parse(mut heap, "nested")
+    let first = try path.parse(mut heap, "first")
+    let final = try path.parse(mut heap, "final")
+    let scratch = try path.parse(mut heap, "scratch")
+    let link = try path.parse(mut heap, "link")
+
+    try dir.create_dir(ref output, ref folder_name)
+    let folder = try dir.open_dir(ref output, ref folder_name)
+    defer dir.discard(move folder)
+    try populate(host, ref folder, ref first, ref scratch)
+    try dir.rename(ref folder, ref first, ref final)
+    try dir.delete_file(ref folder, ref scratch)
+    try dir.create_dir(ref folder, ref scratch)
+    try dir.delete_dir(ref folder, ref scratch)
+
+    mut file = try dir.open_read(ref folder, ref final)
+    defer fs.discard(move file)
+    mut check = [17]u8 { repeat 0 }
+    let count = try fs.read(mut file, mut check)
+    if count != 17 or check[0] != 'd' or check[16] != 'd' { return -3 }
+
+    let escaped = dir.open_read(ref output, ref link) catch |why| {
+        if why != fs.Error.SymbolicLink { return -4 }
+        return 23
+    }
+    fs.discard(move escaped)
+    return -5
+}
+
+fn main(host: Host) -> i32 { return check_tree(ref host) catch -1 }

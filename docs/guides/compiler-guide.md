@@ -852,7 +852,7 @@ This command supports Direct Wasm and Clang Wasm through Wasmtime.
 | Inspect effects before selecting a task executor | `./crank effects tests/fixtures/task-file-read-branches.crk --target native` |
 | Use eligible native read pairs with stable files | [`--threads 2 --parallel-file-reads`](../design/threads-and-task-io.md#t3a-guarded-read-pairs) |
 | Bound a wait on an exclusively held FIFO | [`--file-read-deadlines`](../design/threads-and-task-io.md#file-read-deadlines) for one task or add `--threads 2 --parallel-file-reads` for an eligible group |
-| Request packed operations on x86-64 or AArch64 | [`--native-simd`](../reference/simd-int.md#native-integer-simd) |
+| Select portable scalar lowering | [`--scalar`](../reference/simd-int.md#native-integer-simd) |
 | Use shared Wasm memory for eligible compute tasks | [`run-wasm-workers`](../reference/wasm-workers.md), experimental Clang Wasm and Node only |
 
 [Borrowed trait views](../reference/borrowed-dispatch.md) work on all four

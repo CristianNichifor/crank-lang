@@ -500,8 +500,9 @@ static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned
     uni_run_task(tasks[0]);
     for (unsigned i = 1 + queued; i < n; i++) uni_run_task(tasks[i]);
     if (!queued) return;
-    /* Take back one unstarted task at a time, last queued first (workers pop from the head): a
-       short first task must not let the caller claim the whole batch before a worker wakes. */
+    /* Reclaim ordinary groups from the tail so workers get a chance to start.
+       Mixed groups reclaim from the head, keeping finite work ahead of
+       additional blocking transfers even after the caller's first transfer. */
     /* State only advances from queued to running to done, so no claimed
        task needs a second look until the final wait for worker completion. */
     unsigned remaining = queued;
@@ -510,7 +511,8 @@ static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned
         UNI_POOL_LOCK();
         if (finished) finished->state = 2;
         while (remaining) {
-            unsigned i = remaining--;
+            unsigned i = tasks == source ? remaining : 1 + queued - remaining;
+            remaining--;
             if (tasks[i]->state) continue;
             /* A queued task cannot move. Popping or reclaiming its slot
                changes its state under this same lock before any reuse. */
@@ -848,9 +850,18 @@ static __attribute__((unused)) void *uni_allocate(uni_u64 bytes) {
     if (b && b->size == bytes) uni_free_recent = b->next;
     else if (b || bytes <= uni_free_bound) b = uni_free_take((uni_u32)bytes);
     if (b) { b->next=0; b->free=0; ++uni_live_allocations; return b+1; }
+#ifdef UNI_WASM_TASKS
+    /* Page one is shared with the join words. All eight peer stacks fit
+       in pages two and three. Only the owner may use this allocator. */
+    if (!uni_heap_end) uni_heap_end = 65600;
+#else
     if (!uni_heap_end) uni_heap_end = ((uni_u64)(unsigned long)&__heap_base + 15) & ~15ULL;
+#endif
     uni_u64 end = uni_heap_end + sizeof(uni_block) + bytes;
     if (end > 0xffffffffULL) return 0;
+#ifdef UNI_WASM_TASKS
+    if (end > 131072) return 0;
+#endif
     uni_u64 current = (uni_u64)__builtin_wasm_memory_size(0) * 65536ULL;
     if (end > current && __builtin_wasm_memory_grow(0, (end-current+65535)/65536) == (__SIZE_TYPE__)-1) return 0;
     uni_block *block = (uni_block *)(unsigned long)uni_heap_end;
@@ -946,6 +957,32 @@ static __attribute__((unused)) int uni_output(const uni_u8 *data, uni_u32 count)
 static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 count) {
     if ((count && fwrite(data,1,count,stderr)!=count) || fflush(stderr)) return -1;
     return 0;
+}
+#endif
+/* Checked by the guest before dispatch. Worker imports can also end a host wait. */
+#ifdef UNI_WASM_TASKS
+__attribute__((import_module("env"), import_name("file_read_cancel")))
+extern int uni_file_read_cancel(uni_i32, uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("file_read_at_cancel")))
+extern int uni_file_read_at_cancel(uni_i32, uni_u8 *, uni_u32, uni_u64, uni_i64);
+__attribute__((import_module("env"), import_name("file_write_cancel")))
+extern int uni_file_write_cancel(uni_i32, const uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("read_cancel")))
+extern int uni_stdin_read_cancel(uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("stream_write_cancel")))
+extern int uni_stream_write_cancel(uni_i32, const uni_u8 *, uni_u32, uni_i64);
+#else
+#define uni_file_read_cancel(fd,p,n,cancel) uni_file_read_some(fd,p,n)
+#define uni_file_read_at_cancel(fd,p,n,at,cancel) uni_file_read_at(fd,p,n,at)
+#define uni_file_write_cancel(fd,p,n,cancel) uni_file_output(fd,p,n)
+#define uni_stdin_read_cancel(p,n,cancel) uni_input(p,n)
+static __attribute__((unused)) int uni_stream_write_cancel(
+    uni_i32 fd, const uni_u8 *data, uni_u32 count, uni_i64 cancel
+) {
+    (void)cancel;
+    if (fd == 1) return uni_output(data, count);
+    if (fd == 2) return uni_error_output(data, count);
+    return -1;
 }
 #endif
 /* time.now of a monotonic clock: nanoseconds from an unspecified origin. */

@@ -179,3 +179,20 @@ pub(package) fn take_network(system: Host) -> NetworkAccess {
     return NetworkAccess { handle: 1 }
 }
 pub(package) fn network_handle(access: ref NetworkAccess) -> i32 { return access.handle }
+
+// Only the read token stores the close handle. A write token carries the
+// separate write permission, and reunion requires consuming both tokens.
+pub(package) type NetworkReader { private handle: i32 }
+pub(package) type NetworkWriter { private granted: bool }
+pub(package) type NetworkDuplex { reader: NetworkReader, writer: NetworkWriter }
+
+pub(package) fn split_network(access: NetworkAccess) -> NetworkDuplex {
+    return NetworkDuplex {
+        reader: NetworkReader { handle: access.handle },
+        writer: NetworkWriter { granted: true },
+    }
+}
+
+pub(package) fn reunite_network(reader: NetworkReader, writer: NetworkWriter) -> NetworkAccess {
+    return NetworkAccess { handle: reader.handle }
+}
