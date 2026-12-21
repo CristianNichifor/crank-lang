@@ -84,9 +84,10 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
 - [Wasm workers](docs/reference/wasm-workers.md) run eligible groups with
   up to eight Node workers alongside the caller. Clang remains the default.
   Both accept granted file and stream groups, scalar floats and flat records.
-  Shared atomic cells remain integer-only. #268 adds Windows regular-file
-  reads to the Linux and macOS support in #267. Directory grants require
-  Linux or macOS.
+  Shared cells support integers, booleans and [floating-point bit patterns](tests/pass/atomic-float.crk).
+  Directory grants require a held directory on Linux or a trusted Node
+  adapter on macOS and Windows. [Guest TCP requests](docs/reference/wasm-workers.md#guest-tcp-requests)
+  support an exact dial or accept and ordered batches on both runners.
 - Hosted Linux, macOS and Windows builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
@@ -98,6 +99,9 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   `--parallel-io` schedules 2–32 independent reads, positioned reads,
   writes and syncs together. Since #267, native `--parallel-io` also
   schedules split TCP receive and send with independent files and compute.
+  On native builds, [independent socket grants](docs/reference/net.md)
+  can suspend a single read or write as well as an exact transfer. The
+  Darwin adapter still needs validation on a live macOS runner.
   The compiler reports eligible spawns in `crank effects`. Arbitrary
   blocking calls still occupy a thread.
 - [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on

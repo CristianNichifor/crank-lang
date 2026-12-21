@@ -22,11 +22,11 @@ for the scope of each criterion.
 | --- | --- | --- | --- |
 | [File tasks](../reference/function-effects.md) | Guarded pairs and separate single-read deadlines | Groups of two to eight independent reads | Opt-in on hosted Linux and macOS native builds. Writes stay sequential. |
 | [Channels](../reference/sync.md) | Integer and boolean messages | Four-field `sync.Record` messages | One sender and one receiver. Each field must be an integer or boolean. |
-| [TCP](../reference/net.md) | A preconnected stream and exact transfers with progress counters | POSIX guest requests for one dial or accept | Exact launcher grants on the interpreter and native only. No DNS or reusable listener. |
+| [TCP](../reference/net.md) | A preconnected stream and exact transfers with progress counters | POSIX guest requests for one dial or accept | Exact launcher grants also cover ordered guest requests on both Node worker runners. No DNS or reusable listener. |
 | [Process capture](../reference/process.md) | Per-stream retention limits | Direct-child wait budget with `run_timeout` | Descendants may survive. The wait budget excludes setup and cleanup. Temporary files can grow without bound in #259. |
 | [Traits](../reference/borrowed-dispatch.md) | Shared and exclusive borrowed dispatch, scalar argument expressions | [Field-derived ordering](../../tests/pass/traits-derived-order.crk) for concrete records and enums | `Ordered` requires `Equal`. Exclusive trait views can span calls in a local binding and cannot escape. |
 | [Borrowing](../reference/stored-views.md) | Checked disjoint subslices | More disjoint ranges using checked arithmetic on immutable bounds | Every conflicting pair needs a proof. Runtime arithmetic and slice checks remain. |
-| [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) (private in #259) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Neither runner schedules I/O. |
+| [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) (private in #259) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Both runners accept explicitly granted I/O groups. |
 | [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) | Scalar parameters and fields of shared flat records | Nested record layouts, frame records and selected stable aliases | Local views and aliases into resizable buffers can be omitted. |
 | [SIMD](../reference/simd-int.md) | Default lowering on hosted native x86-64 and AArch64 and hosted core Direct Wasm | Native arithmetic checks and a [Wasm instruction price audit](../../tools/profiling/simd_pricing_probe/pricing.md) | `--scalar` selects portable lowering. |
 
@@ -96,7 +96,7 @@ tests and the exclusions below.
 | Operation | Supported path and evidence boundary |
 | --- | --- |
 | Scoped team execution | Native builds with the thread option and the two opt-in Node worker runners can use workers. Interpreter and ordinary Wasm use sequential task execution. Browser and WASI hosts have no worker interface for these runners. Shared-memory refusal is tested in Node. The Windows ARM64 job covers only the C-host team SDK probe. It does not execute the language-facing team fixture, either Node runner, the ordered result tests, or other ARM64 platform suites. |
-| Independent TCP grant suspension | Eligible direct exact transfers can release native execution slots on Linux and Windows. The macOS adapter uses the same POSIX polling path as Linux. Live macOS validation is pending. General blocking calls and Wasm tasks cannot use this scheduler. The [grant suite](../../tests/test_net_grants.py) exercises ready siblings, cancellation and full-output backpressure. Windows ARM64 IOCP is outside the team probe. |
+| Independent TCP grant suspension | Eligible single reads, writes and exact transfers can release native execution slots on Linux and Windows. The macOS adapter uses the same POSIX polling path as Linux. Live macOS validation is pending. General blocking calls and Wasm tasks cannot use this scheduler. The [grant suite](../../tests/test_net_grants.py) exercises ready siblings, cancellation and full-output backpressure. Windows ARM64 IOCP is outside the team probe. |
 | Held directory grants and writes in Node workers | Linux uses descriptor-relative traversal. macOS and Windows require their platform's [trusted Node addon](../../HOST-ABI.md#node-directory-support-on-macos-and-windows) for held directory operations. Directory mutations run on the caller. Windows directory sync returns `SyncUnsupported`. The Windows x64 full run builds the addon for a targeted suite. The [grant tests](../../tests/test_worker_grant_parity.py) enable the Linux and Windows-addon write and traversal cases, but those specific cases skip macOS. Obtain equivalent macOS live evidence before crediting those operations. |
 | Cancellable file and stream I/O in Node workers | Live stream waits require supported pipe handles. Windows input requires an exclusive reader and output needs a byte pipe whose mode can be restored. An in-progress synchronous file call can outlast its deadline. The [file deadline tests](../../tests/test_wasm_worker_io_cancel.py) skip their two regular-file expiry cases on Windows, including x64. These skips leave a Windows validation gap for those paths. |
 | TCP in Node worker programs | Both emitters support one preconnected session, one exact guest dial or accept, or an ordered batch of two to eight endpoints. [Guest request tests](../../tests/test_wasm_net.py) run both directions. Setup and batch operations stay on the caller. Independent simultaneous sockets are unavailable. The [network suite](../../tests/test_wasm_worker_network.py) exercises a stalled transfer beside a file read, cancellation and resumption. Its separate duplicate-instance pipe test uses inherited POSIX descriptors and skips Windows. The ARM64 SDK probe provides no evidence for Windows Node networking. |
@@ -200,8 +200,8 @@ run reports for the tested subsets.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
   mutable slice parameters when the checker proves disjointness.
 - [Block channels](../reference/sync.md#fixed-width-blocks) copy a fixed
-  number of integers or booleans per message. Scalar, record and block rings
-  support one to eight senders and one receiver.
+  number of integers, floats or booleans per message. Scalar, record and block rings
+  support one to eight senders and one to eight receivers.
   A contended operation returns `Busy`. [Ordered map removal](../reference/map.md#removal) preserves
   iteration order. [UTF-8 validation](../reference/utf8.md#validate-a-stream-and-count-scalar-values) tracks byte
   offsets across chunk boundaries.
@@ -255,7 +255,7 @@ run reports for the tested subsets.
   default. Both runners require trusted programs and Node. Both accept
   floating-point scalars and fields of flat records. The
   [mixed-precision example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
-  checks both widths. Atomics remain integer-only. Ordinary Wasm builds stay sequential.
+  checks both widths. Floating atomic operations compare IEEE bit patterns. Ordinary Wasm builds stay sequential.
 - [Grouped read deadlines](../design/threads-and-task-io.md#file-read-deadlines)
   combine `--parallel-file-reads --threads 2 --file-read-deadlines` on
   hosted Linux and macOS native builds. An alias or FIFO keeps the whole
