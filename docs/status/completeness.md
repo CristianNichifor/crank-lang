@@ -89,7 +89,7 @@ Done: A1-A5, A7, A8, B1, B2, B3, B6, C2-C6, D1 (dense map, #181), D5, D7.
 The original exits for B4, C1, C8 and D6 are met (F7, F12, F14, F15).
 Further debugging, stream support, interop and concurrent I/O remain in the phase map.
 Started: C7 (clock and deterministic random), D2 (range proof), D4.
-A6, B5 and D3 remain open. Section 1 has the evidence.
+Nightly covers explicit A6 traces and B5 fresh hosted arena transfers and boxes. D3 remains open.
 Remaining performance optimization in lane D (D1–D4) is deferred to phase A,
 after portability. The test runner, task and diagnostic work in D5–D7 remains
 feature work. Existing benchmarks and count gates apply to every slice.
@@ -103,7 +103,7 @@ feature work. Existing benchmarks and count gates apply to every slice.
 | A3 | Comptime argument inference | none | `feat/generics-g1`, then `feat/generics-g2` | b c |
 | A4 | Labelled `break`/`continue` | none | none | a c |
 | A5 | Named-field variants and destructuring (G3) | A1 | none | c |
-| A6 | Typed errors T2: context and location on propagation. [Configuration parsing](../../examples/config-location.crk) supports caller-owned locations. General propagation remains open. | A1, A5 | none | c |
+| A6 | Typed errors T2. [Explicit propagation traces](../reference/error-context.md) record source locations in caller storage at catch and rethrow sites. Plain `try` does not collect a trace. | A1, A5 | none | c |
 | A7 | Distinct types | none | none | a |
 | A8 | Narrow integers; numerics SPEC text | none | none | |
 
@@ -115,7 +115,7 @@ feature work. Existing benchmarks and count gates apply to every slice.
 | B2 | `bounded` profile, E740 | none | `feat/profiles` | |
 | B3 | Explicit allocator arguments for `buffer`, `buffer.fill`, `clone`: done | B1 | none | e |
 | B4 | Debug line mapping; then R011 and trap locations (G5) | none | `feat/debug-lines` | d |
-| B5 | Returnable and containable arenas; `Box` | B1, B3 | `feat/slab-niche` (layout evidence) | e |
+| B5 | [Fresh hosted arena returns and record fields](../reference/arenas.md) and [owning boxes](../reference/box.md). Active arenas and borrowed regions stay local. | B1, B3 | `feat/slab-niche` (layout evidence) | e |
 | B6 | Thread-safe allocator variant | B3 | none | |
 
 ### Lane C: host, standard library, WASI (`core/*.crk`, `crank_lang/backends/c/os_host.py`, `crank_lang/backends/shared/wasi_target.py`, `crank_lang/backends/direct_wasm/wasi_os.py`, `crank_lang/backends/direct_wasm/direct_wasm_io.py`, `runtime/c/c_files_runtime.h`)
