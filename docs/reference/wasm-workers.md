@@ -267,10 +267,17 @@ Windows uses private standard streams for one nonblocking operation at a
 time, releasing the shared lock between readiness probes. The session
 timeout bounds the guest process on both transports.
 
-A waiting task keeps its execution lane. A group with three simultaneous
-transfers needs the caller and at least two workers. The compiler rejects
-an undersized team. The [three-slot example](../../tests/fixtures/worker-grant-slots.crk)
-lets a third connection send while two reads await input.
+When a group has more tasks than execution lanes, both runners can rotate
+direct spawns of `net.read_grant_suspending`, `net.write_grant_suspending`,
+`net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
+Every spawn in the group must be one of these four calls. Each turn stops
+at completion or a wait. After joining the round, the caller pauses for
+one millisecond before retrying unfinished calls with the original buffer,
+progress counter and absolute deadline. Completed transfers never run again.
+
+The [one-worker example](../../tests/fixtures/worker-grant-rounds.crk)
+lets a queued write progress between two stalled reads. Other independent
+grant groups still need a separate lane per task, including the caller.
 
 ### Guest TCP requests
 

@@ -498,7 +498,16 @@ def validate_worker_network(ir, live, mode):
                 raise ValueError(f"Wasm worker net.{source_name(fn.value)} requires a {expected} grant")
 
 
+def worker_grant_rounds(spawns, ir, workers):
+    # Only these direct calls have a resumable ABI. The buffer, explicit
+    # progress counter and deadline all survive in the original spawn frame.
+    return len(spawns) > workers + 1 and all(
+        io_operation(spawn, ir) in NETWORK_GRANT_SUSPENDING for spawn in spawns)
+
+
 def require_worker_network_peers(group, ir, workers):
+    if worker_grant_rounds(group[1:], ir, workers):
+        return
     operations = [worker_io_site(spawn, ir)[0] for spawn in group[1:]]
     # Both I/O directions and any signal-producing task must be able to
     # run while the others wait. Do not leave an operation in a guest queue.

@@ -172,8 +172,20 @@ def invoke(backend, name, frame):
     params, result = backend.signature(backend.ir.functions[name])
     if result is not None or not params or params[0] != 'i32':
         raise ValueError('task must return through the shared result address')
-    return (b''.join(frame + memory_op(ty + '.load', offset=8 * (i + 1))
+    run = (b''.join(frame + memory_op(ty + '.load', offset=8 * (i + 1))
                      for i, ty in enumerate(params)) + call(backend.functions[name]))
+
+    if backend.grant_turn is None:
+        return run
+    # The second word in the selector slot holds the round state. Only the
+    # ticket owner touches it between publication and join.
+    state = frame + memory_op('i32.load', offset=4)
+    turn = call(backend.grant_turn)
+    return (state + i32(2) + OP['i32.ne'] + OP['if'] + BLOCK_VOID
+            + state + OP['if'] + BLOCK_VOID + i32(1) + turn + OP['drop'] + OP['end']
+            + run + state + OP['if'] + BLOCK_VOID
+            + frame + i32(0) + turn + memory_op('i32.store', offset=4)
+            + OP['end'] + OP['end'])
 
 
 class TaskEmitter(MemoryEmitter):
@@ -236,6 +248,8 @@ class TaskEmitter(MemoryEmitter):
             raise ValueError('unsupported task frame signature')
         frame = self.slot(Ty('array', Ty('u64'), len(params) + 1))
         code = frame + i32(self.backend.worker_targets[name]) + memory_op('i32.store')
+        if self.backend.grant_turn is not None:
+            code += frame + i32(0) + memory_op('i32.store', offset=4)
         for index, (ty, value) in enumerate(zip(params, [into, *parts]), 1):
             code += frame + value + memory_op(ty + '.store', offset=8 * index)
         handle = n.attrs['task_spawn'][0]
@@ -279,6 +293,12 @@ class TaskEmitter(MemoryEmitter):
                 _, file_arg = worker_io_site(spawn, self.backend.ir)
                 if file_arg is not None:
                     file_tasks.append((name, frame, file_arg, worker_io_right(spawn, self.backend.ir)))
+        rounds = file_group and id(file_group[1]) in self.backend.grant_rounds
+        if rounds:
+            # Join each round before resubmitting its pending frames.
+            for _, frame in tasks:
+                code += frame + i32(1) + memory_op('i32.store', offset=4)
+            code += OP['loop'] + BLOCK_VOID
         if file_tasks:
             fds = self.slot(Ty('array', Ty('i32'), len(file_tasks)))
             allowed = self.local(Ty('bool'))
@@ -307,7 +327,14 @@ class TaskEmitter(MemoryEmitter):
         # exhaustion). After any publication all failures are terminal.
         for name, frame in tasks[1:]:
             code += invoke(self.backend, name, frame)
-        return code + OP['end'] + self.reload_params() + OP['end']
+        code += OP['end']
+        if rounds:
+            code += i32(0)
+            for _, frame in tasks:
+                code += frame + memory_op('i32.load', offset=4) + i32(1) + OP['i32.eq'] + OP['i32.or']
+            code += OP['if'] + BLOCK_VOID + i32(2) + call(self.backend.grant_turn) + OP['drop']
+            code += OP['br'] + b'\x01' + OP['end'] + OP['end']
+        return code + self.reload_params() + OP['end']
 
     def atomic_body(self):
         """Use SC Wasm ops for both relaxed and SC requests, never plain accesses."""
@@ -390,6 +417,11 @@ class DirectTaskBackend(DirectWasmBackend):
         self.join = self.module.import_function('env', 'join_group', (), None)
         if groups:
             self.file_group_safe = self.module.import_function('env', 'file_group_safe', ('i32', 'i32'), 'i32')
+        from crank_lang.semantics.task_io import worker_grant_rounds
+        self.grant_rounds = {id(group[1]) for group in groups.values()
+                             if worker_grant_rounds(group[1:], ir, self.workers)}
+        self.grant_turn = (self.module.import_function('env', 'net_grant_turn', ('i32',), 'i32')
+                           if self.grant_rounds else None)
         self.worker_emitter = TaskEmitter
         self.emitted = Counter()
 

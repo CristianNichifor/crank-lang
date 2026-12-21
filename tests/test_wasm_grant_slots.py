@@ -25,15 +25,47 @@ class SlotTests(unittest.TestCase):
         return launch_grants(sockets[0], sockets[1:], backend=backend, source=SOURCE,
                              options=('--workers', str(workers), '--clock'))
 
-    def test_insufficient_workers_rejected_before_launch(self):
+    def test_single_worker_refuses_mixed_grant_calls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'mixed.crk'
+            source.write_text(SOURCE.read_text().replace(
+                'net.write_grant_suspending(mut ready, view("!"), ref signal, clock, deadline)',
+                'net.try_write_grant(mut ready, view("!"))').replace(
+                'sent = try task.join(move marker)', 'sent = task.join(move marker) catch 0'))
+            for backend in BACKENDS:
+                with self.subTest(backend=backend), ExitStack() as stack:
+                    sockets = [stack.enter_context(pair()) for _ in range(3)]
+                    with launch_grants(sockets[0], sockets[1:], backend=backend, source=source,
+                                       options=('--workers', '1', '--clock')) as host:
+                        out, err = host.communicate(timeout=15)
+                        self.assertNotEqual(host.returncode, 0)
+                        self.assertEqual(out, b'')
+                        self.assertIn(b'requires at least 2 Wasm workers', err)
+
+    def test_single_worker_rotates_stalled_grants(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), ExitStack() as stack:
                 sockets = [stack.enter_context(pair()) for _ in range(3)]
-                with self.launch(backend, sockets, workers=1) as host:
-                    out, err = host.communicate(timeout=15)
-                    self.assertNotEqual(host.returncode, 0)
-                    self.assertEqual(out, b'')
-                    self.assertIn(b'requires at least 2 Wasm workers', err)
+                # The caller and its peer start the outer reads. The middle
+                # write sits behind them and must release both peers.
+                sockets[0][1].sendall(b'a')
+                source = SOURCE.with_name('worker-grant-rounds.crk')
+                with launch_grants(sockets[0], sockets[1:], backend=backend, source=source,
+                                   options=('--workers', '1', '--clock')) as host:
+                    try:
+                        for stream, _, _ in sockets:
+                            stream.close()
+                        marker = receive(sockets[2][1], 1)
+                        if marker == b'!':
+                            sockets[0][1].sendall(b'b')
+                            sockets[1][1].shutdown(socket.SHUT_WR)
+                        out, err = host.communicate(timeout=15)
+                        self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                        self.assertEqual(marker, b'!')
+                        self.assertEqual(sockets[2][1].recv(1), b'')
+                    finally:
+                        if host.poll() is None:
+                            host.kill()
 
     def test_alias_and_wrong_peer_are_rejected(self):
         for backend in BACKENDS:
