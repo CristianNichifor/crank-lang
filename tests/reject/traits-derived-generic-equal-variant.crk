@@ -1,0 +1,4 @@
+// expect: E223
+enum Reply(comptime T: Type) { Empty, Value(T) }
+impl(comptime R: Type) Equal for Reply(R) from fields
+fn main() {}

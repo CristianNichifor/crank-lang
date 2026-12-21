@@ -1,0 +1,6 @@
+// expect: E223
+type Inner(comptime T: Type) { value: T }
+impl(comptime T: Type) Equal for Inner(T) where T: Equal from fields
+type Outer(comptime T: Type) { nested: Inner(T) }
+impl(comptime R: Type) Equal for Outer(R) from fields
+fn main() {}

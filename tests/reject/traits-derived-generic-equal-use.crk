@@ -1,0 +1,8 @@
+// expect: E223
+type Missing { n: i32 }
+type Row(comptime T: Type) { item: T }
+impl(comptime T: Type) Equal for Row(T) where T: Equal from fields
+fn main() {
+    let a = Row(Missing) { item: Missing { n: 1 } }
+    print(Equal.equal(a, a))
+}
