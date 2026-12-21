@@ -95,7 +95,12 @@ static uni_u64 number(const char *text) {{
 }}
 int main(int argc,char **argv) {{
     if(argc!={6 + len(FIELDS)}) return 64;
+#ifdef _MSC_VER
+    FILE *file=NULL;
+    if(fopen_s(&file,argv[1],"rb")) return 65;
+#else
     FILE *file=fopen(argv[1],"rb"); if(!file) return 65;
+#endif
     if(fseek(file,0,SEEK_END)) return 65; long size=ftell(file); if(size<0) return 65;
     rewind(file); uni_u8 *input=malloc(size ? (size_t)size : 1); if(!input) return 66;
     if(fread(input,1,(size_t)size,file)!=(size_t)size || fclose(file)) return 65;

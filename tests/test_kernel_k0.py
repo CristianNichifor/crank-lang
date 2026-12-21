@@ -24,8 +24,8 @@ SHIFTING = ROOT / "examples" / "freestanding-kernel.crk"
 # A trailing part such as ll or a width is added where the C is emitted.
 GCC_BUILTINS = frozenset("""add_overflow alloca_with_align bswap clz clzll constant_p ctz ctzll frame_address memchr memcpy memmove
     mul_overflow offsetof popcount popcountll sqrt sqrtf sub_overflow trap trunc unreachable""".split())
-# Named only behind __has_builtin or __wasm__.
-GUARDED_BUILTINS = frozenset("assume elementwise_sqrt reduce_and rotate wasm_memory_grow wasm_memory_size".split())
+# Named only behind __has_builtin, __clang__ or __wasm__.
+GUARDED_BUILTINS = frozenset("assume elementwise_sqrt reduce_and rotate shufflevector wasm_memory_grow wasm_memory_size".split())
 
 
 def build(source, output, *extra, target="native"):
@@ -487,7 +487,7 @@ class PortableBuiltinTests(unittest.TestCase):
                 names -= {"wasm_memory_atomic_wait", "wasm_memory_atomic_notify"}
             named |= names
         self.assertEqual(named - GCC_BUILTINS - GUARDED_BUILTINS, set(), "GCC has no such builtin, or its name is missing here")
-        for name in ("assume", "elementwise_sqrt", "reduce_and", "rotate"):
+        for name in ("assume", "elementwise_sqrt", "reduce_and", "rotate", "shufflevector"):
             self.assertNotIn(name, GCC_BUILTINS)
 
     def test_worker_atomics_are_only_visible_to_threaded_wasm32(self):
