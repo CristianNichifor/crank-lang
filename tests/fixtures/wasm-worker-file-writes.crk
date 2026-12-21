@@ -1,0 +1,24 @@
+import "core:dir"
+import "core:fs"
+import "core:path"
+
+error Error { include task.Error, include fs.Error, include path.Error }
+
+fn write_pair(host: ref Host) -> Error!i32 {
+    let output = try dir.open_path(host.anywhere, "output")
+    defer dir.discard(move output)
+    mut heap = system_allocator()
+    let left_name = try path.parse(mut heap, "left")
+    let right_name = try path.parse(mut heap, "right")
+    mut left = try dir.append(ref output, ref left_name)
+    defer fs.discard(move left)
+    mut right = try dir.append(ref output, ref right_name)
+    defer fs.discard(move right)
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.write(mut left, view("caller"))
+        let second = try spawn tasks, fs.write(mut right, view("worker"))
+    }
+    return 17
+}
+
+fn main(host: Host) -> i32 { return write_pair(ref host) catch -1 }
