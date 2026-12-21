@@ -277,7 +277,7 @@ Use `--network` on POSIX or Windows with any of the four backends.
 `net.accept_once` require exact endpoint grants. All three consume the
 host. Use `net.batch` and `--also-peer` for two to eight successive
 connections in one guest. Both Wasm backends use hosted `env` imports.
-WASI Preview 1 with `--wasi-socket` supports one [preconnected stream](../../HOST-ABI.md#wasi-socket).
+WASI Preview 1 supports one [preconnected stream](../../HOST-ABI.md#wasi-socket) with `--wasi-socket` or one guest dial or accept with `--wasi-requests`.
 
 [`process.run_timeout`](process.md) bounds retained bytes per stream and
 the wait for a direct child. Setup and cleanup can exceed the wait budget.

@@ -52,11 +52,12 @@ change. The Python compiler remains authoritative.
 | [#260](https://github.com/CristianNichifor/crank-lang/pull/260) · merged as `679d3855` | Record and enum bounds, concrete associated types, derived hashing and descriptions, scoped POSIX worker teams, ordered TCP batches and guarded file writes |
 | [#261](https://github.com/CristianNichifor/crank-lang/pull/261) · merged as `5ce5d339` | Mixed file operations with `--parallel-io`, rolling TCP admission with `--peer-workers` |
 | [#262](https://github.com/CristianNichifor/crank-lang/pull/262) · merged as `e23101f5` | Windows worker teams, hosted Wasm network grants, nested record arguments in borrowed methods, record-valued function calls and checked guard normalization |
-| [Nightly](docs/status/production-readiness.md#nightly) | Windows ARM64 worker tests, concurrent socket and pipe polling, a WASI socket grant and additional checks on compiler proofs |
+| [#263](https://github.com/CristianNichifor/crank-lang/pull/263) · merged as `5f53196e` | Windows ARM64 worker tests, POSIX socket and pipe polling, preconnected WASI sockets, fixed-array and integer step validation |
+| [Nightly](docs/status/production-readiness.md#nightly) | Windows IOCP peer scheduling, WASI guest dial and accept, slice element and range proof validation |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
-for backend coverage, opt-in features and remaining limits. All 34 checks
-passed on #262. Nightly changes have separate tests.
+for backend coverage, opt-in features and remaining limits. All 35 checks
+passed on #263. Nightly changes have separate tests.
 
 ## Choose a feature
 
@@ -139,7 +140,9 @@ Clang Wasm and Direct Wasm backends support both the `core:io` relay and
 [`core:net`](docs/reference/net.md) with `--network`. Both Wasm backends
 use Node and the [hosted `env` imports](HOST-ABI.md#network-channel).
 WASI Preview 1 commands can [claim one host-supplied TCP stream](tools/wasi_socket/README.md)
-with `--wasi --wasi-socket` and `net.take`.
+with `--wasi --wasi-socket` and `net.take`. For one guest-initiated dial
+or accept, build with `--wasi --wasi-requests` and provide an exact endpoint
+grant to the Wasmtime host.
 
 - **One connection.** Use `net.take` for a preconnected stream. The host can
   connect to an exact numeric peer, select it through a [pinned name](tools/connected_stream/names.md)
@@ -152,7 +155,7 @@ with `--wasi --wasi-socket` and `net.take`.
   or `--shared-socket` on Windows. Add [`--next-peer`](tools/connected_stream/README.md#accept-in-order)
   for each additional client. Serve up to eight guests in order or add
   `--parallel-peers` to admit the full list before running them concurrently.
-  On POSIX, [`--poll-peers`](tools/connected_stream/README.md#multiplex-guest-pipes-and-sockets)
+  On POSIX and Windows, [`--poll-peers`](tools/connected_stream/README.md#multiplex-guest-pipes-and-sockets)
   handles the admitted guests’ pipes and sockets on one event loop.
   [`--peer-workers N`](tools/connected_stream/README.md#start-guests-as-peers-arrive)
   starts guests as peers arrive, with up to 32 ordered grants and at most

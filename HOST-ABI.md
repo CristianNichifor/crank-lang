@@ -519,7 +519,7 @@ byte-identical to before.
 | Code | Meaning |
 | --- | --- |
 | E213 | Retired: `--wasi --wasm-backend direct` now compiles `core/format_float` into a module that prints floats |
-| E214 | `--wasi` without `--target wasm`, with `--profile freestanding`, or an invalid `--wasi-socket` combination |
+| E214 | `--wasi` without `--target wasm`, with `--profile freestanding`, or an invalid `--wasi-socket` or `--wasi-requests` combination |
 | E215 | a `--wasi` module still imports a non-WASI function |
 | E216 | `--wasi` without `main` |
 
@@ -541,9 +541,20 @@ to -2, and all other nonzero errno values to -1.
 on descriptor 3 in a hosted command. The embedder must authorize and
 verify the TCP peer before instantiating the guest and keep the descriptor
 bound to that connection until close. Preview 1 cannot verify the peer.
-See the [Wasmtime host](tools/wasi_socket/README.md). No guest operation
-selects a descriptor or opens a connection. This option conflicts with
-WASI filesystem access, which reserves descriptor 3 for a directory.
+
+For a guest-initiated connection, build with `--target wasm --wasi --wasi-requests`.
+The [Wasmtime host](tools/wasi_socket/README.md) provides a dedicated
+control channel on descriptor 4. This protocol is specific to Crank.
+Preview 1 supplies the descriptor operations. The embedder supplies
+connection setup. Never attach a raw TCP connection to descriptor 4.
+
+The guest sends the [mode 1 request](#network-channel) in a 39-byte frame.
+The host checks the entire frame against one exact grant before dialing
+or listening. It returns one status byte. On success the same descriptor
+carries application bytes. The setup frame and status stay local. A failed
+request consumes the grant. Each build uses just its designated descriptor
+and never probes the other. The two build options are mutually exclusive.
+Neither option can share the descriptor table with the WASI file adapter.
 
 Both emitters use only `wasi_snapshot_preview1` imports. The first claim
 attempt consumes the grant. `fd_fdstat_get` must succeed and report

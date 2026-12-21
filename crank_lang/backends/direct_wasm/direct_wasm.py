@@ -169,8 +169,8 @@ class DirectWasmBackend:
         self.experimental_v128 = experimental_v128
         self.experimental_float_v128 = experimental_float_v128
         self.wasi = wasi
-        if type(wasi_socket) is not bool or (wasi_socket and not wasi):
-            raise ValueError("E214 --wasi-socket requires --wasi")
+        from crank_lang.frontend.target_files import require_wasi_socket
+        require_wasi_socket(wasi_socket, wasi=wasi)
         self.wasi_socket = wasi_socket
         from crank_lang.frontend.frontend import reject_foreign_features
         reject_foreign_features(checker.program if not hasattr(checker, "exports") else checker, "Direct Wasm")
@@ -1829,7 +1829,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
             **({"experimental_float_v128": True} if experimental_float_v128 else {}),
             **({"simd128": emitter.module.uses_simd128} if experimental_simd or experimental_float_v128 else {}),
             "profile": profile, "bounded": bounded, "memory_pages": wasm_memory_pages, "memory_limit": memory_limit,
-            **({"wasi_socket": True} if wasi_socket else {}),
+            **({"wasi_socket": wasi_socket} if wasi_socket else {}),
             "wasi": bool(wasi), "no_trap": bool(no_trap), "trap_reports": bool(emitter.trap_reports)},
             borrowed_dispatch=borrowed_dispatch))
     else:

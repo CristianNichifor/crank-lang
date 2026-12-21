@@ -1559,6 +1559,15 @@ its address taken in the function holds none, but a read-only record parameter.
   records `(("atleast", L), a, 0)`: a literal index below `L`, or `i + k` with
   `i < L - k`, needs no check. The length of a stable view never changes, so these
   facts end only with the region that learned them.
+- Slice proof validation: for a proposed unchecked element access, the
+  shared validator matches the original index operand and signed literal
+  offset, proves a strict upper bound from live facts and checks a floor
+  before subtraction. If the bound uses a shorter view, the validator
+  follows length inequalities from that view back to the accessed view.
+  The same requirement applies to minimum lengths used for masked indexes.
+  For native range checks, both `start <= end` and `end <= view.len`
+  must hold. An unvalidated proposal leaves the check in place. These
+  checks assume the emitter's live facts and binding identities are sound.
 - Assertions: past `assert(c)` the condition held, since a false one trapped
   (R010). `assert(left.len == out.len)` before `for i in 0..out.len` thus removes
   the check of `left[i]`; the assertion itself stays.
@@ -1803,14 +1812,16 @@ hosted native builds and both hosted Wasm backends with the
 require the `network` permission when a permissions table is present.
 Neither that permission, standard streams nor numeric addresses supply
 a grant. Importing `core:net` in freestanding Wasm, a component or
-a WASI Preview 1 command without `--wasi-socket` is **E209**.
-On hosted WASI Preview 1 commands, `--wasi-socket` enables one
-`net.take` claim on [descriptor 3](HOST-ABI.md#wasi-socket).
-The host supplies a preconnected blocking stream. The claim fails with
-`NotGranted` for missing, nonblocking, non-stream or insufficiently
-authorized descriptors. Dial, accept and batch claims fail with
-`NotGranted`. Combining this flag with WASI filesystem operations is
-**E214** because both adapters reserve descriptor 3. Reachable network calls in freestanding
+a WASI Preview 1 command without a socket adapter is **E209**.
+Hosted WASI commands select one [socket adapter](HOST-ABI.md#wasi-socket).
+`--wasi-socket` enables one `net.take` claim on a preconnected stream
+at descriptor 3. `--wasi-requests` enables one `net.dial` or
+`net.accept_once` request through a dedicated host channel at descriptor 4.
+The host must match the requested operation and endpoints to its exact
+grant before making contact. A claim of the wrong kind, including a batch
+claim, fails with `NotGranted`. Missing, nonblocking, non-stream or
+insufficiently authorized descriptors also give `NotGranted`.
+Combining either adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the

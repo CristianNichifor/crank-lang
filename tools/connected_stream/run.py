@@ -563,7 +563,16 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False):
 
 class NetworkPipes:
     """The guest gets only two pipe ends, separate from stdio and TCP."""
-    def __init__(self, resources):
+    def __init__(self, resources, *, overlapped=False):
+        if overlapped:
+            if __package__:
+                from ._iocp import network_handles
+            else:
+                from _iocp import network_handles
+            self.reader, self.into_guest, self.from_guest, self.writer = network_handles(resources)
+            self.handles = self.reader.fileno(), self.writer.fileno()
+            return
+
         def pipe():
             source, sink = os.pipe()
             return (resources.enter_context(os.fdopen(source, 'rb', buffering=0)),
@@ -872,7 +881,7 @@ def prepare_session(args, path, session, request):
         if os.name == 'nt' and args.backend in ('wasm', 'direct-wasm'):
             handles = (0, 1)
         else:
-            pipes = NetworkPipes(session)
+            pipes = NetworkPipes(session, overlapped=os.name == 'nt' and args.poll_peers)
             handles = pipes.handles
     argv = command(path, args.backend, Path(tmp), handles, request, scratch)
     # Never make the compiler outputs accessible via the guest directory token.
@@ -884,9 +893,9 @@ def prepare_session(args, path, session, request):
 
 
 @contextmanager
-def running_guest(prepared):
+def running_guest(prepared, *, popen=None):
     argv, cwd, pipes = prepared
-    guest = pipes.launch(argv, cwd) if pipes else subprocess.Popen(
+    guest = pipes.launch(argv, cwd) if pipes else (popen or subprocess.Popen)(
         argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, close_fds=True)
     with guest as child:
         try:
@@ -932,7 +941,14 @@ def serve_parallel(args, path, transfer, listener, peers):
         streams = [batch.enter_context(next_stream(args, listener, peer)) for peer in peers]
 
         if args.poll_peers:
-            statuses = schedule([polled_guest(args, stream, job) for stream, job in zip(streams, prepared)])
+            if os.name == 'nt':
+                if __package__:
+                    from ._iocp import schedule_windows
+                else:
+                    from _iocp import schedule_windows
+                statuses = schedule_windows(args, streams, prepared, running_guest, RequestBody, CHUNK)
+            else:
+                statuses = schedule([polled_guest(args, stream, job) for stream, job in zip(streams, prepared)])
             return next((code for code in statuses if code), 0)
 
         def run_one(stream, job):
@@ -1051,7 +1067,7 @@ def main():
     scheduling.add_argument('--peer-workers', type=int, metavar='N',
                             help='run 1 to 8 sessions as peers arrive (inherited listener, up to 32 grants)')
     scheduling.add_argument('--poll-peers', action='store_true',
-                            help='multiplex admitted guests on one POSIX poll loop (2 to 8 grants)')
+                            help='multiplex admitted guests on one POSIX poll or Windows IOCP loop (2 to 8 grants)')
     scheduling.add_argument('--parallel-peers', action='store_true',
                             help='admit the whole ordered listener grant list and run one guest per peer concurrently')
     parser.add_argument('--next-peer', action='append', metavar='PEER',
@@ -1094,8 +1110,10 @@ def main():
             parser.error('--peer-workers requires 1 to 8 workers')
         if not args.next_peer:
             parser.error('--peer-workers requires --next-peer')
-    if args.poll_peers and (os.name != 'posix' or not args.next_peer):
-        parser.error('--poll-peers requires POSIX and --next-peer')
+    if args.poll_peers and not args.next_peer:
+        parser.error('--poll-peers requires --next-peer')
+    if args.poll_peers and os.name == 'nt' and sys.version_info < (3, 11):
+        parser.error('--poll-peers requires Python 3.11 or newer on Windows')
     if args.parallel_peers and not args.next_peer:
         parser.error('--parallel-peers requires --next-peer')
     if args.next_peer:
