@@ -85,10 +85,9 @@ HOSTS = {
 #include "module.h"
 int main(void) { printf("%08x\\n", checksum((const uint8_t *)"Wikipedia", 9)); return 0; }
 ''',
-    'h.cpp': '''#include <cstdio>
-#include <string_view>
+    'h.cpp': '''#include <stdio.h>
 #include "module.h"
-int main() { std::string_view s = "Wikipedia"; printf("%08x\\n", checksum(reinterpret_cast<const uint8_t *>(s.data()), s.size())); }
+int main() { constexpr char s[] = "Wikipedia"; printf("%08x\\n", checksum(reinterpret_cast<const uint8_t *>(s), sizeof(s) - 1)); }
 ''',
     'h.rs': '''unsafe extern "C" { fn checksum(p: *const u8, n: usize) -> u32; }
 fn main() { let s = b"Wikipedia"; println!("{:08x}", unsafe { checksum(s.as_ptr(), s.len()) }); }
@@ -107,7 +106,7 @@ print(f"{f(b'Wikipedia', 9):08x}")
 GO_HOST = '''package main
 
 /*
-#cgo CFLAGS: -I%(out)s
+#cgo CFLAGS: -I${SRCDIR}/out
 #cgo LDFLAGS: %(libs)s
 #include "module.h"
 */
@@ -217,7 +216,7 @@ class HostTests(CExportTestCase):
             libs = '-L${SRCDIR} -lmodule'
         else:
             libs = ' '.join(map(str, self.library('checksum')))
-        self.source(GO_HOST % {'out': self.out.as_posix(), 'libs': libs}, 'main.go')
+        self.source(GO_HOST % {'libs': libs}, 'main.go')
         built = self.run_tool('go', 'build', '-o', HOST_EXE, '.', env={
             **os.environ, 'GOCACHE': str(self.root / 'gocache'), 'CGO_ENABLED': '1', 'GOFLAGS': '', 'GOTOOLCHAIN': 'local'})
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)

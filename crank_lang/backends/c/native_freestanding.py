@@ -215,6 +215,9 @@ def build_freestanding_native(emitter, source, manifest, compiler, output, optim
     if source.count(HOSTED_MAIN) > 1:
         raise ValueError("unexpected native entry shape")
     source = source.replace(HOSTED_MAIN, "")
+    # MSVC targets reference this data marker for floating-point code. Supply it
+    # without the CRT, and let multiple freestanding objects share one copy.
+    source += "\n#if defined(_WIN32) && defined(_MSC_VER)\n__declspec(selectany) int _fltused = 0x9875;\n#endif\n"
     output.mkdir(parents=True, exist_ok=True)
     cfile, obj = output / "module.c", output / "module.o"
     cfile.write_text(source)
