@@ -45,7 +45,7 @@ def _dependencies(fact):
             return [(subject, "length")]
         if tag == "atmost":
             return [(subject, "upper"), (value, "lower")]
-        if tag == "lower":
+        if tag in {"lower", "signed-lower"}:
             return [(subject, "lower")]
         return [(subject, "upper")]
     view = relation.key if isinstance(relation, VolatileView) else relation
@@ -137,3 +137,227 @@ def element(function, index, view, facts, proposal, *, target=None):
     if not any(guard_validation.valid_element(facts, view, witness, index, proposal) for witness in witnesses):
         pass_verify.failure("bounds element validation", function, index,
                             "unchecked index has no matching live range evidence", target=target)
+
+
+def slice_range(function, access, stable_views, facts, *, target=None):
+    """Match both endpoints of an omitted C range check to live evidence."""
+    base, first, last = access.children
+    view = base.attrs.get("binding") if base.kind == "name" else None
+    if view not in stable_views or not guard_validation.valid_range(facts, view, first, last):
+        pass_verify.failure("bounds range validation", function, access,
+                            "unchecked slice range has no ordered and bounded endpoints", target=target)
+
+
+def array(function, index, size, facts, address_taken, *, target=None):
+    """Validate a fixed-array elision against the typed index and live facts."""
+    if not guard_validation.valid_array_index(index, size, facts, address_taken):
+        pass_verify.failure("bounds array validation", function, index,
+                            "unchecked array index has no matching live range evidence", target=target)
+
+
+def _literal_integer(node):
+    if node.kind == "literal" and type(node.value) is int:
+        return node.value
+    if node.kind == "prefix" and node.value == "-" and len(node.children) == 1:
+        child = node.children[0]
+        if child.kind == "literal" and type(child.value) is int:
+            return -child.value
+    return None
+
+
+def _integer_interval(node):
+    """Independent inclusive interval for the arithmetic used by no-trap indices."""
+    from crank_lang.integer_types import INTEGER_TYPES
+
+    ty = node.attrs.get("resolved")
+    domain = INTEGER_TYPES.get(ty.name) if ty is not None else None
+    if domain is None:
+        return None
+    literal = _literal_integer(node)
+    if literal is not None:
+        return (literal, literal) if domain.low <= literal <= domain.high else None
+    if node.kind != "binary" or len(node.children) != 2:
+        return None
+    left, right = node.children
+    if left.attrs.get("resolved") != ty or right.attrs.get("resolved") != ty:
+        return None
+    if node.value == "&":
+        masks = [arg.value for arg in (left, right)
+                 if arg.kind == "literal" and type(arg.value) is int and 0 <= arg.value <= domain.high]
+        return (0, min(masks)) if masks else None
+    if node.value not in {"+", "-", "*"}:
+        return None
+    a, b = _integer_interval(left), _integer_interval(right)
+    if a is None or b is None:
+        return None
+    if node.value == "+":
+        ends = [x + y for x in a for y in b]
+    elif node.value == "-":
+        ends = [x - y for x in a for y in b]
+    else:
+        ends = [x * y for x in a for y in b]
+    low, high = min(ends), max(ends)
+    return (low, high) if domain.low <= low and high <= domain.high else None
+
+
+def no_trap_index(function, index, limit, *, facts=None, view=None, target=None):
+    """Check a literal or masked interval and, for slices, its length witness."""
+    interval = _integer_interval(index)
+    length_proven = facts is None or any(
+        guard_validation.valid_minimum(facts, view, subject, limit)
+        for tag, subject, _, *_ in facts if isinstance(tag, tuple) and tag[0] == "atleast")
+    if interval is None or not 0 <= interval[0] <= interval[1] < limit or not length_proven:
+        pass_verify.failure("bounds interval validation", function, index,
+                            "unchecked index exceeds its independently verified interval or length floor",
+                            target=target)
+
+
+def mask(function, index, size, claimed, declarations):
+    """Recover a Direct Wasm mask at the use or from its dominating let."""
+    from crank_lang.frontend.frontend import Ty
+    from crank_lang.integer_types import INTEGER_TYPES
+
+    origin = index
+    if index.kind == "name":
+        binding = index.attrs.get("binding")
+        declaration = declarations.get(binding)
+        origin = None
+        if (declaration is not None and declaration.attrs.get("resolved") == Ty("usize")
+                and not declaration.attrs.get("mutable") and not declaration.attrs.get("borrow_alias")):
+            origin = declaration.children[0]
+    interval = None
+    if origin is not None and origin.attrs.get("resolved") == Ty("usize"):
+        child = origin.children[0] if origin.kind == "cast" and len(origin.children) == 1 else origin
+        ty = child.attrs.get("resolved")
+        domain = INTEGER_TYPES.get(ty.name) if ty is not None else None
+        if domain is not None and not domain.signed and child.kind == "binary" and child.value == "&":
+            interval = _integer_interval(child)
+    if type(claimed) is not int or interval != (0, claimed) or not 0 <= claimed < size:
+        pass_verify.failure("bounds mask validation", function, index,
+                            "unchecked masked index has no matching expression or immutable binding",
+                            target="direct-wasm")
+
+
+def counted_range(function, access, count, *, trap_reports, forbidden_sums):
+    """Check that the combined C guard preserves the original slice operands."""
+    from crank_lang.frontend.frontend import Ty
+
+    _, start, end = access.children
+    if (not trap_reports and id(end) not in forbidden_sums and end.kind == "binary"
+            and end.value == "+" and len(end.children) == 2 and end.children[1] is count
+            and all(part.attrs.get("resolved") == Ty("usize") for part in (end, *end.children))
+            and _same_read(start, end.children[0])):
+        return
+    pass_verify.failure("bounds counted-range validation", function, access,
+                        "combined range guard has no matching checked sum and repeated start")
+
+
+def _same_read(first, second):
+    pending = [(first, second)]
+    while pending:
+        left, right = pending.pop()
+        if left.kind != right.kind or left.value != right.value or len(left.children) != len(right.children):
+            return False
+        if left.attrs.get("resolved") != right.attrs.get("resolved"):
+            # A range's start and its occurrence in the sum may infer
+            # different integer types for the same nonnegative literal.
+            if (left.kind != "literal" or type(left.value) is not int or left.value < 0
+                    or _integer_interval(left) is None or _integer_interval(right) is None):
+                return False
+        if left.kind == "name":
+            binding = left.attrs.get("binding")
+            if binding is None or binding != right.attrs.get("binding") or left.children:
+                return False
+        elif left.kind == "literal":
+            if left.children:
+                return False
+        elif left.kind in {"member", "deref"}:
+            if len(left.children) != 1:
+                return False
+            pending.append((left.children[0], right.children[0]))
+        else:
+            return False
+    return True
+
+
+def wasm_mask_rewrite(function, node, before, after):
+    """Replay the masked-range deletions from the guard back to the local write."""
+    if before == after:
+        return
+    from crank_lang.backends.direct_wasm.wasm_code import (
+        END, IF, LOCAL_GET, LOCAL_SET, UNREACHABLE, Unsupported, decode,
+    )
+    from crank_lang.backends.shared.resource_profile import _Reader
+
+    def constant(raw, bits):
+        reader = _Reader(raw)
+        reader.byte()
+        return reader.leb(bits, signed=True)
+
+    def rejected():
+        pass_verify.failure("Wasm masked range validation", function, node,
+                            "rewrite changed instructions outside a proved mask guard", target="direct-wasm")
+
+    try:
+        original = decode(before)
+        removed = set()
+        for start in range(len(original) - 5):
+            window = original[start:start + 6]
+            ops = tuple(item[0] for item in window)
+            if ops == (LOCAL_GET, 0x41, 0x4f, IF, UNREACHABLE, END):
+                const, bit_and, bits = 0x41, 0x71, 32
+            elif ops == (LOCAL_GET, 0x42, 0x5a, IF, UNREACHABLE, END):
+                const, bit_and, bits = 0x42, 0x83, 64
+            else:
+                continue
+            if window[3][1] != 0x40:
+                continue
+            local = window[0][1]
+            write = start - 1
+            while write >= 0 and original[write][0] == LOCAL_SET and original[write][1] != local:
+                write -= 1
+            if (write < 2 or original[write][0] != LOCAL_SET or original[write][1] != local
+                    or original[write - 1][0] != bit_and or original[write - 2][0] != const):
+                continue
+            mask = constant(original[write - 2][2], bits)
+            limit = constant(window[1][2], bits)
+            if 0 <= mask < limit:
+                removed.update(range(start, start + 6))
+        expected = b"".join(raw for position, (_, _, raw) in enumerate(original) if position not in removed)
+    except (ValueError, Unsupported):
+        rejected()
+    if after != expected:
+        rejected()
+
+
+def repeated_store(function, previous, current, repeated):
+    """Reuse a C buffer check only across adjacent scalar stores to the same element."""
+    prior = _buffer_store(previous)
+    actual = _buffer_store(current)
+    if prior is not None and actual is not None:
+        previous_base, previous_index, _ = prior
+        base, index, access = actual
+        if repeated == {id(access)} and _same_read(base, previous_base) and _same_read(index, previous_index):
+            return
+    pass_verify.failure("bounds repeated-buffer validation", function, current,
+                        "unchecked buffer store has no matching preceding scalar store")
+
+
+def _buffer_store(statement):
+    from crank_lang.frontend.frontend import NUMBERS
+
+    if statement is None or statement.kind != "assign" or statement.value != "=" or len(statement.children) != 2:
+        return None
+    target, value = statement.children
+    ty = target.attrs.get("resolved")
+    if ty is None or ty.name not in NUMBERS or value.kind not in {"name", "literal"}:
+        return None
+    while target.kind == "member" and len(target.children) == 1:
+        target = target.children[0]
+    if target.kind != "index" or len(target.children) != 2:
+        return None
+    base, index = target.children
+    storage = base.attrs.get("resolved")
+    if base.kind == "name" and index.kind == "name" and storage is not None and storage.name == "buffer":
+        return base, index, target
+    return None

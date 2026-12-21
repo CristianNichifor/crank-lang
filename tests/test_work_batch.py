@@ -48,16 +48,56 @@ POOL_OBSERVATION = (
     ('int main(void) { UNI_WATCH_MAIN(0);', 'static int run_guest(void) { UNI_WATCH_MAIN(0);'),
 )
 
+# Hold the worker inside its first nonempty claim until the caller has
+# cancelled admission and returned. Both still have to account for their
+# chunks. Check completion before the next submission can enter the queue.
+CANCEL_BARRIER = r"""
+    if (hold_claim) {
+        UNI_POOL_LOCK();
+        if (uni_running->index == 1) {
+            worker_claims++;
+            UNI_POOL_WAKE_ALL(done);
+            while (!caller_returned) UNI_POOL_WAIT(done);
+        } else {
+            while (!worker_claims) UNI_POOL_WAIT(done);
+        }
+        UNI_POOL_UNLOCK();
+    }
+"""
+
+DRAIN_OBSERVATION = (
+    ('static int refuse_start,',
+     'static int hold_claim, worker_claims, caller_returned, worker_done, drained_before_reuse;\n'
+     'static int refuse_start,'),
+    ('    uni_run_task(tasks[0]);',
+     '    uni_run_task(tasks[0]);\n'
+     '    UNI_POOL_LOCK();\n'
+     '    caller_returned = 1;\n'
+     '    UNI_POOL_WAKE_ALL(done);\n'
+     '    UNI_POOL_UNLOCK();'),
+    ('        task->state = 2;',
+     '        if (caller_returned && worker_claims) worker_done++;\n'
+     '        task->state = 2;'),
+    ('    unsigned start = uni_pool.head + uni_pool.count;',
+     '    if (worker_batches == 1) drained_before_reuse = worker_done == 1 && !uni_pool.count;\n'
+     '    unsigned start = uni_pool.head + uni_pool.count;'),
+)
+
 POOL_CHECK = r"""
 int main(int argc, char **argv) {
-    (void)argv;
-    refuse_start = argc == 2;
+    refuse_start = argc == 2 && !strcmp(argv[1], "refuse-workers");
+    hold_claim = argc == 2 && !strcmp(argv[1], "hold-claim");
     int result = run_guest();
     if (result) return result;
     UNI_POOL_LOCK();
     int observed = refuse_start
         ? worker_starts == 0 && worker_batches == 0 && uni_pool.started < 0
         : worker_starts == 1 && worker_batches == EXPECTED_BATCHES && uni_pool.started > 0;
+    if (hold_claim && (worker_claims != 1 || !drained_before_reuse || worker_done != EXPECTED_BATCHES)) {
+        fprintf(stderr, "worker claims=%d drained before reuse=%d completed=%d\n",
+                worker_claims, drained_before_reuse, worker_done);
+        observed = 0;
+    }
     int drained = uni_pool.count == 0 && !uni_running;
     for (unsigned i = 0; i < UNI_TASK_QUEUE; i++) drained &= !uni_pool.queue[i];
     UNI_POOL_UNLOCK();
@@ -228,16 +268,19 @@ class WorkBatchTests(unittest.TestCase):
                               '--threads', '2', '--native-lto', 'none', '-o', out)
             self.assertEqual(result.returncode, 0, result.stderr)
             source = (out / 'module.c').read_text(encoding='utf-8')
-            for before, after in POOL_OBSERVATION:
+            for before, after in POOL_OBSERVATION + DRAIN_OBSERVATION:
                 self.assertEqual(source.count(before), 1, before)
                 source = source.replace(before, after)
+            source, sites = re.subn(r'(?m)^.* = u_function_core_work_cancel_[0-9a-f]+\(.*$',
+                                    lambda m: CANCEL_BARRIER + m[0], source)
+            self.assertEqual(sites, 1)
             traced = Path(folder) / 'trace.c'
             traced.write_text(f'#define EXPECTED_BATCHES {groups}\n' + source + POOL_CHECK, encoding='utf-8')
             exe = Path(folder) / target.program_name
             command = ['clang', '-std=c11', '-O2', *target.thread_options(2), traced, '-o', exe,
                        *target.link_options(), *target.math_library()]
             subprocess.run(command, cwd=folder, check=True, timeout=60)
-            for args in ([], ['refuse-workers']):
+            for args in ([], ['refuse-workers'], ['hold-claim']):
                 with self.subTest(args=args):
                     done = subprocess.run([exe, *args], cwd=folder, capture_output=True, text=True, timeout=20)
                     self.assertEqual(done.returncode, 0, done.stderr)

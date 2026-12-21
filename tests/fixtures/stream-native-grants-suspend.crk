@@ -52,6 +52,14 @@ fn transfer_output(executor: task.Executor, first: mut net.GrantedConnection, se
     }
 }
 
+fn resume_output(executor: task.Executor, first: mut net.GrantedConnection, output: []u8, sent: mut usize, clock: time.Clock) -> Error!void {
+    let fresh = net.cancel_signal()
+    let deadline = time.now(clock) + time.from_seconds(6)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let writer = try spawn group, net.write_all_grant_suspending(mut first, output, mut sent, ref fresh, clock, deadline)
+    }
+}
+
 fn output_mode(executor: task.Executor, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection, clock: time.Clock) -> i32 {
     mut heap = system_allocator()
     let bytes = buffer.fill(mut heap, 1048576, 'x' as u8) catch return 13
@@ -69,6 +77,12 @@ fn output_mode(executor: task.Executor, first: mut net.GrantedConnection, second
         print(sent)
         let count = net.try_write_grant(mut ready, view("c")) catch return 18
         if count != 1 { return 19 }
+        // A distinct suffix exposes a replay or a misreported accepted prefix on the wire.
+        let replacement = buffer.fill(mut heap, output.len, 'y' as u8) catch return 21
+        let live = live_allocations()
+        resume_output(executor, mut first, view(replacement), mut sent, clock) catch return 22
+        if live_allocations() != live { return 24 }
+        if sent != output.len or sent != replacement.len { return 23 }
         return 0
     }
     return 20

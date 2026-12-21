@@ -11,7 +11,28 @@ fn read_pair(executor: task.Executor, conn: mut net.Connection, file: mut host.F
     }
 }
 
+fn cancel_now(signal: ref net.CancelSignal, requests: u32) -> u32 {
+    for i in 0..requests {
+        net.request_cancel(ref signal)
+    }
+    return requests
+}
+
+fn cancel_after_file(executor: task.Executor, conn: mut net.Connection, file: mut host.FileAccess, frame: mut []u8, disk: mut []u8, got: mut usize, clock: time.Clock) -> net.TransferError!void {
+    let signal = net.cancel_signal()
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        // A single peer runs the final spawn. While it waits for the suffix,
+        // the caller loads the file and then issues the queued cancellation.
+        let load = try spawn group, fs.read(mut file, mut disk)
+        let cancel = try spawn group, cancel_now(ref signal, 1)
+        let receive = try spawn group, net.read_exact_interruptible(mut conn, mut frame, mut got, ref signal, clock)
+        let count = task.join(move load) catch 0
+        try task.join(move receive)
+    }
+}
+
 fn main(system: Host) -> i32 {
+    let clock = time.monotonic(system)
     let parallel = task.parallel(system)
     mut file = fs.open_path(system.anywhere, "payload") catch return 1
     defer fs.discard(move file)
@@ -23,12 +44,26 @@ fn main(system: Host) -> i32 {
     mut got: usize = 0
     mut sent: usize = 0
 
-    // Start the executor in both cases without consuming socket or file bytes.
+    // Start the executor in every mode without consuming socket or file bytes.
     read_pair(parallel, mut conn, mut file, mut frame[0..0], mut disk[0..0], mut got) catch return 3
     net.read_exact(mut conn, mut mode, mut got) catch return 4
     mut executor = parallel
     if mode[0] == 's' { executor = task.sequential() }
-    read_pair(executor, mut conn, mut file, mut frame, mut disk, mut got) catch return 5
+    if mode[0] == 'c' {
+        // The host releases the file read only after the network prefix stalls.
+        mut cancelled = false
+        cancel_after_file(executor, mut conn, mut file, mut frame, mut disk, mut got, clock) catch |why| {
+            if why != net.TransferError.Cancelled { return 9 }
+            cancelled = true
+        }
+        if cancelled == false or got != 2 or frame[2] != 255 or frame[3] != 255 or disk[0] != 'f' { return 10 }
+        net.write_all(mut conn, frame[0..got], mut sent) catch return 11
+        mut rest: usize = 0
+        net.read_exact(mut conn, mut frame[got..], mut rest) catch return 12
+        got += rest
+    } else {
+        read_pair(executor, mut conn, mut file, mut frame, mut disk, mut got) catch return 5
+    }
     if got != 4 or disk[0] != 'f' { return 6 }
     net.write_all(mut conn, view(frame), mut sent) catch return 7
     net.write_all(mut conn, view(disk), mut sent) catch return 8

@@ -601,6 +601,8 @@ class MemoryEmitter(FunctionEmitter):
         self.pushed_ids, self.slab_addresses = {}, {}
         # Immutable usize lets bound to `x & K`: binding -> K (see masked_limit).
         self.masked_bindings = {}
+        if backend.audit_ir:
+            self.audited_bound_declarations = {}
         loop_slices = loop_slice_bindings(fn, no_trap=self.backend.no_trap)
         self.stable_views = {binding for binding, ty in stable_view_bindings(fn, self.address_taken).items()
                              if not self.owns(ty)}
@@ -3298,6 +3300,8 @@ class MemoryEmitter(FunctionEmitter):
             self.pending_loop_facts = (n.children[0], bound_facts(n.children[0], self.slice_fields, self.bound_aliases)
                                        | transitive_facts(n.children[0], self.proven))
         code += self.statement_body(n)
+        if self.backend.audit_ir and n.kind == "bind" and "binding" in n.attrs:
+            self.audited_bound_declarations[n.attrs["binding"]] = n
         # An index that was checked on every path through the statement stays
         # below the length until something may write it. A nested statement
         # keeps its own checked reads, so restore the enclosing ones.
@@ -3332,8 +3336,13 @@ class MemoryEmitter(FunctionEmitter):
         if call_index_proven(source.attrs.get("binding"), index, self.result_below_parameters):
             return self.index_value(index)
         view = source.attrs.get("binding")
-        if self.backend.no_trap and proven_no_trap_index(index, minimum_view_length(self.proven, view)):
-            return self.index_value(index)
+        if self.backend.no_trap:
+            length = minimum_view_length(self.proven, view)
+            if proven_no_trap_index(index, length):
+                if self.backend.audit_ir:
+                    bounds_audit.no_trap_index(self.fn.value, index, length, facts=self.proven, view=view,
+                                               target="direct-wasm")
+                return self.index_value(index)
         parsed = view_index_proven(self.proven, view, index)
         if parsed is None:
             return None
@@ -3398,15 +3407,21 @@ class MemoryEmitter(FunctionEmitter):
         if mask is None and index.kind == "name":
             mask = self.masked_bindings.get(index.attrs.get("binding"))
         if mask is not None and mask < size:
+            if self.backend.audit_ir:
+                bounds_audit.mask(self.fn.value, index, size, mask, self.audited_bound_declarations)
             return self.index_value(index)
         if self.backend.no_trap and proven_no_trap_index(index, size):
+            if self.backend.audit_ir:
+                bounds_audit.no_trap_index(self.fn.value, index, size, target="direct-wasm")
             return self.index_value(index)
         if not array_index_proven(self.proven, index, size, self.fact_blockers):
             return None
+        if self.backend.audit_ir:
+            bounds_audit.array(self.fn.value, index, size, self.proven, self.fact_blockers, target="direct-wasm")
         if index.kind == "literal":
             return self.index_value(index)
         # `index + offset < size` holds, so the checked addition cannot overflow.
-        if index.kind in {"name", "member"}:
+        if index.kind in {"name", "member", "cast"}:
             return self.index_value(index)
         name, offset = index.children[0], index.children[1].value
         code = self.index_value(name)

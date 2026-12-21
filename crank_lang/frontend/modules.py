@@ -86,6 +86,7 @@ class ParseCache:
         self._collect_identities = collect_identities
         self._entries = OrderedDict()
         self._identities = {}
+        self._item_docs = {}
         self.hits = 0
         self.misses = 0
 
@@ -101,34 +102,43 @@ class ParseCache:
             raise ValueError("Syntax identity collection requires collect_identities=True")
         return self._parse(path, source)
 
-    def _parse(self, path, source):
+    def parse_with_item_docs(self, path, source, item_docs):
+        """Reuse only parsed documentation, filling this load's private metadata."""
+        return self._parse(path, source, item_docs=item_docs)
+
+    def _parse(self, path, source, *, item_docs=None):
         key = (str(path), hashlib.sha256(source.encode("utf-8")).digest())
-        if key in self._entries:
+        if key in self._entries and (item_docs is None or key in self._item_docs):
             try:
                 result = copy.deepcopy(self._entries[key])
+                if item_docs is not None:
+                    item_docs.update(copy.deepcopy(self._item_docs[key]))
             except RecursionError:
                 # Cache reuse must not lower the parser/checker's nesting limit.
                 del self._entries[key]
                 self._identities.pop(key, None)
+                self._item_docs.pop(key, None)
             else:
                 self.hits += 1
                 self._entries.move_to_end(key)
                 return result, self._identities.get(key)
         self.misses += 1
         identity = None
+        doc_options = {} if item_docs is None else {"item_docs": item_docs}
         if self._collect_identities:
             from crank_lang.incremental import semantic_identity
             identities = []
             def capture_identity(program, tokens):
                 identities.append(semantic_identity.build_module_identity(
                     path, source, program, source_sha256=key[1].hex(), _tokens=tokens))
-            result = _parse_module(path, source, _identity_sink=capture_identity)
+            result = _parse_module(path, source, _identity_sink=capture_identity, **doc_options)
             identity, = identities
         else:
-            result = _parse_module(path, source)
-        # Never hand the private cached tree to module rewriting or checking.
+            result = _parse_module(path, source, **doc_options)
+        # Never hand private cached trees or metadata to module rewriting or checking.
         try:
             snapshot = copy.deepcopy(result)
+            doc_snapshot = copy.deepcopy(item_docs) if item_docs is not None else None
         except RecursionError:
             return result, identity  # Valid deep trees remain usable without caching.
         # Keep only the current revision of a path within this session.
@@ -136,12 +146,16 @@ class ParseCache:
             if old[0] == key[0]:
                 del self._entries[old]
                 self._identities.pop(old, None)
+                self._item_docs.pop(old, None)
         self._entries[key] = snapshot
+        if doc_snapshot is not None:
+            self._item_docs[key] = doc_snapshot
         if identity is not None:
             self._identities[key] = identity
         while len(self._entries) > self.max_entries:
             evicted, _ = self._entries.popitem(last=False)
             self._identities.pop(evicted, None)
+            self._item_docs.pop(evicted, None)
         return result, identity
 
 
@@ -646,9 +660,8 @@ class ModuleLoader:
         from crank_lang.tooling.compiler_profile import phase
         with phase("parse"):
             identity = None
-            if entry and self.item_docs is not None and "///" in source:
-                program = _parse_module(path, source, item_docs=self.item_docs)
-            elif self.stable_identities and (
+            item_docs = self.item_docs if entry and self.item_docs is not None and "///" in source else None
+            if self.stable_identities and (
                     self.parse_cache is None or not self.parse_cache.collect_identities):
                 # Identity capture shares this parse's lossless token stream.
                 # A non-identity ParseCache is bypassed rather than re-lexed.
@@ -660,11 +673,17 @@ class ModuleLoader:
                         path, source, parsed,
                         source_sha256=sha256(source.encode("utf-8")).hexdigest(),
                         _tokens=tokens))
-                program = _parse_module(path, source, _identity_sink=capture_identity)
+                doc_options = {} if item_docs is None else {"item_docs": item_docs}
+                program = _parse_module(path, source, _identity_sink=capture_identity, **doc_options)
                 identity, = identities
                 self.module_identities[str(path)] = identity
             elif self.parse_cache is None:
-                program = _parse_module(path, source)
+                program = (_parse_module(path, source) if item_docs is None
+                           else _parse_module(path, source, item_docs=item_docs))
+            elif item_docs is not None:
+                program, identity = self.parse_cache.parse_with_item_docs(path, source, item_docs)
+                if identity is not None:
+                    self.module_identities[str(path)] = identity
             elif self.parse_cache.collect_identities:
                 program, identity = self.parse_cache.parse_with_identity(path, source)
                 self.module_identities[str(path)] = identity

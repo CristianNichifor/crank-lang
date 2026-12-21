@@ -22,8 +22,8 @@ See the [principles review](full-language-spec.md#fit-with-the-language-principl
 | 0 | The baseline passed in [#268](https://github.com/CristianNichifor/crank-lang/pull/268). | None for that baseline. Run the release checks against the final candidate. |
 | 1 | [#269](https://github.com/CristianNichifor/crank-lang/pull/269) added scoped submissions and compute effect checks. [#270](https://github.com/CristianNichifor/crank-lang/pull/270) adds ordered result slots, editor effect reports and unused-team controls. | Close F23 against the release tree, including actual worker participation, refusal paths and costs when unused. |
 | 2 | Bounded readiness, preconnected worker TCP, held directories and ordered WASI requests are present. #270 adds resumable exact transfers on Linux and Windows. | Check overlap, cancellation, exhaustion and cleanup on each supported host. Record exclusions by operation. |
-| 3 | Checked examples, effect origins, IR audits and per-function budgets are implemented. The contract prototype uses existing assertions. | Complete the ownership, loan and bounds checks listed in the [verification table](full-language-spec.md#ir-semantics-and-verification). Record the decision on signature syntax against the prototype. |
-| 4 | Individual showcase, platform and instruction checks run independently. | Publish one tree with all required results, versions, exclusions and cost reports. |
+| 3 | Checked examples, effect origins, IR audits and per-function budgets are implemented. The [contract comparison](full-language-spec.md#spelling-decision) retains ordinary guards and typed errors. | Complete the ownership, loan and bounds checks listed in the [verification table](full-language-spec.md#ir-semantics-and-verification). |
+| 4 | The [evidence checker](../../scripts/check_release_evidence.py) validates checkout trees, PR jobs and platform steps. | Publish one tree with all required results, versions, exclusions and cost reports. |
 
 Passing one batch's tests does not establish parity for the others.
 Keep dedicated optimization and self-hosting behind their respective gates.
@@ -138,6 +138,30 @@ A failed requirement reopens its owning batch. Do not lower a threshold,
 silently remove an engine or add unrelated features to get a green release.
 Retain existing behavior behind the previous opt-in path until the replacement
 passes. Preserve one-command local checks in [AGENTS.md](../../AGENTS.md).
+
+### CI tree check
+
+Capture the PR rollup and both full platform runs as JSON.
+
+```sh
+gh pr view "$pr" --json headRefOid,statusCheckRollup > pr.json
+gh run view "$windows_run" --json headSha,workflowName,event,status,conclusion,jobs > windows.json
+gh run view "$macos_run" --json headSha,workflowName,event,status,conclusion,jobs > macos.json
+python3 scripts/check_release_evidence.py --nightly "$nightly_sha" \
+  --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json
+```
+
+Build `pr-checkouts.json` as a JSON object mapping each successful Actions run
+ID in the rollup to the commit checked out in that run. Use the checkout log
+or the run's source receipt. PR jobs can test the synthetic merge commit,
+so the PR head is insufficient to identify their input. Keep those commits
+available in the local repository and preserve the captured JSON with the
+logs. Run the verifier again if the PR head or any cited run changes.
+
+The verifier reports tree mismatches, missing evidence, unsuccessful required
+jobs and optional skipped jobs. It checks the CI result and tree identity.
+Review per-test skips, supported-host exclusions, tool versions, logs, showcase
+results and cost reports separately before closing the release.
 
 ### Batch record
 

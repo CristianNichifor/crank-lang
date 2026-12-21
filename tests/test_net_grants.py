@@ -114,13 +114,13 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     if host.poll() is None:
                         host.kill()
 
-    def test_full_output_suspends_and_cancellation_counts_the_prefix(self):
+    def test_full_output_suspends_and_resumes_from_cancelled_prefix(self):
         source = SOURCE.with_name('stream-native-grants-suspend.crk')
         options = ('--clock', '--parallel-io', '--threads', '2')
         with ExitStack() as stack:
             first, second, ready = [stack.enter_context(pair()) for _ in range(3)]
             first[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-            first[1].setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            first[1].setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
             second[1].sendall(b'b')
             ready[1].sendall(b'w')
             with self.launch(first, [second, ready], source=source, options=options) as host:
@@ -131,12 +131,17 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     self.assertEqual(receive(ready[1], 1), b'!')
                     second[1].sendall(b'd')
                     self.assertEqual(receive(ready[1], 1), b'c')
+                    # Drain only after the independent job and cancellation. The
+                    # second scope must reuse this grant at the accepted offset.
+                    size = 1048576
+                    wire = receive(first[1], size + 1)
                     out, err = host.communicate(timeout=15)
                     self.assertEqual((host.returncode, err), (0, b''))
                     sent = int(out.strip())
                     self.assertGreater(sent, 0)
-                    self.assertLess(sent, 1048576)
-                    self.assertEqual(receive(first[1], sent + 1), b'x' * sent)
+                    self.assertLess(sent, size)
+                    self.assertEqual(len(wire), size)
+                    self.assertEqual(wire, b'x' * sent + b'y' * (size - sent))
                 finally:
                     if host.poll() is None:
                         host.kill()

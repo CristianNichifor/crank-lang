@@ -51,14 +51,75 @@ for the scope of each criterion.
   workflows passed at `bbb8c6fe`. macOS needs a host run at the same revision.
   Cross-compilation cannot establish platform parity.
 
+## Candidate #271 release evidence
+
+[PR #271](https://github.com/CristianNichifor/crank-lang/pull/271) at
+`4765cfa2` and nightly `7456351a` share Git tree
+`615d41f26c7397b6539ef3140d17bd0992ffcdee`. The
+[focused Windows suite](https://github.com/CristianNichifor/crank-lang/actions/runs/50859347479)
+passed after correcting path and byte-offset expectations, observing the
+Windows pipe readiness signal and rechecking the monotonic deadline before
+terminating a blocked guest. The
+[Windows ARM64 probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50859347539)
+covers the C-host team SDK only.
+
+Use the [Linux checks](https://github.com/CristianNichifor/crank-lang/actions/runs/50859347562),
+[changed-path measurements](https://github.com/CristianNichifor/crank-lang/actions/runs/50859347523)
+and full [Windows](https://github.com/CristianNichifor/crank-lang/actions/runs/50859331772)
+and [macOS](https://github.com/CristianNichifor/crank-lang/actions/runs/50859337784)
+runs for this tree. Each new release tree needs its own
+[evidence review](../design/full-language.md#ci-tree-check), including skipped
+tests and the exclusions below.
+
+### F23 scoped team evidence
+
+- The [team fixture](../../tests/fixtures/work-team.crk) exercised
+  cancellation, drain and reuse across two submissions. The
+  [ordered-result fixture](../../tests/pass/work-team-results.crk) exercised
+  typed failure selection by input order and verified that invalid batch
+  sizes leave slots untouched. Both passed on the interpreter, native,
+  Clang Wasm and Direct Wasm in ordinary test mode.
+- The [native pool test](../../tests/test_work_batch.py) observes a worker
+  participating in both submissions, checks for a drained queue, and injects
+  startup refusal to verify caller execution. The [Node lifecycle test](../../tests/test_wasm_workers_cli.py)
+  observes a real worker thread on both emitters, clean exit after reuse and
+  retirement after a second-batch trap. It denies shared memory in a Node
+  preload and verifies refusal before worker creation.
+- [Unused-team controls](../../tests/test_work_batch.py) compare a plain
+  program, an import-only program and a program with an unreachable team.
+  They check zero native startup and guest heap calls, and equal Wasm
+  core sections with zero imports and zero memory-growth instructions.
+  Custom Wasm sections are outside the comparison.
+
+### Operation and platform exclusions
+
+| Operation | Supported path and evidence boundary |
+| --- | --- |
+| Scoped team execution | Native builds with the thread option and the two opt-in Node worker runners can use workers. Interpreter and ordinary Wasm use sequential task execution. Browser and WASI hosts have no worker interface for these runners. Shared-memory refusal is tested in Node. The Windows ARM64 job covers only the C-host team SDK probe. It does not execute the language-facing team fixture, either Node runner, the ordered result tests, or other ARM64 platform suites. |
+| Independent TCP grant suspension | Eligible direct exact transfers can release native execution slots on Linux and Windows. macOS lacks the independent grant adapter. General blocking calls and Wasm tasks cannot use this scheduler. The [grant suite](../../tests/test_net_grants.py) exercises ready siblings, cancellation and full-output backpressure. Windows ARM64 IOCP is outside the team probe. |
+| Held directory grants and writes in Node workers | Linux uses descriptor-relative traversal. macOS and Windows require their platform's [trusted Node addon](../../HOST-ABI.md#node-directory-support-on-macos-and-windows) for held directory operations. Directory mutations run on the caller. Windows directory sync returns `SyncUnsupported`. The Windows x64 full run builds the addon for a targeted suite. The [grant tests](../../tests/test_worker_grant_parity.py) enable the Linux and Windows-addon write and traversal cases, but those specific cases skip macOS. Obtain equivalent macOS live evidence before crediting those operations. |
+| Cancellable file and stream I/O in Node workers | Live stream waits require supported pipe handles. Windows input requires an exclusive reader and output needs a byte pipe whose mode can be restored. An in-progress synchronous file call can outlast its deadline. The [file deadline tests](../../tests/test_wasm_worker_io_cancel.py) skip their two regular-file expiry cases on Windows, including x64. These skips leave a Windows validation gap for those paths. |
+| Preconnected TCP in Node workers | Both emitters support one preconnected session with explicit network authority. No guest dial, accept or grant table runs on these workers. The [network suite](../../tests/test_wasm_worker_network.py) exercises a stalled transfer beside a file read, cancellation and resumption. Its separate duplicate-instance pipe test uses inherited POSIX descriptors and skips Windows. The ARM64 SDK probe provides no evidence for Windows Node networking. |
+| WASI ordered TCP batches | Both Wasm emitters support batches through the Wasmtime Preview 1 socket runner. The [batch tests](../../tests/test_wasi_tcp_batch.py) exercise ordered setup, grant exhaustion, deadlines and cleanup after a trap. They require Python Wasmtime. The standard macOS and Windows unit dependency list does not install it. The local Linux run executed all four batch tests. Credit the Linux unit shards once their reports show these cases ran. |
+
+The local I/O audit ran 30 tests across the grant, cancellation, worker
+network and WASI batch suites. Twenty-eight passed. Linux skipped the two
+Windows-only directory tests.
+
+F23 remains open for release evidence. Collect the runner results, relevant
+skip reasons and unused-feature count reports on the published tree. The
+[Batch 4 gate](../design/full-language.md#4-release-evidence) also requires
+the complete showcase, sanitizer, ownership, lockfile, fresh-build, reuse
+and instruction checks before promotion.
+
 ## Nightly
 
 [Merged #269](https://github.com/CristianNichifor/crank-lang/pull/269)
 adds [scoped team reuse](../reference/work.md#reusing-a-scoped-team),
 [preconnected worker TCP](../reference/wasm-workers.md#preconnected-tcp-for-node-workers)
-and opt-in Windows directory grants. Direct suspension of exact transfers
-on native grant tables is a separate follow-up. It applies to eligible
-groups of direct calls and does not generalize to blocking foreign calls.
+and opt-in Windows directory grants. [Merged #270](https://github.com/CristianNichifor/crank-lang/pull/270)
+adds ordered team results and suspension of eligible direct exact transfers
+on independently granted native sockets on Linux and Windows.
 
 [Merged #268](https://github.com/CristianNichifor/crank-lang/pull/268)
 adds Windows worker file reads, TCP half cancellation, WASI request ordering,
