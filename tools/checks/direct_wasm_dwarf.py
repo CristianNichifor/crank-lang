@@ -24,7 +24,8 @@ if/else arms, while bodies, integer ranges and match arms. A range index
 requires a verified guard and step. A mutable local becomes visible after
 initialization and tracks assignments in its dedicated slot only if
 every store matches its expected control path.
-The explicitly provided source supplies the local names and signedness.
+The explicitly provided source supplies the local names and signedness,
+plus inline call sites and verified locations within expanded bodies.
 The rebuild must match byte for byte. Source-only changes such as renaming
 a binding can leave the binary unchanged, so use the same revision.
 Address-taken scalars and plain records in dedicated frame slots become
@@ -40,7 +41,7 @@ from crank_lang.backends.direct_wasm.wasm_dwarf import append_dwarf, source_bind
 
 def append_debug_line(binary, *, wasm_locals=False, source=None):
     """Optionally verify a separate source build before using its local names."""
-    bindings, location_events = {}, {}
+    bindings, location_events, inline_sources = {}, {}, None
     if source is not None:
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         from tools.checks.conformance import checked
@@ -52,7 +53,9 @@ def append_debug_line(binary, *, wasm_locals=False, source=None):
             raise ValueError('source does not reproduce the Direct Wasm debug module')
         bindings = source_bindings(backend)
         location_events = backend.location_events
-    return append_dwarf(binary, bindings, wasm_locals=wasm_locals, location_events=location_events)
+        inline_sources = backend.inline_sources()
+    return append_dwarf(binary, bindings, wasm_locals=wasm_locals, location_events=location_events,
+                        inline_sources=inline_sources)
 
 
 if __name__ == '__main__':

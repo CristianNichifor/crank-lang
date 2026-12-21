@@ -85,15 +85,24 @@ class NativeSimdCliTests(unittest.TestCase):
                                "-fno-fast-math", "-o", "-"]
                     ir = subprocess.check_output([*emit_ir, output / "module.c"], timeout=30)
                     enabled = "--scalar" not in options
+                    for name in (b"reduce_min", b"reduce_max"):
+                        bodies = re.findall(rb"^define [^\n]+@u_function_core_simd_float_" + name
+                                            + rb"_[0-9a-f]+[^\n]*\{\r?\n(.*?)^\}", ir, re.M | re.S)
+                        self.assertTrue(bodies, name)
+                        packed = [body for body in bodies if b"shufflevector <4 x float>" in body]
+                        self.assertEqual(len(packed), int(enabled))
+                        if enabled:
+                            self.assertEqual(packed[0].count(b"fcmp une <4 x float>"), 4)
+                            self.assertEqual(vector_blends(packed[0], 4, 32), 4)
                     for shape in (b"<4 x float>", b"<2 x double>"):
                         for op in (b"fadd", b"fsub", b"fmul", b"fdiv", b"fcmp oeq", b"fcmp olt", b"fcmp ole"):
                             self.assertEqual(op + b" " + shape in ir, enabled, (op, shape))
                         # Both extrema inspect each input for unordered lanes.
-                        self.assertEqual(ir.count(b"fcmp une " + shape), 4 if enabled else 0)
+                        self.assertEqual(ir.count(b"fcmp une " + shape), (12 if shape == b"<4 x float>" else 4) if enabled else 0)
                     for lanes, width in ((4, 32), (2, 64)):
                         # select_less uses one blend. Each extremum uses two,
                         # for the ordered choice and the final NaN override.
-                        self.assertEqual(vector_blends(ir, lanes, width), 5 if enabled else 0)
+                        self.assertEqual(vector_blends(ir, lanes, width), (13 if lanes == 4 else 5) if enabled else 0)
                         self.assertEqual(f"and <{lanes} x i{width}>".encode() in ir, enabled)
                         self.assertEqual(f"@llvm.sqrt.v{lanes}f{width}".encode() in ir, enabled and has_sqrt)
                     if not options:

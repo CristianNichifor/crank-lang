@@ -14,10 +14,12 @@ from crank_lang.semantics.task_file_writes import _literal_bytes, _write_input, 
 
 MAX_IO_GROUP = 32
 _COMPUTE_SCALARS = LANGUAGE_INTEGERS | {"bool"}
-_NETWORK_DUPLEX = {"net.read_half", "net.write_half"}
-_NETWORK_SINGLE = {"net.read", "net.write"} | _NETWORK_DUPLEX
-_NETWORK = _NETWORK_SINGLE | {"net.read_exact", "net.write_all",
-            "net.read_exact_interruptible", "net.write_all_interruptible"}
+_NETWORK_HALF_READS = {"net.read_half", "net.read_exact_half_cancellable", "net.read_exact_half_interruptible"}
+_NETWORK_HALF_WRITES = {"net.write_half", "net.write_all_half_cancellable", "net.write_all_half_interruptible"}
+_NETWORK_SINGLE = {"net.read", "net.write", "net.read_half", "net.write_half"}
+_NETWORK = _NETWORK_HALF_READS | _NETWORK_HALF_WRITES | _NETWORK_SINGLE | {
+    "net.read_exact", "net.write_all", "net.read_exact_interruptible", "net.write_all_interruptible",
+}
 _METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
 
@@ -51,10 +53,12 @@ def _network_spawn(spawn, ir, operation):
             or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int):
         return None
     interruptible = operation.endswith("_interruptible")
-    arity = 5 if interruptible else 2 if operation in _NETWORK_SINGLE else 3
-    if len(args) != arity: return None
+    cancellable = operation.endswith("_cancellable")
+    payload_count = 2 if operation in _NETWORK_SINGLE else 3
+    control_count = 2 if interruptible else int(cancellable)
+    if len(args) != payload_count + control_count: return None
     writes = operation.startswith("net.write")
-    payload = args[:3] if interruptible else args
+    payload = args[:payload_count]
     mutable = payload[:1] + payload[2:] if writes else payload
     bindings = [mut_name_binding(arg) for arg in mutable]
     if None in bindings or len(set(bindings)) != len(bindings): return None
@@ -81,6 +85,10 @@ def _network_spawn(spawn, ir, operation):
         return None
     if interruptible:
         shared.update(clock_roots)
+    if cancellable:
+        cancel = _cancel_capture(args[3], ir)
+        if cancel is None: return None
+        shared.update(cancel)
     if writes and args[1].kind == "name":
         shared.add(args[1].attrs["binding"])
     return metadata[1], exclusive, shared
@@ -306,7 +314,10 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     network_count = len(network_ops)
     # The native ABI has one claimed connection. Only its split grants can
     # supply two independent blocking directions.
-    if network_count > 1 and (network_count != 2 or set(network_ops) != _NETWORK_DUPLEX): return None
+    if network_count > 1:
+        directions = set(network_ops)
+        if network_count != 2 or not (directions & _NETWORK_HALF_READS and directions & _NETWORK_HALF_WRITES):
+            return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
     if network_count or stream_count:

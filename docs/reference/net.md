@@ -131,14 +131,16 @@ use the half operations in serial order.
 
 ## Cancellation and deadlines
 
-Pass a `task.Cancel` as the last argument to either helper.
+Pass a `task.Cancel` as the last argument to these helpers.
 
 | Call | Counter on cancellation |
 | --- | --- |
 | `net.read_exact_cancellable(mut conn, mut into, mut received, cancel)` | Bytes already read into the start of `into` |
 | `net.write_all_cancellable(mut conn, data, mut sent, cancel)` | Bytes already accepted by the host |
+| `net.read_exact_half_cancellable(mut reader, mut into, mut received, cancel)` | Bytes already read into the start of `into` |
+| `net.write_all_half_cancellable(mut writer, data, mut sent, cancel)` | Bytes already accepted by the host |
 
-Both return `net.TransferError!void`, which includes `net.Error` and
+All return `net.TransferError!void`, which includes `net.Error` and
 `task.Error`. Each resets the counter to zero and runs `task.check(cancel)`
 before every nonempty host transfer. A cancelled token or expired deadline
 prevents the next call. An empty slice succeeds even with a cancelled token.
@@ -180,6 +182,8 @@ The signal stays set for the rest of its lifetime. It carries no payload.
 | --- | --- |
 | `net.read_exact_interruptible(mut conn, mut into, mut received, ref signal, clock)` | Bytes already read into the start of `into` |
 | `net.write_all_interruptible(mut conn, data, mut sent, ref signal, clock)` | Bytes already accepted by the host |
+| `net.read_exact_half_interruptible(mut reader, mut into, mut received, ref signal, clock)` | Bytes already read into the start of `into` |
+| `net.write_all_half_interruptible(mut writer, data, mut sent, ref signal, clock)` | Bytes already accepted by the host |
 
 Obtain `clock` with `time.monotonic(host)` before consuming the host and grant
 `--network --clock`. These helpers reset the counter to zero and complete
@@ -188,8 +192,15 @@ empty slices immediately. Each bounds the next host wait with a fresh
 bytes. Cancellation returns `net.TransferError.Cancelled` with the connection
 still open. An operation that finishes before observing the signal succeeds.
 Actual wake-up time depends on the adapter and scheduling. Use an adapter
-that supports live monotonic deadlines, as listed above. The connection and
-byte counter remain exclusive to the transfer task.
+that supports live monotonic deadlines, as listed above. The connection
+or half and its byte counter remain exclusive to the transfer task.
+
+Native mixed groups accept one transfer per split direction, including
+the cancellable and interruptible forms. For a live deadline in such a
+group, arm a separate scope and pass its token as a named binding. The
+absolute deadline stays in effect in the mixed scope. The
+[duplex wait fixture](../../tests/fixtures/stream-net-duplex-wait.crk) also
+shows a shared signal set by a sibling and how to resume on the same connection.
 
 ## Temporary files with the stream relay
 

@@ -473,7 +473,7 @@ _MAX_PROMOTED = 128
 _KEEP_HIGH = b'\xad', b'\x83\x84'
 
 
-def promote_frame_cells(code, first_local, arity=None, debug_frame=None):
+def promote_frame_cells(code, first_local, arity=None, debug_frames=()):
     """(code, value types of added locals): each frame whose address is used
     only to load and store whole 4 and 8 byte values at multiples of 8, or to
     zero such cells, is replaced by one i64 local per cell, and the frame is
@@ -495,7 +495,7 @@ def promote_frame_cells(code, first_local, arity=None, debug_frame=None):
     try:
         instructions, added, removed = decode(code), [], False
         for _ in range(_ROUNDS * 4):
-            cells = _promote(instructions, first_local + len(added), arity, debug_frame)
+            cells = _promote(instructions, first_local + len(added), arity, debug_frames)
             if cells is None:
                 break
             added += cells
@@ -565,14 +565,14 @@ def _scope_end(instructions, start):
     return len(instructions)
 
 
-def _promote(instructions, first_local, arity, debug_frame):
+def _promote(instructions, first_local, arity, debug_frames):
     """Promote the first frame that allows it, in place. The value types of
     the locals added, or None."""
     ops = [item[0] for item in instructions]
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
     for start in range(len(ops) - len(_BARE_TAKE) + 1):
         guard = _guard_length(ops, start)
-        if guard is None or instructions[start + guard + 3][1] == debug_frame:
+        if guard is None or instructions[start + guard + 3][1] in debug_frames:
             continue
         edits = _promotion(instructions, ops, writes, start, guard, first_local, arity)
         if edits is None:

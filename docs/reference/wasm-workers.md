@@ -145,9 +145,10 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
 
 ## Independent file reads on Node
 
-Clang and Direct Wasm on Linux and macOS can run groups of two to 32 direct
-`fs.read` or `fs.read_at` calls, subject to the backend’s stack and group checks. Use `task.parallel(host)` in a `join_all`
-scope with adjacent spawns and implicit joins. Each operation requires its
+Clang and Direct Wasm on Linux, macOS, and Windows can run groups of two to
+32 direct `fs.read` or `fs.read_at` calls, subject to the backend’s stack and
+group checks. Use `task.parallel(host)` in a `join_all` scope with adjacent
+spawns and implicit joins. Each operation requires its
 own mutable file token and output storage. The group completes before the
 caller uses those tokens or buffers again. A positioned read leaves its
 file's cursor unchanged.
@@ -173,9 +174,9 @@ This pair produces `[1,1]` with the default of one worker.
 
 ### Other I/O grants
 
-Both backends support file and directory grants on Linux and macOS, and
-stream grants on Linux, macOS and Windows. Repeat a path flag for each path
-the program needs. Use `--write-dir` to create writable files beneath
+Both backends support regular-file read and stream grants on Linux, macOS,
+and Windows. Directory grants require Linux or macOS. Repeat a path flag
+for each path the program needs. Use `--write-dir` to create writable files beneath
 a granted directory. `fs.open_path` always returns a read-only handle.
 The [concurrent write example](../../tests/fixtures/wasm-worker-file-writes.crk)
 uses separate files and buffers. The runner checks each file handle and

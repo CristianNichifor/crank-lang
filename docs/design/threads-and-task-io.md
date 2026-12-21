@@ -376,6 +376,10 @@ Supported stream calls include `net.read`, `net.write`,
 `net.read_exact` and `net.write_all`. For simultaneous send and
 receive on the same connection, use `net.split` and spawn
 `net.read_half` and `net.write_half` on their respective bindings.
+The cancellable and interruptible half operations also qualify. Capture
+a deadline token before entering the mixed scope or pass a shared signal
+to an interruptible operation. Each half retains its transferred prefix
+when the operation returns a cancellation or deadline error.
 Use named mutable bindings for the connection or halves and destinations.
 Pass a literal or a named byte slice for a write. The spawns must precede
 the scope's joins. An explicit join can handle a network error where the
