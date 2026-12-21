@@ -101,7 +101,8 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   schedules split TCP receive and send with independent files and compute.
   On native builds, [independent socket grants](docs/reference/net.md)
   can suspend a single read or write as well as an exact transfer. The
-  Darwin adapter still needs validation on a live macOS runner.
+  [macOS grant suite](https://github.com/CristianNichifor/crank-lang/actions/runs/50870688832/job/157016440630)
+  passed all nine cases on Darwin at `69a976c9`.
   The compiler reports eligible spawns in `crank effects`. Arbitrary
   blocking calls still occupy a thread.
 - [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on
