@@ -271,8 +271,23 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build
 and test Crank on the free GitHub-hosted `macos-latest` and `windows-latest`
 runners. One workflow per OS, so each run ends and shows its logs on its
-own. Windows runs everything on every pull request and push to `dev`, its
-units in four shards.
+own. Run the [native cross-link preflight](native-cross.md) on Linux to
+catch target and linker errors before scheduling a hosted run.
+
+Windows runs one focused platform job on pull requests. It includes
+Windows-specific modules, the IOCP and native worker tests, changed unit
+modules, tests affected by platform exclusions, and additional suites for
+native or network changes. It also runs the byte-equality smoke fixture
+and changed pass fixtures with tests on all four engines. The
+[`selection.json` producer](../../scripts/ci_windows_focus.py) records
+the unit files and fixtures selected for that run. The separate Windows
+ARM64 job exercises the scoped worker team.
+
+At 02:43 UTC and on manual dispatch, Windows runs all four unit shards
+and the entire pass corpus. Use a manual run for broad platform changes
+before a release. Neither desktop workflow repeats the full suite on
+every push to `dev`. Scheduled runs test the default branch. For an
+unmerged batch, select the desired branch in the manual dispatch.
 
 macOS runs nightly at 02:17 UTC and on manual dispatch. Two jobs each
 run half the unit suite and half the pass corpus on one runner. The unit
