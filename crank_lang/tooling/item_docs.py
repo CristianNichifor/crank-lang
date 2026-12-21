@@ -121,6 +121,21 @@ class _Symbols:
                            if node.kind in {"type", "context", "enum"}}, **checker.records}
         self.traits = traits
 
+    def _symbol(self, owner):
+        alias = self.index["aliases"].get(owner)
+        if alias is not None:
+            return self.index["symbols"].get(alias.name, alias.name)
+        return self.index["symbols"].get(owner)
+
+    def _members(self, symbol):
+        yield from self.traits.get(symbol, ())
+        record = self.records.get(symbol)
+        if record:
+            for child in record.children:
+                if (child.kind in {"field", "variant_decl"}
+                        and (not child.attrs.get("private") or child.token.file == self.path)):
+                    yield child.value
+
     def link(self, name):
         parts = name.split(".")
         if self.names[parts[0]] > 1:
@@ -128,21 +143,12 @@ class _Symbols:
         for width in range(len(parts), 0, -1):
             owner = ".".join(parts[:width])
             rest = parts[width:]
-            symbol = self.index["symbols"].get(owner)
-            alias = self.index["aliases"].get(owner)
-            if alias is not None:
-                symbol = self.index["symbols"].get(alias.name, alias.name)
+            symbol = self._symbol(owner)
             if not rest:
                 if symbol is not None or owner in self.index["constants"] or self.names[owner] == 1:
                     return True
-            elif len(rest) == 1 and symbol is not None:
-                if rest[0] in self.traits.get(symbol, ()):
-                    return True
-                record = self.records.get(symbol)
-                if record and any(child.value == rest[0] and child.kind in {"field", "variant_decl"}
-                                  and (not child.attrs.get("private") or child.token.file == self.path)
-                                  for child in record.children):
-                    return True
+            elif len(rest) == 1 and symbol is not None and rest[0] in self._members(symbol):
+                return True
         return False
 
     def constant(self, name):
@@ -151,13 +157,33 @@ class _Symbols:
         value, _ = self.index["constants"].get(name, (None, None))
         return json.dumps(value, ensure_ascii=False) if type(value) in (str, bool, int) else None
 
+    def replacement(self, name, opening):
+        """One close visible spelling, including the original delimiters."""
+        if not _NAME.fullmatch(name):
+            return None
+        from difflib import get_close_matches
+        candidates = set(self.index["constants"])
+        if opening == "[":
+            candidates.update(self.names, self.index["symbols"], self.index["aliases"])
+            owner, dot, _ = name.rpartition(".")
+            if dot:
+                candidates.update(f"{owner}.{member}" for member in self._members(self._symbol(owner)))
+            visible = self.link
+            closing = "]"
+        else:
+            visible = lambda candidate: self.constant(candidate) is not None
+            closing = "}"
+        matches = get_close_matches(name, [word for word in sorted(candidates) if visible(word)],
+                                    n=2, cutoff=0.75)
+        return opening + matches[0] + closing if len(matches) == 1 else None
+
 
 class _Source:
     """Map original code-point positions to UTF-8 byte ranges."""
 
-    def __init__(self, path):
+    def __init__(self, path, text=None):
         self.path = str(path)
-        self.text = path.read_bytes().decode("utf-8")
+        self.text = path.read_bytes().decode("utf-8") if text is None else text
 
     @cached_property
     def lines(self):
@@ -188,14 +214,14 @@ class _Source:
                 "byte_offset": byte, "length": end_character - character, "byte_length": end_byte - byte}
 
 
-def check(path):
+def check(path, *, target=None, platform=None, collect_examples=True):
     """Check item blocks and return their attached examples without running them."""
     path = Path(path).resolve()
     source = _Source(path)
     if "///" not in source.text:
         return [], [], []
 
-    loader = ModuleLoader(item_docs=True)
+    loader = ModuleLoader(item_docs=True, target=target, platform=platform)
     try:
         program, checker, diagnostics, _ = loader.load(path)
     except Fault as fault:
@@ -218,8 +244,22 @@ def check(path):
     if faults:
         return [], faults, []
 
-    index = loader.item_docs
-    symbols = _Symbols(path, index, program, checker, getattr(loader, "trait_table", {}))
+    return _check_items(source, loader.item_docs, program, checker, getattr(loader, "trait_table", {}),
+                        collect_examples=collect_examples)
+
+
+def overlay_diagnostics(path, text, loader, program, checker):
+    """Check current editor text with the entry's resolved symbols, without extracting fences."""
+    if not loader.item_docs.get("comments"):
+        return []
+    _, faults, _ = _check_items(_Source(path, text), loader.item_docs, program, checker,
+                                getattr(loader, "trait_table", {}), editor=True)
+    return faults
+
+
+def _check_items(source, index, program, checker, traits, *, editor=False, collect_examples=True):
+    symbols = _Symbols(source.path, index, program, checker, traits)
+    faults = []
     starts, occurrences = {}, Counter()
     for token, kind, name in index["declarations"]:
         occurrences[kind, name] += 1
@@ -252,17 +292,28 @@ def check(path):
             site = source.place(*start, end=end)
             if opening == "[":
                 if symbols.link(target):
-                    mentions.append({**site, "symbol": target})
-                else:
-                    faults.append({**site, "code": "E821",
-                                   "message": f"Documentation link {target!r} does not name one visible declaration or member"})
+                    if not editor:
+                        mentions.append({**site, "symbol": target})
+                    continue
+                code = "E821"
+                message = f"Documentation link {target!r} does not name one visible declaration or member"
             elif (rendered := symbols.constant(target)) is not None:
-                mentions.append({**site, "constant": target, "rendered": rendered})
+                if not editor:
+                    mentions.append({**site, "constant": target, "rendered": rendered})
+                continue
             else:
-                faults.append({**site, "code": "E822",
-                               "message": f"Documentation substitution {target!r} must name a visible scalar or string constant"})
+                code = "E822"
+                message = f"Documentation substitution {target!r} must name a visible scalar or string constant"
+            fault = {**site, "code": code, "message": message}
+            if editor and (replacement := symbols.replacement(target, opening)):
+                fault["replacement"] = replacement
+            faults.append(fault)
+        if editor:
+            continue
         ids = []
-        for ordinal, example in enumerate(_examples(path, [(token.line, text) for token, text in zip(group, contents)]), 1):
+        examples = (_examples(source.path, [(token.line, text) for token, text in zip(group, contents)])
+                    if collect_examples else ())
+        for ordinal, example in enumerate(examples, 1):
             identity = {"file": source.path, "kind": kind, "name": name, "occurrence": occurrence, "ordinal": ordinal}
             ids.append(identity)
             open_line, close_line = example.fence

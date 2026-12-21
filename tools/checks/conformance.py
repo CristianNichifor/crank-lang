@@ -373,7 +373,31 @@ def default_output_dir(phase="all", shard_index=None, shard_count=None):
     return base/(phase if shard_index is None else f"{phase}-shard-{shard_index}-of-{shard_count}")
 
 
-def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
+def verify_checked_docs(paths, evaluate, output, *, show=print):
+    """Run the checked documentation gate on the command coordinator."""
+    from crank_lang.tooling.doc_tests import checked_report
+
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    receipt = output / "checked-docs.json"
+    receipt.unlink(missing_ok=True)
+    report = checked_report(paths, evaluate, compile_path, root=ROOT)
+    receipt.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    for diagnostic in report["diagnostics"]:
+        show("{file}:{line}:{column}: error[{code}]: {message}".format(**diagnostic))
+    for example in report["examples"]:
+        if example["ok"]: continue
+        identity = example["id"]
+        show("FAIL {file}:{kind}:{name}:{occurrence}:{ordinal}: ".format(**identity) + example["reason"])
+    show(f"{report['passed']}/{report['total']} checked doc examples passed; {receipt}")
+    return report
+
+
+def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, checked_docs=(), doc_evaluate=None):
+    if checked_docs and (shard_index is not None or shard_count is not None):
+        raise ValueError("--checked-docs runs on the verify coordinator, without explicit shards")
+    if phase == "docs" and not checked_docs:
+        raise ValueError("--phase docs requires --checked-docs PATH")
     if (shard_index is None) != (shard_count is None):
         raise ValueError("shard index and count must be supplied together")
     if shard_index is not None:
@@ -389,9 +413,20 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
     else:
         shard_plan = None
     start=time.monotonic(); results=[]
+    if phase not in {"all", "units", "corpus", "docs"}:
+        raise ValueError(f"unknown conformance phase: {phase}")
     direct_coverage = {"supported": [], "unsupported": [], "comparisons": 0}
     output=Path(output_dir) if output_dir is not None else default_output_dir(phase, shard_index, shard_count)
     output.mkdir(parents=True,exist_ok=True)
+    docs_report = None
+    if checked_docs:
+        if doc_evaluate is None:
+            raise ValueError("checked docs require the command's example evaluator")
+        docs_report = verify_checked_docs(checked_docs, doc_evaluate, output)
+    docs_ok = docs_report is None or docs_report["ok"]
+    if phase == "docs":
+        return 0 if docs_ok else 1
+
     planned_tasks=[]; attempted_tasks=[]; completed_tasks=[]
     planned_operations=[]; attempted_operations=[]; completed_operations=[]
     if shard_plan is not None and phase == "corpus":
@@ -494,9 +529,11 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
                      "direct_wasm":direct_coverage}
             if shard_index is not None:
                 summary.update(shard_index=shard_index, shard_count=shard_count)
+            if docs_report is not None:
+                summary["checked_docs"] = docs_report
             (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
             print(output/"report.json")
-            return 0 if summary["complete"] and all(r["passed"] for r in results) else 1
+            return 0 if docs_ok and summary["complete"] and all(r["passed"] for r in results) else 1
     if phase not in {"all", "corpus"}:
         raise ValueError(f"unknown conformance phase: {phase}")
     sanitizer_task="corpus:native-c-import-sanitizers"
@@ -652,7 +689,9 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None):
              "unit_inventory":unit_inventory_receipt,"direct_wasm":direct_coverage}
     if shard_index is not None:
         summary.update(shard_index=shard_index, shard_count=shard_count)
+    if docs_report is not None:
+        summary["checked_docs"] = docs_report
     (output/"report.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(f"\n{summary['passed']}/{summary['total']} conformance cases passed ({summary['elapsed_seconds']}s).")
     print(output/"report.json")
-    return 0 if summary["complete"] and all(r["passed"] for r in results) else 1
+    return 0 if docs_ok and summary["complete"] and all(r["passed"] for r in results) else 1

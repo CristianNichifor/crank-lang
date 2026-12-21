@@ -219,6 +219,52 @@ def render_warnings(checker, source, name):
 def report_warnings(checker, source, name):
     for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
 
+def item_doc_message(fault):
+    return "{file}:{line}:{column}: error[{code}]: {message}".format(**fault)
+
+
+def project_item_doc_diagnostics(entry, sources, *, target=None, platform=None):
+    """Check user modules selected by this compilation, without running examples."""
+    from crank_lang.frontend.target_files import file_target
+    from crank_lang.tooling.item_docs import check
+
+    entry = Path(entry).resolve()
+    target = target or file_target(entry)
+    bundled = (ROOT / "base", ROOT / "core")
+    paths = {entry}
+    for path in map(Path, sources):
+        if path.suffix != ".crk": continue
+        path = path.resolve()
+        if not any(path.is_relative_to(collection) for collection in bundled):
+            paths.add(path)
+    return [fault for path in sorted(paths)
+            for fault in check(path, target=target, platform=platform, collect_examples=False)[1]]
+
+
+def attach_item_doc_diagnostics(result, faults):
+    details = list({item_doc_message(fault): fault for fault in faults}.values())
+    result["item_diagnostics"] = details
+    if details:
+        result["ok"] = False
+        result["output"] = []
+        result["diagnostics"].extend(map(item_doc_message, details))
+
+
+def doc_view(args, *, platform=None):
+    """Show checked items and example identities without executing anything."""
+    from crank_lang.tooling.item_docs import check
+
+    items, diagnostics, attached = check(args.file, target=args.target, platform=platform)
+    examples = [{"file": example.file, "line": example.line, "actions": list(example.actions), **details}
+                for example, details in attached]
+    if args.json:
+        print(json.dumps({"ok": not diagnostics, "items": items, "diagnostics": diagnostics, "examples": examples}))
+    else:
+        for fault in diagnostics: print(item_doc_message(fault), file=sys.stderr)
+        print(f"{len(items)} item doc blocks checked, {len(diagnostics)} errors, {len(examples)} examples")
+    return 1 if diagnostics else 0
+
+
 def check_from_cache(args, source):
     """The result of crank check --cache, or None when the ordinary check must answer."""
     from crank_lang.incremental.module_cache import check_cached, differences
@@ -228,8 +274,11 @@ def check_from_cache(args, source):
     if args.cache == "verify":
         wrong = [f"{path}: {name} ({group})" for path, name, group in differences(store)]
         if wrong: raise ValueError("the check cache differs from a new check; please report this:\n" + "\n".join(wrong))
-    return {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "warnings": render_warnings(found, source, args.file),
-            "tokens": None, "steps": 0, "milliseconds": round((time.perf_counter() - start) * 1000, 3)}
+    result = {"ok": True, "output": ["Type and access checks passed."], "diagnostics": [], "warnings": render_warnings(found, source, args.file),
+              "tokens": None, "steps": 0, "milliseconds": round((time.perf_counter() - start) * 1000, 3)}
+    if args.check_items and args.cache == "on":
+        attach_item_doc_diagnostics(result, project_item_doc_diagnostics(args.file, store.modules))
+    return result
 
 def show_failures(failed):
     if failed: print(f"{len(failed)} failed:", *failed, sep="\n")
@@ -271,7 +320,7 @@ def check_target_imports(checker, diagnostics, target):
     return diagnostics
 
 
-def check_other_targets(args, source, checker, result):
+def check_other_targets(args, source, checker, result, doc_sources):
     """Check a program again for each other target that its modules have files for.
 
     No code goes unchecked because the target of the machine does not use it."""
@@ -279,12 +328,13 @@ def check_other_targets(args, source, checker, result):
     if file_target(args.file): return result
     for target in TARGETS:
         if target == checker.target_files[0]: continue
-        ast, other, diagnostics, _ = compile_path(args.file, target=target)
+        ast, other, diagnostics, sources = compile_path(args.file, target=target)
         diagnostics = check_target_imports(other, diagnostics, target)
         found = evaluate(source, "check", args.file, args.steps, (ast, other, diagnostics))
         if not found["ok"]:
             found["output"].append(f"The program fails for target {target}.")
             return found
+        if args.check_items: doc_sources.append((sources, target))
     result["output"].append(f"Checked for targets {' and '.join(TARGETS)}: {', '.join(checker.target_files[1])} has a file for each.")
     return result
 
@@ -458,6 +508,8 @@ def run_command(folders):
                            help="Bound live heap bytes, e.g. 64MiB; an allocation past it fails with OutOfMemory")
             s.add_argument("--backend",choices=["interpreter","native","wasm","direct-wasm","all"] if command=="test" else ["interpreter","native","wasm","direct-wasm"],default="interpreter")
         if command=="check":
+            s.add_argument("--check-items", action="store_true",
+                           help="Validate item documentation in the checked source modules without running examples")
             s.add_argument("--cache", choices=["off", "on", "verify"], default="off",
                            help="Check only the modules that an edit can reach, from results in .crank-cache beside the file; "
                                 "verify also runs the ordinary check and compares")
@@ -522,6 +574,8 @@ def run_command(folders):
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
+    s.add_argument("--check-items", action="store_true",
+                   help="Validate item documentation in the built source modules without running examples")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
                    help="windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
     collection_arguments(s)
@@ -614,9 +668,18 @@ def run_command(folders):
                    help="Direct Wasm debug builds: add the crank.lines line table, so a trap without a check names its line")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
+    s = sub.add_parser("doc", help="Inspect checked item documentation without running examples",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file")
+    s.add_argument("--json", action="store_true", help="Report items, diagnostics and example identities as JSON")
+    s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
+                   help="Select target-specific module files")
+
     s = sub.add_parser("verify", help="Run interpreter/native/Wasm conformance and rejection tests", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("--phase", choices=["all", "units", "corpus"], default="all",
-                   help="Run the complete serial gate (default), only unit tests, or only the fixture corpus")
+    s.add_argument("--phase", choices=["all", "units", "corpus", "docs"], default="all",
+                   help="Select the complete gate (default), unit tests, the fixture corpus, or checked documentation")
+    s.add_argument("--checked-docs", action="append", default=[], metavar="PATH",
+                   help="Verify checked item documentation and examples under PATH (repeatable)")
     s.add_argument("--shard-index", type=int)
     s.add_argument("--shard-count", type=int)
     s.add_argument("--output-dir", help="Evidence directory (default: outputs/conformance for the full gate, "
@@ -756,15 +819,20 @@ def run_command(folders):
             from crank_lang.tooling.source_formatter import format_file
             return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
         if args.command == "verify":
+            if args.phase == "docs" and (not args.checked_docs or args.parallel):
+                raise ValueError("--phase docs requires --checked-docs and a serial invocation")
+            if args.checked_docs and (args.shard_index is not None or args.shard_count is not None):
+                raise ValueError("--checked-docs is collected by the coordinator and cannot be sharded explicitly")
+            docs = {"checked_docs": args.checked_docs, "doc_evaluate": evaluate} if args.checked_docs else {}
             if args.parallel:
                 if args.shard_index is not None or args.shard_count is not None or args.output_dir:
                     raise ValueError("--parallel chooses its own shards and output directories")
                 from scripts.verify_parallel import run_parallel
-                return run_parallel(args.phase, jobs=args.jobs)
+                return run_parallel(args.phase, jobs=args.jobs, **docs)
             if args.jobs is not None:
                 raise ValueError("--jobs requires --parallel")
             from tools.checks.conformance import verify
-            return verify(args.phase, args.shard_index, args.shard_count, args.output_dir)
+            return verify(args.phase, args.shard_index, args.shard_count, args.output_dir, **docs)
         if args.command == "fuzz":
             from tools.checks.fuzz_differential import run_cli, validate_replay_options, run_replay_cli
             validate_replay_options(fuzz_parser, args)
@@ -794,6 +862,8 @@ def run_command(folders):
                 p.error("--native-coverage requires --backend native without --docs")
             from crank_lang.tooling import native_coverage
             native_lines = native_coverage.NativeLines(args.file)
+        if args.command == "doc":
+            return doc_view(args, platform=platform)
         if args.command == "test" and args.check_items and not args.docs:
             p.error("--check-items requires --docs")
         if args.command == "test" and args.docs:
@@ -936,6 +1006,11 @@ def run_command(folders):
                 args.target = "native"
             if args.native_artifact == "static": args.target = "native"
             require_target(checker, args.target, wasi=args.wasi, wasi_socket=args.wasi_socket, profile=args.profile, component=args.component)
+            if args.check_items:
+                faults = project_item_doc_diagnostics(args.file, source_inputs, target=target, platform=platform)
+                if faults:
+                    for fault in faults: print(item_doc_message(fault), file=sys.stderr)
+                    return None
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))
@@ -1057,7 +1132,7 @@ def run_command(folders):
             raise ValueError("--coverage requires --backend interpreter or all")
         # The interpreter runs the files for native, or for the target in the name of args.file.
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
-        ast, checker, diagnostics, _ = compile_path(args.file, target=target, platform=platform)
+        ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform)
         if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
         # Checked for native alone, a program may use C, which the interpreter refuses (E212).
@@ -1143,11 +1218,17 @@ def run_command(folders):
         result = evaluate(source, args.command, args.file, args.steps, (ast,checker,diagnostics), sys.stdin.buffer.read,
                           memory_limit=getattr(args, "memory_limit", None), test_filter=getattr(args, "filter", None), program_args=program_args,
                           coverage=getattr(args, "coverage", False), live_stdio=args.command == "run" and not args.json)
+        doc_sources = [(sources, target)]
         if args.command == "check" and result["ok"] and target is None and checker.target_files:
-            result = check_other_targets(args, source, checker, result)
+            result = check_other_targets(args, source, checker, result, doc_sources)
         if cached is not None and any(cached[key] != result[key] for key in ("ok", "output", "diagnostics", "warnings")):
             display(result)
             raise ValueError("the check cache gave another answer than the ordinary check; please report this")
+        if args.command == "check" and args.check_items and result["ok"]:
+            attach_item_doc_diagnostics(result, (
+                fault for inputs, target in doc_sources
+                for fault in project_item_doc_diagnostics(args.file, inputs, target=target, platform=platform)
+            ))
         if getattr(args, "explain_generics", False):
             result["output"][:0] = [f"{token.file or args.file}:{token.line}: {call}" for token, call in getattr(checker, "inferred_calls", ())]
         if args.json: print(json.dumps(result)); return 0 if result["ok"] else 1

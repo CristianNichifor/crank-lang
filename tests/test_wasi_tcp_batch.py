@@ -122,19 +122,25 @@ class WasiTcpBatchTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     listener.accept()
 
-    def test_guest_exit_after_short_output_closes_the_active_socket(self):
+    def test_guest_trap_after_short_output_closes_the_active_socket(self):
         for backend in ('clang', 'direct'):
             with self.subTest(backend=backend), ExitStack() as stack:
                 directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 listener, peer = bind(stack)
+                later, other_peer = bind(stack)
                 listener.listen(1)
+                later.listen(1)
                 source = program([peer]).replace('net.send(mut group, data[0..1])', 'net.send(mut group, "out")')
-                source = source.replace('    net.disconnect(mut group) catch return 7\n', '')
+                source = source.replace('    net.disconnect(mut group) catch return 7', '    assert(false)')
                 module = self.build(directory, source, backend)
                 original_send = socket.socket.send
                 with ThreadPoolExecutor(1) as pool, patch.object(
                     socket.socket, 'send', lambda stream, data: original_send(stream, data[:1]),
-                ):
+                ), redirect_stderr(StringIO()) as errors:
                     response = pool.submit(answer, listener, 42)
-                    self.assertEqual(main([module, '--guest-dial', '--peer', peer, '--also-peer', peer]), 0)
+                    self.assertEqual(main([module, '--guest-dial', '--peer', peer, '--also-peer', other_peer]), 1)
+                    self.assertIn('WASI socket runner:', errors.getvalue())
                     self.assertEqual(response.result(), b'o')
+                later.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    later.accept()

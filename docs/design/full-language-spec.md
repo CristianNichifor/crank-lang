@@ -305,16 +305,16 @@ escaped delimiters, refactoring, formatting, duplicate names and stale
 incremental caches. Reserve new diagnostic IDs in the registry. E310–E312
 already classify typed-error diagnostics.
 
-After the compatibility audit, run link and constant validation in `check` and `build` for checked files. Use the existing
-example runner for `test --docs`, including negative cases for permissions.
-Make `verify` collect checked examples once under stable file, declaration
-and ordinal IDs. Feed runnable examples through all four engines. Compile-only
-examples must remain compile-only. No implicit grants, dummy host, production
-test symbols or guest allocations. A proposed `doc --json` view reports
-resolved links, rendered constants, source spans and test IDs without
-executing examples. Documentation-only edits may change diagnostics, source
-maps and cache metadata. Compare normalized executable content and imports
-when testing zero runtime cost.
+**Current tooling.** [The CLI and editor guide](../reference/checked-docs.md)
+covers opt-in validation in `check`, `build` and LSP overlays. The
+`doc FILE.crk --json` view reports resolved mentions, spans and test IDs
+without executing examples. The verification runner deduplicates selected
+examples by declaration and ordinal, keeps compile-only examples out of
+execution, and enforces the project’s permissions. The
+[artifact comparison](../../tests/test_prose_artifacts.py) checks prose-only
+edits against normalized ELF and Wasm content, with an executable change
+as the control. This comparison excludes source metadata and does not
+cover PE or Mach-O normalization.
 
 ## IR semantics and verification
 
@@ -325,8 +325,11 @@ defines the broader target. C and Direct Wasm compare structured exit
 actions with the live scope state, including early returns and typed
 failure propagation. Both emitters audit tracked bounds facts at writes
 and guard fall-throughs and recheck slice indices against live facts before
-omitting checks. Independent ownership replay, full bounds provenance and
-backend-specific check elimination remain open.
+omitting checks. Concrete ownership replay follows explicit moves and
+drops across structured control flow. Last-use cleanup checks recomputed
+liveness and the retained view and arena roots before it can destroy an
+owner. Implicit ownership transfers, full loan and origin replay, full
+bounds provenance and backend-specific check elimination remain open.
 
 Current [lowering](../../crank_lang/ir/ir.py) already invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory

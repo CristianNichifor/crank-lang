@@ -34,5 +34,52 @@ test "limit batch" { assert_equal(batch_size(9), 8) }
 - **E822** Put the name of a scalar or string constant inside braces.
   The documentation tool does not evaluate arbitrary expressions.
 
+## Check links without running examples
+
+Use `./crank check FILE.crk --check-items` or
+`./crank build FILE.crk --check-items` to validate attachment, links and
+constant mentions in the entry file and its selected user imports. These
+checks read current documentation even when a cached result can be reused.
+The flags are opt-in. Plain builds do not run documentation examples.
+
+Use `./crank doc FILE.crk --json` to inspect one file without executing it.
+The report includes the items, resolved mentions, diagnostic spans and
+example IDs. Use `--target wasm` when the documentation refers to Wasm
+variants of imported declarations.
+
+## Editor diagnostics
+
+To validate item documentation in unsaved buffers, start `crank lsp` with
+`"initializationOptions": {"checkItemDocs": true}` in the LSP initialize
+request. The server reports E820–E822 and offers a quick fix when it finds
+one close, visible spelling for an unresolved name. It rechecks links and
+substitutions after edits to the document or its imports. A symbol rename
+edits code references, and the next diagnostics identify any documentation
+links that still use the old name.
+
+Editor diagnostics check prose and attachment without extracting or running
+examples. Run the documentation test command to check the fences.
+
 Only marked test fences run. Prose and links have no effect on generated
 code. See the [documentation rules](../design/full-language-spec.md#verified-documentation).
+
+## Verification gate
+
+Run `./crank verify --phase docs --checked-docs PATH` to validate checked
+item documentation and run its examples without running the rest of the
+conformance suite. Repeat `--checked-docs` to select more source files or
+directories. Directories select `.crk` files recursively. `verify --checked-docs PATH`
+adds the same gate to a normal verification run. With `--parallel`, the
+coordinator runs documentation once before launching the shards.
+
+Runnable examples use the interpreter, native, Clang Wasm and Direct Wasm
+engines. A `crk test no-run` fence is checked without executing it. Ordinary
+fences and legacy Markdown examples remain available through `test --docs`.
+The verification runner captures output and passes input from an explicit
+`input` fence. It respects tighter project stdio permissions and grants no
+other host effects, even when the source manifest permits them.
+
+The evidence directory contains `checked-docs.json`. Its example IDs use
+the repository-relative source path where possible and the same declaration
+identity and ordinal as checked item documentation. Overlapping inputs
+select each example once.
