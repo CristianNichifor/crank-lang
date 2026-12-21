@@ -25,7 +25,7 @@ class _OutputComponent(_StreamComponent):
         streams.function('[method]output-stream.write', params + [('contents', sleb(data, 33))], sleb(unit, 33))
         streams.function('[method]output-stream.flush', params, sleb(unit, 33))
 
-    def encode_writer(self, *, cancel=False, borrowed=False, resume_flush=False):
+    def encode_writer(self, *, cancel=False, borrowed=False, resume_flush=False, flush_each_write=False):
         streams = self.streams('output-stream')
         if not borrowed:
             self.bind(self.stdio('stdout', 'output-stream'), 'get-stdout', 'open')
@@ -45,7 +45,7 @@ class _OutputComponent(_StreamComponent):
             borrow = self.define(b'\x68' + uleb(self.stream))
             params.append(('output', sleb(borrow, 33)))
         result = _CANCEL_RESULT if cancel else _RESULT
-        return self._lift(_guest(cancel, borrowed, resume_flush), 'host', 'run', params, result, names, prior_modules=1,
+        return self._lift(_guest(cancel, borrowed, resume_flush, flush_each_write), 'host', 'run', params, result, names, prior_modules=1,
                           options=[b'\x03\0', b'\x04' + uleb(self.incoming_allocator)])
 
 
@@ -63,12 +63,13 @@ def encode_cancellable_writer():
     return _OutputComponent(blocking=False).encode_writer(cancel=True)
 
 
-def encode_borrowed_writer(*, resume_flush=False, cancel=False):
+def encode_borrowed_writer(*, resume_flush=False, cancel=False, flush_each_write=False):
     """Use empty input to recheck a pending flush only when explicitly requested."""
-    return _OutputComponent(blocking=False).encode_writer(borrowed=True, resume_flush=resume_flush, cancel=cancel)
+    return _OutputComponent(blocking=False).encode_writer(borrowed=True, resume_flush=resume_flush, cancel=cancel,
+                                                          flush_each_write=flush_each_write)
 
 
-def _guest(cancel, borrowed, resume_flush):
+def _guest(cancel, borrowed, resume_flush, flush_each_write):
     module = Module()
 
     def host(name, params, result=None):
@@ -128,7 +129,9 @@ def _guest(cancel, borrowed, resume_flush):
         local_get(0) + local_get(1) + local_get(accepted) + OP['i32.add'] + local_get(permit) + _i32(24) + write,
         error(28),
         _i32(16) + local_get(accepted) + local_get(permit) + OP['i32.add'] + local_tee(accepted) + store,
-        local_get(accepted) + local_get(2) + OP['i32.eq'] + OP['if'] + b'\x40',
+        # A cancellable file owner must be able to confirm every accepted
+        # prefix even if the next poll stops before the suffix is written.
+        (_i32(1) if flush_each_write else local_get(accepted) + local_get(2) + OP['i32.eq']) + OP['if'] + b'\x40',
         local_get(0) + _i32(24) + flush,
         error(28),
         OP['end'] + OP['br'] + b'\0' + OP['end'] + OP['unreachable'],

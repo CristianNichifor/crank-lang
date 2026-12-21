@@ -280,7 +280,7 @@ class PreopenedFilter:
     """Reuse a fixed set of components for sequential requests in one store."""
 
     def __init__(self, engine, linker, store, binary):
-        self._filter = held.HeldFilter(engine, linker, store, binary)
+        self._filter = held.HeldFilter(engine, linker, store, binary, drain_on_cancel=True)
         self._files = _instantiate(engine, linker, store, _FILES)
         if self._filter.cancellable:
             self._poll = _instantiate(engine, linker, store, _READY)

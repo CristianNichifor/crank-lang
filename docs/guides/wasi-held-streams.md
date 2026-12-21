@@ -177,8 +177,11 @@ bytes. Never share that pipe with other consumers. The filter cannot read
 the control stream. On exit the host drops the pollable before its source.
 Cancellation takes effect when the provider reports readiness. A short
 transfer can finish first. A cancelled command exits with status 1 and
-reports `cancelled` with its progress on stderr. A created output file stays
-in place even if its final flush was interrupted.
+reports `cancelled` with its progress on stderr. For preopened files the
+host confirms the accepted prefix has flushed before releasing the file.
+It sends no further bytes. If that confirmation fails or reaches the original
+deadline, the host reports the failure or `deadline` instead. A created file
+stays in place in all cases.
 
 An embedding can build the adapter with `build_filter(source, cancellable=True)`
 and pass `cancel=pollable` to `transfer` or `steps`. Supply a WASI pollable
