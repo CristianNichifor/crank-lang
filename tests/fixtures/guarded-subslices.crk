@@ -1,0 +1,47 @@
+type Parts { head: mut []u8, tail: mut []u8 }
+
+fn stamp(left: mut []u8, right: mut []u8) {
+    left[left.len - 1] = 12
+    right[0] = 34
+}
+
+fn ordered(data: mut []u8, end: usize, start: usize) {
+    if end <= start {
+        stamp(mut data[0..end], mut data[start..])
+    } else {
+        stamp(mut data[0..start + 1], mut data[end..])
+    }
+}
+
+fn parts(data: mut []u8, end: usize, start: usize) -> Parts {
+    if start >= end {
+        return Parts { head: data[0..2 * end], tail: data[2 * start..] }
+    } else {
+        return Parts { head: data[0..start], tail: data[end..] }
+    }
+}
+
+test "guards prove adjacent and separated writes" {
+    mut data = [6]u8 { repeat 0 }
+    ordered(mut data[0..], 2, 2)
+    assert_equal(data[1], 12)
+    assert_equal(data[2], 34)
+    ordered(mut data[0..], 5, 3)
+    assert_equal(data[3], 12)
+    assert_equal(data[4], 0)
+    assert_equal(data[5], 34)
+}
+
+test "guarded record fields retain their original backing" {
+    mut data = [6]u8 { repeat 0 }
+    mut pair = parts(mut data[0..], 1, 2)
+    pair.head[1] = 12
+    pair.tail[0] = 34
+    assert_equal(data[1], 12)
+    assert_equal(data[4], 34)
+}
+
+test "ordering never suppresses a range trap" traps index_out_of_bounds {
+    mut data = [3]u8 { repeat 0 }
+    ordered(mut data[0..], 2, 5)
+}

@@ -964,7 +964,12 @@ the start of the other. The checker accepts checked affine bounds over
 integer literals, immutable integer bindings and the base's own length.
 It supports addition, subtraction, negation and constant multiplication.
 Within its proof budget it minimizes the endpoint difference over the full
-integer range of each symbol. Bounds and arithmetic still execute in source
+integer range of each symbol. Inside either branch of an `if` comparing
+two immutable integer names with `<`, `<=`, `>` or `>=`, the checker may
+also use the ordering established on that branch. For example, `i < j`
+proves `i + 1 <= j` for checked endpoints. The fact applies to those
+bindings only and expires at the end of the branch.
+Bounds and arithmetic still execute in source
 order and can trap. A proof for one binding leaves loans through other
 bindings of the same storage in force. See [stored views](docs/reference/stored-views.md).
 A callee

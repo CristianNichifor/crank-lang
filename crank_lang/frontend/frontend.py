@@ -781,8 +781,8 @@ class SliceBound:
     ranges: dict[str, tuple[int, int]]
 
 
-def bound_at_most(low, high):
-    """Minimize high - low over each stable integer's full runtime range.
+def bound_at_most(low, high, orders=()):
+    """Bound high - low using guard facts and stable integer ranges.
 
     Compute with exact integers. The original operations and bounds checks
     still run in source order, so only nontrapping evaluations need to agree.
@@ -792,15 +792,23 @@ def bound_at_most(low, high):
     for name, coefficient in low.form.terms:
         coefficients[name] = coefficients.get(name, 0) - coefficient
     minimum = high.form.constant - low.form.constant
+    # For each known x + gap <= y, cancel matching copies of y - x
+    # and keep their minimum contribution. Never count a coefficient twice.
+    for x, y, gap in orders:
+        copies = min(-coefficients.get(x, 0), coefficients.get(y, 0))
+        if copies > 0:
+            minimum += copies * gap
+            coefficients[x] += copies
+            coefficients[y] -= copies
     for name, coefficient in coefficients.items():
         first, last = low.ranges.get(name) or high.ranges[name]
         minimum += coefficient * (first if coefficient > 0 else last)
     return minimum >= 0
 
 
-def disjoint_spans(a, b):
+def disjoint_spans(a, b, orders=()):
     """Two checked ranges of one root, [start, end) each, that cannot overlap."""
-    return bound_at_most(a[2], b[1]) or bound_at_most(b[2], a[1])
+    return bound_at_most(a[2], b[1], orders) or bound_at_most(b[2], a[1], orders)
 
 
 def open_slice_base(n):
@@ -2550,6 +2558,7 @@ class Checker(ViewTypes):
         self.diagnostics = []
         self.warnings = []
         self.scopes = [{}]
+        self.slice_orders = []
         self.caps = []
         self.ret = VOID
         self.generics = set()
@@ -4217,8 +4226,8 @@ class Checker(ViewTypes):
                 try: self.block(n.attrs["body"], n.attrs.get("iteration_root"))
                 finally: self.leave_loop()
             else:
-                self.block(n.attrs["body"], n.attrs.get("iteration_root"))
-                self.block(n.attrs["else"])
+                self.guarded_block(n.children[0], True, n.attrs["body"], n.attrs.get("iteration_root"))
+                self.guarded_block(n.children[0], False, n.attrs["else"])
                 if n.attrs.get("catch_handler"):
                     from crank_lang.frontend.error_handlers import diverges, drop_unread
                     drop_unread(n.attrs["body"])
@@ -4502,7 +4511,7 @@ class Checker(ViewTypes):
             # origins.py refuses two fields over one storage, but for the ranges that are proven apart here.
             spans = [(f.value, self.subslice_bounds(fields[f.value])) for f in decl.children if f.attrs.get("type") and f.attrs["type"].name == "slice"]
             apart = tuple((a, b) for a, left in spans for b, right in spans
-                          if a != b and left and right and left[0] == right[0] and disjoint_spans(left, right))
+                          if a != b and left and right and left[0] == right[0] and disjoint_spans(left, right, self.active_slice_orders()))
             if apart: n.attrs["apart_fields"] = apart
             return ty
         if k == "member":
@@ -5759,7 +5768,7 @@ class Checker(ViewTypes):
                 for old, old_path, was_mut, span in accesses:
                     if old != r or settled or not (explicit or was_mut): continue
                     if self.paths_disjoint(own, old_path): continue
-                    if here and span and disjoint_spans(here, span):
+                    if here and span and disjoint_spans(here, span, self.active_slice_orders()):
                         # origins.py reads this to keep the storage check range-precise too.
                         arg.attrs["disjoint_subslice"] = True
                         continue
@@ -6005,6 +6014,37 @@ class Checker(ViewTypes):
         self.expect_type(BYTE_BUILDER, self.expr(target, projection_base=readonly), target)
         return usize if readonly else Ty("buffer", Ty("u8"))
 
+    def slice_binding(self, name):
+        return next((scope[name] for scope in reversed(self.scopes) if name in scope), None)
+
+    def guarded_block(self, guard, truth, body, iteration_root=None):
+        """Keep integer order facts only on the edge that established them."""
+        if not body or guard.kind != "binary" or guard.value not in {"<", "<=", ">", ">="}:
+            return self.block(body, iteration_root)
+        left, right = guard.children
+        if left.kind != "name" or right.kind != "name":
+            return self.block(body, iteration_root)
+        # Normalize the selected edge to x + gap <= y.
+        op = guard.value if truth else {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}[guard.value]
+        if op in {">", ">="}:
+            left, right = right, left
+        x, y = left.value, right.value
+        a, b = self.slice_binding(x), self.slice_binding(y)
+        if any(v is None or v.mutable or v.borrowed_alias or v.ty.name not in LANGUAGE_INTEGERS for v in (a, b)):
+            return self.block(body, iteration_root)
+        gap = int(op in {"<", ">"})
+        self.slice_orders.append((x, a, y, b, gap))
+        try:
+            self.block(body, iteration_root)
+        finally:
+            self.slice_orders.pop()
+
+    def active_slice_orders(self):
+        # A shadow or closure parameter with the same spelling is unrelated.
+        if not self.slice_orders: return ()
+        return [(x, y, gap) for x, a, y, b, gap in self.slice_orders
+                if self.slice_binding(x) is a and self.slice_binding(y) is b]
+
     def subslice_bounds(self, n):
         """Checked affine bounds over immutable integers and this base's length."""
         if n.kind != "slice" or n.children[0].kind != "name": return None
@@ -6029,7 +6069,7 @@ class Checker(ViewTypes):
                     if term.value != "len" or term.children[0].value != base: return None
                     ranges[base + ".len"] = INTEGER_RANGES["usize"]
                 elif term.kind == "name":
-                    binding = next((scope[term.value] for scope in reversed(self.scopes) if term.value in scope), None)
+                    binding = self.slice_binding(term.value)
                     if binding is None or binding.mutable or binding.ty.name not in LANGUAGE_INTEGERS:
                         return None
                     ranges[term.value] = INTEGER_RANGES[binding.ty.name]
