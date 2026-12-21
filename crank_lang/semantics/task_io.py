@@ -23,7 +23,8 @@ _NETWORK = _NETWORK_HALF_READS | _NETWORK_HALF_WRITES | _NETWORK_SINGLE | {
 _WORKER_NETWORK = _NETWORK | {"net.read_exact_cancellable", "net.write_all_cancellable"}
 NETWORK_GRANT_STEPS = {"net.try_read_grant", "net.try_write_grant"}
 _NETWORK_GRANT_WAIT = "net.wait_grants_interruptible"
-NETWORK_GRANT_SUSPENDING = {"net.read_exact_grant_suspending", "net.write_all_grant_suspending"}
+_GRANT_SINGLE = {"net.read_grant_suspending", "net.write_grant_suspending"}
+NETWORK_GRANT_SUSPENDING = _GRANT_SINGLE | {"net.read_exact_grant_suspending", "net.write_all_grant_suspending"}
 _NETWORK_GRANT_OPERATIONS = NETWORK_GRANT_STEPS | NETWORK_GRANT_SUSPENDING | {_NETWORK_GRANT_WAIT}
 _METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
@@ -60,7 +61,7 @@ def _network_spawn(spawn, ir, operation):
     suspending = operation in NETWORK_GRANT_SUSPENDING
     interruptible = operation.endswith("_interruptible") or suspending
     cancellable = operation.endswith("_cancellable")
-    payload_count = 2 if operation in _NETWORK_SINGLE | NETWORK_GRANT_STEPS else 3
+    payload_count = 2 if operation in _NETWORK_SINGLE | NETWORK_GRANT_STEPS | _GRANT_SINGLE else 3
     control_count = 3 if suspending else 2 if interruptible else int(cancellable)
     if len(args) != payload_count + control_count: return None
     writes = operation.startswith("net.write") or operation == "net.try_write_grant"
@@ -75,8 +76,8 @@ def _network_spawn(spawn, ir, operation):
         exclusive.update(info.get("origins") or ())
     shared = set()
     if interruptible:
-        signal = _capture_roots(args[3], ir, "ref")
-        clock = args[4]
+        signal = _capture_roots(args[payload_count], ir, "ref")
+        clock = args[payload_count + 1]
         if signal is None or clock.attrs.get("resolved") != TIME_CLOCK: return None
         clock_roots = _capture_roots(clock, ir)
         if clock_roots is None: return None
@@ -92,8 +93,8 @@ def _network_spawn(spawn, ir, operation):
     if interruptible:
         shared.update(clock_roots)
     if suspending:
-        deadline = _capture_roots(args[5], ir)
-        if deadline is None or args[5].attrs.get("resolved") != TIME_INSTANT: return None
+        deadline = _capture_roots(args[-1], ir)
+        if deadline is None or args[-1].attrs.get("resolved") != TIME_INSTANT: return None
         shared.update(deadline)
     if cancellable:
         cancel = _cancel_capture(args[3], ir)
@@ -474,13 +475,17 @@ def _worker_deadline_group(scope, ir, *, streams):
     return (executor, *spawns) if group is not None else None
 
 
-def validate_worker_network(ir, live):
-    """The worker host grants one preconnected stream and no setup channel."""
+def validate_worker_network(ir, live, mode):
+    """Check the guest claim before the launcher contacts a peer."""
+    claims = {"take": "preconnected", "dial": "request", "accept_once": "request", "batch": "batch"}
+    if mode is True:
+        mode = "preconnected"
     for name in live:
         fn = ir.functions[name]
-        if (core_module_path(fn.token) == "net"
-                and source_name(fn.value) in {"batch", "dial", "accept_once", "request", "negotiate"}):
-            raise ValueError("Wasm workers only support a preconnected stream through net.take")
+        if core_module_path(fn.token) == "net":
+            expected = claims.get(source_name(fn.value))
+            if expected and expected != mode:
+                raise ValueError(f"Wasm worker net.{source_name(fn.value)} requires a {expected} grant")
 
 
 def require_worker_network_peers(group, ir, workers):

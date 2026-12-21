@@ -908,13 +908,25 @@ class CBackend(NativeBoundsFacts):
                 memory_order = "__ATOMIC_SEQ_CST" if variant.value in invalid else _C_MEMORY_ORDERS[variant.value]
                 if memory_order != "__ATOMIC_SEQ_CST": choices.append(f"arg_{name}.tag == {tag} ? {memory_order} : ")
             return f"({''.join(choices)}__ATOMIC_SEQ_CST)"
+        # The generic builtins operate on object representations, including
+        # floating NaN payloads. Avoid pointer punning through integer types.
+        floating = (typed.attrs["type"] if typed else fn.attrs["return"]).name in {"f32", "f64"}
+        if floating:
+            if operation == "load":
+                return f"{value_type} old; __atomic_load({cell}, &old, {order('order')}); return old;"
+            if operation == "store":
+                return f"__atomic_store({cell}, &arg_value, {order('order')});"
+            if operation == "swap":
+                return f"{value_type} old; __atomic_exchange({cell}, &arg_value, &old, {order('order')}); return old;"
         if operation == "load": return f"return __atomic_load_n({cell}, {order('order')});"
         if operation == "store": return f"__atomic_store_n({cell}, arg_value, {order('order')});"
         if operation == "swap": return f"return __atomic_exchange_n({cell}, arg_value, {order('order')});"
         if operation == "wrapping_add": return f"return __atomic_fetch_add({cell}, arg_value, {order('order')});"
         result = self.ctype(fn.attrs["return"])
+        compare = "__atomic_compare_exchange" if floating else "__atomic_compare_exchange_n"
+        desired = "&arg_desired" if floating else "arg_desired"
         return (f"{value_type} observed = arg_expected; "
-                f"uni_u8 swapped = __atomic_compare_exchange_n({cell}, &observed, arg_desired, 0, "
+                f"uni_u8 swapped = {compare}({cell}, &observed, {desired}, 0, "
                 f"{order('success')}, {order('failure')}); "
                 f"return ({result}){{.f_swapped=swapped, .f_observed=observed}};")
     # Ordinary Wasm has no shared memory. The worker backend also selects
@@ -1530,11 +1542,13 @@ class CBackend(NativeBoundsFacts):
         name = match[1]
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
-        pair_sum = name == "reduce_add"
+        pair_op = {"reduce_add": "+", "reduce_mul": "*"}.get(name)
         reduce_extreme = name in {"reduce_min", "reduce_max"}
-        unary = pair_sum or reduce_extreme or name in {"abs", "square_root"}
+        unary = pair_op or reduce_extreme or name in {"abs", "square_root"}
         mask_select = name == "select"
-        if name in {"wrapping_sub", "wrapping_mul"}:
+        saturating = {"saturating_add": "__builtin_elementwise_add_sat",
+                      "saturating_sub": "__builtin_elementwise_sub_sat"}.get(name)
+        if saturating or name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
         elif not self._native_simd:
             return False
@@ -1558,7 +1572,7 @@ class CBackend(NativeBoundsFacts):
         shape = record.attrs.get("simd_shape") if record else None
         if not shape:
             return False
-        if pair_sum or reduce_extreme:
+        if pair_op or reduce_extreme:
             # Two f64 lanes have only one pair to combine.
             if shape.elem.name != "f32" or shape.size != 4 or result != shape.elem:
                 return False
@@ -1572,23 +1586,24 @@ class CBackend(NativeBoundsFacts):
             return False
         inputs = [self.env[p.value] for p in params]
         self.line("#if defined(__clang__) && !defined(__wasm__)")
-        if name == "square_root":
-            self.line("#if __has_builtin(__builtin_elementwise_sqrt)")
-            self.line("#define UNI_USE_VECTOR_SQRT 1")
+        if saturating or name == "square_root":
+            builtin = saturating or "__builtin_elementwise_sqrt"
+            self.line(f"#if __has_builtin({builtin})")
+            self.line("#define UNI_USE_VECTOR_BUILTIN 1")
             self.line("#endif")
             self.line("#endif")
-            self.line("#ifdef UNI_USE_VECTOR_SQRT")
-            self.line("#undef UNI_USE_VECTOR_SQRT")
+            self.line("#ifdef UNI_USE_VECTOR_BUILTIN")
+            self.line("#undef UNI_USE_VECTOR_BUILTIN")
         self.line("{")
-        if pair_sum:
-            # Match the scalar tree exactly. Keep the final addition separate
+        if pair_op:
+            # Match the scalar tree exactly. Keep the final operation separate
             # so rounding occurs after each of the two adjacent pairs.
             x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
             pairs = self.fresh("pairs")
             even = f"__builtin_shufflevector({x}, {x}, 0, 2)"
             odd = f"__builtin_shufflevector({x}, {x}, 1, 3)"
-            self.line(f"__typeof__({even}) {pairs} = {even} + {odd};")
-            self.line(f"return {pairs}[0] + {pairs}[1];")
+            self.line(f"__typeof__({even}) {pairs} = {even} {pair_op} {odd};")
+            self.line(f"return {pairs}[0] {pair_op} {pairs}[1];")
         elif reduce_extreme:
             # NaN propagation and signed-zero order are independent of grouping.
             x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
@@ -1638,6 +1653,10 @@ class CBackend(NativeBoundsFacts):
             elif name in {"min", "max"}:
                 x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs, select_lanes=shape.size)
                 self.native_float_extreme(name, shape.elem, x, y)
+            elif saturating:
+                # Saturation depends on signedness, unlike wrapping arithmetic.
+                x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+                self.line(f"{x} = {saturating}({x}, {y});")
             elif arithmetic:
                 # Clang applies the scalar IEEE operation at the original lane
                 # precision. Native builds disable contraction and fast math.
@@ -4702,11 +4721,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
     if _network_grants is not None:
-        if (target != "native" or profile != "hosted" or sys.platform != "linux" or emit or native_artifact
+        if (target != "native" or profile != "hosted" or sys.platform not in ("linux", "darwin") or emit or native_artifact
                 or _network_pipes is not None or not 1 <= len(_network_grants) <= 8
                 or any(type(fd) is not int or not 2 < fd <= 2147483647 for fd in _network_grants)
                 or len(set(_network_grants)) != len(_network_grants)):
-            raise ValueError("network grant table requires distinct private Linux TCP descriptors")
+            raise ValueError("network grant table requires distinct private Linux or macOS TCP descriptors")
         emitter._network_grants = _network_grants
     if _windows_network_grants is not None:
         handle, count = _windows_network_grants

@@ -1,0 +1,45 @@
+import "core:net"
+import "core:net_address"
+
+fn toggle(value: u8, steps: u32) -> u8 {
+    mut result = value
+    for i in 0..steps { result = result ^ 1 }
+    return result
+}
+
+fn transform(executor: task.Executor, bytes: mut []u8) -> task.Error!void {
+    let a = bytes[0]
+    let b = bytes[1]
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let left = try spawn group, toggle(a, 1)
+        let right = try spawn group, toggle(b, 1)
+        bytes[0] = try task.join(move left)
+        bytes[1] = try task.join(move right)
+    }
+}
+
+fn main(system: Host) -> i32 {
+    let executor = task.parallel(system)
+    let first = net_address.parse_endpoint("127.0.0.1:8001") catch return 1
+    let second = net_address.parse_endpoint("127.0.0.1:8002") catch return 2
+    mut batch = net.batch(move system) catch return 3
+    defer net.discard_batch(move batch)
+    mut bytes = [2]u8 { repeat 0 }
+    net.dial_next(mut batch, first) catch return 4
+    mut offset: usize = 0
+    while offset < bytes.len {
+        let n = net.receive(mut batch, mut bytes[offset..]) catch return 5
+        if n == 0 { return 6 }
+        offset += n
+    }
+    net.disconnect(mut batch) catch return 7
+    transform(executor, mut bytes) catch return 8
+    net.dial_next(mut batch, second) catch return 9
+    offset = 0
+    while offset < bytes.len {
+        let n = net.send(mut batch, bytes[offset..]) catch return 10
+        offset += n
+    }
+    net.disconnect(mut batch) catch return 11
+    return 0
+}

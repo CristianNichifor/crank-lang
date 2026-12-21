@@ -172,19 +172,19 @@ fn make(comptime T: Type, heap: mut Allocator, initial: T) -> mem.Error!Storage(
 }
 fn main() -> mem.Error!void {
     mut heap = system_allocator()
-    let a = try make(f64, mut heap, 0.0)
-    let b = try make(f64, mut heap, 1.0)
+    let a = try make(str, mut heap, "sample")
+    let b = try make(str, mut heap, "another")
     let c = try make(Point, mut heap, Point { x: 2 })
 }
 """
         _, diagnostics = self.checked(source)
         self.assertEqual([(d.code, d.message) for d in diagnostics], [
-            ("E760", "atomic.AtomicCell(f64) is not allowed"),
+            ("E760", "atomic.AtomicCell(str) is not allowed"),
             ("E760", "atomic.AtomicCell(Point) is not allowed"),
         ])
 
     def test_invalid_annotation_precedes_initializer_mismatch(self):
-        _, diagnostics = self.checked("fn main() { let c: atomic.AtomicCell(f64) = atomic.cell(u32, 0) }")
+        _, diagnostics = self.checked("fn main() { let c: atomic.AtomicCell(str) = atomic.cell(u32, 0) }")
         self.assertEqual(diagnostics[0].code, "E760")
 
     def test_inferred_cell_first_specialized_during_lowering(self):
@@ -194,7 +194,7 @@ fn wrapped(comptime T: Type, value: T) -> T {
     return atomic.load(c, atomic.MemoryOrder.relaxed)
 }
 fn main() {
-    let value: f64 = 1.0
+    let value: str = "another"
     print(wrapped(value))
 }
 """)
@@ -202,7 +202,7 @@ fn main() {
         with self.assertRaises(Fault) as caught:
             lower(checker)
         self.assertEqual(caught.exception.diagnostic.code, "E760")
-        self.assertIn("atomic.AtomicCell(f64)", str(caught.exception))
+        self.assertIn("atomic.AtomicCell(str)", str(caught.exception))
 
     def test_supported_cells_and_unrelated_names(self):
         checker, diagnostics = self.checked("""
@@ -231,26 +231,26 @@ class OrderingCheckTest(unittest.TestCase):
         self.assertIsNone(self.check("let c = atomic.cell(u32, 1)\natomic.store(u32, c, 2, atomic.MemoryOrder.relaxed)\n"
                                      "return atomic.load(u32, c, atomic.MemoryOrder.sequentially_consistent) as i32"))
 
-    def test_cell_of_float_is_e760(self):
-        self.assertEqual(self.check("let c = atomic.cell(f32, 1.0)\nreturn 0"), "E760")
+    def test_cell_of_string_is_e760(self):
+        self.assertEqual(self.check("let c = atomic.cell(str, \"sample\")\nreturn 0"), "E760")
 
-    def test_field_annotation_of_float_cell_is_e760(self):
-        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: atomic.AtomicCell(f32) }\nfn main() -> i32 { return 0 }\n"),
+    def test_field_annotation_of_string_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "type Gauge { level: atomic.AtomicCell(str) }\nfn main() -> i32 { return 0 }\n"),
                          "E760")
 
     def test_local_annotation_of_record_cell_is_e760(self):
         self.assertEqual(diagnostic_code(PRELUDE + "type Point { x: i32 }\nfn main() -> i32 {\n"
                                          "let c: atomic.AtomicCell(Point) = atomic.cell(Point, Point { x: 1 })\nreturn 0\n}\n"), "E760")
 
-    def test_annotated_float_cell_reports_e760_once(self):
+    def test_annotated_string_cell_reports_e760_once(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "main.crk"
-            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: atomic.AtomicCell(f64) = atomic.cell(f64, 1.0)\nreturn 0\n}\n")
+            path.write_text(PRELUDE + "fn main() -> i32 {\nlet c: atomic.AtomicCell(str) = atomic.cell(str, \"sample\")\nreturn 0\n}\n")
             _, _, diagnostics, _ = compile_path(path)
         self.assertEqual([d.code for d in diagnostics], ["E760"])
 
-    def test_parameter_annotation_of_float_cell_is_e760(self):
-        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref atomic.AtomicCell(f64)) -> i32 { return 0 }\n"
+    def test_parameter_annotation_of_string_cell_is_e760(self):
+        self.assertEqual(diagnostic_code(PRELUDE + "fn read(c: ref atomic.AtomicCell(str)) -> i32 { return 0 }\n"
                                          "fn main() -> i32 { return 0 }\n"), "E760")
 
     def test_generic_field_cell_waits_for_its_argument(self):

@@ -21,15 +21,12 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
 from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
-from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
-from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
+from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
+from crank_lang.integer_types import INTEGER_TYPES
 from crank_lang.semantics.function_effects import check_compute_worker_effects, check_worker_host_effects
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
-
-
-WORKER_ATOMICS = frozenset(name for name in FIXED_WIDTH_INTEGERS if INTEGER_TYPES[name].bits in (32, 64))
 
 
 def i32(n):
@@ -45,7 +42,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
     live = graph.reachable(['main'])
     if network:
         from crank_lang.semantics.task_io import validate_worker_network
-        validate_worker_network(ir, live)
+        validate_worker_network(ir, live, network)
     groups = {}
     grouped_entries = Counter()
     io_spawns = set()
@@ -149,7 +146,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
                 work_statement = record is not None and work_owner(record, ir.records)
             if node.kind == 'call':
                 target, _ = ir.call_parts(node)
-                if target not in live and target not in {'fail', 'assert', 'assert_equal', 'view', 'int.wrapping_add'}:
+                if target not in live and target not in FLOAT_BITS_INTRINSICS and target not in {'fail', 'assert', 'assert_equal', 'view', 'int.wrapping_add'}:
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if not work_statement and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
@@ -316,22 +313,33 @@ class TaskEmitter(MemoryEmitter):
         if len(cell.children) != 1:
             raise ValueError(f'unsupported worker atomic layout {target}')
         ty = cell.children[0].attrs['type']
-        narrow = ty.name == 'bool' and self.backend.worker_network
-        if (not narrow and ty.name not in WORKER_ATOMICS) or self.layout(target).offset('f_value') != 0:
+        row = INTEGER_TYPES.get(ty.name)
+        floating = ty.name in {'f32', 'f64'}
+        if (row is None and not floating and ty.name != 'bool') or self.layout(target).offset('f_value') != 0:
             raise ValueError(f'unsupported worker atomic cell {ty}')
         width = value_type(ty)
-        wide = int(width == 'i64')
+        # Wasm has integer atomic instructions only. Reinterpret the bits
+        # at the operation boundary, never compare floating values by ==.
+        integer = {'f32': 'i32', 'f64': 'i64'}.get(width, width)
+        bits = OP[integer + '.reinterpret_' + width] if floating else b''
+        value = OP[width + '.reinterpret_' + integer] if floating else b''
+        # Each instruction family starts with i32 and i64, then packed
+        # byte and halfword forms. Packed results are zero-extended.
+        size = self.layout(ty).size * 8
+        offset, align = {8: (2, 0), 16: (3, 1), 32: (0, 2), 64: (1, 3)}[size]
+        if row and row.signed and size < 32:
+            value = OP[f'i32.extend{size}_s']
         op = {'load': 0x10, 'store': 0x17, 'wrapping_add': 0x1e, 'swap': 0x41, 'compare_exchange': 0x48}
-        instruction = bytes([0xfe, op[operation] + (2 if narrow else wide),
-                             0 if narrow else 2 + wide, 0])
+        instruction = bytes([0xfe, op[operation] + offset, align, 0])
         if operation != 'compare_exchange':
-            return local_get(0) + (local_get(1) if operation != 'load' else b'') + instruction
+            operand = local_get(1) + bits if operation != 'load' else b''
+            return local_get(0) + operand + instruction + (value if operation != 'store' else b'')
         result = self.layout(self.fn.attrs['return'])
         observed = self.local(ty)
-        code = local_get(1) + local_get(2) + local_get(3) + instruction + local_set(observed)
-        code += local_get(0) + local_get(observed) + local_get(2) + OP[width + '.eq']
+        code = local_get(1) + local_get(2) + bits + local_get(3) + bits + instruction + value + local_set(observed)
+        code += local_get(0) + local_get(observed) + bits + local_get(2) + bits + OP[integer + '.eq']
         code += memory_op('i32.store8', offset=result.offset('f_swapped'))
-        store = 'i32.store8' if narrow else width + '.store'
+        store = row.wasm_store if row else 'i32.store8' if ty.name == 'bool' else width + '.store'
         return code + local_get(0) + local_get(observed) + memory_op(store, offset=result.offset('f_observed'))
 
 

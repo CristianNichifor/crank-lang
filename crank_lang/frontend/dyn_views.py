@@ -1,4 +1,4 @@
-"""Shared trait loans for calls and immutable locals, exclusive loans for calls only."""
+"""Shared and exclusive trait loans for calls and immutable local bindings."""
 from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_width
@@ -55,7 +55,7 @@ def _declare_view(checker, p):
 
 
 def local(checker, binding):
-    """Only explicit shared constructors can initialize a scoped trait loan."""
+    """Only explicit constructors can initialize a scoped trait loan."""
     if any(p.attrs["comptime"] for p in checker.current.attrs.get("params", ())):
         checker.fail("E228", "Local trait views require a non-generic function", binding)
     if not hasattr(checker, "dyn_layouts"):
@@ -63,7 +63,8 @@ def local(checker, binding):
     _declare_view(checker, binding)
     init = binding.children[0]
     if init.kind != "call":
-        checker.fail("E171", "Initialize a local trait view directly with dyn(Trait, ref value)", init)
+        mode = "mut" if binding.attrs.get("dyn_mut") else "ref"
+        checker.fail("E171", f"Initialize a local trait view directly with dyn(Trait, {mode} value)", init)
     argument(checker, binding, init, [init], [binding])
     init.attrs["dyn_local"] = True
 
@@ -86,9 +87,13 @@ def _exclusive_arguments(checker, arg, args, params):
     for sibling, param in zip(args, params):
         if sibling is arg:
             continue
-        if (not _scalar_argument(sibling) or param.attrs["type"].name not in _PLAIN_SCALARS
-                or param.attrs.get("readonly") or param.attrs["mutable"]):
-            checker.fail("E171", "Pass only scalar names, literals or arithmetic by value beside a mutable trait view", sibling)
+        ty = param.attrs["type"]
+        if not (param.attrs.get("readonly") or param.attrs["mutable"]):
+            if ty.name in _PLAIN_SCALARS and _scalar_argument(sibling):
+                continue
+            if sibling.kind == "name" and ty.name in checker.records and _view_width(checker, ty):
+                continue
+        checker.fail("E171", "Pass a named plain record or scalar name, literal or arithmetic by value beside a mutable trait view", sibling)
 
 
 def _shared_argument(arg, param):
@@ -144,6 +149,13 @@ def argument(checker, param, arg, args, params):
     if not exclusive and any(a is not arg and not _shared_argument(a, p) for a, p in zip(args, params)):
         checker.fail("E171", "Bind other arguments before borrowing a trait receiver", arg)
     place = loan.children[0]
+    # The generated maker consumes the exclusive loan inside a nested call.
+    # Reject a direct sibling read here before that boundary hides the place.
+    # The ordinary loan checker handles distinct names aliasing the same place.
+    if exclusive:
+        for sibling in args:
+            if sibling.kind == "name" and sibling.value == place.value:
+                checker.fail("E171", "Copy the record before borrowing it as a mutable trait view", sibling)
     concrete = checker.lookup(place.value, place).ty
     record = checker.records.get(concrete.name)
     # Distinct types are represented as hidden records until erasure. Their

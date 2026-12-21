@@ -88,6 +88,22 @@ transfer can report a partial prefix and resume on the same connection.
 The [worker network example](../../tests/fixtures/wasm-worker-network.crk)
 pairs a receive with an independent file read.
 
+For guest-requested connections, use `--guest-dial` or `--guest-listen LOCAL`
+in place of `--connect`. Both worker runners support one request with
+`net.dial` or `net.accept_once`, or two to eight successive requests with
+`net.batch` and repeated `--also-peer` grants. The caller negotiates each
+endpoint. A batch has one active socket, which must be disconnected before
+the next request. The worker pool can run between requests.
+
+This [example](../../tests/fixtures/wasm-worker-batch.crk) expects a source
+on port 8001 that supplies two bytes and a sink on port 8002. It toggles
+the low bit of each byte in a task group and sends both results to the sink.
+
+```sh
+./crank-stream tests/fixtures/wasm-worker-batch.crk --backend direct-wasm \
+  --workers 2 --network --guest-dial --peer 127.0.0.1:8001 --also-peer 127.0.0.1:8002
+```
+
 ## Several connections in one guest
 
 On POSIX and Windows, all four backends can keep one program running
@@ -607,10 +623,12 @@ Run the integration tests with
 
 ### Independent native TCP grants
 
-On Linux, add up to seven `--grant-fd FD,PEER` arguments to a native
+On Linux and macOS, add up to seven `--grant-fd FD,PEER` arguments to a native
 `--network --fd FD --peer PEER` invocation. Every descriptor must be an
 inherited connected TCP socket and match its exact numeric peer. Each slot
-names a different socket. The guest uses
+names a different socket. On macOS, both local and remote addresses and ports
+identify a connection. Different local ports allow separate connections to
+the same peer. The guest uses
 [`net.take_grants` and `net.claim_grant`](../../docs/reference/net.md#independent-native-grants)
 to access its table and manages readiness explicitly. The launcher passes the
 checked sockets directly to the guest. Use `--clock` for interruptible

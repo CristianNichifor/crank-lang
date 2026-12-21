@@ -7,17 +7,17 @@ const state = 0, readBusy = 1, writeBusy = 2;
 const invalid = -1;
 const transferLimit = 65536;
 
-export function openNetwork(reader, writer, windowsNowait, ready) {
+export function openNetwork(reader, writer, windowsNowait, ready, mode = 0) {
     const windows = process.platform === 'win32';
     const privateFd = fd => Number.isInteger(fd) && fd >= 3 && fd <= 0x7fffffff;
     // The Windows launcher supplies private PIPE_NOWAIT stdio handles.
     // Node does not classify these named pipes as POSIX FIFOs.
     const valid = windows ? windowsNowait && ready && reader === 0 && writer === 1
         : !windowsNowait && !ready && privateFd(reader) && privateFd(writer) && reader !== writer;
-    if (!valid || (!windows && ![reader, writer].every(fd => fstatSync(fd).isFIFO())))
+    if (![0, 1, 2].includes(mode) || !valid || (!windows && ![reader, writer].every(fd => fstatSync(fd).isFIFO())))
         throw new Error('invalid preconnected worker pipe grant');
     const words = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
-    const network = {reader, writer, words, windowsNowait, ready};
+    const network = {reader, writer, words, windowsNowait, ready, mode};
     return {network, dispose: () => close(network)};
 }
 
@@ -91,7 +91,7 @@ export function networkImports(memory, network, laneCancelled) {
 
     return {
         net_take() {
-            return words && Atomics.compareExchange(words, state, available, claimed) === available ? 0 : invalid;
+            return words && Atomics.compareExchange(words, state, available, claimed) === available ? network.mode : invalid;
         },
         net_read: (pointer, count) => transfer(pointer, count, true),
         net_write: (pointer, count) => transfer(pointer, count, false),

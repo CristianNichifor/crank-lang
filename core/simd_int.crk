@@ -17,3 +17,27 @@ export fn wrapping_mul(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)
     for i in 0..N { lanes[i] = int.wrapping_mul(lanes[i], right[i]) }
     return simd.from_array(lanes)
 }
+
+/// Add corresponding lanes, clamping each result to the lane type's range.
+export fn saturating_add(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = int.saturating_add(lanes[i], right[i]) }
+    return simd.from_array(lanes)
+}
+
+/// Subtract corresponding lanes, clamping each result to the lane type's range.
+export fn saturating_sub(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = int.saturating_sub(lanes[i], right[i]) }
+    return simd.from_array(lanes)
+}
+
+/// Multiply corresponding lanes, clamping each result to the lane type's range.
+export fn saturating_mul(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> simd.Vector(T, N) {
+    mut lanes = simd.to_array(a)
+    let right = simd.to_array(b)
+    for i in 0..N { lanes[i] = int.saturating_mul(lanes[i], right[i]) }
+    return simd.from_array(lanes)
+}

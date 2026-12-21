@@ -69,6 +69,7 @@ _VECTOR_LANES = (16, 16, 16, 8, 8, 8, 4, 4, 2, 2, 4, 4, 2, 2)
 _VECTOR_BARE = frozenset((0x0f, 0x10, 0x11, 0x12, 0x13, 0x14,  # splat
                           0x24, 0x2e, 0x38, 0xd7, 0x42, 0x48,  # ne
                           0x53, 0x6e, 0x8e, 0xae, 0xce,        # any_true, integer add
+                          0x6f, 0x70, 0x72, 0x73, 0x8f, 0x90, 0x92, 0x93,  # saturating add/sub
                           0x71, 0x91, 0xb1, 0xd1,              # integer sub
                           0x95, 0xb5, 0xd5, 0x9e, 0x9f,        # integer mul, extmul
                           0xe0, *range(0xe3, 0xeb),            # f32x4 abs, sqrt through pmin
@@ -154,7 +155,7 @@ def _decode(code, structural=False):
                 op, position = _vector(code, position)
             elif op == 0xfe and structural:
                 # Private worker notify/wait32 and full-width integer or
-                # byte load/store/add/exchange/compare-exchange. Every
+                # packed load/store/add/exchange/compare-exchange. Every
                 # memarg has natural alignment and zero displacement.
                 sub = code[position]
                 if sub in (0x00, 0x01, 0x10, 0x17, 0x1e, 0x41, 0x48):
@@ -163,6 +164,8 @@ def _decode(code, structural=False):
                     memarg = b'\x03\x00'
                 elif sub in (0x12, 0x19, 0x20, 0x43, 0x4a):
                     memarg = b'\x00\x00'
+                elif sub in (0x13, 0x1a, 0x21, 0x44, 0x4b):
+                    memarg = b'\x01\x00'
                 else:
                     raise Unsupported('Unsupported worker atomic instruction')
                 if code[position + 1:position + 3] != memarg:

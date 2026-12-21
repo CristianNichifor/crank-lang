@@ -1,6 +1,6 @@
 // expect: E760
 import "base:atomic"
 fn main() -> i32 {
-    let c = atomic.cell(f64, 1.0)
+    let c = atomic.cell(str, "sample")
     return 0
 }

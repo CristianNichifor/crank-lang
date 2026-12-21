@@ -16,6 +16,21 @@ from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
 
+def _atomic_float_comparison(fn, element):
+    """Match native and shared Wasm CAS in the sequential reference body."""
+    from crank_lang.ir.pass_verify import nodes
+
+    comparisons = [n for n in nodes(fn.children) if n.kind == "binary" and n.value == "=="]
+    if len(comparisons) != 1:
+        raise ValueError("base:atomic compare_exchange requires a single representation comparison")
+    comparison, = comparisons
+    intrinsic = element.name + "_to_bits"
+    comparison.children = [
+        Node("call", arg.token, children=[Node("name", arg.token, intrinsic), arg],
+             attrs={"callee": intrinsic}) for arg in comparison.children
+    ]
+
+
 def _mentions_raw_pointer(ty):
     return ty is not None and (ty.name in RAW_POINTER_TYPES or _mentions_raw_pointer(ty.elem))
 
@@ -563,6 +578,9 @@ class Lowerer:
                     link = self.chains.links.get(fn.value)
                     if link is None or not link.grows or not getattr(error, "long_name", False): raise
                     raise self.chains.fault(fn.value, error.diagnostic.token, "whose type names exceed 4096 characters") from None
+                if (fn.attrs.get("base_atomic") and "__compare_exchange__ct_" in fn.value
+                        and mapping["T"].name in {"f32", "f64"}):
+                    _atomic_float_comparison(fn, mapping["T"])
                 if cacheable:
                     self._function_reuse.capture(fn, tuple(self._active_recipe_list),
                                                  recipes_valid=not self._active_recipe_invalid)

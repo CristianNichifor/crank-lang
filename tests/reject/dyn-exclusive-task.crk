@@ -1,0 +1,16 @@
+// expect: E171
+trait Add { fn inc(self: mut Self) }
+type Counter { value: i32 }
+impl Add for Counter { fn inc(self: mut Self) { self.value += 1 } }
+fn bump(c: mut dyn Add) { Add.inc(mut c) }
+
+fn run() -> task.Error!void {
+    mut first = Counter { value: 4 }
+    let item: mut dyn Add = dyn(Add, mut first)
+    try task_scope group = task.scope(task.sequential(), task.Policy.fail_fast) {
+        let handle = try spawn group, bump(mut item)
+        try task.join(move handle)
+    }
+}
+
+fn main() {}

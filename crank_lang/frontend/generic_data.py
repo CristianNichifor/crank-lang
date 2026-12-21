@@ -447,7 +447,7 @@ class GenericData(ViewTypes):
             element = self.display_type(arguments[0], site)
             self.invalid_cells[arguments[0]] = Diagnostic(
                 "E760", f"atomic.AtomicCell({element}) is not allowed", site.token,
-                "A cell holds bool or an integer of at most 64 bits.")
+                "A cell holds bool, an integer, f32 or f64.")
         instance = Ty(f"@data_{len(self.instances)}")
         self.instances[identity] = instance
         self.applications[instance.name] = identity

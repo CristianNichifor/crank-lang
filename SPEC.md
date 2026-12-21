@@ -285,7 +285,10 @@ vector equality is supported in this slice. Conformance to the generic
 
 [`core:simd_int`](docs/reference/simd-int.md) supplies `wrapping_sub`
 and `wrapping_mul` for two integer vectors of the same shape. Each lane
-uses the corresponding scalar wrapping operation. The result retains
+uses the corresponding scalar wrapping operation. The same module exports
+`saturating_add`, `saturating_sub` and `saturating_mul`. These clamp the exact
+sum, difference or product independently to each lane type's range, just
+like the corresponding scalar `int` operations. The result retains
 the input shape. Floating-point lanes are rejected at specialization (E380).
 
 [`core:simd_mask`](docs/reference/simd-mask.md) supplies per-lane
@@ -305,7 +308,11 @@ or two `f64` lanes. The operations preserve lane precision. `min` and
 `max` propagate NaN and order negative zero below positive zero.
 `select_less(a, b)` takes `b` only where `b < a`. The reductions
 `reduce_min` and `reduce_max` follow the same extrema rules.
-`reduce_add` sums adjacent pairs before adding their sums.
+`reduce_add` sums adjacent pairs before adding their sums. `reduce_mul`
+multiplies adjacent pairs before multiplying their products. For two
+lanes each reduction performs just one operation. `dot(a, b)` is
+`reduce_add(mul(a, b))`. Every intermediate rounds to the lane precision,
+including the products before addition.
 
 Hosted `--target native` builds on x86-64 and AArch64 use Clang vectors
 for integer vector wrapping addition, subtraction and multiplication,
@@ -317,8 +324,8 @@ Both integer and floating-point vectors support native
 whole-vector equality and inequality, the per-lane comparisons
 `simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
 bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
-`simd_float.reduce_add` adds the two adjacent pairs in parallel before
-adding their sums. The four-lane extrema reductions compare adjacent pairs
+`simd_float.reduce_add` and `simd_float.reduce_mul` combine the two adjacent
+pairs in parallel before combining their rounded results. The four-lane extrema reductions compare adjacent pairs
 in parallel, preserving NaN propagation and signed-zero order. Vector
 lowering preserves the value representation and scalar lane semantics.
 
@@ -964,7 +971,12 @@ the start of the other. The checker accepts checked affine bounds over
 integer literals, immutable integer bindings and the base's own length.
 It supports addition, subtraction, negation and constant multiplication.
 Within its proof budget it minimizes the endpoint difference over the full
-integer range of each symbol. Bounds and arithmetic still execute in source
+integer range of each symbol. Inside either branch of an `if` comparing
+two immutable integer names with `<`, `<=`, `>` or `>=`, the checker may
+also use the ordering established on that branch. For example, `i < j`
+proves `i + 1 <= j` for checked endpoints. The fact applies to those
+bindings only and expires at the end of the branch.
+Bounds and arithmetic still execute in source
 order and can trap. A proof for one binding leaves loans through other
 bindings of the same storage in force. See [stored views](docs/reference/stored-views.md).
 A callee
@@ -4462,6 +4474,13 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   caller in spawn order. All calls finish before the first error propagates
   in spawn order. No call is replayed or rolled back. See
   [parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io).
+- Native Linux, macOS and Windows launchers can supply up to eight
+  [independent TCP grants](docs/reference/net.md#independent-native-grants).
+  Each slot identifies a distinct preconnected TCP socket with a checked
+  peer and can be claimed only once. In eligible `--parallel-io` groups,
+  a suspended transfer releases its execution slot while retaining its
+  connection and buffer loans until join. Resumption preserves the
+  transferred prefix and the original deadline.
 - With `crank build --target native --threads N --parallel-file-reads`,
   hosted Linux, macOS and Windows builds may run two to eight independent reads
   together. The flag requires at least two threads and excludes
@@ -4487,6 +4506,12 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   before additional network transfers. The scope retains all loans until
   completion. Failed admission keeps source order on the caller, so a
   protocol must allow serial execution or provide bounded waits.
+- On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
+  direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
+  in an eligible parallel I/O group can release their execution slot while
+  waiting for readiness. Each returns the byte count of the first successful
+  transfer, including a short transfer. The exact variants retain caller
+  progress across steps. A parked frame keeps its loans until join.
 - On hosted Windows, the file options require exclusive, stable, synchronous
   local disk files opened in binary mode. Windows compares the volume
   serial and full 128-bit file ID of each held file. Missing or uncertain
@@ -4570,7 +4595,10 @@ comment; the search for a C pointer then stops at that record.
 - A `base:atomic` cell is the one type whose `ref` allows a change: every
   operation of `base:atomic` takes `ref AtomicCell(T)`, so any number of tasks and
   the spawner may hold one cell at once, and each access is one atomic
-  operation. A `mut` lend of a cell is still exclusive (E172). `MemoryOrder.acquire`,
+  operation. Cells accept `bool`, integers, `f32` and `f64`. Floating
+  compare-exchange compares IEEE bits, so signed zeros differ and a NaN
+  matches only the same bit pattern. Wrapping addition requires an integer.
+  A `mut` lend of a cell is still exclusive (E172). `MemoryOrder.acquire`,
   `release` and `acquire_release` still need `unsafe` (E763).
 - A loan covers the place that is named: after `mut pair.left` the caller still
   has `pair.right`, and after `mut sums[0]` it still has `sums[1]`, if both
@@ -4613,7 +4641,7 @@ Fixtures: `tests/pass/task-sharing.crk`, `tests/pass/task-lent-places.crk`,
 ## Bounded channels (`core:sync`)
 
 `sync.channel_of(T, capacity, mut allocator)` allocates a fixed-capacity
-FIFO for `bool`, `usize` or signed and unsigned 8-, 16-, 32- or 64-bit integers.
+FIFO for `bool`, `f32`, `f64`, `usize` or signed and unsigned 8-, 16-, 32- or 64-bit integers.
 `sync.channel(capacity, mut allocator)` selects `u64`. Each channel grants
 one sender and one receiver. The endpoints borrow the backing storage.
 Dropping either endpoint closes it. A receiver can drain buffered messages
@@ -4636,6 +4664,27 @@ on contention. FIFO order follows publication. Dropping a sender or calling
 `Empty` on an empty open ring while any slot is unclaimed or live. After all
 slots close it drains the ring before reporting `Closed`. Dropping the
 receiver or calling `sync.close_multi_receiver` abandons the queue.
+
+`sync.shared_channel(T, capacity, senders, receivers, mut allocator)`
+extends the scalar FIFO to one through eight receivers. Both counts
+and both zero-based indices follow the same limits and one-time claims
+as `multi_channel`. `sync.shared_sender(ch, index)` returns a
+`MultiSender(T)`. `sync.shared_receiver(ch, index)` returns an independent
+`SharedReceiver(T)` lease. `sync.receive_shared(rx)` removes one message
+in FIFO order or returns `Busy` on lease or read-gate contention, `Empty`
+while empty with a potential writer, or `Closed` after draining all closed
+writers or closing this lease. Dropping a receiver or calling
+`sync.close_shared_receiver(rx)` retires only that index. The last receiver
+closure abandons the queue. Unclaimed indices count as open.
+
+`sync.shared_record_channel(A, B, C, D, capacity, senders, receivers, mut allocator)`
+and `sync.shared_block_channel(T, width, capacity, senders, receivers, mut allocator)`
+apply the same indexed leases and closure rules to records and blocks.
+Senders use the corresponding multiple-producer operations.
+`sync.receive_shared_record(rx)` and `sync.receive_shared_block(rx, mut values)`
+hold the read gate until the complete message is copied and the head advances.
+A block width mismatch returns `WrongWidth` before claiming the gate or
+touching the output. Capacity counts complete messages.
 
 `sync.multi_record_channel(A, B, C, D, capacity, senders, mut allocator)` and
 `sync.multi_block_channel(T, width, capacity, senders, mut allocator)` use
@@ -5010,8 +5059,11 @@ For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
 A mutable capture is rejected (E171). These restrictions apply in either
 argument order, before implicit conversions and constant folding.
 When creating or forwarding an exclusive view, other arguments must be
-by-value scalars. A method call through an exclusive view may also take
-records by name. In both cases scalar arguments may use names, literals,
+by-value scalars or named plain records with the same field restrictions
+as method arguments below. A record argument cannot read the exclusive
+receiver (E171) or overlap its loan through an alias (E172). A separate
+copy bound before the call is allowed. A method call through an exclusive
+view also accepts named records. Scalar arguments may use names, literals,
 unary negation and binary `+`, `-`, `*`, `/` and `%` (E171 for other forms).
 Ordinary typing and loan rules still apply. In particular a scalar name
 cannot read through a live alias of the exclusively borrowed record (E172).
@@ -5043,7 +5095,10 @@ borrows of `c` through the last use of `s`, including deferred uses (E172).
 For each exit, deferred uses count in the order the deferred statements
 run. A deferred write can follow the final deferred read if no other live
 loan prevents the write. A returned reference remains live during cleanup.
-An exclusive view lasts only for the synchronous call. Neither kind of view
+A local declared with `let s: mut dyn Shape = dyn(Shape, mut c)` holds
+an exclusive loan of the writable record through the last use of `s`,
+including deferred uses. Until then, access to the record must go through
+`s` (E172). The binding itself stays immutable. Neither kind of view
 can be copied into another binding, stored in a container, returned,
 captured or sent to a task (E171).
 

@@ -131,6 +131,25 @@ fn pairwise(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T {
     return lanes[0]
 }
 
+export fn reduce_mul(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T where T: floats.Float {
+    return pairwise_product(a)
+}
+
+fn pairwise_product(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T {
+    mut lanes = simd.to_array(a)
+    mut width = N
+    while width > 1 {
+        width = width / 2
+        for i in 0..width { lanes[i] = lanes[2 * i] * lanes[2 * i + 1] }
+    }
+    return lanes[0]
+}
+
+/// Multiply each lane at its original precision before summing adjacent pairs.
+export fn dot(comptime T: Type, comptime N: usize, a: simd.Vector(T, N), b: simd.Vector(T, N)) -> T where T: floats.Float {
+    return reduce_add(mul(a, b))
+}
+
 export fn reduce_min(comptime T: Type, comptime N: usize, a: simd.Vector(T, N)) -> T where T: floats.Float {
     return reduce_extreme(a, true)
 }

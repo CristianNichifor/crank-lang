@@ -365,12 +365,14 @@ owner. A separate replay derives directly expressed local backing and task
 loans from bound IR, checks their origin annotations, and keeps those loans
 live until the concrete join. It checks cleanup on fresh and reused IR.
 [Returned slice replay](../../tests/test_origin_verify.py) follows immutable
-slice parameters through direct calls, including recursive calls. The
+slice parameters through direct calls, including recursive calls. It
+also follows borrowed record and enum results, typed successes and
+mutable slice reassignment through branches and loop exits. The
 [transfer checks](../../tests/test_implicit_ownership_verify.py) distinguish
 consuming positions in by-value calls, selected intrinsics, constructors
 and returns from shared arguments. The [backend audits](../../tests/test_backend_bounds_audit.py)
 also check selected range and masked-index rewrites. Remaining work includes
-mutable redirection, aggregate results, indirect and imported calls,
+indirect and imported calls,
 path-sensitive disjointness and complete provenance for eliminated checks.
 
 [Lowering](../../crank_lang/ir/ir.py) invokes the
