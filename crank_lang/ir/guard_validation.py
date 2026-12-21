@@ -11,6 +11,7 @@ from crank_lang.integer_types import INTEGER_TYPES
 
 _USIZE = Ty("usize")
 _MAX = INTEGER_TYPES["usize"].high
+SIGNED_ENDPOINTS = frozenset({"signed-lower", "signed-upper"})
 _RELATIONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
               "==": operator.eq, "!=": operator.ne}
 
@@ -54,15 +55,19 @@ def _forced(root, holds, item, truth):
 
 def valid_comparison(root, holds, item, truth, left, relation, right):
     """Prove equivalence for all three possible orderings of two usize values."""
+    return _valid_comparison(root, holds, item, truth, left, relation, right, _USIZE, 0, _MAX)
+
+
+def _valid_comparison(root, holds, item, truth, left, relation, right, ty, low, high):
     if (type(holds) is not bool or type(truth) is not bool
             or not _typed(item, BOOL) or item.kind != "binary" or len(item.children) != 2
             or type(item.value) is not str or item.value not in _RELATIONS
             or type(relation) is not str or relation not in ("<", "<=", "==", "!=")
-            or not _typed(left, _USIZE) or not _typed(right, _USIZE)):
+            or not _typed(left, ty) or not _typed(right, ty)):
         return False
     for operand in (left, right):
         if operand.kind == "literal" and (operand.children or type(operand.value) is not int
-                                          or not 0 <= operand.value <= _MAX):
+                                          or not low <= operand.value <= high):
             return False
     first, second = item.children
     if left is first and right is second:
@@ -83,6 +88,61 @@ def _binding(item, key):
     return (type(key) is int and key >= 0 and _node(item) and item.kind == "name"
             and not item.children and type(item.attrs.get("binding")) is int
             and item.attrs["binding"] == key)
+
+
+def _signed_type(item):
+    ty = item.attrs.get("resolved") if _node(item) else None
+    if type(ty) is not Ty or type(ty.name) is not str or ty != Ty(ty.name):
+        return None
+    integer = INTEGER_TYPES.get(ty.name)
+    return integer if integer is not None and integer.signed else None
+
+
+def signed_endpoint(root, holds, item, truth, left, relation, right):
+    """Derive an inclusive bound from a forced comparison against a signed literal."""
+    integer = _signed_type(left)
+    if integer is None or relation not in ("<", "<="):
+        return None
+    if not _valid_comparison(root, holds, item, truth, left, relation, right,
+                             Ty(integer.name), integer.low, integer.high):
+        return None
+    if left.kind == "literal":
+        name, tag, value = right, "signed-lower", left.value + (relation == "<")
+    elif right.kind == "literal":
+        name, tag, value = left, "signed-upper", right.value - (relation == "<")
+    else:
+        return None
+    key = name.attrs.get("binding")
+    if _binding(name, key) and integer.low <= value <= integer.high:
+        return (tag, value), key, 0
+    return None
+
+
+def _signed_cast_in_array(index, size, proven, address_taken):
+    """Both live endpoints must bound the original signed name before conversion."""
+    if not _typed(index, _USIZE) or index.kind != "cast" or len(index.children) != 1:
+        return False
+    name = index.children[0]
+    integer = _signed_type(name)
+    if integer is None:
+        return False
+    key = name.attrs.get("binding")
+    if not _binding(name, key) or key in address_taken:
+        return False
+    lower = upper = None
+    for fact in proven:
+        if len(fact) != 3 or type(fact[1]) is not int or fact[1] != key or type(fact[2]) is not int or fact[2] != 0:
+            continue
+        endpoint = fact[0]
+        if (type(endpoint) is not tuple or len(endpoint) != 2 or type(endpoint[1]) is not int
+                or not integer.low <= endpoint[1] <= integer.high):
+            continue
+        tag, value = endpoint
+        if tag == "signed-lower":
+            lower = value if lower is None else max(lower, value)
+        elif tag == "signed-upper":
+            upper = value if upper is None else min(upper, value)
+    return lower is not None and upper is not None and 0 <= lower <= upper < size
 
 
 def _matches_index(item, key):
@@ -149,6 +209,8 @@ def valid_array_index(index, size, proven, address_taken):
         return False
     if _literal(index):
         return index.value <= size - 1
+    if _node(index) and index.kind == "cast":
+        return _signed_cast_in_array(index, size, proven, address_taken)
     if not _typed(index, _USIZE):
         return False
     base, extra = index, 0
