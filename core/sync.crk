@@ -273,6 +273,122 @@ export fn close_record_receiver(comptime A: Type, comptime B: Type, comptime C: 
     try enter(rx.lease.cells, RX, CLOSED)
 }
 
+pub type MultiRecordChannel(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    private ring: RecordChannel(A, B, C, D),
+    private states: [8]atomic.AtomicCell(u64),
+    private count: usize
+}
+
+pub type MultiRecordSender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    private lease: ProducerLease,
+    private cells: []atomic.AtomicCell(u64),
+    private slots: []RecordSlot(A, B, C, D)
+}
+
+pub type MultiRecordReceiver(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type) {
+    private end: RecordReceiver(A, B, C, D),
+    private states: []atomic.AtomicCell(u64)
+}
+
+export fn multi_record_channel(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    capacity: usize, senders: usize, allocator: mut Allocator) -> Error!MultiRecordChannel(A, B, C, D)
+where A: Payload, B: Payload, C: Payload, D: Payload {
+    if senders == 0 or senders > 8 { fail Error.InvalidCapacity }
+    let ring = try record_channel(A, B, C, D, capacity, mut allocator)
+    try claim(view(ring.control), TX)
+    return MultiRecordChannel(A, B, C, D) { ring: move ring, states: producer_states(), count: senders }
+}
+
+export fn multi_record_sender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    ch: ref MultiRecordChannel(A, B, C, D), index: usize) -> Error!MultiRecordSender(A, B, C, D) {
+    if index >= ch.count { fail Error.InvalidCapacity }
+    let states = view(ch.states)
+    let cells = view(ch.ring.control)
+    let slots = view(ch.ring.slots)
+    try claim(states, index)
+    return MultiRecordSender(A, B, C, D) { lease: ProducerLease { states, index }, cells, slots }
+}
+
+export fn multi_record_receiver(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    ch: ref MultiRecordChannel(A, B, C, D)) -> Error!MultiRecordReceiver(A, B, C, D) {
+    let end = try record_receiver(ch.ring)
+    let states = ch.states[0..ch.count]
+    return MultiRecordReceiver(A, B, C, D) { end: move end, states }
+}
+
+export fn send_multi_record(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    tx: ref MultiRecordSender(A, B, C, D), value: Record(A, B, C, D)) -> Error!void {
+    try enter(tx.lease.states, tx.lease.index, BUSY)
+    defer store(tx.lease.states, tx.lease.index, LIVE)
+    try enter(tx.cells, TX, BUSY)
+    defer store(tx.cells, TX, LIVE)
+    // Keep publication inline here and in send_record. A separate call
+    // copies a record through the Direct Wasm frame on every send.
+    if load(tx.cells, RX) == CLOSED { fail Error.Closed }
+    let tail = load(tx.cells, TAIL) as usize
+    let after = next(tail, tx.slots.len)
+    if after == load(tx.cells, HEAD) as usize { fail Error.Full }
+    atomic.store(A, tx.slots[tail].first, value.first, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(B, tx.slots[tail].second, value.second, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(C, tx.slots[tail].third, value.third, atomic.MemoryOrder.sequentially_consistent)
+    atomic.store(D, tx.slots[tail].fourth, value.fourth, atomic.MemoryOrder.sequentially_consistent)
+    store(tx.cells, TAIL, after as u64)
+}
+
+export fn receive_multi_record(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    rx: ref MultiRecordReceiver(A, B, C, D)) -> Error!Record(A, B, C, D) {
+    let closed = producers_closed(rx.states)
+    let value = receive_record(rx.end) catch |why| {
+        if why == Error.Empty and closed { fail Error.Closed }
+        fail why
+    }
+    return value
+}
+
+export fn close_multi_record_sender(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    tx: ref MultiRecordSender(A, B, C, D)) -> Error!void {
+    try enter(tx.lease.states, tx.lease.index, CLOSED)
+}
+
+export fn close_multi_record_receiver(comptime A: Type, comptime B: Type, comptime C: Type, comptime D: Type,
+    rx: ref MultiRecordReceiver(A, B, C, D)) -> Error!void {
+    try close_record_receiver(rx.end)
+}
+
+fn record_empty(rx: ref MultiRecordReceiver(u32, u32, i16, bool)) -> bool {
+    let extra = receive_multi_record(rx) catch |why| { return why == Error.Empty }
+    return false
+}
+
+test "partial record publication holds its lease and the shared gate until every field is ready" {
+    mut backing = [256]u8 { repeat 0 }
+    mut space = try arena_from_slice(mut backing)
+    let ch = try multi_record_channel(u32, u32, i16, bool, 1, 2, mut space)
+    let first = try multi_record_sender(ch, 0)
+    let second = try multi_record_sender(ch, 1)
+    let rx = try multi_record_receiver(ch)
+    let value = Record(u32, u32, i16, bool) { first: 7, second: 8, third: -1, fourth: true }
+    try enter(first.lease.states, first.lease.index, BUSY)
+    try enter(first.cells, TX, BUSY)
+    atomic.store(u32, first.slots[0].first, 7, atomic.MemoryOrder.sequentially_consistent)
+    expect_busy(close_multi_record_sender(first))
+    expect_busy(send_multi_record(first, value))
+    expect_busy(send_multi_record(second, value))
+    assert_equal(load(first.cells, TX), BUSY)
+    try close_multi_record_sender(second)
+    assert(record_empty(rx))
+    store(first.cells, TX, LIVE)
+    store(first.lease.states, first.lease.index, LIVE)
+    try send_multi_record(first, value)
+    try close_multi_record_sender(first)
+    try enter(first.cells, RX, BUSY)
+    expect_busy(close_multi_record_receiver(rx))
+    store(first.cells, RX, LIVE)
+    let received = try receive_multi_record(rx)
+    assert_equal(received.third, -1)
+    assert(received.fourth)
+}
+
 fn expect_busy(result: Error!void) {
     result catch |why| {
         assert(why == Error.Busy)
@@ -462,15 +578,19 @@ pub type MultiReceiver(comptime T: Type) {
     private states: []atomic.AtomicCell(u64)
 }
 
+fn producer_states() -> [8]atomic.AtomicCell(u64) {
+    return [8]atomic.AtomicCell(u64) {
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0),
+        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
+    }
+}
+
 export fn multi_channel(comptime T: Type, capacity: usize, senders: usize, allocator: mut Allocator) -> Error!MultiChannel(T)
 where T: Payload {
     if senders == 0 or senders > 8 { fail Error.InvalidCapacity }
     let ring = try channel_of(T, capacity, mut allocator)
     try claim(view(ring.control), TX)
-    let states = [8]atomic.AtomicCell(u64) {
-        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0),
-        atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0), atomic.cell(u64, 0)
-    }
+    let states = producer_states()
     return MultiChannel(T) { ring: move ring, states: move states, count: senders }
 }
 
@@ -501,16 +621,17 @@ export fn send_multi(comptime T: Type, tx: ref MultiSender(T), value: T) -> Erro
     try publish(T, tx.cells, tx.slots, value)
 }
 
-export fn receive_multi(comptime T: Type, rx: ref MultiReceiver(T)) -> Error!T {
-    // Closed is terminal. Observe all leases before testing the tail so
-    // no final publication can be missed. Unclaimed slots still count.
-    mut closed = true
-    for i in 0..rx.states.len {
-        if load(rx.states, i) != CLOSED {
-            closed = false
-            break
-        }
+// Observe closure before the tail so no final publication can be missed.
+// Unclaimed slots still count as open.
+fn producers_closed(states: []atomic.AtomicCell(u64)) -> bool {
+    for i in 0..states.len {
+        if load(states, i) != CLOSED { return false }
     }
+    return true
+}
+
+export fn receive_multi(comptime T: Type, rx: ref MultiReceiver(T)) -> Error!T {
+    let closed = producers_closed(rx.states)
     let value = receive(rx.end) catch |why| {
         if why == Error.Empty and closed { fail Error.Closed }
         fail why

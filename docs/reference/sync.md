@@ -132,6 +132,43 @@ or stop it at a cancellation check. It cannot undo a published message.
 See the [producer and consumer](../../tests/pass/sync-channel-records.crk)
 for a complete example.
 
+### Records from multiple producers
+
+Use `multi_record_channel` with one to eight indexed senders for a shared
+FIFO. The ring stores one record per slot. The channel keeps eight producer
+states inline, so extra senders need no additional allocation.
+
+```crk test
+import "core:sync"
+
+test "the recorder drains both sensors in publication order" {
+    mut heap = system_allocator()
+    let ch = try sync.multi_record_channel(u64, u8, i16, bool, 2, 2, mut heap)
+    let first = try sync.multi_record_sender(ch, 0)
+    let second = try sync.multi_record_sender(ch, 1)
+    let rx = try sync.multi_record_receiver(ch)
+    let sample = sync.Record(u64, u8, i16, bool) { first: 23, second: 7, third: -3, fourth: true }
+    let next = sync.Record(u64, u8, i16, bool) { first: 24, second: 2, third: 10, fourth: true }
+    try sync.send_multi_record(second, sample)
+    try sync.close_multi_record_sender(second)
+    try sync.send_multi_record(first, next)
+    try sync.close_multi_record_sender(first)
+    let a = try sync.receive_multi_record(rx)
+    let b = try sync.receive_multi_record(rx)
+    assert_equal(a.first, 23)
+    assert_equal(b.first, 24)
+    try sync.close_multi_record_receiver(rx)
+}
+```
+
+Each `MultiRecordSender` holds its own lease. A concurrent send can return
+`Busy` until the active sender publishes all four fields. Closing the active
+sender also returns `Busy`. An idle sender can still close independently.
+The sole `MultiRecordReceiver` drains published records before reporting
+`Closed` once all producer slots close. An unclaimed slot keeps the ring
+open. See [two producers sharing a record queue](../../tests/pass/sync-channel-multi-records.crk)
+for a bounded retry after both tasks join.
+
 ## Fixed-width blocks
 
 Use `sync.block_channel(T, width, capacity, mut allocator)` to send a
