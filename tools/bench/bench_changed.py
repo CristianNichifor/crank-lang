@@ -400,9 +400,11 @@ MAIN_WORKLOADS = (
     ('dyn-fallible', 'tests/pass/dyn-fallible.crk', b'', b'5\n25\n-2\n-3\n-3\n-7 0\n'),
     ('data-bounds', 'tests/pass/generic-data-bounds.crk', b'', b'Slot(i32).Some(7)\n'),
     ('derived-describe', 'tests/pass/traits-derived-describe.crk', b'', b'45\n'),
+    ('generic-equal', 'tests/pass/traits-derived-generic-equal.crk', b'', b'true false true\ntrue\n'),
+    ('generic-enum', 'tests/pass/traits-derived-generic-enum.crk', b'', b'true 589695606866860925 16943872312301587524\n'),
     ('generic-order', 'tests/pass/traits-derived-generic-order.crk', b'', b'true false true\n'),
 )
-MAIN_SOURCES = tuple(source for _, source, _, _ in MAIN_WORKLOADS) + ('tests/pass/support/derived_generic_order.crk',)
+MAIN_SOURCES = tuple(source for _, source, _, _ in MAIN_WORKLOADS) + ('tests/pass/support/derived_generic_order.crk', 'tests/pass/support/derived_generic_enum.crk')
 MAIN_HELPER = r'''
 import base64, importlib.util, json, subprocess, sys
 from pathlib import Path

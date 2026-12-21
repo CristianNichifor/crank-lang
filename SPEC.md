@@ -4786,23 +4786,32 @@ Enums compare variants in declaration order and then the active payload,
 comparing named fields as for records. E226 and E227 apply. Only `Equal`,
 `Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait).
 
-A generic record declared in this module can also derive `Ordered`, as in
+Generic records and enums declared in this module can derive `Equal`.
+For example, `impl(comptime K: Type) Equal for Row(K) where K: Equal from fields`
+compares the active variant and its fields in declaration order. For a type
+parameter or generic application it calls `Equal.equal`. The bounds must
+supply this method even for an unused impl (E223). A local concrete type
+missing `Equal` gives E237. Fixed fields and sequences keep their ordinary
+comparisons. A built-in scalar comparison alone does not supply an `Equal`
+impl. Call `Equal.equal` or a bounded helper to use the generated method.
+As with handwritten impls, `==` and `!=` on generic data remain structural.
+
+A generic record or enum can also derive `Ordered`, as in
 `impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields`.
 The usual generic impl head and coherence rules apply. Bounds precede
-`from fields` and must establish `Ordered` for every field even when the impl
-is unused (E223). The record must implement the standard `Equal` trait for
-every type argument covered by the ordering. After matching the two impl
-heads, the ordering bounds must imply the equality bounds (E229). Calls
-specialize the generated method like any other generic impl. Deriving
-`Ordered` for generic enums or `Equal` for generic types remains E220.
+`from fields` and must establish `Ordered` for every field and positional
+payload even when the impl is unused (E223). The type must implement the
+standard `Equal` trait for every type argument covered by the ordering.
+After matching the two impl heads, the ordering bounds must imply the
+equality bounds (E229). Calls specialize the generated method like any
+other generic impl.
 
 For a declared or imported trait named `Hash` with
 `fn hash(self: ref Self) -> u64`, `impl Hash for T from fields` generates
-a shared method for a record or non-generic enum declared in this module.
+a shared method for a record or enum declared in this module.
 T must implement `Equal` (E229). Each field and positional payload must
-implement `Hash` (E223). Generic records follow the same bound and
-coherence rules as derived ordering. Generic enums require a handwritten
-implementation (E220).
+implement `Hash` (E223). Generic records and enums follow the same
+bound and coherence rules as derived ordering.
 
 The [derived hash](docs/reference/derived-hash.md) starts at
 `14695981039346656037`. Each word updates the accumulator with
