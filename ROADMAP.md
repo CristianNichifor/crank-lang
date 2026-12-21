@@ -13,6 +13,8 @@ with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as 
 [#260](https://github.com/CristianNichifor/crank-lang/pull/260) added scoped teams and ordered TCP batches.
 [#261](https://github.com/CristianNichifor/crank-lang/pull/261) added mixed file scheduling
 and streaming peer admission. Both merged after 34 checks passed per PR.
+[#262](https://github.com/CristianNichifor/crank-lang/pull/262) added Windows teams,
+hosted TCP grants, record calls and checked guard normalization.
 Nightly changes have separate tests.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
@@ -33,7 +35,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #261, nightly additions and private experiments.
+features merged through #262, nightly additions and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the
@@ -93,6 +95,7 @@ features merged through #261, nightly additions and private experiments.
   An inherited or shared listener can also serve up to eight granted
   peers with a fresh guest per connection.
   `--parallel-peers` runs them concurrently after ordered admission.
+  On POSIX, `--poll-peers` multiplexes the same streams and guest pipes on one loop.
   [Streaming admission](tools/connected_stream/README.md#start-guests-as-peers-arrive)
   starts guests on arrival with 1–8 workers and up to 32 grants.
   On Linux, [file tasks on a TCP stream](tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)

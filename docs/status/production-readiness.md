@@ -1,12 +1,14 @@
 # Production readiness checks
 
-## Feature coverage on 2026-12-20
+## Feature coverage on 2026-12-21
 
 [#258](https://github.com/CristianNichifor/crank-lang/pull/258) merged as
 `038f953a`. [#259](https://github.com/CristianNichifor/crank-lang/pull/259)
 merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianNichifor/crank-lang/pull/260) and
 [#261](https://github.com/CristianNichifor/crank-lang/pull/261) merged as
-`679d3855` and `5ce5d339`. Both passed 34 checks. The [nightly changes](#nightly)
+`679d3855` and `5ce5d339`. Both passed 34 checks.
+[#262](https://github.com/CristianNichifor/crank-lang/pull/262) merged as
+`e23101f5` after 34 checks passed. The [nightly changes](#nightly)
 have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
@@ -45,12 +47,15 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-This section includes the features merged in #260 and #261. The Windows
-team adapter and Windows guest endpoint requests, the two hosted Wasm
-network adapters and the following compiler changes came after #261.
+This section covers #260 through #262 and newer work on nightly.
+Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
+has exercised scoped teams on a native runner. Nightly also adds a WASI
+socket grant, POSIX peer polling and two more compiler proof checks.
 
 - [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
   comparisons and literal offsets against the original typed expressions.
+  Nightly also checks fixed-array bounds and `usize +=` overflow proposals
+  against live facts before omitting runtime checks.
   [Fault injection tests](../../tests/test_guard_validation.py) verify that
   rejected proposals leave the runtime checks in place. Other analyses still
   have their own proof rules.
@@ -133,7 +138,8 @@ network adapters and the following compiler changes came after #261.
   can accept up to eight explicitly granted peers in order on an inherited
   POSIX listener or a Windows shared listener. Each client gets a fresh
   guest. With `--parallel-peers`, sessions start after the entire grant
-  list has been admitted. With
+  list has been admitted. On POSIX, [`--poll-peers`](../../tools/connected_stream/README.md#multiplex-guest-pipes-and-sockets)
+  uses one readiness loop after the same ordered admission. With
   [`--peer-workers N`](../../tools/connected_stream/README.md#start-guests-as-peers-arrive),
   the launcher admits up to 32 exact grants as slots become available.
   It runs at most eight guests at once. The first
