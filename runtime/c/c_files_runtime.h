@@ -249,7 +249,9 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
     }
     return 0;
 }
-static int uni_file_close(uni_i32 file) { return uni_sys_close(file)!=0; }
+/* The working directory has no descriptor. Reject its negative sentinel
+   here because the Windows CRT invokes its invalid-parameter handler on it. */
+static int uni_file_close(uni_i32 file) { return file<0 || uni_sys_close(file)!=0; }
 static int uni_file_sync(uni_i32 file) {
     int failed;
     do failed=uni_sys_sync(file); while (failed && errno==EINTR);

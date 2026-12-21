@@ -31,13 +31,18 @@ class IoContext(unittest.TestCase):
                 with self.subTest(backend=backend):
                     done = subprocess.run([sys.executable, str(ROOT / 'crank.py'), 'run', str(path), '--backend', backend],
                                           input=data, capture_output=True, timeout=120)
-                    found = re.sub(rb'\[[\d.]+ ms; \d+ interpreter steps\]\n$', b'', done.stderr)
+                    found = done.stderr
+                    if backend == 'interpreter':
+                        # Only the CLI timing footer uses the host's line ending.
+                        found = re.sub(rb'\[[\d.]+ ms; \d+ interpreter steps\]\r?\n\Z', b'', found)
                     self.assertEqual((done.returncode, done.stdout, found), (0, out, err))
 
     def test_the_output_goes_to_the_bound_stream(self):
+        # Discarding the implicit working directory must not call _close(-1).
+        data = b'read\r\n\x1a\x00\n'
         self.agree(SPLIT + '''    with IO = caps.context_of(move stdin, move stderr) { echo() catch |e| { print(e) } }
 }
-''', b'', b'read\n', b'read\n')
+''', b'', data, data)
 
     def test_an_inner_context_ends_with_its_block(self):
         self.agree('''fn inner(input: caps.Stream, output: caps.Stream) using IO {
