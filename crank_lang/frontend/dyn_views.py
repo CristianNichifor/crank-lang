@@ -153,7 +153,7 @@ def argument(checker, param, arg, args, params):
     try:
         table = checker.dyn_layouts.table(trait, concrete)
         for slot in table.slots:
-            _validate_target(table, slot, source_view=True)
+            _validate_target(table, slot, allow_records=True)
     except ValueError as exc:
         checker.fail("E223", f"Cannot borrow {concrete} as {source_name(trait)}: {exc}", arg)
     maker = dyn_lowering.maker(checker, view, table, arg.token)

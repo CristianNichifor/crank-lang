@@ -852,7 +852,7 @@ class DirectWasmBackend:
         params = tuple("i32" if is_aggregate(p) else SCALARS[p.name] for p in ty.args)
         if is_aggregate(ty.elem):
             return call_indirect(self.module.signature_index(("i32", *params), None))
-        result = None if ty.elem == VOID else SCALARS[ty.elem.name]
+        result = None if ty.elem == VOID else value_type(ty.elem)
         return call_indirect(self.module.signature_index(params, result))
     def float_writer_callees(self):
         if not self.float_writers:

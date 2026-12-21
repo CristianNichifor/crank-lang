@@ -50,8 +50,9 @@ features merged through #264, nightly additions and private experiments.
   views remain call-scoped. Nightly supports inherited defaults,
   [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
   with public scalar leaves as method arguments. Methods can also return
-  independent plain records. The separate
-  `--borrowed-dispatch` build option still requires scalar arguments.
+  independent plain records. The
+  `--borrowed-dispatch` build option also supports nested record arguments,
+  plain record results, and checked shared reference results.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).
   Nightly extends this to [generic records](tests/pass/traits-derived-generic-order.crk)
   and generic enums with suitable field bounds and an `Equal` implementation.

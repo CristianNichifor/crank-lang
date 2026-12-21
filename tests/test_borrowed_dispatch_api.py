@@ -97,6 +97,52 @@ class BorrowedDispatchAPITests(unittest.TestCase):
                                     BorrowedDispatch("Read", ("Item",)))
         self.assertEqual(output, ["10 20 2", "7"])
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang required")
+    def test_records_and_shared_reference_results(self):
+        output = self.check_runners(SOURCE.with_name("borrowed-dispatch-record.crk"),
+                                    BorrowedDispatch("Apply", ("Counter",)))
+        self.assertEqual(output, ["123", "5", "-2", "-3", "5", "5", "5", "Check.Skipped"])
+
+    def test_selection_preserves_result_borrow_rejections(self):
+        source = SOURCE.with_name("borrowed-dispatch-record.crk").read_text()
+        selection = BorrowedDispatch("Apply", ("Counter",))
+        for change in (
+                "let current = Read.current(counter) counter.value += 1",
+                "let current = Read.current(Counter { value: 0 })"):
+            with self.subTest(change=change):
+                _, _, checker, diagnostics = compile_source(
+                    source.replace("let current = Read.current(counter)", change))
+                self.assertEqual(diagnostics, [])
+                with self.assertRaises(Fault) as ordinary:
+                    lower(checker)
+                with self.assertRaises(Fault) as selected:
+                    lower(checker, borrowed_dispatch=selection)
+                self.assertEqual(ordinary.exception.diagnostic, selected.exception.diagnostic)
+
+    def test_selection_rejects_secondary_loans_and_owners(self):
+        for param in ("ref i32", "mut i32", "Buffer(u8)"):
+            with self.subTest(param=param):
+                _, _, checker, diagnostics = compile_source(f"""
+type Item {{ value: i32 }}
+trait Skip {{ fn skip(self: ref Self, data: {param}) {{}} }}
+impl Skip for Item {{}}
+fn main() {{}}
+""")
+                self.assertEqual(diagnostics, [])
+                with self.assertRaisesRegex(ValueError, "by-value scalar or plain record"):
+                    lower(checker, borrowed_dispatch=BorrowedDispatch("Skip", ("Item",)))
+
+    def test_selection_rejects_mutable_reference_results(self):
+        _, _, checker, diagnostics = compile_source("""
+type Item { value: i32 }
+trait Access { fn item(self: mut Self) -> mut i32 }
+impl Access for Item { fn item(self: mut Self) -> mut i32 { return mut self.value } }
+fn main() {}
+""")
+        self.assertEqual(diagnostics, [])
+        with self.assertRaisesRegex(ValueError, "mutable reference results"):
+            lower(checker, borrowed_dispatch=BorrowedDispatch("Access", ("Item",)))
+
     def check_runners(self, source, selection):
         checker = self.checked(source)
         expected, actual = [], []

@@ -84,8 +84,9 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
   defaults, nested typed error results and nested record arguments with public
   scalar leaves. Methods can return plain records independent of the receiver.
-  Exclusive views remain call-scoped. The separate
-  `--borrowed-dispatch` build option still requires scalar arguments.
+  Exclusive views remain call-scoped. The
+  `--borrowed-dispatch` build option also supports nested record arguments,
+  plain record results, and checked shared reference results.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
   mutable slice parameters when the checker proves disjointness.
 - [Block channels](../reference/sync.md#fixed-width-blocks) copy a fixed
