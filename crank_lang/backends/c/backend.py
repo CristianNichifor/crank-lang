@@ -1498,7 +1498,8 @@ class CBackend(NativeBoundsFacts):
         name = match[1]
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
-        unary = name in {"abs", "square_root"}
+        pair_sum = name == "reduce_add"
+        unary = pair_sum or name in {"abs", "square_root"}
         mask_select = name == "select"
         if name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
@@ -1518,15 +1519,21 @@ class CBackend(NativeBoundsFacts):
                 or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
         vector = params[-1].attrs["type"]
-        if (not unary and params[-2].attrs["type"] != vector) or (not comparison and result != vector):
+        if not unary and params[-2].attrs["type"] != vector:
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
         if not shape:
             return False
+        if pair_sum:
+            # Two f64 lanes already need just one scalar add.
+            if shape.elem.name != "f32" or shape.size != 4 or result != shape.elem:
+                return False
+        elif not comparison and result != vector:
+            return False
         floating = shape.elem.name in {"f32", "f64"}
         if floating:
-            if module == "simd_int" or mask_select:
+            if module == "simd_int":
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
@@ -1540,7 +1547,16 @@ class CBackend(NativeBoundsFacts):
             self.line("#ifdef UNI_USE_VECTOR_SQRT")
             self.line("#undef UNI_USE_VECTOR_SQRT")
         self.line("{")
-        if comparison:
+        if pair_sum:
+            # Match the scalar tree exactly. Keep the final addition separate
+            # so rounding occurs after each of the two adjacent pairs.
+            x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+            pairs = self.fresh("pairs")
+            even = f"__builtin_shufflevector({x}, {x}, 0, 2)"
+            odd = f"__builtin_shufflevector({x}, {x}, 1, 3)"
+            self.line(f"__typeof__({even}) {pairs} = {even} + {odd};")
+            self.line(f"return {pairs}[0] + {pairs}[1];")
+        elif comparison:
             # Pack the low bit of each all-ones or zero lane in index order.
             x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
             lanes = self.fresh("mask")
@@ -1550,7 +1566,8 @@ class CBackend(NativeBoundsFacts):
         else:
             if mask_select:
                 mask, *inputs = inputs
-                width = INTEGER_TYPES[shape.elem.name].bits
+                # Blend the raw lane bits, including signed zeros and NaN payloads.
+                width = 128 // shape.size
                 unsigned = self.ctype(Ty(f"u{width}"))
                 x, y = self.native_vector_inputs(unsigned, *inputs)
                 # Broadcast the mask bits that fit in a lane, then compare each

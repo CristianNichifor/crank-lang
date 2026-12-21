@@ -97,7 +97,7 @@ On x86-64, LLVM can compare bytes to test all 16-bit lanes or compare
 bit of every lane. For both targets, the scalar wrappers use fewer
 instructions for 32- and 64-bit lanes. Wide comparison stays opt-in.
 
-## Integer mask operations
+## Mask operations and pairwise addition
 
 ```sh
 python3 tools/checks/simd_native_probe/masks.py
@@ -105,8 +105,10 @@ python3 tools/checks/simd_native_probe/masks.py --target aarch64-linux-musl
 ```
 
 The probe inspects the individual `core:simd_mask` specializations for
-`equal`, `less`, `less_equal` and `select` at each signed and unsigned
-integer shape. It disables inlining and automatic vectorization so each
+`equal`, `less`, `less_equal` and `select` at every integer and floating-point
+shape. For `simd_float.reduce_add` on four `f32` lanes it checks for a
+packed addition and the final scalar sum. The probe disables inlining and
+automatic vectorization so each
 instruction can be attributed to the bundled operation. The x86-64 check
 allows the SSE2 sequences that implement 64-bit lane comparisons using
 packed 32-bit halves. The scalar build checks for the absence of the
@@ -114,7 +116,9 @@ packed sequences.
 
 The independent C oracle exhausts the active mask values, sets unused bits,
 checks comparisons at signed minima and across the unsigned high bit, and
-exercises last-lane differences and signed extraction. The local probe
+compares selected lanes bit for bit, including NaNs and signed zeros.
+A cancellation case distinguishes the adjacent pairs from a left fold.
+The local probe
 uses UBSan. The arm64 runner links and executes the same objects it
 inspects.
 

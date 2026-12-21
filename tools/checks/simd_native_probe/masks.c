@@ -40,8 +40,11 @@
         } \
         T last = NAME(a, N, b, N, mask | ~full, actual, 3, result, N); \
         for (unsigned op = 0; op < 3; ++op) assert(actual[op] == expected[op]); \
-        for (unsigned i = 0; i < N; ++i) assert(result[i] == ((mask & (1u << i)) ? a[i] : b[i])); \
-        assert(last == ((mask & (1u << (N - 1))) ? a[N - 1] : b[N - 1])); \
+        for (unsigned i = 0; i < N; ++i) { \
+            T *lane = (mask & (1u << i)) ? &a[i] : &b[i]; \
+            assert(memcmp(&result[i], lane, sizeof(T)) == 0); \
+        } \
+        assert(memcmp(&last, &result[N - 1], sizeof(T)) == 0); \
     } \
 } while (0)
 
@@ -54,6 +57,15 @@ int main(void) {
     CHECK(uint32_t, uint32_t, mask_u32, 4);
     CHECK(int64_t, uint64_t, mask_i64, 2);
     CHECK(uint64_t, uint64_t, mask_u64, 2);
-    puts("Integer mask oracles passed");
+    CHECK(float, uint32_t, mask_f32, 4);
+    CHECK(double, uint64_t, mask_f64, 2);
+
+    extern float sum_pairs(const float *, size_t);
+    /* A left fold gives one, adding adjacent pairs gives zero. */
+    const float cancel[4] = {0x1p30f, 1, -0x1p30f, 1};
+    const float ordinary[4] = {1, 2, 4, 8};
+    assert(sum_pairs(cancel, 4) == 0);
+    assert(sum_pairs(ordinary, 4) == 15);
+    puts("Mask and pairwise sum oracles passed");
     return 0;
 }

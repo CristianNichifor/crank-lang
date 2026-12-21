@@ -275,9 +275,12 @@ and division. The option also selects native floating-point `min`, `max`,
 `select_less`, `abs` and, on Clang with `__builtin_elementwise_sqrt`,
 `square_root`.
 Both integer and floating-point vectors support native
-whole-vector equality and inequality and the per-lane comparisons
-`simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.
-The option preserves the value representation and scalar lane semantics.
+whole-vector equality and inequality, the per-lane comparisons
+`simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
+bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
+`simd_float.reduce_add` adds the two adjacent pairs in parallel before
+adding their sums. The option preserves the value representation and
+scalar lane semantics.
 Wasm SIMD emission remains experimental pending target coverage and
 review of instruction costs.
 
