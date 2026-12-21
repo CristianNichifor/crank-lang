@@ -20,6 +20,15 @@ def cli(*args):
 
 
 class ExplanationTests(unittest.TestCase):
+    def test_item_documentation_repairs(self):
+        for code, hint in [('E820', '///'), ('E821', 'visibility'), ('E822', 'constant')]:
+            with self.subTest(code=code):
+                result = cli('--explain', code, '--json')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entry = json.loads(result.stdout)
+                self.assertIn(hint, entry['suggestion'])
+                self.assertTrue((ROOT / entry['reference']).is_file())
+
     def test_from_split_failure_to_explanation(self):
         failed = cli('check', '--json', ROOT / 'tests/reject/views-split-mut-local-whole.crk')
         self.assertEqual(failed.returncode, 1, failed.stderr)

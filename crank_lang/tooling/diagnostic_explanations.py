@@ -148,6 +148,9 @@ GUIDANCE = {
     'E720': (PROFILE, 'Identify the operation that may trap. For indexing, inspect the missing proof with crank --explain-checks FILE and check that the loop bound belongs to the indexed collection.'),
     'E721': (PROFILE, 'Remove hosted dependencies from the reachable call graph or build for a hosted environment.'),
     'E810': (PROFILE, 'Supply a positive --memory-limit such as 16MiB for --profile bounded and omit --wasm-memory-pages.'),
+    'E820': ('checked-docs.md', 'Place the /// block directly above a top-level declaration without a blank line. Use // for local notes.'),
+    'E821': ('checked-docs.md', 'Check the spelling and visibility of the linked name or member. Use a code span for literal brackets.'),
+    'E822': ('checked-docs.md', 'Use a named scalar or string constant inside braces. Put literal examples or runtime expressions in a code span.'),
     'P001': (PROFILE, 'Follow calls from the entry point to the hosted operation. Remove it from reachable freestanding code or choose a hosted build.'),
     'R004': (LOOPS, 'Check that each index is below the collection length and each slice has ordered endpoints within the same collection.'),
 }

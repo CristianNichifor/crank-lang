@@ -4373,6 +4373,15 @@ The batch and other values containing inline atomic cells may be moved
 or borrowed. Copying an inline cell, including through private fields
 or bulk buffer operations, is forbidden.
 
+A `work.Team` wraps an existing executor. It grants no additional threads.
+Inside a task scope, `work.submit(move team, move plan)` transfers the team
+and a batch into a single pending submission. Workers borrow
+`ref pending.jobs` through ordinary named spawns. The caller retains
+ownership of the submission and output storage. Cancelling admission does
+not end a loan. After joining the borrowers, the caller may recover the
+team with `work.finish(move pending)` and submit another batch. Ordinary
+task ordering, failure and scope-exit rules apply to each generation.
+
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
     let a = try spawn tasks, checksum(left)
