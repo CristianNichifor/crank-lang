@@ -240,6 +240,18 @@ def accept_batch_peer(grant, server, scope, active, remaining):
     return server, stream
 
 
+def _expire_batch(child, deadline, cancelled):
+    # A Windows timed wait can return before the monotonic deadline.
+    # Use the same clock as serve() before terminating a blocked guest.
+    while not cancelled.is_set():
+        budget = deadline - time.monotonic()
+        if budget <= 0:
+            child.kill()
+            return
+        if cancelled.wait(budget):
+            return
+
+
 class EndpointBatch:
     """One bounded guest session, one live TCP stream, a fixed grant order."""
 
@@ -267,11 +279,13 @@ class EndpointBatch:
                 # Windows poll cannot watch pipe writes. The guest is the
                 # only reader and cannot start children. Terminating it at
                 # the session deadline releases a full synchronous pipe.
-                from threading import Timer
-                expiry = Timer(remaining(), child.kill)
+                from threading import Event, Thread
+                remaining()
+                cancelled = Event()
+                expiry = Thread(target=_expire_batch, args=(child, deadline, cancelled))
                 expiry.start()
                 cleanup.callback(expiry.join)
-                cleanup.callback(expiry.cancel)
+                cleanup.callback(cancelled.set)
             else:
                 writable = select.poll()
                 writable.register(child.stdin, select.POLLOUT)

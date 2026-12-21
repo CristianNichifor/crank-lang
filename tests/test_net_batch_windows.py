@@ -93,6 +93,21 @@ class WindowsBatchTests(unittest.TestCase):
         self.connect.assert_called_once()
         self.child.kill.assert_not_called()
 
+    def test_early_watchdog_wakeup_rechecks_deadline_and_allows_cancellation(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel), patch.object(run, 'time') as clock:
+                clock.monotonic.side_effect = [10, 10.75, 11]
+                event = Mock(spec=threading.Event)
+                event.is_set.return_value = False
+                event.wait.side_effect = [False, cancel]
+                child = Mock()
+                run._expire_batch(child, 11, event)
+                self.assertEqual([call.args[0] for call in event.wait.call_args_list], [1, 0.25])
+                if cancel:
+                    child.kill.assert_not_called()
+                else:
+                    child.kill.assert_called_once_with()
+
     def test_blocked_pipe_released_by_expiry_and_watchdog_joined(self):
         stopped = threading.Event()
         workers = []
