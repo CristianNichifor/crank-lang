@@ -1101,7 +1101,7 @@ def main():
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
-                        help='grant a fresh temporary working directory per session (Linux)')
+                        help='grant a fresh temporary working directory per session (Linux or native Windows)')
     parser.add_argument('--clock', action='store_true',
                         help='grant guest clock access for network deadlines (requires --network)')
     parser.add_argument('--network', action='store_true',
@@ -1127,8 +1127,8 @@ def main():
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
     if args.parallel_io:
-        if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin'):
-            parser.error('--parallel-io requires --backend native and --network on Linux or macOS')
+        if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin', 'win32'):
+            parser.error('--parallel-io requires --backend native and --network on Linux, macOS or Windows')
         if args.threads is None or not 2 <= args.threads <= 2147483647:
             parser.error('--parallel-io requires --threads N with 2 <= N <= 2147483647')
     elif args.threads is not None:
@@ -1144,8 +1144,11 @@ def main():
         parser.error('--name-record requires --connect-name')
     if args.clock and not args.network:
         parser.error('--clock requires --network')
-    if args.scratch_files and (not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir()):
-        parser.error('--scratch-files requires Linux with /proc/self/fd')
+    if args.scratch_files:
+        linux_scratch = sys.platform == 'linux' and Path('/proc/self/fd').is_dir()
+        windows_scratch = sys.platform == 'win32' and args.backend == 'native'
+        if not (linux_scratch or windows_scratch):
+            parser.error('--scratch-files requires Linux with /proc/self/fd or the Windows native backend')
     if os.name == 'nt':
         if args.fd is not None:
             parser.error('Windows requires --shared-socket instead of --fd')
