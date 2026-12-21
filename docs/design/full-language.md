@@ -68,6 +68,13 @@ as completion. An alternative interpretation of F23 must be recorded explicitly
 before changing this criterion. Ship a team workload and demonstrate no pool
 startup, heap cost or host import for programs that do not use it.
 
+The [unused-team regression](../../tests/test_work_batch.py) compares a
+small program with the same entry point after importing `core:work` or
+adding an unreachable team workload. Its native build enables two threads
+and instruments pool startup and allocation calls in emitted C. Both Wasm
+emitters must preserve the baseline core sections, with zero imports and
+no memory growth.
+
 ### 2. Host libraries
 
 | Owner | Implementation | Required demonstration |
