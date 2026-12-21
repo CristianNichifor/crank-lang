@@ -1,6 +1,6 @@
 import {closeSync, constants, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, statSync, writeFileSync, writeSync} from 'node:fs';
 import {join} from 'node:path';
-import {nodeFiles} from './wasm-node-files.mjs';
+import {nodeFiles, windowsDirectoryAddon} from './wasm-node-files.mjs';
 import {decodeOutput, formatFloat} from './wasm-runtime.mjs';
 import {operationCancellation} from './wasm-task-cancel.mjs';
 
@@ -13,7 +13,13 @@ const posixGrants = ['linux', 'darwin'].includes(process.platform);
 function fileIdentity(stat) {
     // An unavailable Windows file index must never authorize group dispatch.
     if (windows && stat.ino === 0n) return null;
-    return `${stat.dev}:${stat.ino}`;
+    return windows ? `${BigInt.asUintN(32, stat.dev)}:${BigInt.asUintN(64, stat.ino)}` : `${stat.dev}:${stat.ino}`;
+}
+function nativeIdentity(fd) {
+    const native = nodeFiles.grantIdentity(fd);
+    if (typeof native !== 'string') return {};
+    const [volume, index, disk, file] = native.split(':');
+    return {legacy: `${volume}:${index}`, identity: `${disk}:${file}`};
 }
 const rightsByFlag = new Map([
     ['--read-file', read],
@@ -102,27 +108,35 @@ export function preopen(args, workers) {
             if (!rights || path === undefined) throw new Error(`invalid Wasm I/O grant: ${option}`);
             if (files.length === 32) throw new Error('expected at most 32 Wasm path grants');
             const isDirectory = Boolean(rights & directory);
-            if (!posixGrants && (!windows || isDirectory))
-                throw new Error(`${flag} requires ${isDirectory ? 'Linux or macOS' : 'Linux, macOS or Windows'}`);
+            if (!posixGrants && !windows)
+                throw new Error(`${flag} requires Linux, macOS or Windows`);
+            if (windows && isDirectory && !windowsDirectoryAddon)
+                throw new Error(`${flag} on Windows requires CRANK_NODE_DIR_ADDON`);
             const wrongKind = () => new Error(`${flag} requires a ${isDirectory ? 'directory' : 'regular file'}: ${path}`);
             let expected;
             if (windows) {
                 // Refuse special files before opening where the platform can
                 // identify them by name. Only the held descriptor grants access.
                 const stat = statSync(path, {bigint: true});
-                if (!stat.isFile()) throw wrongKind();
+                if (isDirectory ? !stat.isDirectory() : !stat.isFile()) throw wrongKind();
                 expected = fileIdentity(stat);
             }
             const flags = windows ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NONBLOCK |
                 constants.O_NOCTTY | (isDirectory ? constants.O_DIRECTORY : 0);
-            const fd = openSync(path, flags);
+            const fd = windowsDirectoryAddon ? nodeFiles.openGrant(Buffer.from(path), isDirectory) : openSync(path, flags);
+            if (fd < 0) throw new Error(`${flag} could not open ${path} (status ${fd})`);
             files.push({fd, rights, name: Buffer.from(path).toString('hex')});
-            const stat = fstatSync(fd, {bigint: true});
-            if (isDirectory ? !stat.isDirectory() : !stat.isFile()) throw wrongKind();
-            const identity = fileIdentity(stat);
-            if (identity === null || (windows && expected === null))
+            let identity, legacy;
+            if (windowsDirectoryAddon) {
+                ({legacy, identity} = nativeIdentity(fd));
+            } else {
+                const stat = fstatSync(fd, {bigint: true});
+                if (isDirectory ? !stat.isDirectory() : !stat.isFile()) throw wrongKind();
+                identity = legacy = fileIdentity(stat);
+            }
+            if (!identity || (windows && expected === null))
                 throw new Error(`${flag} requires a stable file identity: ${path}`);
-            if (windows && identity !== expected)
+            if (windows && legacy !== expected)
                 throw new Error(`${flag} file identity changed while opening: ${path}`);
             if (identities.has(identity)) throw new Error(`duplicate ${flag} identity: ${path}`);
             identities.add(identity);
@@ -286,7 +300,10 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         return use(handle, write, denied, (fd, rights) => {
             if (rights & directory) return invalid;
             const buffer = bytes(pointer, count);
-            const result = cancellation ? transfer(fd, buffer, true, cancellation) : nodeFiles.write(fd, buffer);
+            const stopped = cancellation?.status();
+            if (stopped) return stopped;
+            const result = cancellation && !nodeFiles.isNativeGrant?.(fd)
+                ? transfer(fd, buffer, true, cancellation) : nodeFiles.write(fd, buffer);
             if (!result && count) Atomics.add(writes, lane, 1);
             return result;
         }, cancellation);
@@ -364,6 +381,7 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
             for (let i = 0; i < count; ++i) {
                 const identity = use(handles.readInt32LE(i * 4), 0, null, (fd, rights) => {
                     if (rights & directory) return null;
+                    if (windowsDirectoryAddon) return nativeIdentity(fd).identity ?? null;
                     try {
                         const stat = fstatSync(fd, {bigint: true});
                         return stat.isFile() ? fileIdentity(stat) : null;

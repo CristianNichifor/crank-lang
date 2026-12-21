@@ -185,13 +185,12 @@ def _offset_index(item):
 def bound_facts(node, slice_fields, aliases=None, holds=True):
     """(slice, index, k) binding triples where `node` proves `index + k < slice.len`.
 
-    `node` is taken as true, or as false when `holds` is off. Only
-    comparisons of `i` or `i + k` with `s.len`, and of `k` with `s.len - i`
-    (or a let bound to it, in `aliases`), count, with `i` a usize and `s` a
-    cached stable view whose length cannot change in the function. Every
-    operand is a checked usize, so a comparison that evaluated at all compares
-    the exact values. A fact is dropped when `node` uses its index as
-    anything but a plain read, since that use may run after the comparison.
+    `node` is taken as true, or as false when `holds` is off. Facts
+    follow from comparisons between stable lengths, usize indexes,
+    literal offsets and remaining spans. A stable length may be read
+    directly or from an immutable snapshot in `aliases`. Every operand
+    is a checked usize, so a successful comparison uses exact values.
+    A later operand that may write an index invalidates facts about it.
     """
     aliases = aliases or {}
 
@@ -201,35 +200,45 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     def literal(item):
         return item.value if item.kind == "literal" and isinstance(item.value, int) and item.value >= 0 else None
 
-    def view_length(item):
-        return length_view(item, slice_fields) is not None
-
     def view_of(item):
+        if item.kind == "name":
+            alias = aliases.get(item.attrs.get("binding"))
+            if alias is not None and alias[1] is None and alias[0] in slice_fields:
+                return alias[0]
         return length_view(item, slice_fields)
 
+    def view_length(item):
+        return view_of(item) is not None
+
     def remaining(item):
-        # `s.len - i` or a let bound to it, as (slice, index).
-        if item.kind == "name" and item.attrs.get("binding") in aliases:
-            return aliases[item.attrs["binding"]]
-        if item.kind == "binary" and item.value == "-" and view_length(item.children[0]) and usize_name(item.children[1]):
-            return view_of(item.children[0]), index_key(item.children[1])
+        # A plain length snapshot has no index and is handled by view_of.
+        if item.kind == "name":
+            alias = aliases.get(item.attrs.get("binding"))
+            if alias is not None and alias[1] is not None:
+                return alias
+        if item.kind == "binary" and item.value == "-" and usize_name(item.children[1]):
+            view = length_view(item.children[0], slice_fields)
+            if view is not None:
+                return view, index_key(item.children[1])
         return None
 
     def compare(low, high, strict):
         # `low < high` (strict) or `low <= high`.
         slack = 0 if strict else 1
-        if view_length(high):
-            long = view_of(high)
-            if view_length(low):
-                short = view_of(low)
-                return {(("covers", long), short, 0)} if short != long else set()
-            if literal(low) is not None:
-                return {(("atleast", literal(low) + 1 - slack), long, 0)} if literal(low) + 1 - slack > 0 else set()
-        index = _offset_index(low)
-        if index is not None and view_length(high):
-            # `i <= s.len` gives k = -1, which proves `s[i - c]` once i >= c.
-            return {(view_of(high), index[0], index[1] - slack)}
         found = set()
+        long = view_of(high)
+        if long is not None:
+            short = view_of(low)
+            if short is not None and short != long:
+                found.add((("covers", long), short, 0))
+            minimum = literal(low)
+            if minimum is not None and minimum + 1 - slack > 0:
+                found.add((("atleast", minimum + 1 - slack), long, 0))
+        index = _offset_index(low)
+        if index is not None and long is not None:
+            # Even a slice length snapshot may also be used as an index.
+            # `i <= s.len` gives k = -1, proving `s[i - c]` once i >= c.
+            return found | {(long, index[0], index[1] - slack)}
         if usize_name(high):
             # `L < i` or `j + L < i` with j unsigned: i is at least L + 1.
             floor = literal(low)
@@ -270,19 +279,37 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     return {fact for fact in facts if not any(may_write(node, key) for key in fact_keys(fact))}
 
 
-def remaining_alias(node, slice_fields):
-    """(slice, index) when `node` is `let r = s.len - i` over a stable view."""
-    if node.kind != "bind" or node.attrs.get("mutable") or not node.children:
+def guard_alias(node, views, aliases, address_taken):
+    """Recognize immutable usize copies of a stable length or checked remaining span.
+
+    The absent index in (view, None) means the binding equals the length.
+    For (view, index), later writes to index invalidate the alias.
+    """
+    binding = node.attrs.get("binding")
+    resolved = node.attrs.get("resolved")
+    if (node.kind != "bind" or binding is None or binding in address_taken or not node.children
+            or node.attrs.get("mutable") or node.attrs.get("borrow_alias")
+            or resolved is None or resolved.name != "usize"):
         return None
     value = node.children[0]
-    if not (value.kind == "binary" and value.value == "-"):
-        return None
-    length, index = value.children
-    if (length.kind == "member" and length.value == "len" and length.children[0].kind == "name"
-            and length.children[0].attrs.get("binding") in slice_fields
-            and index.kind == "name" and "binding" in index.attrs and index.attrs["resolved"].name == "usize"):
-        return length.children[0].attrs["binding"], index.attrs["binding"]
+    view = length_view(value, views)
+    if view is not None:
+        return view, None
+    if value.kind == "name":
+        alias = aliases.get(value.attrs.get("binding"))
+        return alias if alias is not None and alias[1] is None and alias[0] in views else None
+    if value.kind == "binary" and value.value == "-":
+        length, index = value.children
+        view, key = length_view(length, views), index_key(index)
+        if view is not None and index.kind == "name" and key is not None:
+            return view, key
     return None
+
+
+def retained_guard_aliases(aliases, statement, may_write_index):
+    """A stable length alias lasts, while an index move can stale a span."""
+    return {binding: alias for binding, alias in aliases.items()
+            if alias[1] is None or not may_write_index(statement, alias[1])}
 
 
 def sure_indexes(statement):

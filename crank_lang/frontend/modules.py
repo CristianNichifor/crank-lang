@@ -145,10 +145,10 @@ class ParseCache:
         return result, identity
 
 
-def _parse_module(path, source, *, _identity_sink=None):
-    parser = Parser(source, file=str(path), _lossless=_identity_sink is not None)
+def _parse_module(path, source, *, _identity_sink=None, item_docs=None):
+    parser = Parser(source, file=str(path), _lossless=_identity_sink is not None or item_docs is not None)
     try:
-        program = parser.program()
+        program = parser.program(item_docs=item_docs)
     except RecursionError:
         raise Fault("E003", "Source nesting exceeds the frontend limit", parser.t)
     if parser.diagnostics:
@@ -161,6 +161,9 @@ def _parse_module(path, source, *, _identity_sink=None):
                 raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)
     if _identity_sink is not None:
         _identity_sink(program, parser.lossless)
+    if item_docs is not None:
+        item_docs["comments"] = [token for token in parser.lossless
+                                 if token.kind == "comment" and token.text.startswith("///")]
     return program
 
 
@@ -453,7 +456,7 @@ def resolve_import(importer, module_name, *, observe=None, named=None, target="n
 
 class ModuleLoader:
     def __init__(self, parse_cache=None, *, stable_identities=False,
-                 _certify_source_node=None, _certify_source_call=None, target=None, platform=None):
+                 _certify_source_node=None, _certify_source_call=None, target=None, platform=None, item_docs=False):
         if type(stable_identities) is not bool:
             raise TypeError("stable_identities must be a boolean")
         if target is not None and target not in TARGETS: raise ValueError(f"Unknown target {target!r}")
@@ -466,6 +469,7 @@ class ModuleLoader:
         self.target_files = {}  # file for this target -> {file for another target: its text}
         self.parse_cache = parse_cache
         self.stable_identities = stable_identities
+        self.item_docs = {"declarations": [], "constants": {}, "aliases": {}} if item_docs else None
         # One realpath per path in this load: each import resolves its target several times.
         self._real_paths = {}
         self.modules = {}
@@ -510,13 +514,14 @@ class ModuleLoader:
             compare_interfaces(path, self.sources[str(self.real(path))], file, source, self.named_collections)
     def read_source(self, path):
         """Source text for a resolved module path; editors overlay unsaved buffers."""
-        if self._named_collections is None: return path.read_text()
+        encoding = "utf-8" if self.item_docs is not None else None
+        if self._named_collections is None: return path.read_text(encoding=encoding)
         # A build that names roots keeps the digest of the bytes it parses, for crank.lock (E802).
         import io
         from crank_lang.frontend.lockfile import bytes_digest
         raw = path.read_bytes()
         self.byte_digests[str(path)] = bytes_digest(raw)
-        with io.TextIOWrapper(io.BytesIO(raw)) as stream: return stream.read()
+        with io.TextIOWrapper(io.BytesIO(raw), encoding=encoding) as stream: return stream.read()
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
         if self._named_collections is None:
@@ -641,7 +646,9 @@ class ModuleLoader:
         from crank_lang.tooling.compiler_profile import phase
         with phase("parse"):
             identity = None
-            if self.stable_identities and (
+            if entry and self.item_docs is not None:
+                program = _parse_module(path, source, item_docs=self.item_docs)
+            elif self.stable_identities and (
                     self.parse_cache is None or not self.parse_cache.collect_identities):
                 # Identity capture shares this parse's lossless token stream.
                 # A non-identity ParseCache is bypassed rather than re-lexed.
@@ -885,6 +892,14 @@ class ModuleLoader:
                     for c in fields.values(): bind_namespace_members(c)
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
                                                          builtin_module_name(path))
+        if entry and self.item_docs is not None:
+            self.item_docs["constants"].update(constant_imports)
+            self.item_docs["symbols"] = {**mapping, **{
+                f"{namespace}.{name}": symbol
+                for namespace, (_, symbols, package_only, _) in namespaces.items()
+                for name, symbol in symbols.items() if name not in package_only
+            }}
+            self.item_docs["aliases"].update(alias_imports)
         trait_ids = tuple(sorted(trait_scope.values()))
         # for-in over a user type resolves the Iterable trait this module can see.
         iter_ids = tuple(trait for trait in trait_ids if trait.split("__", 1)[-1] in {"Iterable", "MutableIterable"})

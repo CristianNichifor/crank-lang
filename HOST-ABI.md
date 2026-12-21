@@ -163,6 +163,12 @@ close the channel and report `NotGranted`. Modes 1 and 2 use the
 must validate the requested direction and exact numeric endpoints before
 opening a socket. Only mode 0 starts with application bytes.
 
+In Node worker mode, all instances in one invocation share the claim.
+The launcher supplies only a mode 0 channel. Workers use synchronous
+nonblocking pipe operations with one active transfer per direction.
+The guest may close the channel once the operations finish. Runner
+cleanup releases an unclosed channel after the workers have stopped.
+
 A single read or write transfers at most 65,536 bytes. Counts can be
 short. A nonempty write returning zero fails with `WriteFailed`.
 The guest skips empty transfers. Batch payloads are limited to 65,535
@@ -354,7 +360,7 @@ does not run on these aborts; discard the instance if abandoned heap allocations
 must be reclaimed. The adapter is a host programming contract, not isolation from
 an embedding application that already has access to guest memory.
 
-### Node directory support on macOS
+### Node directory support on macOS and Windows
 
 The Node adapter in `runtime/js/wasm-node-files.mjs` walks Linux directories via
 `/proc/self/fd`. On macOS, enable descriptor-relative operations by building
@@ -376,6 +382,24 @@ removing the build. The runtime never invokes a compiler. An invalid configured
 addon fails to load. The addon shares the native backend's `openat` walk,
 no-follow checks and directory listings. It keeps the original descriptor
 even if a directory is moved.
+
+Windows hosted Wasm workers use the same opt-in addon. Build with the Node
+headers and the Windows `node.lib` for the installed Node version and
+architecture, using a Visual Studio developer shell. For example, with
+`$nodeInclude` and `$nodeLib` pointing to the SDK's include directory and
+import library:
+
+```powershell
+$addon = Join-Path $env:TEMP 'crank-node-dir.node'
+clang -fuse-ld=lld -fms-runtime-lib=dll -shared -O2 "-I$nodeInclude" runtime/js/wasm-node-dir.c $nodeLib -lkernel32 -o $addon
+$env:CRANK_NODE_DIR_ADDON = $addon
+```
+
+The Windows bridge uses the native handle-relative directory walk. It
+rejects junctions and other reparse points inside the grant, and verifies
+complete held file identities for worker dispatch. Directory sync returns
+`SyncUnsupported`. The held directory may prevent rename or deletion until
+the Wasm invocation releases it.
 
 With no addon configured, macOS supports single file names under the
 working-directory grant (`-1`) for opens, creation and unlink. It uses
@@ -616,8 +640,8 @@ The host checks the entire frame against one exact grant before dialing
 or listening. It returns one status byte. On success the same descriptor
 carries application bytes. The setup frame and status stay local. A failed
 request consumes the grant. Each build uses just its designated descriptor
-and never probes the other. The two build options are mutually exclusive.
-Neither option can share the descriptor table with the WASI file adapter.
+and never probes the other. Each socket mode is mutually exclusive and requires a separate descriptor
+table from the WASI file adapter.
 
 Both emitters use only `wasi_snapshot_preview1` imports. The first claim
 attempt consumes the grant. `fd_fdstat_get` must succeed and report
@@ -641,6 +665,14 @@ The embedder must keep exclusive use of the socket during the guest call.
 For a request grant, socket polling and changes to descriptor flags
 become available after the guest consumes the successful setup status.
 Request negotiation uses the separate setup timeout.
+
+Build with `--wasi --wasi-batch` for an ordered request grant on descriptor
+5. The guest claims mode 2 and uses the existing [batch protocol](#network-channel).
+The embedder checks each complete command against the next exact grant, and
+holds at most one open TCP stream. Replies stay within the command channel.
+Each transfer carries up to 65,535 bytes. Denial, expiry or socket failure
+ends the batch and closes its sockets. A single monotonic deadline bounds
+all socket operations in the batch.
 
 ### WASI files
 

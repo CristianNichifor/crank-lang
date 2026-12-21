@@ -291,6 +291,44 @@ class ModuleInterfaceTest(unittest.TestCase):
         source = "pub type P { a: i32, b: i32 }\npub fn make(comptime T: Type) -> P { return P { a: 1, b: 2 } }\n"
         self.assertNotEqual(self.document(source)["hash"], self.document(source.replace("a: 1, b: 2", "b: 2, a: 1"))["hash"])
 
+    def test_opt_in_effects_annotate_signatures_outside_the_interface_hash(self):
+        self.file.write_text("""
+fn emit(n: i32) { print(n) }
+pub fn show(n: i32) { emit(n) }
+pub fn constant() -> i32 { return 7 }
+pub fn identity(comptime T: Type, value: T) -> T { return value }
+pub trait Report { fn report(self: ref Self) }
+pub type Item { value: i32 }
+impl Report for Item {
+    fn report(self: ref Self) { show(self.value) }
+}
+""")
+        plain = self.crank(self.file)
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertNotIn("inferred effects", plain.stdout)
+        shown = self.crank(self.file, "--effects")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("pub fn show(n: i32)\n    // reaches: output\n    // inferred effects: io", shown.stdout)
+        self.assertIn("pub fn constant() -> i32\n    // inferred effects: none tracked", shown.stdout)
+        self.assertIn("pub fn identity(comptime T: Type, value: T) -> T\n    // inferred effects: unavailable", shown.stdout)
+
+        self.assertIn("// report: inferred effects: io", shown.stdout)
+
+        plain_json = json.loads(self.crank(self.file, "--json").stdout)
+        shown_json = json.loads(self.crank(self.file, "--json", "--effects").stdout)
+        effects = shown_json.pop("inferred_effects")
+        self.assertEqual(shown_json, plain_json)
+        self.assertEqual(Interface(self.file, include_may_effects=True).may_effects, effects)
+        self.assertTrue(effects["show"]["may_io"])
+        self.assertIn("callee:emit", effects["show"]["reasons"])
+        self.assertFalse(effects["constant"]["may_unknown"])
+        self.assertIsNone(effects["identity"])
+
+        saved = self.file.with_suffix(".txt")
+        saved.write_text(shown.stdout)
+        self.assertEqual(self.crank(self.file, "--effects", "--check", saved).returncode, 0)
+        self.assertEqual(self.crank(self.file, "--effects", "--declared").returncode, 2)
+
     def test_the_command_compares_with_a_saved_copy(self):
         self.file.write_text(MODULE)
         saved = self.file.with_suffix(".txt")

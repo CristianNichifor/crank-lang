@@ -1,6 +1,7 @@
 // Synchronous Direct Wasm task groups. One caller, at most eight
 // persistent workers, one ticket and one terminal report per worker.
 import {fileImports} from './wasm-task-files.mjs';
+import {networkImports} from './wasm-task-network.mjs';
 import {once} from 'node:events';
 import {performance} from 'node:perf_hooks';
 import {isMainThread, parentPort, threadId, Worker, workerData} from 'node:worker_threads';
@@ -12,8 +13,10 @@ function workerLoop({module, memory, slot, grants}) {
     const words = new Int32Array(memory.buffer);
     const word = slot * (page / 4) + 1;
     const forbidden = () => { throw new Error('nested task submission'); };
+    const laneCancelled = () => Atomics.load(words, abort) !== 0;
     const guest = new WebAssembly.Instance(module, {env: {
-        ...fileImports(memory, grants, slot, () => Atomics.load(words, abort) !== 0),
+        ...fileImports(memory, grants, slot, laneCancelled),
+        ...networkImports(memory, grants?.network, laneCancelled),
         memory, begin_group: forbidden, join_group: forbidden,
     }}).exports;
     if (guest.claim_stack(slot) !== 1) throw new Error('worker stack claim failed');
@@ -165,8 +168,10 @@ export async function execute(module, workers, grants) {
         }
     }
 
+    const laneCancelled = () => Atomics.load(words, abort) !== 0;
     const guest = new WebAssembly.Instance(module, {env: {
-        ...fileImports(memory, grants, 0, () => Atomics.load(words, abort) !== 0),
+        ...fileImports(memory, grants, 0, laneCancelled),
+        ...networkImports(memory, grants?.network, laneCancelled),
         memory, begin_group, join_group,
     }}).exports;
     if (guest.claim_stack(0) !== 1 || Atomics.load(words, 1) !== workers)

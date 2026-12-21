@@ -15,8 +15,8 @@ or an embedder implementing the [descriptor contract](../../HOST-ABI.md#wasi-soc
 | `--wasi-socket` | `net.take` | `--connect` or `--connected-fd N`, plus `--peer PEER` |
 | `--wasi-requests` | `net.dial` | `--guest-dial --peer PEER` |
 | `--wasi-requests` | `net.accept_once` | `--guest-listen LOCAL --peer PEER` |
+| `--wasi-batch` | `net.batch` | `--guest-dial` or `--guest-listen LOCAL`, plus `--peer FIRST --also-peer NEXT` |
 
-WASI grants cover one connection. Batch requests fail with `NotGranted`.
 Ordinary `--wasi` builds still reject `core:net` with E209.
 
 If a project has a permissions table, allow `network` for the library
@@ -54,11 +54,12 @@ host returns the guest exit code when the guest handles an error.
 ## Ordered batches
 
 [One guest on POSIX or Windows](../../tools/connected_stream/README.md#several-connections-in-one-guest)
-can claim an ordered batch of two to eight grants using
-`net.batch(move system) -> Error!Batch`. The launcher takes `--peer FIRST`
-and one to seven `--also-peer PEER` arguments, together with `--network`
-and either `--guest-dial` or `--guest-listen LOCAL`. All endpoint values
-come from `core:net_address`. The two launcher modes cannot be mixed.
+and a WASI Preview 1 command built with `--wasi-batch` can claim an ordered
+batch of two to eight grants using
+`net.batch(move system) -> Error!Batch`. Both launchers take `--peer FIRST`
+and one to seven `--also-peer PEER` arguments with either `--guest-dial`
+or `--guest-listen LOCAL`. Parse guest endpoints with `core:net_address`.
+With `crank-stream`, also pass `--network`.
 
 | Operation | Behavior |
 | --- | --- |
@@ -69,9 +70,9 @@ come from `core:net_address`. The two launcher modes cannot be mixed.
 | `net.disconnect(mut group)` | Close the current socket. The next grant is then available. |
 | `net.discard_batch(move group)` | Consume the batch and release its channel. Unused grants expire. |
 
-The launcher requires a first request. Releasing a batch without requesting
-any endpoint closes the channel and exits the launcher with status 1. Once
-the first request succeeds, the guest may leave later slots unused.
+`crank-stream` exits with status 1 if the guest releases a batch before
+requesting its first endpoint. The WASI runner returns the guest exit code.
+The guest may leave later slots unused.
 
 Opening and disconnecting return `Error!void`. Transfers return `Error!usize`
 and can be short. Loop on the unprocessed suffix. An empty slice returns
@@ -79,8 +80,8 @@ zero locally. One socket can be active at a time. Every request must match
 the next slot exactly. A request out of order or a socket failure terminates
 the batch. A failed transfer can have visible effects. Never resend it
 automatically. Use `defer net.discard_batch(move group)` immediately after
-the claim to cover early exits. The single session deadline includes guest
-execution, connection setup and all transfers.
+the claim to cover early exits. The session deadline bounds connection
+setup and all transfers. The WASI runner checks it at each command.
 
 ## Transfers
 
@@ -201,6 +202,51 @@ group, arm a separate scope and pass its token as a named binding. The
 absolute deadline stays in effect in the mixed scope. The
 [duplex wait fixture](../../tests/fixtures/stream-net-duplex-wait.crk) also
 shows a shared signal set by a sibling and how to resume on the same connection.
+
+## Independent native grants
+
+On Linux, `crank-stream --backend native --network --fd FD --peer PEER`
+accepts up to seven additional `--grant-fd FD,PEER` arguments. Each descriptor
+must identify a distinct connected TCP socket. The launcher checks every
+numeric peer against its socket before starting the guest. The table contains
+the primary socket at slot 0 and the additional sockets in argument order.
+
+`net.take_grants(move host)` consumes the host capability.
+`net.claim_grant(mut grants, slot)` yields one affine
+`net.GrantedConnection` or `net.Error.NotGranted`. Each slot can be claimed
+once, even after `net.close_grant(move conn)` retires it. Use
+`defer net.discard_grant(move conn)` for early exits.
+
+`net.try_read_grant(mut conn, mut into)` and
+`net.try_write_grant(mut conn, data)` attempt one transfer. They return
+`net.ReadyError.WouldBlock` without accepting bytes if the socket cannot
+progress. A short successful write accepts only the reported prefix. A zero
+read of a nonempty slice signals EOF. A caller can retain byte offsets in
+its own storage and retry only pending operations.
+
+`net.wait_grants(mut grants, interests, timeout_ms)` accepts a
+`net.GrantReady` with `readable` and `writable` masks. Bit `n` names slot
+`n`. The return masks report which of the requested directions had events.
+Peer closure or a socket error can produce an event, so the subsequent
+transfer determines the outcome. A zero timeout probes readiness, and
+timeout or an interrupted wait returns empty masks. Nonempty masks must
+refer to live, claimed slots.
+
+`net.wait_grants_interruptible(mut grants, interests, ref signal, clock, span)`
+uses one monotonic budget and checks the shared cancellation signal between
+host waits of at most 10 ms. It reports `Cancelled` or `DeadlineExceeded`
+without consuming bytes or closing a socket. When both are observed,
+cancellation takes precedence. Obtain `clock` from the host before taking
+the grant table and launch with `--clock`.
+
+On Linux, `--parallel-io --threads 2` also admits adjacent direct spawns
+in supported native `join_all` scopes. A group can combine one interruptible
+readiness wait, nonblocking grant transfers on exclusive connection loans,
+and independent compute tasks. The readiness wait can cover several live
+sockets together while the other execution slot does ready work. The native
+wait holds one execution slot. Ordinary blocking transfers and Windows
+IOCP do not use the grant table. Other backends return `NotGranted` when
+claiming a slot.
 
 ## Temporary files with the stream relay
 

@@ -247,26 +247,55 @@ export const nodeFiles = {
 // Explicit host opt-in only. Load the exact trusted binary, without searching
 // the guest's working directory or invoking a compiler at runtime.
 const addon = process.env.CRANK_NODE_DIR_ADDON;
-if (process.platform === 'darwin' && addon) {
+export const windowsDirectoryAddon = process.platform === 'win32' && Boolean(addon);
+if ((process.platform === 'darwin' || windowsDirectoryAddon) && addon) {
   if (!isAbsolute(addon) || !addon.endsWith('.node'))
     throw new Error('CRANK_NODE_DIR_ADDON requires an absolute .node path');
   const module = {exports: {}};
   process.dlopen(module, addon);
   const native = module.exports;
+  // Keep the addon's Windows CRT descriptors distinct from Node fs's.
+  // Both workers load the same DLL and use its process-wide descriptor table.
+  const nativeDescriptorBase = 0x40000000;
+  const isNative = handle => windowsDirectoryAddon && handle >= nativeDescriptorBase;
+  const tag = result => windowsDirectoryAddon && result >= 0 ? result + nativeDescriptorBase : result;
+  const untag = handle => isNative(handle) ? handle - nativeDescriptorBase : handle;
+  const directoryCall = handle => !windowsDirectoryAddon || isNative(handle);
+  if (windowsDirectoryAddon) {
+    nodeFiles.openGrant = (path, directory) => tag(native.openPath(path, Number(directory)));
+    nodeFiles.grantIdentity = handle => isNative(handle) ? native.identity(untag(handle)) : null;
+    nodeFiles.isNativeGrant = isNative;
+    for (const name of ['read', 'readAt', 'write', 'close', 'sync', 'size', 'kind', 'truncate']) {
+      const original = nodeFiles[name];
+      nodeFiles[name] = (handle, ...args) => isNative(handle)
+        ? native[name](untag(handle), ...args) : original(handle, ...args);
+    }
+  }
   Object.assign(nodeFiles, {
-    openBeneath(handle, path, directory) { return native.open(handle, Buffer.from(path), directory ? 1 : 0); },
-    create(handle, path, how) { return native.create(handle, Buffer.from(path), how); },
-    mode(handle, path) { return native.mode(handle, Buffer.from(path)); },
-    change(handle, path, change) { return native.change(handle, Buffer.from(path), change); },
-    rename(handle, from, to) { return native.rename(handle, Buffer.from(from), Buffer.from(to)); },
+    openBeneath(handle, path, directory) {
+      return directoryCall(handle) ? tag(native.open(untag(handle), Buffer.from(path), directory ? 1 : 0)) : UNAVAILABLE;
+    },
+    create(handle, path, how) {
+      return directoryCall(handle) ? tag(native.create(untag(handle), Buffer.from(path), how)) : UNAVAILABLE;
+    },
+    mode(handle, path) {
+      return directoryCall(handle) ? native.mode(untag(handle), Buffer.from(path)) : UNAVAILABLE;
+    },
+    change(handle, path, change) {
+      return directoryCall(handle) ? native.change(untag(handle), Buffer.from(path), change) : UNAVAILABLE;
+    },
+    rename(handle, from, to) {
+      return directoryCall(handle) ? native.rename(untag(handle), Buffer.from(from), Buffer.from(to)) : UNAVAILABLE;
+    },
     list(handle) {
+      if (!directoryCall(handle)) return UNAVAILABLE;
       // The native listing returns the full length even if the buffer is
       // short. Retry once, never exposing a partial entry or unfilled bytes.
       let data = Buffer.alloc(4096);
-      let length = native.list(handle, data);
+      let length = native.list(untag(handle), data);
       if (length > data.length) {
         data = Buffer.alloc(length);
-        length = native.list(handle, data);
+        length = native.list(untag(handle), data);
       }
       return length < 0 || length > data.length ? null : data.subarray(0, length);
     },

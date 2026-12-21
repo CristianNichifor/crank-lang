@@ -31,7 +31,7 @@ class NativeBoundsFacts:
 
     proven = frozenset()
     stable_views = frozenset()
-    remaining_views = {}
+    bound_aliases = {}
     operand_facts = {}
     sure_reads = frozenset()
     learned_facts = frozenset()
@@ -93,7 +93,7 @@ class NativeBoundsFacts:
         if untouched:
             self.stable_views = {**self.stable_views, **{binding: None for binding in untouched}}
         self.proven = frozenset()
-        self.remaining_views = {}
+        self.bound_aliases = {}
         self.operand_facts = {}
         self.readonly_views = facts_rules.readonly_records(fn)
         self.view_blockers = frozenset(address_taken) - self.readonly_views
@@ -117,7 +117,7 @@ class NativeBoundsFacts:
         address_taken = getattr(self, "address_taken", ())
         stepped = facts_rules.stepped_facts(n, self.proven, address_taken)
         if self.stable_views and self.proven:
-            stepped = stepped | facts_rules.guarded_step_facts(n, self.proven, self.stable_views, self.remaining_views,
+            stepped = stepped | facts_rules.guarded_step_facts(n, self.proven, self.stable_views, self.bound_aliases,
                                                                address_taken)
         return stepped
 
@@ -129,10 +129,8 @@ class NativeBoundsFacts:
             # An upper bound survives a statement that only lowers its index.
             self.proven = frozenset(fact for fact in self.proven
                                     if facts_rules.fact_survives(fact, n, may_write, address_taken))
-        if self.remaining_views:
-            may_write = self.may_write_index
-            self.remaining_views = {key: span for key, span in self.remaining_views.items()
-                                    if not may_write(n, span[1])}
+        if self.bound_aliases:
+            self.bound_aliases = facts_rules.retained_guard_aliases(self.bound_aliases, n, self.may_write_index)
         return self.proven
 
     def enter_statement(self, n):
@@ -171,7 +169,7 @@ class NativeBoundsFacts:
 
     def guard_facts(self, condition, holds=True):
         """Facts that hold while `condition` is true (or false, with holds off)."""
-        facts = frozenset(facts_rules.bound_facts(condition, self.stable_views, self.remaining_views, holds=holds))
+        facts = frozenset(facts_rules.bound_facts(condition, self.stable_views, self.bound_aliases, holds=holds))
         facts = facts | facts_rules.volatile_guard_facts(condition, self.stable_views, self.view_blockers, holds)
         if holds and self.proven:
             # Called where the condition has just held, so what is proven here held beside it.
@@ -188,7 +186,7 @@ class NativeBoundsFacts:
         """Facts that hold right after `n`, given `kept` held before it."""
         if self.stable_views:
             kept = kept | facts_rules.call_result_facts(n, self.stable_views, self.result_below_parameters)
-        self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.remaining_views,
+        self.proven = facts_rules.facts_after_statement(n, kept, self.stable_views, self.bound_aliases,
                                                         self.may_write_index)
         self.proven = self.proven | facts_rules.volatile_facts_after_statement(
             n, self.stable_views, self.view_blockers, self.may_write_index)
@@ -202,9 +200,10 @@ class NativeBoundsFacts:
             copied = facts_rules.copy_facts(n, kept)
             if copied and next(iter(copied))[1] not in getattr(self, "address_taken", ()):
                 self.proven = self.proven | copied
-            alias = facts_rules.remaining_alias(n, self.stable_views)
+            alias = facts_rules.guard_alias(n, self.stable_views, self.bound_aliases,
+                                           getattr(self, "address_taken", ()))
             if alias is not None:
-                self.remaining_views = {**self.remaining_views, n.attrs["binding"]: alias}
+                self.bound_aliases = {**self.bound_aliases, n.attrs["binding"]: alias}
 
     def note_short_circuit(self, n):
         """Record facts for the right operand of `a and b` / `a or b`."""

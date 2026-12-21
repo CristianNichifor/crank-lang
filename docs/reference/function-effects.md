@@ -6,10 +6,14 @@ analysis only: it does not annotate IR, reject source programs, or certify
 purity. The result uses version 1 fields `may_mutable_state`, `may_io`,
 `may_allocate`, `may_release`, `may_allocator_mutation`, `may_foreign`,
 `may_unknown`, `may_trap`, `may_diverge`, and sorted `reasons`.
+The `origins` object records one witness per possible effect. Each witness
+has an `operation`, a `call_chain` of lowered functions, and the originating
+`file`, `line` and `column`. Files inside the project are relative to the
+entry source directory.
 
-Direct effects propagate across calls to a monotone fixed point, including
-recursive call graphs. Unknown nodes, intrinsics, and foreign calls are
-conservative; their summary carries unknown and possible side-effect flags.
+Effects propagate across the call graph, including recursive calls.
+Unknown nodes, intrinsics, and foreign calls carry unknown and possible
+side-effect flags.
 Owned parameters and locals may be released during cleanup, even when source
 code has no explicit `drop`. Destroying a value is a call of its `Cleanup` body and
 of those of the values it holds, so a function that may destroy such a value has

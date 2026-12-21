@@ -1,0 +1,22 @@
+// codegen: native function=lookup bounds==0
+// codegen: native function=unchecked_lookup bounds==1
+// codegen: native function=unchecked_range bounds==1
+// codegen: native function=counted_range bounds==1
+// codegen: direct-wasm function=lookup locals<=4
+
+export extern "C" fn lookup(items: []u8, index: usize) -> u8 {
+    if index < items.len { return items[index] }
+    return 0
+}
+
+export extern "C" fn unchecked_lookup(items: []u8, index: usize) -> u8 {
+    return items[index]
+}
+
+export extern "C" fn unchecked_range(items: []u8, start: usize, end: usize) -> usize {
+    return items[start..end].len
+}
+
+export extern "C" fn counted_range(items: []u8, start: usize, length: usize) -> usize {
+    return items[start..start + length].len
+}

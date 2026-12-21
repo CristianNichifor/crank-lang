@@ -1,0 +1,20 @@
+// expect: E172
+import "core:work"
+
+error Error { include work.Error, include task.Error }
+
+fn process(jobs: ref work.Batch, into: mut []u32) {
+    let chunk = work.claim(ref jobs)
+    into[0] = chunk.start
+}
+
+fn main() -> Error!void {
+    let owner = work.team(task.sequential())
+    let plan = try work.batch(5, 1)
+    mut output = [1]u32 { 0 }
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let pending = work.submit(move owner, move plan)
+        let one = try spawn group, process(ref pending.jobs, mut output)
+        let two = try spawn group, process(ref pending.jobs, mut output)
+    }
+}

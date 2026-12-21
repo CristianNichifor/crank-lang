@@ -201,10 +201,23 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
 
 
 def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backend="interpreter", text=None,
-        silent_when_none=False, *, timeout_ms=None):
+        silent_when_none=False, *, timeout_ms=None, check_items=False):
     """Run every example under the paths; the exit status. as_json shows one object instead of lines."""
     records = []
-    found = [example for file in files(paths) for example in examples(file)]
+    documents = files(paths)
+    found = [example for file in documents for example in examples(file)]
+    items, diagnostics = [], []
+    if check_items:
+        from crank_lang.tooling.item_docs import check
+        for file in documents:
+            if file.suffix != ".crk": continue
+            checked, faults = check(file)
+            items.extend(checked)
+            diagnostics.extend(faults)
+        if not as_json:
+            for fault in diagnostics:
+                show("{file}:{line}:{column}: error[{code}]: {message}".format(**fault))
+            show(f"{len(items)} item doc blocks checked, {len(diagnostics)} errors")
     if silent_when_none and not found: return 0
     selected = [example for example in found if text is None or text in f"{example.file}:{example.line}"]
     if found and not selected:
@@ -216,6 +229,10 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
         if reason is not None and not as_json:
             show(f"FAIL {example.file}:{example.line}: " + reason.replace("\n", "\n  "))
     passed = sum(record["ok"] for record in records)
-    if as_json: show(json.dumps({"ok": passed == len(records), "passed": passed, "total": len(records), "examples": records}))
+    ok = passed == len(records) and not diagnostics
+    if as_json:
+        result = {"ok": ok, "passed": passed, "total": len(records), "examples": records}
+        if check_items: result.update(items=items, diagnostics=diagnostics)
+        show(json.dumps(result))
     else: show(f"{passed}/{len(records)} doc examples passed")
-    return 0 if passed == len(records) else 1
+    return 0 if ok else 1

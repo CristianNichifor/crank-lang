@@ -122,6 +122,11 @@ int main(void) {
             batch[i] = &tasks[i].task;
         }
         uni_task_group(batch, n, 1);
+        AcquireSRWLockExclusive(&uni_pool.lock);
+        if (uni_pool.count || uni_running) return 2;
+        for (unsigned i = 0; i < UNI_TASK_QUEUE; i++)
+            if (uni_pool.queue[i]) return 3;
+        ReleaseSRWLockExclusive(&uni_pool.lock);
         for (unsigned i = 0; i < n; i++) {
             unsigned long long expected = 0;
             for (unsigned long long k = i * 3000ULL; k < (i + 1) * 3000ULL; k++) expected += k * k % 7;

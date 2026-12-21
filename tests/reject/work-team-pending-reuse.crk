@@ -1,0 +1,14 @@
+// expect: E160
+import "core:work"
+
+error Error { include work.Error, include task.Error }
+
+fn main() -> Error!void {
+    let team = work.team(task.sequential())
+    let plan = try work.batch(5, 1)
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let pending = work.submit(move team, move plan)
+        let first = work.finish(move pending)
+        let other = work.finish(move pending)
+    }
+}

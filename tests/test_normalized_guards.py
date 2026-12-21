@@ -75,3 +75,40 @@ class NormalizedGuardsTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(bodies[name].count('uni_index('), int(retained))
                 self.assertEqual(checks[name], int(retained))
+
+    def test_only_stable_length_snapshots_prove_two_slice_loops(self):
+        fixture = FIXTURE.with_name('stable-length-guards.crk')
+        program = fixture.read_text().split('test "')[0]
+        mutations = {
+            'different_slice': (
+                'let count = source.len', 'let other = source[0..1]\n    let count = other.len'),
+            'changed_scalar': (
+                'let count = source.len', 'mut count = source.len\n    count = 1'),
+            'changed_slice': (
+                'mut i: usize = 0', 'into = into[0..1]\n    mut i: usize = 0'),
+        }
+        original = MemoryEmitter.index_trap
+        checks = []
+
+        def record(emitter, node):
+            if emitter.fn.value == 'copy_checked':
+                checks.append(node)
+            return original(emitter, node)
+
+        with TemporaryDirectory() as folder, patch.object(MemoryEmitter, 'index_trap', record):
+            for name in ('stable', *mutations):
+                with self.subTest(name=name):
+                    path = Path(folder, name + '.crk')
+                    text = program
+                    if name in mutations:
+                        text = text.replace(*mutations[name], 1)
+                        if name != 'changed_slice':
+                            text = text.replace('[4]u8 { 0, 0, 0, 0 }', '[3]u8 { 0, 0, 0 }')
+                    path.write_text(text)
+                    ir = checked(path)
+                    checks.clear()
+                    DirectWasmBackend(ir).generate()
+                    emitted, _ = CBackend(ir).generate()
+                    body = function_bodies(emitted, ('copy_checked',))['copy_checked']
+                    self.assertEqual(len(checks), int(name != 'stable'))
+                    self.assertEqual(body.count('uni_index('), int(name != 'stable'))

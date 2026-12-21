@@ -217,7 +217,7 @@ def effective_live(ir, identities):
     return result
 
 
-def insert_last_use_drops(ir):
+def insert_last_use_drops(ir, *, record=None):
     count = 0
 
     def block(body, parameter_owners=()):
@@ -243,6 +243,8 @@ def insert_last_use_drops(ir):
                 # whose last use occurs in the return expression.
                 continue
             for identity in sorted(candidates - retained, reverse=True):
+                if record is not None:
+                    record(node, identity)
                 info = ir.binding_info[identity]
                 output.append(Node("drop", node.token, info["name"], attrs={
                     "binding": identity, "type": info["type"], "automatic": True,

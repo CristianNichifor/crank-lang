@@ -34,6 +34,7 @@ def _region(memory, caller, offset, length):
 
 class _Socket:
     nonblocking = False
+    rights = SOCKET_RIGHTS
 
     def __init__(self, stream):
         self.stream = stream
@@ -143,7 +144,7 @@ class _Socket:
         out = _region(memory, caller, out, 24)
         if out is None:
             return FAULT
-        memory.write(caller, struct.pack('<BxH4xQQ', SOCKET_STREAM, NONBLOCK if self.nonblocking else 0, SOCKET_RIGHTS, 0), out)
+        memory.write(caller, struct.pack('<BxH4xQQ', SOCKET_STREAM, NONBLOCK if self.nonblocking else 0, self.rights, 0), out)
         return 0
 
     def fd_close(self, caller, fd):
@@ -273,15 +274,142 @@ class _Request(_Socket):
         return super().recv(size)
 
 
+class _Batch(_Socket):
+    """Descriptor 5 carries the ordered-batch command and response frames."""
+
+    rights = FD_READ | FD_WRITE
+
+    def __init__(self, resources, batch, timeout):
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('expected a finite positive batch timeout')
+        if batch.used:
+            raise PermissionError('batch grant consumed')
+        batch.used = True
+        self.grants = batch.grants
+        self.resources = resources
+        self.active = resources.enter_context(ExitStack())
+        self.deadline = time.monotonic() + timeout
+        self.index = 0
+        self.server = self.stream = None
+        self.frame = bytearray()
+        self.reply = b''
+        self.failed = self.closed = False
+
+    def valid(self, fd):
+        return fd == 5 and not self.closed
+
+    def socket_active(self):
+        # The guest sees framed operations even while a peer is connected.
+        return False
+
+    def close(self):
+        self.closed = True
+        self.resources.close()
+
+    def remaining(self):
+        budget = self.deadline - time.monotonic()
+        if budget <= 0:
+            raise TimeoutError('batch deadline expired')
+        return budget
+
+    def command_size(self):
+        opcode = self.frame[0]
+        if opcode in (1, 2):
+            return 39
+        if opcode == 5:
+            return 1
+        if opcode not in (3, 4):
+            raise PermissionError('invalid batch operation')
+        if len(self.frame) < 3:
+            return 3
+        size = int.from_bytes(self.frame[1:3], 'big')
+        if not size:
+            raise PermissionError('empty batch transfer')
+        return 3 + size if opcode == 4 else 3
+
+    def execute(self):
+        from crank_lang.interpreter._network_policy import _NetworkPolicy
+        from tools.connected_stream.run import accept_batch_peer, outbound_stream
+
+        budget = self.remaining()
+        opcode = self.frame[0]
+        if opcode in (1, 2):
+            if self.stream is not None or self.index >= len(self.grants):
+                raise PermissionError('batch already connected or grants exhausted')
+            grant = self.grants[self.index]
+            if self.frame != grant.frame():
+                raise PermissionError('batch request differs from next grant')
+            if grant.local:
+                self.server, self.stream = accept_batch_peer(
+                    grant, self.server, self.resources, self.active, self.remaining)
+                if self.index + 1 == len(self.grants):
+                    self.server.close()
+            else:
+                self.stream = self.active.enter_context(outbound_stream(
+                    grant.peer, _NetworkPolicy(outbound=[grant.peer]), budget))
+            self.index += 1
+            return b'\0'
+        if self.stream is None:
+            raise PermissionError('no active batch connection')
+        if opcode == 5:
+            self.active.close()
+            self.stream = None
+            return b'\0\0\0'
+        self.stream.settimeout(budget)
+        if opcode == 3:
+            size = int.from_bytes(self.frame[1:3], 'big')
+            data = self.stream.recv(size)
+            return b'\0' + len(data).to_bytes(2, 'big') + data
+        count = self.stream.send(self.frame[3:])
+        if not count:
+            raise BrokenPipeError('no TCP write progress')
+        return b'\0' + count.to_bytes(2, 'big')
+
+    def abort(self):
+        self.failed = True
+        self.resources.close()
+        self.stream = None
+
+    def send(self, data):
+        if self.failed:
+            raise OSError('batch has failed')
+        if self.reply:
+            self.abort()
+            raise OSError('a batch reply is pending')
+        try:
+            if len(self.frame) + len(data) > 65538:
+                raise PermissionError('oversized batch command')
+            self.frame.extend(data)
+            size = self.command_size()
+            if len(self.frame) > size:
+                raise PermissionError('extra bytes after batch command')
+            if len(self.frame) < size:
+                return len(data)
+            self.reply = self.execute()
+        except (OSError, OverflowError) as error:
+            status = 1 if isinstance(error, PermissionError) else 2 if isinstance(error, TimeoutError) else 3
+            self.reply = bytes([status])
+            self.abort()
+        self.frame.clear()
+        return len(data)
+
+    def recv(self, size):
+        if not self.reply:
+            self.abort()
+            raise OSError('no batch reply is pending')
+        data, self.reply = self.reply[:size], self.reply[size:]
+        return data
+
+
 def run(module: Path, stream: socket.socket | None = None, *, peer: bytes | None = None,
-        local: bytes | None = None, timeout: float = 15) -> int:
+        local: bytes | None = None, batch=None, timeout: float = 15) -> int:
     """Run _start with inherited stdio. The caller retains its socket."""
     import wasmtime
 
     if local is not None and peer is None:
         raise ValueError('a listener requires an exact peer grant')
-    if peer is not None and stream is not None:
-        raise ValueError('cannot combine a preconnected socket with a guest request')
+    if sum(grant is not None for grant in (stream, peer, batch)) > 1:
+        raise ValueError('expected at most one socket, request or batch grant')
     with ExitStack() as stack:
         engine = stack.enter_context(wasmtime.Engine())
         store = stack.enter_context(wasmtime.Store(engine))
@@ -305,6 +433,9 @@ def run(module: Path, stream: socket.socket | None = None, *, peer: bytes | None
         elif peer is not None:
             resources = stack.enter_context(ExitStack())
             _Request(resources, peer, local, timeout).install(store, linker)
+        elif batch is not None:
+            resources = stack.enter_context(ExitStack())
+            _Batch(resources, batch, timeout).install(store, linker)
         program = stack.enter_context(wasmtime.Module.from_file(engine, str(module)))
         try:
             instance = linker.instantiate(store, program)

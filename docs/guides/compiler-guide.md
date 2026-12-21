@@ -268,6 +268,25 @@ position. Use `reason_id` for tooling. The wording of the advice may change.
 execution budget. Compiled CLI executions have a 30-second launcher timeout;
 directly executing a generated binary has no language-level instruction budget.
 
+### Verify compiler passes
+
+Use `crank build FILE --verify-ir` with the usual target and backend
+options. An invariant failure reports `I001` with the first failing
+checkpoint, target, function and source location where available.
+A successful build writes the same artifacts as an ordinary build.
+Direct artifact reuse is bypassed so the current lowering and emission
+passes run. When a backend receives already-lowered IR, it checks that
+IR on entry as well.
+
+The checks cover concrete call signatures, task handle joins, planned
+last-use drops, slab-brand proofs and surviving function references.
+Direct Wasm also checks instruction references and control nesting after
+inlining and each instruction rewrite, then checks final references and
+statement offsets. The mandatory structural and source safety checks
+continue to run in every build. These checks do not prove all exit-edge
+cleanup, backend peephole bounds eliminations, or the equivalence of
+emitted C and Wasm instructions.
+
 ### Debug a native program
 
 A build without `--release` maps its code to source lines, so gdb and lldb stop at them:

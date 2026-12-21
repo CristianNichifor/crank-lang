@@ -1,0 +1,86 @@
+import "core:host"
+import "core:net"
+
+error Error { include net.TransferError, include net.ReadyError }
+
+fn cancel_later(signal: ref net.CancelSignal, iterations: u32) -> u32 {
+    mut state: u32 = 1
+    for i in 0..iterations {
+        state = int.wrapping_add(int.wrapping_mul(state, 1664525), i)
+    }
+    net.request_cancel(ref signal)
+    return state
+}
+
+fn interrupt(executor: task.Executor, grants: mut net.Grants, ready: mut net.GrantedConnection, clock: time.Clock) -> Error!void {
+    let signal = net.cancel_signal()
+    let interest = net.GrantReady { readable: 3, writable: 0 }
+    let limit = time.from_seconds(3)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let wait = try spawn group, net.wait_grants_interruptible(mut grants, interest, ref signal, clock, limit)
+        let marker = try spawn group, net.try_write_grant(mut ready, view("!"))
+        let cancel = try spawn group, cancel_later(ref signal, 20000000)
+    }
+}
+
+fn expired(grants: mut net.Grants, interests: net.GrantReady, clock: time.Clock) -> bool {
+    let signal = net.cancel_signal()
+    let ignored = net.wait_grants_interruptible(mut grants, interests, ref signal, clock, time.from_nanos(0)) catch |why| {
+        return why == net.TransferError.DeadlineExceeded
+    }
+    return false
+}
+
+fn cancelled_before_expiry(grants: mut net.Grants, interests: net.GrantReady, clock: time.Clock) -> bool {
+    let signal = net.cancel_signal()
+    net.request_cancel(ref signal)
+    let ignored = net.wait_grants_interruptible(mut grants, interests, ref signal, clock, time.from_nanos(0)) catch |why| {
+        return why == net.TransferError.Cancelled
+    }
+    return false
+}
+
+fn resume(grants: mut net.Grants, first: mut net.GrantedConnection, second: mut net.GrantedConnection, clock: time.Clock) -> Error!void {
+    let signal = net.cancel_signal()
+    mut pending: u8 = 3
+    mut bytes = [1]u8 { 0 }
+    while pending != 0 {
+        let interest = net.GrantReady { readable: pending, writable: 0 }
+        let ready = try net.wait_grants_interruptible(mut grants, interest, ref signal, clock, time.from_seconds(3))
+        if ready.readable % 2 == 1 {
+            let count = try net.try_read_grant(mut first, mut bytes)
+            if count != 1 or bytes[0] != 'a' { fail Error.ReadFailed }
+            pending -= 1
+        }
+        if ready.readable >= 2 {
+            let count = try net.try_read_grant(mut second, mut bytes)
+            if count != 1 or bytes[0] != 'b' { fail Error.ReadFailed }
+            pending -= 2
+        }
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 1
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 2
+    defer net.discard_grant(move second)
+    mut ready = net.claim_grant(mut grants, 2) catch return 3
+    defer net.discard_grant(move ready)
+    let interest = net.GrantReady { readable: 3, writable: 0 }
+    let probe = net.wait_grants(mut grants, interest, 0) catch return 4
+    if probe.readable != 0 { return 5 }
+    if !expired(mut grants, interest, clock) { return 10 }
+    if !cancelled_before_expiry(mut grants, interest, clock) { return 11 }
+    interrupt(executor, mut grants, mut ready, clock) catch |why| {
+        if why != Error.Cancelled { return 6 }
+        let count = net.try_write_grant(mut ready, view("c")) catch return 7
+        if count != 1 { return 8 }
+        resume(mut grants, mut first, mut second, clock) catch return 12
+        return 0
+    }
+    return 9
+}

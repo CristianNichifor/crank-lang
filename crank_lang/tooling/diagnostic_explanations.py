@@ -116,7 +116,7 @@ GUIDANCE = {
     'E192': (BASICS, 'Cover every possible variant or add a final wildcard arm for the remaining cases.'),
     'E203': (BASICS, 'Import a bundled module as a whole, for example import "core:text", and qualify its members.'),
     'E208': (PROFILE, 'Check which host modules the target platform provides. Put platform-specific calls in a module with target-specific implementations.'),
-    'E209': (PROFILE, 'Build core:process for native. For core:net use hosted native or hosted Wasm with a launcher grant, or --wasi with --wasi-socket for a preconnected stream or --wasi-requests for one dial or accept. Address parsing alone can use core:net_address.'),
+    'E209': (PROFILE, 'Build core:process for native. For core:net use hosted native or hosted Wasm with a launcher grant, or --wasi with --wasi-socket for a preconnected stream or --wasi-requests for one dial or accept, or --wasi-batch for ordered requests. Address parsing alone can use core:net_address.'),
     'E210': (ABI, 'Check the declared ABI, parameter modes, result type and symbol name against the foreign declaration.'),
     'E212': (ABI, 'Build with --target native or isolate C declarations and native allocator providers in the native implementation.'),
     'E214': (ABI, 'Check the pointer signature and lexical unsafe boundary. For --wasi use --target wasm with the hosted profile.'),
@@ -148,6 +148,9 @@ GUIDANCE = {
     'E720': (PROFILE, 'Identify the operation that may trap. For indexing, inspect the missing proof with crank --explain-checks FILE and check that the loop bound belongs to the indexed collection.'),
     'E721': (PROFILE, 'Remove hosted dependencies from the reachable call graph or build for a hosted environment.'),
     'E810': (PROFILE, 'Supply a positive --memory-limit such as 16MiB for --profile bounded and omit --wasm-memory-pages.'),
+    'E820': ('checked-docs.md', 'Place the /// block directly above a top-level declaration without a blank line. Use // for local notes.'),
+    'E821': ('checked-docs.md', 'Check the spelling and visibility of the linked name or member. Use a code span for literal brackets.'),
+    'E822': ('checked-docs.md', 'Use a named scalar or string constant inside braces. Put literal examples or runtime expressions in a code span.'),
     'P001': (PROFILE, 'Follow calls from the entry point to the hosted operation. Remove it from reachable freestanding code or choose a hosted build.'),
     'R004': (LOOPS, 'Check that each index is below the collection length and each slice has ordered endpoints within the same collection.'),
 }

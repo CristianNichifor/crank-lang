@@ -7,6 +7,46 @@ not a published Crank release. See [versioning policy](docs/guides/versioning.md
 This specifies the implemented foundational subset. It does not adopt all goals in
 the original proposal or the later v2 suggestions.
 
+## Trust boundary and assumptions
+
+This section describes the implemented language. The [proposed additions](docs/design/full-language-spec.md)
+are design work. They do not change which programs are accepted here.
+
+**Safe source.** The checker enforces the applicable type, initialization,
+move, loan, lifetime, cleanup and authority rules before execution. The
+[operational contract](docs/reference/operational-contract.md) specifies
+storage and control flow. A move consumes the original binding. An exclusive
+loan rules out incompatible uses until the loan ends. Normal and typed-error
+exits execute the applicable deferred actions and owner cleanup. A trap
+ends execution without a general unwinding guarantee. An operation with a
+specified dynamic check must preserve its failure behavior unless the
+failure is proved unreachable on every path to that operation.
+
+**Compiler boundary.** Parsing, resolution, checking, specialization,
+lowering and all transformations that remove checks or change control flow
+are trusted. The [IR verifier](crank_lang/ir/ir_verify.py) checks concrete
+representation invariants. It does not reconstruct the source loan proof.
+For example, dropping an index check requires a valid bound for the same
+value and storage at that use. If the analysis cannot establish the bound,
+keep the check. A compiler bug that removes it can invalidate safety.
+Backend code generation, runtime helpers, external compilers and linkers,
+and the executing interpreter, CPU or Wasm engine are also trusted.
+
+**Host boundary.** A capability limits which operations safe code can request.
+The provider must enforce the grant, descriptor identities, lifetimes,
+buffer ranges and synchronization specified by the [host ABI](HOST-ABI.md).
+A WASI host controls preopens and resources. A native host controls OS
+handles and process state. Foreign code and unsafe operations must uphold
+their documented aliasing, alignment, lifetime and calling obligations.
+Pinning a dependency identifies its contents. It does not prove its behavior.
+
+**Evidence.** A passing `--backend all` test exercises the interpreter,
+native C, Clang Wasm and Direct Wasm with the supplied inputs and grants.
+It gives no universal proof over other inputs, execution schedules or
+hosts. Sequential task execution can pass the same test as concurrent
+execution. A claim about overlap needs a separate worker participation or
+blocked-peer test. A claim about a removed check needs emitted-code evidence.
+
 ## Grammar outline
 
 ```ebnf
@@ -1568,6 +1608,16 @@ its address taken in the function holds none, but a read-only record parameter.
   records `(("atleast", L), a, 0)`: a literal index below `L`, or `i + k` with
   `i < L - k`, needs no check. The length of a stable view never changes, so these
   facts end only with the region that learned them.
+  An immutable usize binding initialized by `let n = a.len` or copied from
+  such a binding can stand for `a.len` in a guard. The binding is tracked by
+  identity from its declaration and must be neither a borrow alias nor
+  address-taken. The slice descriptor must itself be stable. Hence the
+  copied value still equals that exact slice's length when the guard runs.
+  For example, reaching the loop after `if b.len < n { return false }`
+  establishes `a.len <= b.len`. In a loop dominated by `i < a.len`, it
+  follows that `i < b.len`. A changed scalar or descriptor cannot supply
+  this equality, and a snapshot of a different slice proves a relation
+  only for that slice. The entry guard and loop condition still execute.
 - Slice proof validation: for a proposed unchecked element access, the
   shared validator matches the original index operand and signed literal
   offset, proves a strict upper bound from live facts and checks a floor
@@ -1923,7 +1973,7 @@ native builds are **P001**.
   whole connection can be closed. The one-shot host grant prevents a
   guest from holding halves from different connections at the same time.
 
-On POSIX and Windows, [ordered batches](docs/reference/net.md#ordered-batches) allow
+On POSIX, Windows and WASI Preview 1, [ordered batches](docs/reference/net.md#ordered-batches) allow
 two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
 `MustConsume` token requires a distinct launch grant. Single-connection
@@ -4322,6 +4372,15 @@ Workers retain their existing chunks. Only joining establishes completion.
 The batch and other values containing inline atomic cells may be moved
 or borrowed. Copying an inline cell, including through private fields
 or bulk buffer operations, is forbidden.
+
+A `work.Team` wraps an existing executor. It grants no additional threads.
+Inside a task scope, `work.submit(move team, move plan)` transfers the team
+and a batch into a single pending submission. Workers borrow
+`ref pending.jobs` through ordinary named spawns. The caller retains
+ownership of the submission and output storage. Cancelling admission does
+not end a loan. After joining the borrowers, the caller may recover the
+team with `work.finish(move pending)` and submit another batch. Ordinary
+task ordering, failure and scope-exit rules apply to each generation.
 
 ```
 try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {

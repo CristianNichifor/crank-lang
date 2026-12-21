@@ -1,4 +1,5 @@
 """One explicitly granted, blocking stream or request channel on WASI Preview 1."""
+from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.backends.direct_wasm.wasi_files import WASI_MODULE, answer, either, i32, when
 from crank_lang.backends.direct_wasm.wasm_binary import BLOCK_VOID, OP, call, const, global_get, global_set, local_get, local_set, memory_op
 from crank_lang.backends.shared.wasi_target import CLOCK_IMPORT, POLL_IMPORT
@@ -21,8 +22,9 @@ _UNCLAIMED, _LIVE, _SPENT = range(3)
 def import_wasi_net(backend, needed):
     """Import only reached operations, before any function definitions."""
     if backend.wasi_socket and any(name.startswith(("file_", "dir_", "path_")) for name in needed):
-        if backend.wasi_socket == "requests":
-            raise ValueError("E214 --wasi-requests cannot share the WASI filesystem descriptor table")
+        if backend.wasi_socket is not True:
+            _, flag = WASI_SOCKET_MODES[backend.wasi_socket]
+            raise ValueError(f"E214 {flag} cannot share the WASI filesystem descriptor table")
         raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
     needed = needed | {_TIMED[name] for name in needed & _TIMED.keys()}
     if needed & _TIMED.keys() and backend.wasi_socket:
@@ -31,7 +33,7 @@ def import_wasi_net(backend, needed):
     for operation, (name, count) in _OPERATIONS.items():
         if operation in needed:
             if not backend.wasi_socket:
-                raise ValueError("E209 core:net on WASI requires --wasi-socket or --wasi-requests")
+                raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests or --wasi-batch")
             backend.wasi_imports[name] = backend.module.import_function(WASI_MODULE, name, ("i32",) * count, "i32")
 
 
@@ -44,7 +46,7 @@ def install_wasi_net(backend, needed):
     base = (backend.pool_end + 7) & ~7
     backend.pool_end = base + 24
     # Never probe a second descriptor when the expected grant is absent.
-    mode = int(backend.wasi_socket == "requests")
+    mode = WASI_SOCKET_MODES[backend.wasi_socket][0]
     fd = i32(3 + mode)
     state = backend.module.declare_global("i32", _UNCLAIMED)
     flags = backend.module.declare_global("i32", 0) if timed else None

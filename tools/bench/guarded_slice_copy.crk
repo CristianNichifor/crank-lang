@@ -1,0 +1,24 @@
+fn copy_checked(source: []u8, into: mut []u8) -> bool {
+    let count = source.len
+    if into.len < count { return false }
+    mut i: usize = 0
+    while i < source.len {
+        into[i] = source[i]
+        i += 1
+    }
+    return true
+}
+
+fn main() {
+    mut source = [8192]u8 { repeat 47 }
+    mut destination = [8192]u8 { repeat 0 }
+    mut digest: u64 = 0
+    mut round: usize = 0
+    while round < 200000 {
+        source[0] = (round % 127) as u8
+        if !copy_checked(source, mut destination) { return }
+        digest += destination[round % 8192] as u64
+        round += 1
+    }
+    print(digest, destination[0])
+}

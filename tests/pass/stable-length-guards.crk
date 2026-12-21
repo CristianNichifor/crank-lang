@@ -1,0 +1,26 @@
+fn copy_checked(source: []u8, into: mut []u8) -> bool {
+    let count = source.len
+    let limit = count
+    if into.len < limit { return false }
+    mut i: usize = 0
+    while i < source.len {
+        into[i] = source[i]
+        i += 1
+    }
+    return true
+}
+
+fn main() {
+    mut output = [4]u8 { 0, 0, 0, 0 }
+    print(copy_checked("abcd", mut output), output[2])
+}
+
+test "the entry guard leaves a short destination untouched" {
+    mut enough = [4]u8 { 0, 0, 0, 0 }
+    mut short = [2]u8 { 7, 8 }
+    assert(copy_checked("abcd", mut enough))
+    assert_equal(enough[2], 99)
+    assert(!copy_checked("abcd", mut short))
+    assert_equal(short[0], 7)
+    assert_equal(short[1], 8)
+}

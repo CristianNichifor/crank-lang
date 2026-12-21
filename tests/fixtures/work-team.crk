@@ -1,0 +1,91 @@
+import "core:work"
+import "core:views"
+
+error Error { include work.Error, include task.Error }
+
+fn total(jobs: ref work.Batch, stop: bool) -> u64 {
+    mut sum: u64 = 0
+    while true {
+        let part = work.claim(ref jobs)
+        if part.start == part.end { break }
+        if stop {
+            let stopped = work.cancel(ref jobs)
+        }
+        for i in part.start..part.end {
+            sum += (i as u64) + 1
+        }
+    }
+    return sum
+}
+
+fn check(executor: task.Executor, count: u32) -> Error!bool {
+    let team = work.team(executor)
+    let scheduling = work.executor(ref team)
+    let plan = try work.batch(count, 1)
+    let next = try work.batch(count + 1, 3)
+    mut first_sum: u64 = 0
+    mut first_count: u64 = 0
+    mut stopped = false
+    mut second_sum: u64 = 0
+    try task_scope group = task.scope(scheduling, task.Policy.join_all) {
+        let first = work.submit(move team, move plan)
+        let a = try spawn group, total(ref first.jobs, true)
+        let b = try spawn group, total(ref first.jobs, true)
+        first_sum = try task.join(move a) + try task.join(move b)
+        first_count = work.claimed(ref first.jobs) as u64
+        stopped = work.cancelled(ref first.jobs)
+        let reuse = work.finish(move first)
+
+        let second = work.submit(move reuse, move next)
+        let c = try spawn group, total(ref second.jobs, false)
+        let d = try spawn group, total(ref second.jobs, false)
+        second_sum = try task.join(move c) + try task.join(move d)
+    }
+    let n = (count as u64) + 1
+    return stopped and first_count > 0 and first_count < (count as u64)
+    and first_sum == first_count * (first_count + 1) / 2
+    and second_sum == n * (n + 1) / 2
+}
+
+fn main(host: Host) -> i32 {
+    if check(task.parallel(host), 101) catch false { return 0 }
+    return 1
+}
+
+fn submit(value: u32) -> u32 {
+    return value
+}
+
+test "cancel and drain a submission before reusing its team" {
+    assert_equal(submit(7), 7)
+    assert(try check(task.sequential(), 1001))
+}
+
+fn transform(jobs: ref work.Batch, input: []u32, output: mut []u32) {
+    if work.cancelled(ref jobs) { return }
+    for index in 0..input.len {
+        output[index] = input[index] * 2
+    }
+}
+
+fn ordered(scheduling: task.Executor, input: []u32, output: mut []u32, middle: usize) -> Error!void {
+    let owner = work.team(scheduling)
+    let plan = try work.batch(input.len as u32, 1)
+    mut parts = views.split_mut(mut output, middle)
+    try task_scope group = task.scope(work.executor(ref owner), task.Policy.join_all) {
+        let pending = work.submit(move owner, move plan)
+        let left = try spawn group, transform(ref pending.jobs, input[0..middle], mut parts.left)
+        let right = try spawn group, transform(ref pending.jobs, input[middle..], mut parts.right)
+    }
+}
+
+test "disjoint results remain in input order after scope exit" {
+    let input = [5]u32 { 4, 1, 3, 5, 2 }
+    mut output = [5]u32 { repeat 0 }
+    try ordered(task.sequential(), view(input), mut output, 2)
+    assert_equal(output[0], 8)
+    assert_equal(output[1], 2)
+    assert_equal(output[2], 6)
+    assert_equal(output[3], 10)
+    assert_equal(output[4], 4)
+}
