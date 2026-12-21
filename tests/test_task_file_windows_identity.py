@@ -27,6 +27,7 @@ MODEL = r'''
 #include <assert.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <string.h>
 #define UNI_THREADS 2
 #define UNI_TASK_FILE_LIMIT 8
@@ -46,7 +47,18 @@ static int selected, lookups, failed=-1, pipe_fd, invalid, calls;
 static DWORD last;
 static DWORD GetLastError(void) { return last; }
 static void SetLastError(DWORD error) { last=error; }
+/* Model MSVC even when the file runtime itself is absent, as in TCP-only groups. */
+#define _MSC_VER 1930
+typedef void (*_invalid_parameter_handler)(const wchar_t *,const wchar_t *,const wchar_t *,unsigned,uintptr_t);
+static _invalid_parameter_handler handler;
+static _invalid_parameter_handler _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler next) {
+    _invalid_parameter_handler previous=handler;
+    handler=next;
+    return previous;
+}
 static intptr_t _get_osfhandle(int fd) {
+    assert(handler);
+    if (fd==invalid) handler(NULL,NULL,NULL,0,0);
     ++lookups; errno=EMFILE; last=42;
     return fd==invalid ? -1 : fd;
 }
@@ -75,7 +87,7 @@ static void check(int enabled, int expected, int total) {
     for (unsigned i=0; i<8; ++i) { frames[i]=i; tasks[i]=&frames[i]; }
     calls=lookups=0; errno=EDOM; last=71;
     uni_task_file_group(tasks,files,8,enabled);
-    assert(calls==1 && selected==expected && lookups==total && errno==EDOM && last==71);
+    assert(!handler && calls==1 && selected==expected && lookups==total && errno==EDOM && last==71);
 }
 int main(void) {
     for (int i=1; i<=8; ++i) { ids[i].VolumeSerialNumber=1; ids[i].FileId.Identifier[15]=i; }

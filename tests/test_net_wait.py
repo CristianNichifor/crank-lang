@@ -52,6 +52,10 @@ class NetworkWaitTests(unittest.TestCase):
                     peer.shutdown(socket.SHUT_WR)
                     out, err = host.communicate(timeout=20)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                except ConnectionResetError as exc:
+                    out, err = host.communicate(timeout=20)
+                    exc.add_note(f"stream host exited {host.returncode}, stdout={out!r}, stderr={err!r}")
+                    raise
                 finally:
                     if host.poll() is None:
                         host.kill()

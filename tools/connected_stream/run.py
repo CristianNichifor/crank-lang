@@ -1212,6 +1212,9 @@ def main():
                 stream = session.enter_context(granted_stream(args.fd, args.peer, args.accept_local,
                                                               args.timeout, args.shared_socket))
             return run_session(args, path, transfer, session, stream, grant)
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode(errors='replace') if isinstance(exc.stderr, bytes) else exc.stderr
+        parser.exit(1, f'connected stream: {detail or exc}\n')
     except (OSError, ValueError, subprocess.SubprocessError, Fault) as exc:
         parser.exit(1, f'connected stream: {exc}\n')
 
