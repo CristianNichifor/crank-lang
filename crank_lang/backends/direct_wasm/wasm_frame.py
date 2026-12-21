@@ -473,13 +473,14 @@ _MAX_PROMOTED = 128
 _KEEP_HIGH = b'\xad', b'\x83\x84'
 
 
-def promote_frame_cells(code, first_local, arity=None):
+def promote_frame_cells(code, first_local, arity=None, debug_frame=None):
     """(code, value types of added locals): each frame whose address is used
     only to load and store whole 4 and 8 byte values at multiples of 8, or to
     zero such cells, is replaced by one i64 local per cell, and the frame is
     no longer taken. first_local is the index the first added local gets;
     arity gives (pops, pushes) of a call by function index, and without it a
-    value is not followed past a call.
+    value is not followed past a call. The frame holding source-addressable
+    mutable scalars keeps its memory location in line-table builds.
 
     The frame may be that of a body expanded in place. Nothing else can name
     its bytes, since every use of its address is one of those accesses, so
@@ -494,7 +495,7 @@ def promote_frame_cells(code, first_local, arity=None):
     try:
         instructions, added, removed = decode(code), [], False
         for _ in range(_ROUNDS * 4):
-            cells = _promote(instructions, first_local + len(added), arity)
+            cells = _promote(instructions, first_local + len(added), arity, debug_frame)
             if cells is None:
                 break
             added += cells
@@ -564,14 +565,14 @@ def _scope_end(instructions, start):
     return len(instructions)
 
 
-def _promote(instructions, first_local, arity):
+def _promote(instructions, first_local, arity, debug_frame):
     """Promote the first frame that allows it, in place. The value types of
     the locals added, or None."""
     ops = [item[0] for item in instructions]
     writes = Counter(item[1] for item in instructions if item[0] in (LOCAL_SET, LOCAL_TEE))
     for start in range(len(ops) - len(_BARE_TAKE) + 1):
         guard = _guard_length(ops, start)
-        if guard is None:
+        if guard is None or instructions[start + guard + 3][1] == debug_frame:
             continue
         edits = _promotion(instructions, ops, writes, start, guard, first_local, arity)
         if edits is None:

@@ -571,6 +571,7 @@ class MemoryEmitter(FunctionEmitter):
         self.quiet_refs = {p.attrs["binding"] for p in self.params
                            if quiet and p.attrs.get("readonly") and not p.attrs["mutable"]}
         self.frozen = set()
+        self.debug_frame = False
         self.frame_size = 0
         self.frame_alignment = ALIGNMENT  # above ALIGNMENT only for an align(N) field wider than it
         self.frame = self.local(Ty("u32"))
@@ -1126,7 +1127,8 @@ class MemoryEmitter(FunctionEmitter):
     def epilogue(self):
         # Size is patched after all expression slots have been reserved.
         # Use a dedicated local holding the original incoming pointer instead.
-        return self.flush_params(self.param_caches) + local_get(self.saved_sp) + global_set(self.backend.stack_global)
+        return (self.flush_params(self.param_caches) + local_get(self.saved_sp)
+                + global_set(self.backend.stack_global) + self.backend.location_mark(self.fn, "release"))
 
     def flush_params(self, caches):
         return b"".join(local_get(self.param_caches[cache][0]) + local_get(cache) + store(self.param_caches[cache][1])
@@ -1190,7 +1192,8 @@ class MemoryEmitter(FunctionEmitter):
         if self.frame_used:
             # An unused frame only bounds recursion, so nothing reads its base.
             prologue += local_tee(self.frame)
-        return prologue + global_set(self.backend.stack_global) + self.setup + body
+        return (prologue + global_set(self.backend.stack_global) + self.backend.location_mark(self.fn, "allocate")
+                + self.setup + body)
 
     def held_in_locals(self, n, ty):
         """Whether a let of an internal-result call keeps its result in locals.
@@ -2817,14 +2820,19 @@ class MemoryEmitter(FunctionEmitter):
         # when this call lends it.
         lent = []
         for argument in self.backend.ir.call_parts(n)[1]:
-            if argument.kind == "prefix" and argument.children:
-                argument = argument.children[0]
+            if argument.kind != "prefix" or argument.value != "mut":
+                continue
+            argument = argument.children[0]
             cache = self.env.get(argument.value) if argument.kind == "name" else None
             if isinstance(cache, int) and cache in self.param_caches and cache not in lent:
                 lent.append(cache)
-        reload = b"".join(local_get(self.param_caches[cache][0]) + self.backend.load(self.param_caches[cache][1]) + local_set(cache)
-                          for cache in lent)
-        return self.flush_params(lent) + code + reload
+        flush, reload = [], []
+        for cache in lent:
+            pointer, ty = self.param_caches[cache]
+            flush.append(self.flush_params((cache,)) + self.backend.location_mark(self.fn, "lend", pointer))
+            reload.append(local_get(pointer) + self.backend.load(ty) + local_set(cache)
+                          + self.backend.location_mark(self.fn, "reload", pointer))
+        return b"".join(flush) + code + b"".join(reload)
 
     def unused_variant(self, fn, index, value):
         """May a payloadless constructor pass a dummy address to this direct call?
@@ -3495,6 +3503,8 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
+            if self.backend.line_table and n.attrs.get("mutable") and ty.name in SCALARS:
+                self.debug_frame = True
             debug_slot = self.backend.dwarf_slots is not None and (
                 ty.name in SCALARS or ((ty.name == "array" or ty.name in self.backend.ir.records) and not self.owns(ty)))
             if debug_slot:

@@ -455,10 +455,12 @@ the Wasm slot matches. Narrow integers and booleans retain their source
 byte sizes in an i32 slot. For a numeric or boolean `ref` parameter
 or a memory-backed `mut` parameter, the debugger reads linear memory at
 the address held in the wasm32 parameter slot. For a cached `mut`
-parameter, it reads the Wasm local after the initial load and up to the
-first possible lend of the address. If that lend is inside a loop, the
-location ends before the outermost enclosing loop. A parameter location
-also ends at the first possible overwrite of its ABI slot.
+parameter, it reads the Wasm local after the initial load. Between a call's
+flush and reload it reads the caller's memory. This also covers a lend in
+the arguments of an indirect call and a lend to a callee expanded in place.
+For an unverified lend inside a loop, the location ends before the outermost
+enclosing loop. A parameter location also ends at the first possible overwrite
+of its ABI slot.
 
 For a `ref` or `mut` record parameter the debugger reads the caller's
 storage. A by-value parameter can expose its snapshot when the callee
@@ -494,8 +496,10 @@ the debugger reads linear memory at the Wasm frame pointer plus the slot's
 byte offset. This includes updates through a mutable borrow. The location
 starts after the entire initializer matches uniquely in the declaring scope
 and ends at the scope boundary or first possible stack restore, whichever
-comes first. A return in an earlier arm can restore the stack without
-hiding declarations in a later arm.
+comes first. A frame taken and restored by an inlined callee leaves the
+caller's frame locations active. Line-table builds retain frames that hold
+address-taken mutable scalars. A return in an earlier arm can restore
+the stack without hiding declarations in a later arm.
 On a loop backedge, the local remains hidden until the next iteration
 initializes it.
 
@@ -508,7 +512,11 @@ may expire earlier. Writes through the alias update the displayed value.
 The location ends at the enclosing scope boundary or first possible stack
 restore. Local records and aliases containing views, aliases into resizable
 buffers, ambiguous initializers and declarations without a surviving scope
-can be omitted.
+can be omitted. A callee expanded in place does not have a separate DWARF
+call frame exposing its parameters and locals. A breakpoint inside the
+expanded body can see the caller's last value written to memory until the
+callee flushes its cache. A breakpoint after the reload sees the updated
+value.
 
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.

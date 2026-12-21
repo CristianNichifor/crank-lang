@@ -195,7 +195,7 @@ def tee_pairs(code):
         instructions = decode(code)
     except Unsupported:
         return code
-    from crank_lang.backends.direct_wasm.wasm_binary import is_line_mark
+    from crank_lang.backends.direct_wasm.wasm_binary import LOCATION_MARK_BIT, is_line_mark
     out, index, count = bytearray(), 0, len(instructions)
     while index < count:
         op, immediate, raw = instructions[index]
@@ -206,9 +206,15 @@ def tee_pairs(code):
             while after + 1 < count and is_line_mark(instructions[after][2], instructions[after + 1][2]):
                 after += 2
             if after < count and instructions[after][0] == LOCAL_GET and instructions[after][1] == immediate:
-                for mark in instructions[index + 1:after]:
-                    out += mark[2]
-                out += bytes([LOCAL_TEE]) + raw[1:]
+                # Storage transitions describe the completed write.
+                after_write = b""
+                for mark in range(index + 1, after, 2):
+                    constant, drop = instructions[mark][2], instructions[mark + 1][2]
+                    if constant[5] & (LOCATION_MARK_BIT >> 28):
+                        after_write += constant + drop
+                    else:
+                        out += constant + drop
+                out += bytes([LOCAL_TEE]) + raw[1:] + after_write
                 index = after + 1
                 continue
         out += raw

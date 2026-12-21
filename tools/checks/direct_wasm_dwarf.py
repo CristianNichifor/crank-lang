@@ -40,7 +40,7 @@ from crank_lang.backends.direct_wasm.wasm_dwarf import append_dwarf, source_bind
 
 def append_debug_line(binary, *, wasm_locals=False, source=None):
     """Optionally verify a separate source build before using its local names."""
-    bindings = {}
+    bindings, location_events = {}, {}
     if source is not None:
         from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
         from tools.checks.conformance import checked
@@ -51,7 +51,8 @@ def append_debug_line(binary, *, wasm_locals=False, source=None):
         if backend.generate()[0] != binary:
             raise ValueError('source does not reproduce the Direct Wasm debug module')
         bindings = source_bindings(backend)
-    return append_dwarf(binary, bindings, wasm_locals=wasm_locals)
+        location_events = backend.location_events
+    return append_dwarf(binary, bindings, wasm_locals=wasm_locals, location_events=location_events)
 
 
 if __name__ == '__main__':

@@ -204,6 +204,8 @@ def const(value, wasm_type):
 # body is defined, so a pass that looks at neighbouring instructions must
 # look past them, and none may count them as code.
 LINE_MARK = 0x43524B4C << 32
+# Reserve the top bit of the marker ID for storage transitions.
+LOCATION_MARK_BIT = 1 << 31
 LINE_MARK_BYTES = len(const(LINE_MARK, 'i64')) + 1
 LINE_MARK_TAIL = const(LINE_MARK, 'i64')[6:] + OP['drop']
 
