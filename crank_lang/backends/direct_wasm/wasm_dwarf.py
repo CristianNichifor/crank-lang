@@ -376,7 +376,7 @@ class _FrameTrace:
         elif op == GLOBAL_SET and index == self.stack:
             self.changes.append((pc, pc + length))
 
-    def variables(self, body, arity, bounds, types, bindings, scope_ends):
+    def variables(self, body, arity, bounds, types, bindings, scope_ends, initializers):
         if not bounds or not arity <= self.base < bounds[-1] or types[bisect_right(bounds, self.base)] != 0x7f:
             return {}
         if len(self.changes) < 2 or self.writes != [self.changes[0][0]]:
@@ -395,16 +395,18 @@ class _FrameTrace:
             if (slot.base, slot.stack) != (self.base, self.stack):
                 continue
             name, ty, paths, _ = bindings[slot]
-            # Require both ends of a unique initializer to be instructions
-            # in the very same scope, including the opening PC of each arm.
-            matches = set()
-            for initializer in set(slot.initializers):
-                pos = code.find(initializer, allocated, releases[-1])
-                while pos >= 0:
-                    end = pos + len(initializer)
-                    if pos in self.starts and self.starts[pos] == self.ends.get(end):
-                        matches.add(end)
-                    pos = code.find(initializer, pos + 1, releases[-1])
+            # A recorded initializer must still end at a store. Otherwise,
+            # match both ends of its emitted bytes in the same scope.
+            matches = {pc for pc in initializers.get(slot.offset, ())
+                       if allocated < pc < releases[-1] and pc in self.ends}
+            if not matches:
+                for initializer in set(slot.initializers):
+                    pos = code.find(initializer, allocated, releases[-1])
+                    while pos >= 0:
+                        end = pos + len(initializer)
+                        if pos in self.starts and self.starts[pos] == self.ends.get(end):
+                            matches.add(end)
+                        pos = code.find(initializer, pos + 1, releases[-1])
             if len(matches) != 1:
                 continue
             low = matches.pop()
@@ -461,12 +463,14 @@ def _cache_location(index, slot, low, high, lends):
 
 
 def _location_ranges(events, base):
-    """Match nested flush/reload transitions from this function after rewriting."""
-    active, ranges, stacks = {}, {}, {}
+    """Resolve storage marks to instruction boundaries in the final body."""
+    active, ranges, stacks, initializers = {}, {}, {}, {}
     for offset, own, event, slot in events:
         pc = base + offset
         if event in ('allocate', 'release'):
             stacks.setdefault(pc, set()).add(own)
+        elif own and event == 'initialize':
+            initializers.setdefault(slot, []).append(pc)
         elif own and event == 'lend':
             start, depth = active.get(slot, (pc, 0))
             active[slot] = start, depth + 1
@@ -478,7 +482,7 @@ def _location_ranges(events, base):
                 del active[slot]
             else:
                 active[slot] = start, depth - 1
-    return ranges, {pc for pc, owners in stacks.items() if owners == {False}}
+    return ranges, {pc for pc, owners in stacks.items() if owners == {False}}, initializers
 
 
 def _slots(body, params, names, wasm_locals, bindings, parameters=None, location_events=()):
@@ -501,7 +505,7 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None, location
         types.append(reader.byte())
     caches, ready, escapes = {}, {}, {}
     flushed = {}
-    lends, foreign_stack_writes = _location_ranges(location_events, reader.pos)
+    lends, foreign_stack_writes, frame_initializers = _location_ranges(location_events, reader.pos)
     lend_cursor = dict.fromkeys(lends, 0)
     for i, ty in parameter_types.items():
         if isinstance(ty, CachedScalar) and params[i] == 0x7f and arity <= ty.slot < total:
@@ -602,7 +606,7 @@ def _slots(body, params, names, wasm_locals, bindings, parameters=None, location
                 and low <= loop[1] < index_reads.get((loop, index), 0) < entry < step < scope_ends.get(loop, 0)):
             ranges[index] = entry, step
             scope_ends[loop] = step
-    variables = trace.variables(body, arity, bounds, types, bindings, scope_ends) if trace else {}
+    variables = trace.variables(body, arity, bounds, types, bindings, scope_ends, frame_initializers) if trace else {}
     for index, (low, count, scope) in writes.items():
         name, ty, expected, induction = bindings[index]
         high = scope_ends.get(scope[-1], 0) if scope else pc

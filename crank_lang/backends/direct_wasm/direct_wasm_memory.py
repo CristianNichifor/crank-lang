@@ -3503,11 +3503,10 @@ class MemoryEmitter(FunctionEmitter):
                 self.env[n.value] = local_get(pointer)
                 return code
             address = self.slot(ty, alignment=16 if n.attrs.get("arena_backing_storage") else None)
-            if self.backend.line_table and n.attrs.get("mutable") and ty.name in SCALARS:
-                self.debug_frame = True
+            track_initializer = self.backend.line_table and n.attrs.get("mutable") and ty.name in SCALARS
             debug_slot = self.backend.dwarf_slots is not None and (
                 ty.name in SCALARS or ((ty.name == "array" or ty.name in self.backend.ir.records) and not self.owns(ty)))
-            if debug_slot:
+            if debug_slot or track_initializer:
                 # The initializer can reserve more storage. Capture this slot now.
                 frame_offset = self.frame_size - self.layout(ty).size
             if ty.name != "slice" and not self.owns(ty) and init.attrs.get("resolved") == ty:
@@ -3530,6 +3529,10 @@ class MemoryEmitter(FunctionEmitter):
                 if folded is not None:
                     self.backend.dwarf_slots[id(n)] = FrameSlot(
                         self.frame, self.backend.stack_global, frame_offset, (bytes(code), bytes(folded)))
+            if track_initializer:
+                self.debug_frame = True
+                if code.startswith(address) and code.endswith(store(ty)):
+                    code += self.backend.location_mark(self.fn, "initialize", frame_offset)
             # Generate initializer before shadowing its name.
             self.env[n.value] = address
             if self.owns(ty):

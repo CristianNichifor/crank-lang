@@ -924,10 +924,11 @@ export extern "C" fn score(x: i32) -> i32 {
 }
 
 fn identity(value: i32) -> i32 { return value }
+fn initialize(value: i32) -> i32 { return value }
 
 fn advance(count: mut i32) -> i32 {
     while count < 0 { count = 0 }
-    mut local = count
+    mut local = initialize(count)
     let invoke = identity
     let reported = invoke(bump(mut count, mut local))
     return int.wrapping_add(reported, int.wrapping_add(count, local))
@@ -947,7 +948,8 @@ export extern "C" fn score(x: i32) -> i32 {
                 info = subprocess.run([DUMP, '--debug-info', self.original], capture_output=True,
                                       text=True, check=True, timeout=20).stdout
                 advance, = [f for f in info.split('DW_TAG_subprogram') if '"advance"' in f]
-                self.assertEqual('DW_AT_name\t("bump")' in info, indirect)
+                for callee in ("bump", "initialize"):
+                    self.assertEqual(f'DW_AT_name\t("{callee}")' in info, indirect)
                 slots = {}
                 offsets = {}
                 for entry in re.split(r'DW_TAG_(?:formal_parameter|variable)', advance)[1:]:

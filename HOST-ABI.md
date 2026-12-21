@@ -494,9 +494,10 @@ For an address-taken numeric or boolean local, an eligible record or a
 nonempty fixed array of supported elements without views,
 the debugger reads linear memory at the Wasm frame pointer plus the slot's
 byte offset. This includes updates through a mutable borrow. The location
-starts after the entire initializer matches uniquely in the declaring scope
-and ends at the scope boundary or first possible stack restore, whichever
-comes first. A frame taken and restored by an inlined callee leaves the
+starts after the debugger can verify initialization in the declaring scope.
+For an address-taken mutable scalar, this includes a store after an inlined
+initializer. The location ends at the scope boundary or first possible
+stack restore, whichever comes first. A frame taken and restored by an inlined callee leaves the
 caller's frame locations active. Line-table builds retain frames that hold
 address-taken mutable scalars. A return in an earlier arm can restore
 the stack without hiding declarations in a later arm.
