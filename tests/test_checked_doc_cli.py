@@ -55,7 +55,7 @@ class CheckedDocCliTests(unittest.TestCase):
                     main.write_text(source)
                     checked = cli(directory, "check", main, "--cache", "on", "--check-items")
                     self.assertEqual(checked.returncode, int(imported), checked.stderr)
-                    self.assertEqual(f"{lib}:1:9: error[E821]" in checked.stderr, imported)
+                    self.assertEqual(f"{lib.resolve()}:1:9: error[E821]" in checked.stderr, imported)
 
     def test_build_reuse_does_not_skip_checked_documentation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -79,7 +79,7 @@ class CheckedDocCliTests(unittest.TestCase):
                 with self.subTest(cache=mode):
                     checked = cli(directory, "check", main, "--cache", mode, "--check-items")
                     self.assertEqual(checked.returncode, 1, checked.stderr)
-                    self.assertIn(f"{lib}:1:9: error[E821]", checked.stderr)
+                    self.assertIn(f"{lib.resolve()}:1:9: error[E821]", checked.stderr)
                     self.assertIn("Did you mean [quantity]?", checked.stderr)
             checked = cli(directory, "build", main, *flags, "--check-items")
             self.assertEqual(checked.returncode, 1, checked.stderr)
