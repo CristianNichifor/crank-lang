@@ -128,6 +128,56 @@ def _check_direct_guard(function, condition, fresh, direct, *, target):
                                 "learned bounds fact disagrees with its enforcing comparison", target=target)
 
 
+def assigned(function, node, prior, views, claims, *, target=None):
+    """Replay assignment bounds using the typed RHS and surviving input facts."""
+    def invalid():
+        pass_verify.failure("bounds assignment validation", function, node,
+                            "assigned bounds disagree with the source value or live facts", target=target)
+
+    if node.kind == "bind" and node.children and not node.attrs.get("borrow_alias"):
+        place, value = node, node.children[0]
+    elif node.kind == "assign" and node.value == "=" and node.children[0].kind == "name":
+        place, value = node.children
+    else:
+        invalid()
+    dest = place.attrs.get("binding")
+    if dest is None or getattr(place.attrs.get("resolved"), "name", None) != "usize":
+        invalid()
+
+    def operand(item):
+        if getattr(item.attrs.get("resolved"), "name", None) == "usize":
+            return _storage(item)
+        return None
+
+    allowed = set()
+    if value.kind == "literal" and type(value.value) is int and value.value > 0:
+        allowed.add((("lower", value.value), dest, 0))
+    elif value.kind == "member" and value.value == "len":
+        view = _storage(value.children[0])
+        if view is not None and view in views:
+            # The length itself is a valid endpoint, never a valid index.
+            allowed.add((view, dest, -1))
+    elif value.kind == "name":
+        source = operand(value)
+        if source is not None and source != dest:
+            if node.kind == "bind":
+                allowed.add((("atmost", source), dest, 0))
+            for relation, subject, slack, *others in prior:
+                if subject != source or others:
+                    continue
+                if isinstance(relation, tuple) and relation[0] not in {"limit", "lower"}:
+                    continue
+                allowed.add((relation, dest, slack))
+    elif value.kind == "binary" and value.value == "+":
+        left, right = map(operand, value.children)
+        if None not in (left, right) and dest not in (left, right):
+            for relation, first, slack, *others in prior:
+                if len(others) == 1 and (first, others[0]) in ((left, right), (right, left)):
+                    allowed.add((relation, dest, slack))
+    if not allowed.issuperset(claims):
+        invalid()
+
+
 def element(function, index, view, facts, proposal, *, target=None):
     """Validate the final slice-index proposal against the live fact set."""
     witnesses = {view}

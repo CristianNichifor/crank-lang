@@ -207,12 +207,18 @@ class NativeBoundsFacts:
         if self.stable_views:
             length = facts_rules.length_fact(n, self.stable_views) or facts_rules.sum_fact(n, kept)
             if length is not None and length[1] not in getattr(self, "address_taken", ()):
+                if self.bounds_audit_function is not None:
+                    bounds_audit.assigned(self.bounds_audit_function, n, kept, self.stable_views, (length,))
                 self.proven = self.proven | {length}
             floor = facts_rules.floor_fact(n)
             if floor is not None and floor[1] not in getattr(self, "address_taken", ()):
+                if self.bounds_audit_function is not None:
+                    bounds_audit.assigned(self.bounds_audit_function, n, kept, self.stable_views, (floor,))
                 self.proven = self.proven | {floor}
             copied = facts_rules.copy_facts(n, kept)
             if copied and next(iter(copied))[1] not in getattr(self, "address_taken", ()):
+                if self.bounds_audit_function is not None:
+                    bounds_audit.assigned(self.bounds_audit_function, n, kept, self.stable_views, copied)
                 self.proven = self.proven | copied
             alias = facts_rules.guard_alias(n, self.stable_views, self.bound_aliases,
                                            getattr(self, "address_taken", ()))
