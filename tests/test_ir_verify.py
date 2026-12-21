@@ -333,3 +333,155 @@ class PassVerificationTests(unittest.TestCase):
                             self.assertEqual(files, baseline)
                         else:
                             baseline = files
+
+
+class ExitCleanupVerificationTests(unittest.TestCase):
+    SOURCE = """import "base:cleanup"
+
+error Bad { Stop = "stop" }
+type Item { value: i32 }
+impl cleanup.Cleanup for Item { fn cleanup(self: mut Item) { print(self.value) } }
+
+fn maybe(value: i32) -> Bad!i32 {
+    if value < 0 { fail Bad.Stop }
+    return value
+}
+
+fn consume(item: Item, value: i32) -> i32 { return item.value + value }
+
+fn work(value: i32, early: bool) -> Bad!i32 {
+    let outer = Item { value: 1 }
+    defer print(10)
+    if early {
+        let inner = Item { value: 2 }
+        defer print(20)
+        return inner.value + outer.value
+    }
+    let result = consume(Item { value: 4 }, try maybe(value))
+    print(outer.value)
+    return result
+}
+
+fn main() {
+    print(work(5, true) catch 90)
+    print(work(-1, false) catch 91)
+    print(work(5, false) catch 92)
+}
+"""
+
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "main.crk"
+        self.source.write_text(self.SOURCE)
+
+    def build(self, backend, output):
+        from crank_lang.backends.c.backend import build as build_c
+        from crank_lang.backends.direct_wasm.direct_wasm import build as build_wasm
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(self.source)
+        self.assertEqual(diagnostics, [])
+        if backend == "direct-wasm":
+            build_wasm(checker, output, trap_reports=True, line_table=True)
+        else:
+            build_c(checker, output, target="native", emit="c")
+
+    def test_typed_error_edge_rejects_duplicate_cleanup(self):
+        from unittest.mock import patch
+        from crank_lang.backends.shared.backend_cleanup import CleanupScheduler
+        from crank_lang.ir.pass_verify import verification
+
+        unwind = CleanupScheduler.unwind
+
+        def duplicate(scheduler, depth, pending_first=False):
+            for index, action in enumerate(unwind(scheduler, depth, pending_first)):
+                yield action
+                if pending_first and index == 0:
+                    yield action
+
+        for backend in ("native", "direct-wasm"):
+            with self.subTest(backend=backend), verification(backend):
+                output = self.root / backend
+                with patch.object(CleanupScheduler, "unwind", duplicate):
+                    with self.assertRaises(IRInvariantError) as caught:
+                        self.build(backend, output)
+                error = caught.exception.diagnostic
+                self.assertIn(f"exit cleanup [{backend}], function work", error.message)
+                self.assertIn("typed-error propagation: unexpected cleanup", error.message)
+                self.assertIn("try maybe(value)", self.SOURCE.splitlines()[error.token.line - 1])
+                self.assertFalse(output.exists())
+
+    def test_early_return_rejects_missing_cleanup(self):
+        from unittest.mock import patch
+        from crank_lang.backends.shared.backend_cleanup import CleanupScheduler, Deferred
+        from crank_lang.ir.pass_verify import verification
+
+        unwind = CleanupScheduler.unwind
+
+        def omit(scheduler, depth, pending_first=False):
+            for action in unwind(scheduler, depth, pending_first):
+                if depth == 0 and not pending_first and isinstance(action, Deferred):
+                    continue
+                yield action
+
+        for backend in ("native", "direct-wasm"):
+            with self.subTest(backend=backend), verification(backend):
+                output = self.root / backend
+                with patch.object(CleanupScheduler, "unwind", omit):
+                    with self.assertRaises(IRInvariantError) as caught:
+                        self.build(backend, output)
+                error = caught.exception.diagnostic
+                self.assertIn(f"exit cleanup [{backend}], function work", error.message)
+                self.assertIn("return: unexpected cleanup", error.message)
+                self.assertIn("return inner.value", self.SOURCE.splitlines()[error.token.line - 1])
+                self.assertFalse(output.exists())
+
+    def test_c_return_plan_cannot_skip_cleanup_entirely(self):
+        from unittest.mock import patch
+        from crank_lang.backends.c import backend
+        from crank_lang.backends.shared.backend_sequence import StepKind
+        from crank_lang.ir.pass_verify import verification
+
+        plan = backend.plan_return
+
+        def omit(source, target):
+            return tuple(step for step in plan(source, target) if step.kind != StepKind.CLEANUP_ALL)
+
+        output = self.root / "skipped"
+        with verification("native"), patch.object(backend, "plan_return", omit):
+            with self.assertRaisesRegex(IRInvariantError, "return: expected one cleanup"):
+                self.build("native", output)
+        self.assertFalse(output.exists())
+
+    def test_verified_early_return_and_failure_cleanup_agree_across_engines(self):
+        from shutil import which
+        from crank_lang.ir.pass_verify import verification
+        from tools.checks.fuzz_differential import execute
+
+        if not (which("clang") and which("node")):
+            self.skipTest("requires Clang and Node")
+        with verification("both"):
+            results = execute(self.SOURCE, self.root / "engines")
+        # Early return, typed failure with a pending argument, normal success.
+        expected = ["20", "2", "10", "1", "3", "4", "10", "1", "91", "4", "1", "1", "10", "9"]
+        self.assertEqual(set(results), {"interpreter", "native", "clang-wasm", "direct-wasm"})
+        for backend, result in results.items():
+            with self.subTest(backend=backend):
+                self.assertEqual(result["status"], "exit:0")
+                self.assertEqual(result["output"].decode().split(), expected)
+
+    def test_valid_cleanup_emits_identical_c_and_wasm(self):
+        from crank_lang.ir.pass_verify import verification
+
+        for backend in ("native", "direct-wasm"):
+            with self.subTest(backend=backend):
+                output = self.root / backend
+                self.build(backend, output)
+                before = {path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}
+                with verification(backend):
+                    self.build(backend, output)
+                self.assertEqual({path.name: path.read_bytes() for path in output.iterdir() if path.is_file()}, before)

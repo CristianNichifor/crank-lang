@@ -280,12 +280,17 @@ IR on entry as well.
 
 The checks cover concrete call signatures, task handle joins, planned
 last-use drops, slab-brand proofs and surviving function references.
+At C and Direct Wasm emission, each structured exit checks deferred
+actions and live owners in scope order. A propagating typed failure
+checks that pending temporaries are handled before their scope's
+defers. A return must unwind the whole function. The C return plan
+also checks that cleanup precedes the return transfer.
 Direct Wasm also checks instruction references and control nesting after
 inlining and each instruction rewrite, then checks final references and
 statement offsets. The mandatory structural and source safety checks
-continue to run in every build. These checks do not prove all exit-edge
-cleanup, backend peephole bounds eliminations, or the equivalence of
-emitted C and Wasm instructions.
+continue to run in every build. Cleanup verification uses the owner's
+state at emission. Independent replay of ownership across every exit
+and verification of the optimized machine cleanup code remain open.
 
 ### Debug a native program
 

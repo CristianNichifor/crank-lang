@@ -284,8 +284,10 @@ when testing zero runtime cost.
 **Current implementation.** [Compiler verification](../guides/compiler-guide.md)
 with `crank build --verify-ir` checks call targets, task joins, cleanup
 insertion, slab proofs and selected backend rewrites. The table below
-defines the broader target. Full cleanup coverage on every exit edge and
-independent validation of backend bounds elision remain open.
+defines the broader target. C and Direct Wasm compare structured exit
+actions with the live scope state, including early returns and typed
+failure propagation. Independent ownership replay across every exit
+and validation of backend bounds elision remain open.
 
 Current [lowering](../../crank_lang/ir/ir.py) already invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Keep mandatory
