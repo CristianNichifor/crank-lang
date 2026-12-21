@@ -1,0 +1,53 @@
+import "core:float"
+import "core:net_address"
+import "core:views"
+
+test "dot accepts two empty inputs and equal nonempty inputs" {
+    let a = [2]f64 { 2.0, 3.0 }
+    let b = [2]f64 { 4.0, 5.0 }
+    assert_equal(float.dot(a[0..0], b[0..0]), 0.0)
+    assert_equal(float.dot(view(a), view(b)), 23.0)
+}
+
+test "dot rejects a longer right input before the empty fast path" traps assertion_failed {
+    let a = [1]f64 { 1.0 }
+    let unused = float.dot(a[0..0], view(a))
+}
+
+test "dot rejects a shorter right input before an out-of-bounds read" traps assertion_failed {
+    let a = [1]f64 { 1.0 }
+    let unused = float.dot(view(a), a[0..0])
+}
+
+test "chunks accepts an empty input or a final short chunk" {
+    let values = [3]i32 { 4, 5, 6 }
+    let empty = views.chunks(values[0..0], 1)
+    for piece in empty {
+        assert(false)
+    }
+    mut count: usize = 0
+    let chunks = views.chunks(view(values), 2)
+    for piece in chunks {
+        count += piece.len
+    }
+    assert_equal(count, 3)
+}
+
+test "chunks with size zero fails even on empty input" traps assertion_failed {
+    let values = [1]i32 { 4 }
+    let unused = views.chunks(values[0..0], 0)
+}
+
+test "endpoint output refuses insufficient room without writing and succeeds at the exact bound" {
+    let endpoint = try net_address.parse_ipv4_endpoint("0.0.0.0:0")
+    mut target = [9]u8 { repeat 33 }
+    assert_equal(try net_address.write_ipv4_endpoint(endpoint, mut target), 9)
+    assert_equal(view(target), view("0.0.0.0:0"))
+    target = [9]u8 { repeat 33 }
+    let denied = net_address.write_ipv4_endpoint(endpoint, mut target[0..8]) catch |why| {
+        assert_equal(why, net_address.Error.NoRoom)
+        assert_equal(view(target), view("!!!!!!!!!"))
+        return
+    }
+    assert(false)
+}

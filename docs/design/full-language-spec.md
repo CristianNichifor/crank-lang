@@ -238,10 +238,43 @@ Run the fixture with
 and the differential cases with
 `python3 -m unittest discover -s tests -p test_contract_predicates.py`.
 
-The fixture uses existing assertions, typed errors, and a helper whose
-cleanup completes before success is checked. These cases are expressible
-with ordinary syntax. A signature spelling would still need evidence
-from a real API for a meaningful clarity or performance benefit.
+### Spelling decision
+
+Defer `requires` and `ensures` for this release. Use entry assertions for
+programming invariants, typed guards for recoverable input and an ordinary
+successful-return assertion when the caller-visible result needs checking.
+Keep improving proofs derived from those constructs.
+
+The [API comparison fixture](../../tests/fixtures/contract-api-comparison.crk)
+runs the existing library declarations on all four backends. The
+[comparison test](../../tests/test_contract_api_comparison.py) uses the Crank
+lexer to count significant tokens in the checked statement and the candidate
+clause. The count excludes whitespace and assumes both spellings use the
+same function declaration and body. Candidate clauses are sketches.
+
+| Existing API and obligation | Current spelling and tokens | Candidate and tokens | Result |
+| --- | --- | --- | --- |
+| [`float.dot`](../../core/float.crk), equal input lengths | `assert(left.len == right.len)` (10) | `requires { left.len == right.len }` (10) | Both spellings would need one runtime check at entry. Equal empty slices succeed and a mismatch in either direction traps at the ordinary assertion. The API is generic, outside the first concrete-only proposal. |
+| [`views.chunks`](../../core/views.crk), positive chunk size | `assert(size > 0)` (6) | `requires { size > 0 }` (6) | Empty input with positive size and a short final chunk work. Zero size traps even on empty input. The API is generic. |
+| [Endpoint output](../../core/net_address.crk), sufficient destination capacity | `if data.len > out.len { fail Error.NoRoom }` (14) | `requires { data.len <= out.len }` (10) | The shorter clause changes a typed refusal into a trap. The real guard leaves the destination untouched on failure and proves both accesses in the copy loop. C and Direct Wasm emit zero element checks in that function. |
+| Same endpoint copy, successful byte count | The existing body returns `data.len`. An explicit `assert(result == data.len)` would cost 8 predicate tokens plus the binding. | `ensures { result == data.len }` (8) | The equality is visible in the return expression. Neither assertion nor clause removes a check or helps handle the error. |
+
+The two entry assertions use the same number of declarations, source
+tokens and checks as the candidate. A signature location could make the
+predicate easier to find, but the exercised examples do not require new
+syntax for enforcement, diagnostics or code generation. The ordinary
+runtime prototype handles a shared check for multiple success exits and
+preserves the typed-error and cleanup order. The real endpoint guard and
+the unproved copy control show that the useful distinction is whether an
+enforced fact dominates the access. The guarded-copy timings above
+measure the ordinary form, including its guard. There are no candidate
+runtime measurements.
+
+Reopen the decision with a real concrete API whose reusable caller
+obligation is materially clearer or enables a measurable improvement
+unavailable with ordinary guards. Compare equivalent failure behavior
+and total execution cost, retain the unproved control, and cover
+diagnostics and cleanup across all four backends before adopting syntax.
 
 ### Effect limits
 
