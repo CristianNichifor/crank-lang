@@ -50,6 +50,16 @@ class Example:
         return tuple(found) or ("check",)
 
 
+def _checked_actions(example):
+    if not example.run: return ("check",)
+    from crank_lang.frontend.frontend import Parser
+    declarations = Parser(example.source, _lossless=False).program().children
+    actions = []
+    if any(node.kind == "fn" and node.value == "main" for node in declarations): actions.append("run")
+    if any(node.kind == "test" for node in declarations): actions.append("test")
+    return tuple(actions) or ("check",)
+
+
 def _blocks(lines):
     """(info words, first line index, lines) of every closed fenced block."""
     found, index = [], 0
@@ -139,10 +149,21 @@ def files(paths):
     return found
 
 
-def _in_document(text, example, folder):
+def _in_document(text, example, folder, *, checked=False):
     """The text with the files of the example named as the document."""
-    for name in (example.name, *(name for name, _ in example.others)):
-        text = text.replace(str(folder / Path(name).name), example.file)
+    inline = {Path(example.name).name, *(Path(name).name for name, _ in example.others)}
+    for name in inline:
+        text = text.replace(str(folder / name), example.file)
+    for sibling in Path(example.file).parent.glob("*.crk"):
+        if sibling.name not in inline:
+            text = text.replace(str(folder / sibling.name), str(sibling))
+    if checked:
+        from crank_lang.frontend.lockfile import lock_place
+        _, original, config = lock_place(example.file)
+        text = text.replace(str(folder / original.name), str(original))
+        if config is not None:
+            text = text.replace(str(folder / config.name), str(config))
+        text = text.replace(str(folder), str(Path(example.file).parent))
     return text
 
 
@@ -151,27 +172,34 @@ def _same(printed, expected):
     return clean(printed) == clean(expected)
 
 
-def _compiled(example, action, path, backend, *, steps, timeout_ms):
+def _compiled(example, action, path, backend, *, steps, timeout_ms, checked=False):
     """(ok, output) of crank ACTION on a compiled backend, in a process of its own."""
     command = [sys.executable, str(ROOT / "crank"), action, str(path), "--backend", backend]
     if action == "test":
+        # An empty substring selects every test and suppresses the ordinary
+        # test command's recursive execution of documentation comments.
+        if checked: command.extend(["--filter", ""])
         if backend == "all": command.extend(["--steps", str(steps)])
         if timeout_ms is not None: command.extend(["--compiled-timeout-ms", str(timeout_ms)])
-    done = subprocess.run(command, input=example.stdin or b"", capture_output=True, timeout=300)
+    done = subprocess.run(command, cwd=path.parent if checked else None,
+                          input=example.stdin or b"", capture_output=True, timeout=300)
     text = done.stdout.decode(errors="replace")
     return done.returncode == 0, text if done.returncode == 0 and action == "run" else text + done.stderr.decode(errors="replace")
 
 
-def _check_test_permissions(path, compile_path, target, allowed):
-    """Apply the documentation policy to roots that ordinary project tests exempt."""
+def _check_permissions(path, compile_path, target, allowed, *, include_tests):
+    """Check selected modules and every executable root before granting stdio."""
     from crank_lang.frontend.modules import source_libraries
+    from crank_lang.frontend.target_files import require_target_modules
     from crank_lang.ir.ir import lower
     from crank_lang.semantics.host_uses import HostUses, display_chain, library_roots
 
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         return diagnostics
-    checker.program_only = checker.include_tests = True
+    require_target_modules(checker, target)
+    checker.program_only = True
+    checker.include_tests = include_tests
     program = lower(checker)
     _, roots = library_roots(program)
     libraries = source_libraries(checker)
@@ -180,14 +208,36 @@ def _check_test_permissions(path, compile_path, target, allowed):
             for use, (chain, node) in HostUses(program).charged(roots).items() if use not in allowed]
 
 
+def _test_manifest(folder, example, collections, permissions):
+    quote = lambda value: json.dumps(value, ensure_ascii=False)
+    lines = ["[collections]"]
+    lines.extend(f"{quote(name)} = {quote(str(path))}" for name, path in collections.items())
+    if collections:
+        from crank_lang.frontend.lockfile import lock_place, read_package
+        _, original, config = lock_place(example.file)
+        package = read_package(config) if config is not None else None
+        if package is not None:
+            lines.append("[package]")
+            if package.name is not None:
+                lines.append(f"name = {quote(package.name)}")
+            lines.append(f"allow-unsafe = {json.dumps(package.allow_unsafe)}")
+        if original.is_file():
+            shutil.copyfile(original, folder / original.name)
+    lines.append("[permissions]")
+    lines.extend(f"{quote(name)} = {json.dumps(sorted(allowed))}" for name, allowed in permissions.items())
+    (folder / "crank.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter", *, timeout_ms=None,
-            allowed_stdio=None):
+            allowed_stdio=None, collections=None, library_stdio=None, actions=None):
     """Why the example fails, or None. The source keeps its line numbers from the document.
 
-    A check is the same on every backend. With all, a run is compared on each of
-    the four and the tests run as crank test --backend all does.
+    Checked examples validate both target module graphs before running. Legacy
+    examples use their original selection and test command behavior.
     """
-    if allowed_stdio is not None:
+    checked = allowed_stdio is not None
+    if actions is None: actions = _checked_actions(example) if checked else example.actions
+    if checked:
         names = [example.name, *(name for name, _ in example.others)]
         if any(Path(name).name != name or any(ch in name for ch in "/\\:") for name in names):
             return "checked example file names must be local basenames"
@@ -197,45 +247,59 @@ def failure(example, evaluate, compile_path, steps=200_000, backend="interpreter
     with tempfile.TemporaryDirectory() as temporary:
         # The compiler reports canonical paths, including expanded Windows 8.3 names.
         path = Path(temporary).resolve() / example.name
-        path.write_text(padded)
-        if allowed_stdio is not None:
-            (path.parent / "crank.toml").write_text(
-                "[permissions]\nproject = " + json.dumps(sorted(allowed_stdio)) + "\n", encoding="utf-8")
-        for name, text in example.others: (path.parent / Path(name).name).write_text(text)
+        path.write_text(padded, encoding="utf-8")
+        if checked:
+            _test_manifest(path.parent, example, collections or {},
+                           {"project": allowed_stdio, **(library_stdio or {})})
+        for name, text in example.others:
+            try:
+                with (path.parent / Path(name).name).open("x" if checked else "w", encoding="utf-8") as file:
+                    file.write(text)
+            except FileExistsError:
+                return "checked example file names must be unique"
         # The modules beside the document, so that an example can import them.
         for sibling in Path(example.file).parent.glob("*.crk"):
             if not (path.parent / sibling.name).exists(): shutil.copy(sibling, path.parent)
-        if allowed_stdio is not None and ("test" in example.actions or "check" in example.actions):
-            targets = ("native", "wasm") if "test" in example.actions and backend == "all" else ("native",)
+        if checked:
+            targets = ("native", "wasm") if backend == "all" else (
+                "wasm" if backend in BACKENDS[2:] else "native",
+            )
             for target in targets:
                 try:
-                    diagnostics = _check_test_permissions(path, compile_path, target, allowed_stdio)
+                    diagnostics = _check_permissions(path, compile_path, target, allowed_stdio,
+                                                     include_tests=actions != ("run",))
                 except Fault as fault:
                     diagnostics = [fault.diagnostic]
                 if diagnostics:
                     detail = "\n".join(fault.render(padded, example.file) for fault in diagnostics)
-                    return _in_document(f"check failed [{target}]\n{detail}", example, path.parent).rstrip()
-        for action in example.actions:
+                    return _in_document(f"check failed [{target}]\n{detail}", example, path.parent, checked=checked).rstrip()
+            if actions == ("check",):
+                return None
+        for action in actions:
             try: ast, checker, diagnostics, _ = compile_path(path)
             except Fault as fault:
-                return _in_document(f"{action} failed\n{fault.diagnostic.render(padded, example.file)}", example, path.parent).rstrip()
+                return _in_document(f"{action} failed\n{fault.diagnostic.render(padded, example.file)}", example, path.parent,
+                                    checked=checked).rstrip()
             checker.testing = action == "test" and allowed_stdio is None
             result = evaluate(padded, action, str(path), steps, (ast, checker, diagnostics),
                               io.BytesIO(example.stdin or b"").read, test_filter=None)
             printed = "\n".join(result["output"])
+            if checked:
+                printed = result.get("stdout", printed)
             if not result["ok"] or result.get("failed"):
                 # A failed test's line already holds its diagnostic.
                 reasons = [line.strip() for line in result.get("failed", ())] or result["diagnostics"]
                 detail = "\n".join([*reasons, *([printed] if printed and action == "run" else [])])
-                return _in_document(f"{action} failed\n{detail}", example, path.parent).rstrip()
+                return _in_document(f"{action} failed\n{detail}", example, path.parent, checked=checked).rstrip()
             if action == "run" and example.expected is not None and not _same(printed, example.expected):
                 return f"output differs\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
-        for action in example.actions:
+        for action in actions:
             if action == "check" or backend == "interpreter": continue
             every_compiled = backend == "all" and (action == "run" or allowed_stdio is not None)
             for compiled in BACKENDS[1:] if every_compiled else [backend]:
-                ok, printed = _compiled(example, action, path, compiled, steps=steps, timeout_ms=timeout_ms)
-                if not ok: return _in_document(f"{action} failed [{compiled}]\n{printed}", example, path.parent).rstrip()
+                options = {"checked": True} if checked else {}
+                ok, printed = _compiled(example, action, path, compiled, steps=steps, timeout_ms=timeout_ms, **options)
+                if not ok: return _in_document(f"{action} failed [{compiled}]\n{printed}", example, path.parent, checked=checked).rstrip()
                 if action == "run" and example.expected is not None and not _same(printed, example.expected):
                     return f"output differs [{compiled}]\n--- expected\n{example.expected.strip()}\n--- printed\n{printed.strip()}"
     return None
@@ -286,7 +350,7 @@ def run(paths, evaluate, compile_path, show, steps=200_000, as_json=False, backe
 
 def checked_report(paths, evaluate, compile_path, *, root):
     """Run each attached example identity once, with only captured stdio."""
-    from crank_lang.frontend.modules import PROJECT_COLLECTION, load_permissions
+    from crank_lang.frontend.modules import PROJECT_COLLECTION, load_permissions, named_collections
     from crank_lang.tooling.item_docs import check
 
     root = Path(root).resolve()
@@ -297,7 +361,10 @@ def checked_report(paths, evaluate, compile_path, *, root):
         diagnostics.extend(faults)
         if not attached: continue
         limits = load_permissions(path)
-        permitted = {"input", "output"} if limits is None else set(dict(limits.limits).get(PROJECT_COLLECTION, ()))
+        collections = named_collections(path)
+        del collections[PROJECT_COLLECTION]
+        permitted = ({name: {"input", "output"} for name in (PROJECT_COLLECTION, *collections)} if limits is None
+                     else {name: set(allowed) for name, allowed in limits.limits})
         logical_file = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
         for example, detail in attached:
             identity = {**detail["id"], "file": logical_file}
@@ -307,11 +374,15 @@ def checked_report(paths, evaluate, compile_path, *, root):
             identities.add(key)
             stdio = {"output"}
             if example.stdin is not None: stdio.add("input")
+            actions = _checked_actions(example)
             try:
-                reason = failure(example, evaluate, compile_path, backend="all", allowed_stdio=stdio & permitted)
+                reason = failure(example, evaluate, compile_path, backend="all", actions=actions,
+                                 allowed_stdio=stdio & permitted.get(PROJECT_COLLECTION, set()),
+                                 collections=collections,
+                                 library_stdio={name: stdio & permitted.get(name, set()) for name in collections})
             except subprocess.TimeoutExpired as error:
                 reason = f"compiled example timed out after {error.timeout}s"
-            records.append({**detail, "id": identity, "actions": list(example.actions),
+            records.append({**detail, "id": identity, "actions": list(actions),
                             "ok": reason is None, "reason": reason})
     passed = sum(record["ok"] for record in records)
     return {"format": "unified.verify-docs.v1", "ok": passed == len(records) and not diagnostics,

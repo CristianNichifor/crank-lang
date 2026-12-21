@@ -83,16 +83,20 @@ def _stop(processes):
 
 def run_parallel(phase='all', jobs=None, *, stream=sys.stdout, checked_docs=(), doc_evaluate=None):
     from tools.checks.conformance import default_output_dir, verify_checked_docs
-    shards = plan(phase)
-    jobs = len(shards) if jobs is None else jobs
-    if type(jobs) is not int or jobs < 1:
+    if phase == 'docs' and not checked_docs:
+        raise ValueError('--phase docs requires --checked-docs PATH')
+    if jobs is not None and (type(jobs) is not int or jobs < 1):
         raise ValueError('--jobs must be a positive integer')
+    shards = [] if phase == 'docs' else plan(phase)
+    jobs = len(shards) if jobs is None else jobs
     docs_report = None
     if checked_docs:
         if doc_evaluate is None:
             raise ValueError("checked docs require the command's example evaluator")
         docs_report = verify_checked_docs(checked_docs, doc_evaluate, default_output_dir(f"parallel-{phase}"),
                                            show=lambda message: print(message, file=stream))
+    if phase == 'docs':
+        return 0 if docs_report["ok"] else 1
     directories = [default_output_dir(*shard) for shard in shards]
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True)

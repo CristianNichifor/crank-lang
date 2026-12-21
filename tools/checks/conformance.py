@@ -376,6 +376,7 @@ def default_output_dir(phase="all", shard_index=None, shard_count=None):
 def verify_checked_docs(paths, evaluate, output, *, show=print):
     """Run the checked documentation gate on the command coordinator."""
     from crank_lang.tooling.doc_tests import checked_report
+    from crank_lang.tooling.item_docs import diagnostic_text
 
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -384,7 +385,7 @@ def verify_checked_docs(paths, evaluate, output, *, show=print):
     report = checked_report(paths, evaluate, compile_path, root=ROOT)
     receipt.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     for diagnostic in report["diagnostics"]:
-        show("{file}:{line}:{column}: error[{code}]: {message}".format(**diagnostic))
+        show(diagnostic_text(diagnostic))
     for example in report["examples"]:
         if example["ok"]: continue
         identity = example["id"]
