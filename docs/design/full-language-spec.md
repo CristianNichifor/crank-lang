@@ -41,10 +41,12 @@ spawns named workers, joins them and recovers the team. The
 caller-owned ordered output. A worker borrows the batch and its own output
 slice. The task scope supplies execution authority.
 
-**Remaining distinction.** A task failure is reported in spawn order under
-`join_all`. Ordering failures by input index within a chunk requires
-caller-owned result slots. The library does not automatically initialize
-unstarted slots or select an error across those slots.
+**Ordering by input.** Callers can prepare a batch and reset one slot per
+input with `work.result_batch`. Each `work.Result(E, T)` distinguishes
+unstarted work, a completed value and a typed failure. After joining the
+workers, `work.first_failure` selects the lowest failed input index and
+returns its typed error. Unhandled task failures still follow the scope's
+spawn order.
 
 **Target behavior for the full batch API**
 
