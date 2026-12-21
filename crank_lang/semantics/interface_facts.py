@@ -73,7 +73,7 @@ class ModuleFacts:
         checker.include_tests = False
         self.ir = lower(checker, _observe=self._analyse)
         self.must_consume = must_consume_predicate(checker, self.ir.records)
-        self.effects = compute_function_effects(self.ir)
+        self.effects = compute_function_effects(self.ir, origins=False)
         self.hosts, self.drops = HostUses(self.ir), DropCalls(self.ir)
         self._closures = {}
 

@@ -5,6 +5,7 @@ particular, ``may_trap`` and ``may_diverge`` are kept separate from state and
 resource effects. Unknown syntax and calls fail closed.
 """
 from collections import defaultdict, deque
+from pathlib import Path
 
 from crank_lang.frontend.builtin_registry import having
 from crank_lang.frontend.frontend import ALLOCATOR_NAMES, Node, Ty, expression_children, TRAPPING_NUMERIC_INTRINSICS
@@ -38,14 +39,8 @@ def _owned(ty, ir):
     return isinstance(ty, Ty) and owns(ty, ir.records)
 
 
-def _unknown(flags, reasons, reason):
-    for flag in _UNKNOWN_FLAGS:
-        flags[flag] = True
-    reasons.add(reason)
-
-
 def _walk(function):
-    pending = list(function.children)
+    pending = list(reversed(function.children))
     seen = set()
     while pending:
         node = pending.pop()
@@ -56,111 +51,212 @@ def _walk(function):
             continue
         seen.add(id(node))
         yield node
-        pending.extend(expression_children(node))
+        nested = [*expression_children(node)]
         for key in ('body', 'else', 'arms'):
-            pending.extend(node.attrs.get(key, ()))
+            nested.extend(node.attrs.get(key, ()))
+        pending.extend(reversed(nested))
 
 
-def compute_function_effects(ir):
+def _direct_effects(ir, function, drops):
+    origins, reasons, targets = {}, set(), dict(drops.of_function(function))
+
+    def observe(flag, reason, node):
+        origins.setdefault(flag, (reason, node.token))
+        reasons.add(reason)
+
+    def unknown(reason, node):
+        for flag in _UNKNOWN_FLAGS:
+            observe(flag, reason, node)
+
+    if function.value in getattr(ir, 'imported', {}):
+        unknown('imported-function-body-unavailable', function)
+    for parameter in function.attrs.get('params', ()):
+        if (_owned(parameter.attrs.get('type'), ir) and not
+                (parameter.attrs.get('readonly') or parameter.attrs.get('mutable'))):
+            observe('may_release', 'owned-parameter-cleanup', parameter)
+        if parameter.attrs.get('mutable') or parameter.attrs.get('mut'):
+            observe('may_mutable_state', 'mutable-parameter', parameter)
+    for node in _walk(function):
+        if node is None:
+            unknown('unknown-node-value', function)
+            continue
+        kind = node.kind
+        if kind not in _KNOWN_NODES:
+            unknown('unknown-node:' + kind, node)
+        if kind in {'bind', 'destructure'} and _owned(node.attrs.get('resolved'), ir):
+            observe('may_release', 'owned-local-cleanup', node)
+        if kind == 'drop' and _owned(node.attrs.get('type'), ir):
+            observe('may_release', 'owned-drop', node)
+        if kind == 'assign' and node.attrs.get('replaces_owner'):
+            observe('may_release', 'owned-field-replacement', node)
+        if kind in _OWNED_VALUE_NODES and _owned(node.attrs.get('resolved'), ir):
+            if not (kind == 'prefix' and node.value in {'ref', 'mut'}):
+                observe('may_release', 'owned-temporary-cleanup', node)
+        if kind in {'assign', 'drop'} or kind == 'prefix' and node.value == 'mut':
+            observe('may_mutable_state', 'write-or-mutable-place', node)
+        if kind in {'while', 'for'}:
+            observe('may_diverge', 'loop-may-diverge', node)
+        if kind in _TRAPPING_NODES:
+            observe('may_trap', 'operation-may-trap:' + kind, node)
+        if kind != 'call':
+            continue
+        if node.attrs.get('indirect'):
+            unknown('indirect-call', node)
+            continue
+        target, args = ir.call_parts(node)
+        if target in ir.functions:
+            targets.setdefault(target, node)
+            if any(arg.kind == 'prefix' and arg.value == 'mut' for arg in args):
+                observe('may_mutable_state', 'mut-argument-write', node)
+        elif target in ir.foreign_functions:
+            unknown('foreign-call:' + target, node)
+        elif target not in _KNOWN_INTRINSICS:
+            unknown('unknown-intrinsic:' + target, node)
+        else:
+            # Intrinsics may trap on bounds, exhaustion or runtime preconditions.
+            observe('may_trap', 'intrinsic-may-trap:' + target, node)
+            if target in _IO:
+                observe('may_io', 'io:' + target, node)
+            if target in _STATE_OBSERVATION:
+                observe('may_mutable_state', 'state-observation:' + target, node)
+            if target in _ALLOCATE:
+                observe('may_allocate', 'allocation:' + ALLOCATOR_NAMES.get(target, target), node)
+            if target in _RELEASE or target in _ALLOCATOR_MUTATION:
+                observe('may_release', 'release:' + target, node)
+            if target in _ALLOCATOR_MUTATION:
+                observe('may_allocator_mutation', 'allocator-mutation:' + target, node)
+            if target in {'fail', 'assert', 'assert_equal'} | TRAPPING_NUMERIC_INTRINSICS:
+                observe('may_trap', 'may-trap:' + target, node)
+    if getattr(ir, 'native_providers', {}) and 'may_release' in origins:
+        unknown('provider-backed-cleanup-callback', function)
+    return origins, reasons, targets
+
+
+def _origin(operation, token, chain, file):
+    return {'operation': operation, 'call_chain': chain,
+            'file': file, 'line': token.line, 'column': token.col}
+
+
+def compute_function_effects(ir, *, origins=True, roots=None):
     """Return deterministic conservative may-effect summaries without mutation."""
     seeds, calls, drops = {}, {}, DropCalls(ir)
     for name, function in sorted(ir.functions.items()):
-        flags, reasons, targets = {key: False for key in _FLAGS}, set(), set(drops.of_function(function))
-        params = function.attrs.get('params', ())
-        for parameter in params:
-            if _owned(parameter.attrs.get('type'), ir):
-                flags['may_release'] = True
-                reasons.add('owned-parameter-cleanup')
-            if parameter.attrs.get('mutable') or parameter.attrs.get('mut'):
-                flags['may_mutable_state'] = True
-                reasons.add('mutable-parameter')
-        for node in _walk(function):
-            if node is None:
-                _unknown(flags, reasons, 'unknown-node-value'); continue
-            kind = node.kind
-            if kind not in _KNOWN_NODES:
-                _unknown(flags, reasons, 'unknown-node:' + kind)
-            if kind in {'bind', 'destructure'} and _owned(node.attrs.get('resolved'), ir):
-                flags['may_release'] = True; reasons.add('owned-local-cleanup')
-            if kind == 'drop' and _owned(node.attrs.get('type'), ir):
-                flags['may_release'] = True; reasons.add('owned-drop')
-            if kind == 'assign' and node.attrs.get('replaces_owner'):
-                flags['may_release'] = True; reasons.add('owned-field-replacement')
-            if kind in _OWNED_VALUE_NODES and _owned(node.attrs.get('resolved'), ir):
-                if not (kind == 'prefix' and node.value in {'ref', 'mut'}):
-                    flags['may_release'] = True; reasons.add('owned-temporary-cleanup')
-            if kind in {'assign', 'drop'} or kind == 'prefix' and node.value == 'mut':
-                flags['may_mutable_state'] = True; reasons.add('write-or-mutable-place')
-            if kind in {'while', 'for'}:
-                flags['may_diverge'] = True; reasons.add('loop-may-diverge')
-            if kind in _TRAPPING_NODES:
-                flags['may_trap'] = True; reasons.add('operation-may-trap:' + kind)
-            if kind == 'call' and node.attrs.get('indirect'):
-                # The callee is a runtime value; any non-capturing function may run.
-                _unknown(flags, reasons, 'indirect-call')
-            elif kind == 'call':
-                target, args = ir.call_parts(node)
-                if target in ir.functions:
-                    targets.add(target)
-                    if any(arg.kind == 'prefix' and arg.value == 'mut' for arg in args):
-                        flags['may_mutable_state'] = True; reasons.add('mut-argument-write')
-                elif target in ir.foreign_functions:
-                    _unknown(flags, reasons, 'foreign-call:' + target)
-                    flags['may_foreign'] = True
-                elif target not in _KNOWN_INTRINSICS:
-                    _unknown(flags, reasons, 'unknown-intrinsic:' + target)
-                else:
-                    # Intrinsic implementations may trap because of bounds,
-                    # exhaustion, or runtime preconditions. Keep this broad
-                    # until each intrinsic has a reviewed trap contract.
-                    flags['may_trap'] = True
-                    reasons.add('intrinsic-may-trap:' + target)
-                    if target in _IO: flags['may_io'] = True; reasons.add('io:' + target)
-                    if target in _STATE_OBSERVATION: flags['may_mutable_state'] = True; reasons.add('state-observation:' + target)
-                    if target in _ALLOCATE: flags['may_allocate'] = True; reasons.add('allocation:' + ALLOCATOR_NAMES.get(target, target))
-                    if target in _RELEASE or target in _ALLOCATOR_MUTATION:
-                        flags['may_release'] = True; reasons.add('release:' + target)
-                    if target in _ALLOCATOR_MUTATION: flags['may_allocator_mutation'] = True; reasons.add('allocator-mutation:' + target)
-                    if target in {'fail', 'assert', 'assert_equal'} | TRAPPING_NUMERIC_INTRINSICS: flags['may_trap'] = True; reasons.add('may-trap:' + target)
-        if getattr(ir, 'native_providers', {}) and flags['may_release']:
-            _unknown(flags, reasons, 'provider-backed-cleanup-callback')
-            flags['may_foreign'] = True
-        seeds[name], calls[name] = (flags, reasons), targets
+        direct, reasons, calls[name] = _direct_effects(ir, function, drops)
+        seeds[name] = direct, reasons
 
-    # Kahn elimination leaves recursive SCCs and their callers. Both can
-    # diverge through a call chain, and this is linear in graph size.
+    # Kahn elimination leaves recursive components and their callers.
     outdegree = {name: len(targets) for name, targets in calls.items()}
-    reverse = defaultdict(set)
+    reverse = defaultdict(list)
     for caller, targets in calls.items():
-        for target in targets: reverse[target].add(caller)
+        for target in targets:
+            reverse[target].append(caller)
     sinks = deque(name for name, degree in outdegree.items() if degree == 0)
     while sinks:
         target = sinks.popleft()
         for caller in reverse[target]:
             outdegree[caller] -= 1
-            if outdegree[caller] == 0: sinks.append(caller)
+            if outdegree[caller] == 0:
+                sinks.append(caller)
+    # Follow one remaining edge from each live vertex. Every path reaches
+    # a cycle, so a witness on that cycle propagates to all its predecessors.
+    visited = set()
     for name, degree in outdegree.items():
-        if degree:
-            seeds[name][0]['may_diverge'] = True
-            seeds[name][1].add('recursive-call-cycle')
+        if not degree:
+            continue
+        seeds[name][1].add('recursive-call-cycle')
+        path = {}
+        while name not in visited and name not in path:
+            next_name = min(target for target in calls[name] if outdegree[target])
+            path[name] = next_name
+            name = next_name
+        if name in path:
+            edge = calls[name][path[name]]
+            seeds[name][0].setdefault('may_diverge', ('recursive-call-cycle', edge.token))
+        visited.update(path)
 
-    summaries = {name: dict(flags) for name, (flags, _) in seeds.items()}
-    pending = deque(name for name, flags in summaries.items() if any(flags.values()))
-    propagated = set(pending)
-    while pending:
-        target = pending.popleft()
-        propagated.discard(target)
-        for caller in reverse[target]:
-            before = tuple(summaries[caller][flag] for flag in _FLAGS)
-            for flag in _FLAGS: summaries[caller][flag] |= summaries[target][flag]
-            after = tuple(summaries[caller][flag] for flag in _FLAGS)
-            if before != after and caller not in propagated:
-                pending.append(caller); propagated.add(caller)
-    result = {}
-    for name in sorted(summaries):
-        reasons = set(seeds[name][1])
-        reasons.update('callee:' + target for target in sorted(calls[name])
-                       if any(summaries[target][flag] for flag in _FLAGS))
-        result[name] = {'version': 1, **summaries[name],
-                        'reasons': sorted(reasons)}
+    source_folder = getattr(ir, 'source_folder', None)
+    files = {}
+
+    def source_file(file):
+        if file not in files:
+            path = Path(file)
+            files[file] = (path.relative_to(source_folder).as_posix()
+                           if source_folder and path.is_relative_to(source_folder) else file)
+        return files[file]
+
+    result = {name: {'version': 1, **dict.fromkeys(_FLAGS, False)} for name in seeds}
+    for flag in _FLAGS:
+        # Breadth-first from direct observations makes the first discovered
+        # path a shortest call chain, including implicit Cleanup calls.
+        following = {name: None for name, (direct, _) in seeds.items() if flag in direct}
+        pending = deque(following)
+        while pending:
+            target = pending.popleft()
+            for caller in reverse[target]:
+                if caller not in following:
+                    following[caller] = target
+                    pending.append(caller)
+        for name in following:
+            result[name][flag] = True
+            if origins and (roots is None or name in roots):
+                chain = [name]
+                while following[chain[-1]] is not None:
+                    chain.append(following[chain[-1]])
+                operation, token = seeds[chain[-1]][0][flag]
+                result[name].setdefault('origins', {})[flag] = _origin(operation, token, chain, source_file(token.file))
+    for name, summary in result.items():
+        summary['reasons'] = sorted(seeds[name][1] | {
+            'callee:' + target for target in calls[name]
+            if any(result[target][flag] for flag in _FLAGS)})
+        if origins:
+            summary.setdefault('origins', {})
     return result
+
+
+# Loan checking controls mutation, and the worker runtimes retain their usual
+# traps and loops. Compute workers cannot use the allocator or cross into I/O.
+_COMPUTE_FORBIDDEN = ('may_unknown', 'may_foreign', 'may_io', 'may_allocate',
+                      'may_allocator_mutation', 'may_release')
+
+
+def _describe_origin(operation, chain, file, line, column):
+    from crank_lang.semantics.host_uses import readable
+    chain = ' -> '.join(readable(name) for name in chain if not name.startswith('__task_spawn_'))
+    return f'{operation} at {file}:{line}:{column}; call chain: {chain} -> {operation}'
+
+
+def check_compute_worker_effects(ir, roots):
+    roots = set(roots)
+    if not roots:
+        return
+    summaries = compute_function_effects(ir, roots=roots)
+    for name in sorted(roots):
+        for flag in _COMPUTE_FORBIDDEN:
+            if summaries[name][flag]:
+                witness = summaries[name]['origins'][flag]
+                origin = _describe_origin(witness['operation'], witness['call_chain'], witness['file'],
+                                          witness['line'], witness['column'])
+                raise ValueError(f'compute-only worker forbids {flag.removeprefix("may_")}: {origin}')
+
+
+def check_worker_host_effects(graph, roots, effects, message):
+    """Keep admission and grant diagnostics, with the originating operation."""
+    if not effects:
+        return
+    parents = dict.fromkeys(sorted(set(roots)))
+    pending = deque(parents)
+    while pending:
+        name = pending.popleft()
+        uses, edges = graph.direct(name)
+        for effect in sorted(uses.keys() & effects):
+            operation, node = uses[effect]
+            token = node.token
+            chain = [name]
+            while parents[chain[-1]] is not None:
+                chain.append(parents[chain[-1]])
+            origin = _describe_origin(operation, reversed(chain), token.file, token.line, token.col)
+            raise ValueError(f'{message}; {origin}')
+        for edge in edges:
+            if edge.target not in parents:
+                parents[edge.target] = name
+                pending.append(edge.target)

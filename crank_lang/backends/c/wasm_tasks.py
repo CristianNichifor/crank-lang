@@ -13,7 +13,9 @@ from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_g
 from crank_lang.frontend.frontend import NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
 from crank_lang.semantics.host_uses import HostUses
-from crank_lang.semantics.function_effects import _KNOWN_INTRINSICS, _KNOWN_NODES
+from crank_lang.semantics.function_effects import (
+    _KNOWN_INTRINSICS, _KNOWN_NODES, check_compute_worker_effects, check_worker_host_effects,
+)
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
 from crank_lang.semantics.task_io import worker_io_groups, worker_io_right, worker_io_site
@@ -109,7 +111,7 @@ CANCEL_INTRINSICS = {
 
 
 def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
-             streams=False, cancellation=False):
+             streams=False, cancellation=False, effect_ir=None):
     """Restrict the bridge to nonrecursive, allocation-free task groups."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
@@ -118,7 +120,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     uses = HostUses(ir)
     live = uses.reachable(['main'])
     graph = {}
-    spawned = []
+    spawned, compute = [], []
     extended = file_writes or directory_ops or streams or cancellation
     file_io = file_reads or file_writes or directory_ops
     effects = {effect for name in live for effect in uses.direct(name)[0]}
@@ -126,7 +128,9 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     if streams: allowed.update(('input', 'output'))
     if cancellation: allowed.add('clock')
     if effects - allowed:
-        raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - allowed)))
+        check_worker_host_effects(
+            uses, ['main'], effects - allowed,
+            'unsupported host effects: ' + ', '.join(sorted(effects - allowed)))
     io_calls = set()
     host_calls = set()
     counts = Counter()
@@ -151,12 +155,15 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
             if edge.node.attrs.get('task_spawn'):
                 spawned.append(edge.target)
                 if id(edge.node) not in host_calls:
-                    reached = uses.reachable([edge.target])
-                    if extended and any(set(uses.direct(callee)[0]) - {'threads'} for callee in reached):
-                        raise ValueError('worker host operations require a complete parallel join_all scope of independent direct I/O calls')
-                    if file_reads and not extended and any(
-                            uses.direct(callee)[0].keys() & {'anywhere', 'files'} for callee in reached):
-                        raise ValueError('worker file operations require a complete group of independent direct reads')
+                    compute.append(edge.target)
+                    if extended:
+                        check_worker_host_effects(
+                            uses, [edge.target], allowed - {'threads'},
+                            'worker host operations require a complete parallel join_all scope of independent direct I/O calls')
+                    elif file_reads:
+                        check_worker_host_effects(
+                            uses, [edge.target], {'anywhere', 'files'},
+                            'worker file operations require a complete group of independent direct reads')
         graph[name] = {edge.target for edge in edges}
     if 'threads' not in effects:
         raise ValueError('main must reach task.parallel(host)')
@@ -165,6 +172,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     except CycleError as error:
         raise ValueError('recursive calls are unsupported on the fixed worker stack') from error
 
+    check_compute_worker_effects(ir if effect_ir is None else effect_ir, compute)
     tasks = [entry for entry in report(ir) if entry['function'] in live]
     if not tasks or len(spawned) != len(tasks):
         raise ValueError('expected groups of direct task calls reachable from main')
@@ -288,7 +296,8 @@ def build(checker, output, *, worker_only=True, workers=1, file_reads=False,
     backend.worker_file_io = file_writes or directory_ops or streams or cancellation
     backend.task_file_pair_experiment = file_reads or file_writes or directory_ops or streams
     sites = validate(backend.ir, file_reads=file_reads, file_writes=file_writes,
-                     directory_ops=directory_ops, streams=streams, cancellation=cancellation)
+                     directory_ops=directory_ops, streams=streams, cancellation=cancellation,
+                     effect_ir=backend.program)
     source, _ = backend.generate()
     widths = Counter(map(int, re.findall(r'uni_task_group\(u_task_group_\w+, (\d+),', source)))
     thunks = sum(width * count for width, count in sites.items())

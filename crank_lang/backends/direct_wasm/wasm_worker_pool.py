@@ -23,6 +23,7 @@ from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
+from crank_lang.semantics.function_effects import check_compute_worker_effects, check_worker_host_effects
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
@@ -35,7 +36,7 @@ def i32(n):
     return const(n, 'i32')
 
 
-def validate_groups(ir, graph, *, io=False):
+def validate_groups(ir, graph, *, io=False, effect_ir=None):
     """Use only the groups the loan, effects and eligibility passes approved."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
@@ -54,7 +55,7 @@ def validate_groups(ir, graph, *, io=False):
                                    for group in selected.values() for spawn in group[1:])
         io_spawns.update(id(spawn.children[0]) for group in groups.values() for spawn in group[1:]
                          if worker_io_site(spawn, ir)[0] != 'compute')
-    effects, spawned = set(), []
+    effects, spawned, compute = set(), [], []
     io_effects = {'files', 'anywhere', 'input', 'output', 'clock'} if io else set()
     for name in sorted(live):
         uses, edges = graph.direct(name)
@@ -63,15 +64,19 @@ def validate_groups(ir, graph, *, io=False):
             if not edge.node.attrs.get('task_spawn'):
                 continue
             spawned.append(edge.target)
-            if io and id(edge.node) not in io_spawns:
-                for reached in graph.reachable([edge.target]):
-                    if graph.direct(reached)[0].keys() & io_effects:
-                        raise ValueError('worker I/O operations require a complete group of independent direct I/O tasks')
+            if id(edge.node) not in io_spawns:
+                compute.append(edge.target)
+                if io:
+                    check_worker_host_effects(
+                        graph, [edge.target], io_effects,
+                        'worker I/O operations require a complete group of independent direct I/O tasks')
     unsupported = effects - {'threads'} - io_effects
     if unsupported:
-        raise ValueError('unsupported host effects: ' + ', '.join(sorted(unsupported)))
+        check_worker_host_effects(
+            graph, ['main'], unsupported, 'unsupported host effects: ' + ', '.join(sorted(unsupported)))
     if 'threads' not in effects:
         raise ValueError('main must reach task.parallel(host)')
+    check_compute_worker_effects(ir if effect_ir is None else effect_ir, compute)
     tasks = [entry for entry in report(ir) if entry['function'] in live]
     if not tasks or len(tasks) != len(spawned):
         raise ValueError('expected groups of direct task calls reachable from main')
@@ -340,7 +345,8 @@ class DirectTaskBackend(DirectWasmBackend):
         # erase an unsupported type. I/O admission uses the emitted nodes so
         # the selected spawns retain their identities in the emitter.
         ir, graph = (self.ir, HostUses(self.ir)) if self.worker_io else (self.program, self.graph)
-        self.worker_targets, self.expected, groups = validate_groups(ir, graph, io=self.worker_io)
+        self.worker_targets, self.expected, groups = validate_groups(
+            ir, graph, io=self.worker_io, effect_ir=self.program)
         self.io_spawns = {id(spawn): group for group in groups.values() for spawn in group[1:]}
         self.workers = min(self.workers, max(self.expected) - 1)
         self.static_base = (self.workers + 1) * STACK_TOP

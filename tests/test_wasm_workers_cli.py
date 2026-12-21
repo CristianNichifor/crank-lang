@@ -180,6 +180,23 @@ fn main(host: Host) -> i32 {
                 self.assertEqual(refused.stdout, '')
                 self.assertNotIn('Traceback', refused.stderr)
 
+    def test_worker_effect_limit_reports_transitive_allocator_origin(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'allocation.crk'
+            source.write_text(
+                'fn reserve() { let heap = system_allocator() }\n'
+                'fn relay() { reserve() }\n'
+                + PROGRAM.replace('return sum', 'relay() return sum', 1))
+            for backend in ('direct', 'clang'):
+                with self.subTest(backend=backend):
+                    refused = self.cli(folder, 'run-wasm-workers', source, '--wasm-backend', backend)
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertIn('compute-only worker forbids allocate', refused.stderr)
+                    self.assertIn('call chain: tally -> relay -> reserve -> allocation:system_allocator',
+                                  refused.stderr)
+                    self.assertIn('allocation.crk:1:', refused.stderr)
+                    self.assertEqual(refused.stdout, '')
+
     @unittest.skipUnless(shutil.which('node'), 'needs Node')
     def test_direct_timeout_and_later_trap_have_no_result(self):
         with tempfile.TemporaryDirectory() as folder:

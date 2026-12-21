@@ -5,6 +5,13 @@ once with up to eight Node workers. Clang Wasm is the default. Select
 Direct Wasm with `--wasm-backend direct`. Ordinary `crank run` and
 `crank build` keep their existing defaults. Worker I/O requires explicit grants.
 
+Compute tasks may use checked mutable state and may trap or loop. The
+worker build rejects reachable I/O, allocation, release, allocator mutation,
+foreign calls and unknown effects, including effects reached through helpers
+or cleanup. A rejection names the originating operation and its call chain.
+The runner admits file and stream tasks through the separately checked
+groups and grants described below.
+
 Save this example as `sum.crk`. It computes the sums of two consecutive
 ranges and returns zero when their combined result is correct.
 
