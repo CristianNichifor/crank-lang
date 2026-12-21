@@ -829,8 +829,8 @@ class DirectWasmBackend:
         without its line marks, and where each mark stood."""
         code, marks = _split_line_marks(marked)
         if not marks: return code, []
-        texts = self.line_texts if len(getattr(self, "line_texts", ())) == len(self.line_ids) else None
-        if texts is None:
+        texts = getattr(self, "line_texts", None)
+        if texts is None or len(texts) != len(self.line_ids):
             texts = self.line_texts = list(self.line_ids)
         lines, events = [], []
         for offset, mark in marks:
