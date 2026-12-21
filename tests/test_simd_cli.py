@@ -87,7 +87,7 @@ class NativeSimdCliTests(unittest.TestCase):
                     enabled = "--scalar" not in options
                     for name in (b"reduce_min", b"reduce_max"):
                         bodies = re.findall(rb"^define [^\n]+@u_function_core_simd_float_" + name
-                                            + rb"_[0-9a-f]+[^\n]*\{\n(.*?)^\}", ir, re.M | re.S)
+                                            + rb"_[0-9a-f]+[^\n]*\{\r?\n(.*?)^\}", ir, re.M | re.S)
                         self.assertTrue(bodies, name)
                         packed = [body for body in bodies if b"shufflevector <4 x float>" in body]
                         self.assertEqual(len(packed), int(enabled))
