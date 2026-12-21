@@ -68,7 +68,8 @@ features merged through #264, nightly additions and private experiments.
   up to eight Node workers alongside the caller. Nightly adds
   `--wasm-backend direct` to `crank run-wasm-workers`. Clang remains the
   default. Both runners accept integers, booleans, `f32`, `f64` and flat records of
-  those types. Shared atomic cells remain integer-only. Wasm I/O stays sequential.
+  those types. Shared atomic cells remain integer-only. On Linux and macOS, Clang Wasm workers can read
+  independently granted files. Direct Wasm workers remain compute-only.
 - Hosted Linux and macOS builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for

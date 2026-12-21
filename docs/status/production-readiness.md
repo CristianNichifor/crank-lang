@@ -102,11 +102,20 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 
 ### Execution and host access
 
+- With `--parallel-io`, native Linux and macOS can run one network transfer
+  on the caller while workers handle independent files or computation.
+  This requires a supported parallel `join_all` group.
+- Native Windows builds use held directory handles. Guarded groups can
+  include positioned reads, writes and syncs. A synchronous disk read can
+  overrun its deadline. Directory sync reports `SyncUnsupported`.
+
 - Exact socket transfers check cancellation between host calls and report
   partial progress. With `crank-stream --network --clock`, a live deadline
-  bounds blocked transfers on supported hosts. Windows Node and blocking
-  WASI reject live deadlines. A copied token cannot observe later changes
-  to the issuing scope. The WASI 0.2 adapter also accepts `--cancel-stdin`
+  bounds blocked transfers on supported hosts. Windows Node uses private
+  nonblocking pipes. WASI Preview 1 requires a host with polling and
+  nonblocking socket support. A copied token preserves its original state.
+  Use `net.CancelSignal` with `read_exact_interruptible` or
+  `write_all_interruptible` for cancellation from a sibling task. The WASI 0.2 adapter also accepts `--cancel-stdin`
   for preopened transfers. A blocking host call can delay cancellation.
 - Direct Wasm distributes surplus compute tasks across workers and the caller.
   This scheduling applies only to the experimental worker runner.
@@ -132,7 +141,8 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 
 - [Wasm workers](../reference/wasm-workers.md) accept
   `crank run-wasm-workers FILE --wasm-backend direct`. Clang remains the
-  default. Both runners require trusted compute-only programs and Node.
+  default. Both runners require trusted programs and Node. Clang Wasm can also read
+  explicitly granted independent files on Linux and macOS.
   Both accept floating-point scalars and fields of flat records. The
   [mixed-precision example](../../tools/checks/wasm_thread_probe/spawn_float.crk)
   checks both widths. Atomics remain integer-only. Ordinary Wasm builds stay sequential.
@@ -187,6 +197,7 @@ adds guest requests to the WASI adapter and validates more slice proofs.
 - The [SIMD lane test](../../tests/test_simd_lane_parity.py) checks mixed
   integer and floating-point operations against scalar expectations, including
   signed zero and last-lane failures. The opt-in `--simd-model simd-v1` covers 74 opcodes.
+  It rejects 25 further opcodes used by opt-in packed masks and reductions.
   Compare only runs using the same model. Emulation cannot establish performance on AArch64 hardware.
 - [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) adds eligible tagged
   enums, fixed arrays and stable aliases of mutable slice elements.
