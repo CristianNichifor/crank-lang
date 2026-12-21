@@ -511,7 +511,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None, *, parent=
             yield accepted
 
 
-def program(path, target, network=False, scratch=False, clock=False):
+def program(path, target, network=False, scratch=False, clock=False, parallel_io=False):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
@@ -527,6 +527,8 @@ def program(path, target, network=False, scratch=False, clock=False):
     if not network and 'network' in used:
         raise PermissionError('core:net requires an explicit --network grant')
     denied = used - {'input', 'output', 'network'}
+    if parallel_io:
+        denied.discard('threads')
     if clock and network:
         denied.discard('clock')
     if scratch:
@@ -537,7 +539,7 @@ def program(path, target, network=False, scratch=False, clock=False):
     return typed
 
 
-def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False):
+def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False, *, parallel_io_threads=None):
     if backend == 'interpreter':
         mode = ['--batch'] if request == 2 else ['--request'] if request else []
         if scratch:
@@ -546,7 +548,7 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
             mode.append('--clock')
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
-    typed = program(path, target, pipes is not None, scratch, clock)
+    typed = program(path, target, pipes is not None, scratch, clock, parallel_io_threads is not None)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder)
@@ -554,7 +556,8 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
         from crank_lang.backends.c.backend import build
         if backend == 'native':
             from crank_lang.backends.c.native_build import host_target
-            build(typed, folder, target='native', _network_pipes=pipes, _network_request=request)
+            build(typed, folder, target='native', parallel_io_threads=parallel_io_threads,
+                  _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
     argv = ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
@@ -922,7 +925,8 @@ def prepare_session(args, path, session, request):
                 # entering an unbounded synchronous read or write.
                 for fd in handles:
                     os.set_blocking(fd, False)
-    argv = command(path, args.backend, Path(tmp), handles, request, scratch, clock)
+    options = {'parallel_io_threads': args.threads} if getattr(args, 'parallel_io', False) else {}
+    argv = command(path, args.backend, Path(tmp), handles, request, scratch, clock, **options)
     # Never make the compiler outputs accessible via the guest directory token.
     cwd = tmp
     if scratch:
@@ -1114,12 +1118,21 @@ def main():
     parser.add_argument('--next-peer', action='append', metavar='PEER',
                         help='accept one more exact peer in order (7 additional grants, or 31 with --peer-workers)')
     parser.add_argument('--backend', choices=['interpreter', 'native', 'wasm', 'direct-wasm'], default='interpreter')
+    parser.add_argument('--parallel-io', action='store_true', help='schedule independent native guest I/O')
+    parser.add_argument('--threads', type=int, help='native guest caller and worker thread budget')
     parser.add_argument('--timeout', type=float, default=30, help='time limit in seconds for connection setup and again for the guest')
     parser.add_argument('--request-bytes', type=int, metavar='N',
                         help='send exactly N guest bytes, then half-close TCP output and keep receiving')
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.parallel_io:
+        if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin'):
+            parser.error('--parallel-io requires --backend native and --network on Linux or macOS')
+        if args.threads is None or not 2 <= args.threads <= 2147483647:
+            parser.error('--parallel-io requires --threads N with 2 <= N <= 2147483647')
+    elif args.threads is not None:
+        parser.error('--threads requires --parallel-io')
     if args.connect_name is not None:
         if not args.name_record:
             parser.error('--connect-name requires --name-record')

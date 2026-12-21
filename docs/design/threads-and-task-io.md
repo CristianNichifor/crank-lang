@@ -360,6 +360,38 @@ undo a write. No operation is replayed. See the
 [task report](../reference/function-effects.md#parallel-file-io) for
 `io_candidate` and the `guarded_io` build facts.
 
+#### Mix a stream transfer with file or compute tasks
+
+On hosted Linux and macOS, `--parallel-io` also accepts one direct
+stream transfer in a `join_all` scope with 2 to 32 adjacent spawns.
+The other spawns may be the file operations above or tasks that
+ordinarily qualify for the pool and take only simple copied scalars
+or shared references. The compiler checks the loans of the entire
+group before selecting it. File spawns keep their rights and identity
+checks.
+
+Get `let executor = task.parallel(host)` before `net.take(move host)`.
+Use that executor in `task.scope(executor, task.Policy.join_all)`.
+Supported stream calls include `net.read`, `net.write`,
+`net.read_exact` and `net.write_all`. Use named mutable bindings for
+the connection and destinations, and a literal or a named byte slice
+for a write. The spawns must precede the scope's joins. An explicit
+join can handle a network error where the containing function uses a
+different error enum.
+
+The caller handles the stream while workers can finish independent
+file and compute work. The group retains every loan until all tasks
+finish. For example, a file can finish while a peer delays its reply,
+and the scope waits for that reply before proceeding to its joins.
+A disabled executor, failed file guard or unavailable pool selects
+source-order execution on the caller.
+
+Run the [mixed example](../../tests/support/parallel-mixed-io.crk)
+through `crank-stream` with `--backend native --network --parallel-io
+--threads 2` and a connection grant. Add `--scratch-files` for the
+example's output file on Linux. See the
+[launcher documentation](../../tools/connected_stream/README.md#file-tasks-on-a-tcp-stream).
+
 #### Windows file reads
 
 On hosted Windows with at least two threads, use `--parallel-file-reads`

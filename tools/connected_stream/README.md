@@ -525,6 +525,15 @@ file. It joins each positioned read before sending that record. This
 uses at most 1,020 bytes of file contents. The host can read ahead on
 the connection. It does not schedule guest I/O on worker threads.
 
+For native guest I/O scheduling on Linux or macOS, pass
+`--backend native --network --parallel-io --threads 2`.
+On Linux, add `--scratch-files` if the guest needs files. The thread
+budget belongs to the guest. The caller inside the guest runs one
+stream transfer, while workers can run independent file operations
+or compute tasks from the same `join_all` scope. See
+[mixed stream scheduling](../../docs/design/threads-and-task-io.md#mix-a-stream-transfer-with-file-or-compute-tasks)
+for the scope shape and file checks.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or

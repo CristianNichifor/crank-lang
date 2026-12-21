@@ -42,10 +42,16 @@ def _io_candidates(body, ir, windows_files):
     """Describe full groups using the same checked spawns as native lowering."""
     from crank_lang.semantics.task_io import io_operation, native_io_groups
     candidates = {}
-    for group in native_io_groups(body, ir).values():
+    for group in native_io_groups(body, ir, windows_files=windows_files).values():
         spawns = group[1:]
         operations = [io_operation(node, ir) for node in spawns]
         condition = _file_condition("--parallel-io", "required rights on each handle", windows_files)
+        if any(op.startswith("net.") for op in operations):
+            condition = ("--parallel-io, hosted Linux or macOS with at least two threads, "
+                         "enabled executor, no memory limit, available worker")
+            if any(op in ("read", "read_at", "write", "sync") for op in operations):
+                condition += ", required rights on each handle, distinct regular held files verified by device and inode"
+            condition += ", one stream transfer on the caller"
         if any(op in ("write", "sync") for op in operations):
             condition += ", exclusive files, independent storage budgets, unobservable inter-file order"
         for spawn, op in zip(spawns, operations):
