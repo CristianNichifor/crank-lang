@@ -1,0 +1,83 @@
+import "core:host"
+import "core:net"
+
+fn unavailable(grants: mut net.Grants, slot: u8) -> bool {
+    let conn = net.claim_grant(mut grants, slot) catch |why| {
+        return why == net.Error.NotGranted
+    }
+    net.discard_grant(move conn)
+    return false
+}
+
+fn stalled(conn: mut net.GrantedConnection, data: mut []u8) -> bool {
+    let count = net.try_read_grant(mut conn, mut data) catch |why| {
+        return why == net.ReadyError.WouldBlock
+    }
+    return false
+}
+
+fn retry(conn: mut net.GrantedConnection, data: mut []u8) -> net.ReadyError!usize {
+    return net.try_read_grant(mut conn, mut data) catch |why| {
+        if why == net.ReadyError.WouldBlock { return 0 }
+        fail why
+    }
+}
+
+fn fill_output(conn: mut net.GrantedConnection) -> bool {
+    let block = [8192]u8 { repeat 'x' }
+    for i in 0..8192 {
+        let written = net.try_write_grant(mut conn, view(block)) catch |why| {
+            return why == net.ReadyError.WouldBlock
+        }
+    }
+    return false
+}
+
+fn main(system: host.Host) -> i32 {
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 1
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 2
+    defer net.discard_grant(move second)
+    mut ready = net.claim_grant(mut grants, 2) catch return 3
+    defer net.discard_grant(move ready)
+    if !unavailable(mut grants, 0) { return 4 }
+    if !unavailable(mut grants, 8) { return 5 }
+    mut data = [1]u8 { 0 }
+    if !stalled(mut first, mut data) { return 6 }
+    if !stalled(mut second, mut data) { return 7 }
+    let initial = net.wait_grants(mut grants, net.GrantReady { readable: 3, writable: 4 }, 1000) catch return 15
+    if initial.readable != 0 or initial.writable != 4 { return 16 }
+    let mode = retry(mut ready, mut data) catch return 17
+    mut response = '!'
+    if mode == 1 and data[0] == 'w' {
+        if !fill_output(mut first) { return 18 }
+        response = 'w'
+    }
+    let reply = [1]u8 { response }
+    let count = net.try_write_grant(mut ready, view(reply)) catch return 8
+    if count != 1 { return 9 }
+    mut read_first = false
+    mut read_second = false
+    while !read_first or !read_second {
+        mut pending: u8 = 0
+        if !read_first { pending += 1 }
+        if !read_second { pending += 2 }
+        let events = net.wait_grants(mut grants, net.GrantReady { readable: pending, writable: 0 }, 1000) catch return 14
+        if !read_first and events.readable % 2 == 1 {
+            let count = retry(mut first, mut data) catch return 10
+            if count == 1 {
+                if data[0] != 'a' { return 11 }
+                read_first = true
+            }
+        }
+        if !read_second and events.readable >= 2 {
+            let count = retry(mut second, mut data) catch return 12
+            if count == 1 {
+                if data[0] != 'b' { return 13 }
+                read_second = true
+            }
+        }
+    }
+    return 0
+}

@@ -908,6 +908,46 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
     return exchange(args, transfer, session, prepared, stream, grant)
 
 
+def run_granted_slots(args, path):
+    """Launch a Linux guest with only explicitly validated connected sockets."""
+    typed = program(path, 'native', network=True, clock=args.clock)
+    descriptors = []
+    streams = []
+    grants = [(args.fd, args.peer)]
+    for grant in args.grant_fd:
+        raw_fd, separator, peer = grant.partition(',')
+        if not separator:
+            raise ValueError('use --grant-fd FD,PEER')
+        grants.append((int(raw_fd), peer))
+    identities = set()
+    with ExitStack() as session:
+        for fd, peer in grants:
+            if not 3 <= fd <= 2147483647 or fd in descriptors:
+                raise ValueError('network grant descriptors must be distinct and at least 3')
+            identity = os.fstat(fd)
+            key = identity.st_dev, identity.st_ino
+            if key in identities:
+                raise ValueError('network grant slots must refer to distinct sockets')
+            identities.add(key)
+            stream = session.enter_context(granted_stream(fd, peer, None, args.timeout))
+            streams.append(stream)
+            descriptors.append(stream.fileno())
+        folder = Path(session.enter_context(guest_directory()))
+        from crank_lang.backends.c.backend import build
+        from crank_lang.backends.c.native_build import host_target
+        build(typed, folder, target='native', _network_grants=tuple(descriptors))
+        with subprocess.Popen([folder / host_target().program_name], cwd=folder,
+                              stdin=subprocess.DEVNULL, pass_fds=tuple(descriptors)) as child:
+            try:
+                for stream in streams:
+                    stream.close()
+                status = child.wait(timeout=args.timeout)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+        return status if status >= 0 else 128 - status
+
+
 @contextmanager
 def guest_directory():
     folder = tempfile.TemporaryDirectory(prefix='crank-stream-')
@@ -1134,6 +1174,8 @@ def main():
                            help='allow net.dial once to --peer (requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
                            help='allow net.accept_once at this endpoint from --peer (requires --network)')
+    parser.add_argument('--grant-fd', action='append', metavar='FD,PEER',
+                        help='grant another independently connected socket (Linux native, up to 7)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
@@ -1165,6 +1207,12 @@ def main():
     parser.add_argument('--idle-timeout', type=float,
                         help='maximum seconds without TCP byte transfer during the guest session')
     args = parser.parse_args()
+    if args.grant_fd:
+        if (len(args.grant_fd) > 7 or sys.platform != 'linux' or args.backend != 'native'
+                or not args.network or args.fd is None or args.accept_local is not None
+                or args.request_bytes is not None or args.idle_timeout is not None
+                or args.parallel_io or args.scratch_files or args.next_peer or args.also_peer):
+            parser.error('--grant-fd requires Linux native --network with distinct inherited TCP sockets')
     if args.parallel_io:
         if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin', 'win32'):
             parser.error('--parallel-io requires --backend native and --network on Linux, macOS or Windows')
@@ -1248,6 +1296,8 @@ def main():
     signal.signal(signal.SIGINT, stop)
     try:
         path = args.source.resolve()
+        if args.grant_fd:
+            return run_granted_slots(args, path)
         if args.next_peer:
             return serve_peers(args, path, transfer)
         with ExitStack() as session:

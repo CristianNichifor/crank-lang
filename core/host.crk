@@ -178,6 +178,9 @@ pub(package) type NetworkAccess { private handle: i32 }
 pub(package) fn take_network(system: Host) -> NetworkAccess {
     return NetworkAccess { handle: 1 }
 }
+pub(package) fn network_grant(handle: i32) -> NetworkAccess {
+    return NetworkAccess { handle }
+}
 pub(package) fn network_handle(access: ref NetworkAccess) -> i32 { return access.handle }
 
 // Only the read token stores the close handle. A write token carries the

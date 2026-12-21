@@ -283,7 +283,7 @@ class Ownership:
                 for a in expression_children(n):
                     self.expr(a)
                     self.protected |= self.roots(a)
-                if name in {"host_file_close", "host_net_close"}:
+                if name in {"host_file_close", "host_net_close", "host_net_grant_close"}:
                     # Reserved to core.*: closing the descriptor is what ends the token it was read from.
                     for root in self.roots(n):
                         ty,_,borrowed=self.env[root]

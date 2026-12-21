@@ -1,0 +1,67 @@
+"""Independent native TCP grants are validated before the guest starts."""
+from contextlib import ExitStack
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import unittest
+
+from test_connected_stream import HOST, pair, receive
+
+
+SOURCE = Path(__file__).parent / 'fixtures' / 'stream-native-grants.crk'
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'requires Linux native TCP grants')
+class NativeNetworkGrantTests(unittest.TestCase):
+    def launch(self, primary, grants):
+        stream, _, peer = primary
+        argv = [sys.executable, HOST, SOURCE, '--backend', 'native', '--network',
+                '--fd', str(stream.fileno()), '--peer', peer, '--timeout', '10']
+        for granted, _, allowed in grants:
+            argv += ['--grant-fd', f'{granted.fileno()},{allowed}']
+        return subprocess.Popen(argv, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_ready_write_progresses_while_two_independent_reads_would_block(self):
+        self.check_ready_write(fill_output=False)
+
+    def test_ready_write_progresses_with_a_full_output_buffer(self):
+        self.check_ready_write(fill_output=True)
+
+    def check_ready_write(self, *, fill_output):
+        with ExitStack() as stack:
+            first, second, ready = [stack.enter_context(pair()) for _ in range(3)]
+            if fill_output:
+                first[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                first[1].setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                ready[1].sendall(b'w')
+            with self.launch(first, [second, ready]) as host:
+                try:
+                    first[0].close()
+                    second[0].close()
+                    ready[0].close()
+                    self.assertEqual(receive(ready[1], 1), b'w' if fill_output else b'!')
+                    second[1].sendall(b'b')
+                    first[1].sendall(b'a')
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                finally:
+                    if host.poll() is None:
+                        host.kill()
+
+    def test_duplicate_socket_identity_is_rejected_even_with_different_fds(self):
+        with pair() as primary, primary[0].dup() as alias:
+            duplicate = alias, primary[1], primary[2]
+            with self.launch(primary, [duplicate]) as host:
+                _, err = host.communicate(timeout=15)
+                self.assertEqual(host.returncode, 1)
+                self.assertIn(b'distinct sockets', err)
+
+    def test_wrong_peer_is_rejected_before_launch(self):
+        with pair() as first, pair() as second:
+            wrong = second[0], second[1], first[2]
+            with self.launch(first, [wrong]) as host:
+                _, err = host.communicate(timeout=15)
+                self.assertEqual(host.returncode, 1)
+                self.assertIn(b'endpoint not granted', err)

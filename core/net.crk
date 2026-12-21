@@ -372,3 +372,65 @@ export fn discard_batch(group: Batch) {
     let Batch { control } = move group
     discard(move control)
 }
+
+/// Bounded host grants of distinct preconnected streams.
+pub type Grants { private access: host.NetworkAccess }
+
+/// An exclusively owned connection from one slot of the host grant table.
+pub type GrantedConnection { private access: host.NetworkAccess }
+impl cleanup.MustConsume for GrantedConnection {}
+
+/// A nonblocking transfer either progresses once or reports WouldBlock.
+pub error ReadyError { include Error, WouldBlock = "socket is not ready" }
+
+/// Consume the host and obtain the authority to claim individual slots.
+export fn take_grants(system: host.Host) -> Grants {
+    return Grants { access: host.take_network(move system) }
+}
+
+/// Claim one zero-based slot. Closed slots remain unavailable for this guest.
+export fn claim_grant(grants: mut Grants, slot: u8) -> Error!GrantedConnection {
+    let handle = host_net_grant_claim(slot as i32)
+    if handle < 0 { fail Error.NotGranted }
+    return GrantedConnection { access: host.network_grant(handle) }
+}
+
+/// Try one read. Zero on nonempty input means EOF.
+export fn try_read_grant(connection: mut GrantedConnection, into: mut []u8) -> ReadyError!usize {
+    if into.len == 0 { return 0 }
+    let count = host_net_grant_read(host.network_handle(ref connection.access), mut into)
+    if count == -2 { fail ReadyError.WouldBlock }
+    if count < 0 { fail ReadyError.ReadFailed }
+    return count as usize
+}
+
+/// Try one write. Resume with the suffix after the accepted prefix.
+export fn try_write_grant(connection: mut GrantedConnection, data: []u8) -> ReadyError!usize {
+    if data.len == 0 { return 0 }
+    let count = host_net_grant_write(host.network_handle(ref connection.access), data)
+    if count == -2 { fail ReadyError.WouldBlock }
+    if count <= 0 { fail ReadyError.WriteFailed }
+    return count as usize
+}
+
+/// Consume a connection, leaving all other grants intact.
+export fn close_grant(connection: GrantedConnection) -> Error!void {
+    if host_net_grant_close(host.network_handle(connection.access)) != 0 { fail Error.CloseFailed }
+}
+
+export fn discard_grant(connection: GrantedConnection) {
+    let ignored = host_net_grant_close(host.network_handle(connection.access))
+}
+
+/// Ready sets refer to zero-based slots. A set bit names an interested slot.
+pub type GrantReady { readable: u8, writable: u8 }
+
+/// Wait for an interested live slot, up to timeout_ms. Empty sets return immediately.
+export fn wait_grants(grants: mut Grants, interests: GrantReady, timeout_ms: i32) -> Error!GrantReady {
+    if timeout_ms < 0 { fail Error.TimedOut }
+    if interests.readable == 0 and interests.writable == 0 { return interests }
+    let mask = (interests.writable as i32) * 256 + interests.readable as i32
+    let ready = host_net_grant_wait(mask, timeout_ms)
+    if ready < 0 { fail Error.NotGranted }
+    return GrantReady { readable: (ready % 256) as u8, writable: (ready / 256) as u8 }
+}

@@ -603,3 +603,15 @@ by a signal yields 128 plus the signal number.
 
 Run the integration tests with
 `python3 -m unittest discover -s tests -p test_connected_stream.py`.
+
+
+### Independent native TCP grants
+
+On Linux, add up to seven `--grant-fd FD,PEER` arguments to a native
+`--network --fd FD --peer PEER` invocation. Every descriptor must be an
+inherited connected TCP socket and match its exact numeric peer. Each slot
+names a different socket. The guest uses
+[`net.take_grants` and `net.claim_grant`](../../docs/reference/net.md#independent-native-grants)
+to access its table and manages readiness explicitly. The launcher passes the
+checked sockets directly to the guest. This mode uses the session timeout
+and does not relay stdio or combine with the pipe-based network modes.

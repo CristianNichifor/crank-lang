@@ -203,6 +203,40 @@ absolute deadline stays in effect in the mixed scope. The
 [duplex wait fixture](../../tests/fixtures/stream-net-duplex-wait.crk) also
 shows a shared signal set by a sibling and how to resume on the same connection.
 
+## Independent native grants
+
+On Linux, `crank-stream --backend native --network --fd FD --peer PEER`
+accepts up to seven additional `--grant-fd FD,PEER` arguments. Each descriptor
+must identify a distinct connected TCP socket. The launcher checks every
+numeric peer against its socket before starting the guest. The table contains
+the primary socket at slot 0 and the additional sockets in argument order.
+
+`net.take_grants(move host)` consumes the host capability.
+`net.claim_grant(mut grants, slot)` yields one affine
+`net.GrantedConnection` or `net.Error.NotGranted`. Each slot can be claimed
+once, even after `net.close_grant(move conn)` retires it. Use
+`defer net.discard_grant(move conn)` for early exits.
+
+`net.try_read_grant(mut conn, mut into)` and
+`net.try_write_grant(mut conn, data)` attempt one transfer. They return
+`net.ReadyError.WouldBlock` without accepting bytes if the socket cannot
+progress. A short successful write accepts only the reported prefix. A zero
+read of a nonempty slice signals EOF. A caller can retain byte offsets in
+its own storage and retry only pending operations.
+
+`net.wait_grants(mut grants, interests, timeout_ms)` accepts a
+`net.GrantReady` with `readable` and `writable` masks. Bit `n` names slot
+`n`. The return masks report which of the requested directions had events.
+Peer closure or a socket error can produce an event, so the subsequent
+transfer determines the outcome. A zero timeout probes readiness, and
+timeout or an interrupted wait returns empty masks. Nonempty masks must
+refer to live, claimed slots.
+
+This interface uses caller-managed readiness on Linux. A caller can try all
+ready work before waiting on a set of stalled operations. Ordinary blocking
+transfers, the native thread scheduler, and the Windows IOCP adapter do not
+use this table. The other backends return `NotGranted` when claiming a slot.
+
 ## Temporary files with the stream relay
 
 On Linux, [file tasks on a TCP stream](../../tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)

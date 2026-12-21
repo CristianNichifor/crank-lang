@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from crank_lang.frontend.target_files import WASI_SOCKET_MODES
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
-                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS)
+                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS, HOST_NETWORK_GRANT_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
@@ -2392,6 +2392,17 @@ class CBackend(NativeBoundsFacts):
             into=self.expr(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
+        if name in HOST_NETWORK_GRANT_INTRINSICS:
+            self.uses_network = self._body_uses_network = True
+            handle = self.expr(args[0])
+            params = handle
+            if name == "host_net_grant_wait":
+                params += f",{self.expr(args[1])}"
+            elif len(args) == 2:
+                data = args[1].children[0] if name.endswith("_read") else args[1]
+                value = self.expr(data)
+                params += f",{value}.data,{self.length(value, self.ty(data))}"
+            return self.temporary(ty, f"uni_{name[5:]}({params})")
         if name in {"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
             self.uses_network = self._body_uses_network = True
             if name == "host_net_take":
@@ -4127,6 +4138,10 @@ class CBackend(NativeBoundsFacts):
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
                 if self._network_request:
                     header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
+            if getattr(self, "_network_grants", None) is not None:
+                descriptors = ", ".join(map(str, self._network_grants))
+                header += f"\n#define UNI_NET_GRANTS {descriptors}\n"
+            header += "\n" + self.runtime_text("c_network_grants.h")
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
@@ -4436,7 +4451,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           foreign_headers=(), foreign_bitcode=(), no_trap=False, memory_limit=None, wasi=False, wasi_socket=False,
           trap_reports=None, link_libraries=(), emit=None, hardening=None, component=False, build_facts=None,
           native_simd=None, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
-          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _native_lines=None,
+          parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
           experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
     """Compile a checked program into output; returns the files written and the export manifest.
@@ -4618,6 +4633,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     emitter._explicit_native_simd = explicit_native_simd
     emitter.wasi_socket = wasi_socket
     emitter.native_lines = _native_lines
+    if _network_grants is not None:
+        if (target != "native" or profile != "hosted" or sys.platform != "linux" or emit or native_artifact
+                or _network_pipes is not None or not 1 <= len(_network_grants) <= 8
+                or any(type(fd) is not int or not 2 < fd <= 2147483647 for fd in _network_grants)
+                or len(set(_network_grants)) != len(_network_grants)):
+            raise ValueError("network grant table requires distinct private Linux TCP descriptors")
+        emitter._network_grants = _network_grants
     if _network_pipes is not None:
         if (target != "native" or profile != "hosted" or emit or native_artifact or len(_network_pipes) != 2
                 or any(type(fd) is not int or fd <= 2 for fd in _network_pipes)
