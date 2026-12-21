@@ -89,13 +89,13 @@ features merged through #262, nightly additions and private experiments.
   input and errors. All four backends can claim a preconnected stream
   with `core:net` and an explicit `--network` grant. The [Wasm host](HOST-ABI.md#network-channel)
   uses synchronous `env` imports. WASI Preview 1 commands can
-  [claim a preconnected stream](tools/wasi_socket/README.md). On POSIX and Windows [guest requests](docs/reference/net.md)
+  [claim a preconnected stream or request one dial or accept](tools/wasi_socket/README.md). On POSIX and Windows [guest requests](docs/reference/net.md)
   can dial or accept once, or work through two to eight ordered grants
   with one live connection. A mismatched client ends the attempt.
   An inherited or shared listener can also serve up to eight granted
   peers with a fresh guest per connection.
   `--parallel-peers` runs them concurrently after ordered admission.
-  On POSIX, `--poll-peers` multiplexes the same streams and guest pipes on one loop.
+  On POSIX and Windows, `--poll-peers` multiplexes the same streams and guest pipes on one loop.
   [Streaming admission](tools/connected_stream/README.md#start-guests-as-peers-arrive)
   starts guests on arrival with 1–8 workers and up to 32 grants.
   On Linux, [file tasks on a TCP stream](tools/connected_stream/README.md#file-tasks-on-a-tcp-stream)
