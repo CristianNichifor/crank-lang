@@ -1,9 +1,9 @@
 # Crank language release plan
 
-**Proposal, 2026-12-21.** The baseline is [dev after #267](https://github.com/CristianNichifor/crank-lang/commit/04df60919c8ef51a759c1fdcfdeadcb471f5adf4).
+**Release plan, 2026-12-21.** The baseline is [dev after #268](https://github.com/CristianNichifor/crank-lang/commit/46284ba7293cf548c642d592867911638134cc68).
 The [checklist](../status/completeness.md) records 24 met entries and one
 partial entry, F23. It is an inventory of prerequisites. The batches below
-propose additional product commitments. They do not retroactively change
+define additional product commitments. They do not retroactively change
 what the first 24 criteria meant.
 
 A full language release means a developer can build the five checklist
@@ -45,13 +45,12 @@ there is evidence of infrastructure failure.
 
 ### 0. Stabilize the baseline
 
-[PR #268](https://github.com/CristianNichifor/crank-lang/pull/268) contains six
-candidate changes. Preserve their existing tests for TCP halves, WASI setup,
-Windows reads, borrowed slices, inline frames and floating-point reductions.
-Reproduce the Windows LLVM text failure with LF and CRLF, preserve the
-per-function SIMD assertions, and rerun on Windows. Record the merged commit
-and exact tested tree before marking these features available on dev.
-The next assignments may start locally against the candidate.
+[PR #268](https://github.com/CristianNichifor/crank-lang/pull/268) merged as
+`46284ba7` with tested tree `b5b7a7f6d2876b4693ed9cb292575d50f96dce04`.
+All 31 PR checks, the [Windows matrix](https://github.com/CristianNichifor/crank-lang/actions/runs/50829208852)
+and the [macOS matrix](https://github.com/CristianNichifor/crank-lang/actions/runs/50829214539)
+passed. The SIMD test accepts LF and CRLF in Clang's LLVM text while
+retaining per-function checks for both floating-point reductions.
 
 ### 1. Language and execution
 

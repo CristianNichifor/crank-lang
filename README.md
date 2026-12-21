@@ -57,7 +57,8 @@ change. The Python compiler remains authoritative.
 | [#265](https://github.com/CristianNichifor/crank-lang/pull/265) · merged as `54d657bc` | Experimental Direct Wasm compute workers, generic derivation, native platform fixes and concurrent I/O improvements |
 | [#266](https://github.com/CristianNichifor/crank-lang/pull/266) · merged as `46813bf7` | Clang Wasm parallel file reads, deadline-aware TCP transfers, mixed native scheduling, Windows native directory support and an opt-in SIMD cost model |
 | [#267](https://github.com/CristianNichifor/crank-lang/pull/267) · merged as `04df6091` | Granted I/O groups on both Wasm worker backends, native full-duplex groups, and default SIMD on supported hosted targets |
-| [#268](https://github.com/CristianNichifor/crank-lang/pull/268) · candidate | Split TCP cancellation, Windows worker reads, WASI setup ordering, borrowed slice results, Direct Wasm inline frames and native four-lane float extrema |
+| [#268](https://github.com/CristianNichifor/crank-lang/pull/268) · merged as `46284ba7` | Split TCP cancellation, Windows worker reads, WASI setup ordering, borrowed slice results, Direct Wasm inline frames and native four-lane float extrema |
+| [#269](https://github.com/CristianNichifor/crank-lang/pull/269) · candidate | Scoped team reuse, worker effect checks, preconnected worker TCP, WASI request batches, checked documentation and IR verification |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
 for backend coverage, opt-in features and remaining limits. All 35 checks
