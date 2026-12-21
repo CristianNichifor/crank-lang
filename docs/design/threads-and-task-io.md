@@ -382,8 +382,9 @@ the scope's joins. An explicit join can handle a network error where the
 containing function uses a different error enum.
 
 The caller handles the first stream transfer. Workers pick up file and
-compute work before additional transfers. The number of simultaneous
-operations is bounded by the available task threads. The group retains every
+compute work before the other direction of a split connection. A native group
+can contain one whole-connection transfer or one transfer per split direction.
+The group retains every
 loan until all tasks finish and publishes the results in spawn order.
 A disabled executor, failed file guard or unavailable pool selects
 source-order execution on the caller. A protocol used with these guards

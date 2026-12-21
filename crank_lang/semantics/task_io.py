@@ -12,7 +12,8 @@ from crank_lang.semantics.task_file_writes import _literal_bytes, _write_input, 
 
 MAX_IO_GROUP = 32
 _COMPUTE_SCALARS = LANGUAGE_INTEGERS | {"bool"}
-_NETWORK_SINGLE = {"net.read", "net.write", "net.read_half", "net.write_half"}
+_NETWORK_DUPLEX = {"net.read_half", "net.write_half"}
+_NETWORK_SINGLE = {"net.read", "net.write"} | _NETWORK_DUPLEX
 _NETWORK = _NETWORK_SINGLE | {"net.read_exact", "net.write_all",
             "net.read_exact_interruptible", "net.write_all_interruptible"}
 _METADATA = {"size", "kind"}
@@ -278,7 +279,11 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     count = len(group) - 1
     if not 2 <= count <= MAX_IO_GROUP: return None
     operations = [operation_of(spawn) for spawn in group[1:]]
-    network_count = sum(operation in _NETWORK for operation in operations)
+    network_ops = [operation for operation in operations if operation in _NETWORK]
+    network_count = len(network_ops)
+    # The native ABI has one claimed connection. Only its split grants can
+    # supply two independent blocking directions.
+    if network_count > 1 and (network_count != 2 or set(network_ops) != _NETWORK_DUPLEX): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
     if network_count or stream_count:

@@ -20,7 +20,12 @@ static inline void uni_task_file_group(uni_task **tasks, const int *files, unsig
 #if UNI_TASK_FILE_IDENTITY_SUPPORTED && defined(UNI_TASK_GROUP_ORDERED)
 static inline void uni_task_mixed_group(uni_task **tasks, const int *files, unsigned file_count,
                                         unsigned count, uni_u32 network_mask, uni_u8 executor) {
-    if (!executor || (file_count && !uni_task_files_distinct(files, file_count))) {
+    /* One native connection has at most two independent directions. The
+       ordered pool verifies at least one worker before dispatching either. */
+    if (!executor || count < 2 || count > UNI_TASK_FILE_LIMIT || count > 32 ||
+        !network_mask || (network_mask >> (count - 1)) > 1 ||
+        __builtin_popcount(network_mask) > 2 ||
+        (file_count && !uni_task_files_distinct(files, file_count))) {
         uni_task_group(tasks, count, 0);
         return;
     }
