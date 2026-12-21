@@ -1,4 +1,4 @@
-"""Named shared trait loans stay live through the last use of a local."""
+"""Named shared and exclusive trait loans stay live through the last use of a local."""
 from pathlib import Path
 import shutil
 import tempfile
@@ -87,14 +87,36 @@ fn main() {
 """)
         self.assertEqual(failed.exception.diagnostic.code, "E715", failed.exception.diagnostic)
 
-    def test_local_requires_direct_shared_constructor(self):
+    def test_local_requires_matching_direct_constructor(self):
         for body in ("mut item: ref dyn Read = dyn(Read, ref first)",
-                     "let item: mut dyn Read = dyn(Read, mut first)",
+                     "let item: mut dyn Read = dyn(Read, ref first)",
+                     "mut item: mut dyn Read = dyn(Read, mut first)",
                      "let item: ref dyn Read = dyn(Read, mut first)",
                      "let item: ref dyn Read = dyn(Read, ref first.value)",
                      BIND + "let another: ref dyn Read = item"):
             with self.subTest(body=body):
                 self.rejected(body, "E171")
+
+    def test_exclusive_local_blocks_reads_writes_and_competing_loans(self):
+        bind = "let item: mut dyn Add = dyn(Add, mut first) "
+        for body in ("print(first.value) bump(mut item)",
+                     "bump(mut item) write(mut first) Add.inc(mut item)",
+                     "let other: ref dyn Read = dyn(Read, ref first) bump(mut item) show(other)",
+                     "bump(dyn(Add, mut first)) bump(mut item)",
+                     "while true { bump(mut item) print(first.value) }",
+                     "defer bump(mut item) print(first.value)",
+                     "defer bump(mut item) defer write(mut first)"):
+            with self.subTest(body=body):
+                self.rejected(bind + body, "E172")
+        self.rejected("let prior = ref first " + bind + "bump(mut item) print(prior.value)", "E172")
+        self.rejected("let y = mut first let item: mut dyn Add = dyn(Add, mut y) print(y.value) bump(mut item)", "E172")
+
+    def test_exclusive_local_cannot_escape(self):
+        bind = "let item: mut dyn Add = dyn(Add, mut first) "
+        for body in ("let copied = item", "let alias = mut item", "return item",
+                     "print(item.env)", "invoke(fn [mut item]() { bump(mut item) })"):
+            with self.subTest(body=body):
+                self.rejected(bind + body, "E171")
 
     def test_cannot_escape_or_inspect(self):
         for body in ("let copied = item", "let alias = ref item", "let moved = move item",

@@ -28,6 +28,17 @@ class WasmWorkersCliTests(unittest.TestCase):
                               capture_output=True, text=True, timeout=60, env=env)
 
     @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_float_atomic_bit_patterns_and_single_winner(self):
+        fixture = ROOT / 'tests/pass/atomic-float.crk'
+        for backend in ('direct', 'clang'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                result = self.cli(folder, 'run-wasm-workers', fixture, '--wasm-backend', backend, '--workers', '2')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual((report['result'], report['submissions']), (0, 1))
+                self.assertGreater(report['threadId'], 0)
+
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
     def test_scoped_team_reuse_shutdown_and_host_refusal(self):
         fixture = ROOT / 'tests/fixtures/work-team.crk'
         with tempfile.TemporaryDirectory() as folder:

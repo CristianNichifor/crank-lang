@@ -64,3 +64,26 @@ test "each iteration releases its own view before the deferred write" {
     }
     assert_equal(c.value, 4)
 }
+
+test "reuse one exclusive view through forwarding and inherited reads" {
+    mut c = Counter { value: 4 }
+    let item: mut dyn Add = dyn(Add, mut c)
+    Add.inc(mut item)
+    assert_equal(Read.get(item), 5)
+    for i in 0..3 {
+        bump(mut item)
+    }
+    c.value += 1
+    assert_equal(c.value, 9)
+}
+
+test "deferred calls release exclusive views in execution order" {
+    mut c = Counter { value: 0 }
+    for i in 0..3 {
+        let item: mut dyn Add = dyn(Add, mut c)
+        defer bump(dyn(Add, mut c))
+        defer bump(mut item)
+        Add.inc(mut item)
+    }
+    assert_equal(c.value, 9)
+}

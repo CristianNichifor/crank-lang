@@ -62,9 +62,9 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   [Wasm profiler](tools/profiling/simd_pricing_probe/pricing.md) defaults
   to `simd-v2` and retains `simd-v1` for historical comparisons.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
-  `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
-  be bound to explicitly typed locals through their last use. Mutable
-  views remain call-scoped. Nightly supports inherited defaults,
+  `ref dyn Trait` and `mut dyn Trait` on all four backends. Both views can
+  be bound to [explicitly typed locals](tests/pass/dyn-local.crk) through
+  their last use. Nightly supports inherited defaults,
   [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
   with public scalar leaves as method arguments. Methods can also return
   independent plain records. The
@@ -84,9 +84,10 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
 - [Wasm workers](docs/reference/wasm-workers.md) run eligible groups with
   up to eight Node workers alongside the caller. Clang remains the default.
   Both accept granted file and stream groups, scalar floats and flat records.
-  Shared atomic cells remain integer-only. #268 adds Windows regular-file
-  reads to the Linux and macOS support in #267. Directory grants require
-  Linux or macOS.
+  Shared cells support integers, booleans and [floating-point bit patterns](tests/pass/atomic-float.crk).
+  Directory grants require a held directory on Linux or a trusted Node
+  adapter on macOS and Windows. [Guest TCP requests](docs/reference/wasm-workers.md#guest-tcp-requests)
+  support an exact dial or accept and ordered batches on both runners.
 - Hosted Linux, macOS and Windows builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
@@ -98,15 +99,19 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   `--parallel-io` schedules 2–32 independent reads, positioned reads,
   writes and syncs together. Since #267, native `--parallel-io` also
   schedules split TCP receive and send with independent files and compute.
+  On native builds, [independent socket grants](docs/reference/net.md)
+  can suspend a single read or write as well as an exact transfer. The
+  [macOS grant suite](https://github.com/CristianNichifor/crank-lang/actions/runs/50870688832/job/157016440630)
+  passed all nine cases on Darwin at `69a976c9`.
   The compiler reports eligible spawns in `crank effects`. Arbitrary
   blocking calls still occupy a thread.
 - [Scoped native teams](tools/checks/native_team/README.md) let C11 hosts on
   POSIX and Windows submit bounded batches to a Crank export, cancel
   unclaimed jobs and join in input order.
-- [Bounded channels](docs/reference/sync.md) support one to eight senders and one
-  receiver. Messages can be integers, booleans or a four-field `sync.Record`
-  of those types. Nightly adds fixed-width blocks of one scalar type.
-  Each sender owns a separate slot. The caller supplies capacity and storage.
+- [Bounded channels](docs/reference/sync.md) support one to eight senders
+  and one to eight receivers. Messages can be integers, floats, booleans,
+  a four-field `sync.Record` of those types or fixed-width blocks of one
+  scalar type. Each endpoint owns a separate lease. The caller supplies capacity and storage.
   A full or empty channel returns a checked error without blocking.
 - [TCP streams](tools/connected_stream/README.md) require explicit grants.
   Windows and POSIX support outbound connections, inherited connections and

@@ -105,6 +105,14 @@ multiplication by a constant. The checker normalizes each expression,
 then finds the least possible difference between the two endpoints over
 the full ranges of the integer types. For instance, `k + 1` is at most
 `k + width + 1` for unsigned `width`. A signed width could be negative.
+An `if` comparing two immutable integer names can also establish their
+order for the duration of each branch. Inside `if end <= start`, a call
+may borrow `mut data[0..end]` and `mut data[start..]` together. The
+`else` branch knows `start < end`, so it may split at `start + 1` and
+`end`. The same rule works for record fields. A new binding that shadows
+either name cannot use the original comparison. See the
+[guarded splits](../../tests/fixtures/guarded-subslices.crk).
+
 All arithmetic and slice checks still run in the written order. Even
 `n + 1 - n` can trap at the addition.
 

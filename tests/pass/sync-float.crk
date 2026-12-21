@@ -1,0 +1,27 @@
+import "core:sync"
+
+fn roundtrip() -> sync.Error!void {
+    mut heap = system_allocator()
+    let data = try sync.channel_of(f32, 1, mut heap)
+    let tx = try sync.sender(data)
+    let rx = try sync.receiver(data)
+    try sync.send(tx, f32_from_bits(2147483648))
+    assert_equal(f32_to_bits(try sync.receive(rx)), 2147483648)
+    let records = try sync.record_channel(u8, bool, f32, f64, 1, mut heap)
+    let out = try sync.record_sender(records)
+    let input = try sync.record_receiver(records)
+    let sample = sync.Record(u8, bool, f32, f64) { first: 1, second: true, third: 2.5, fourth: f64_from_bits(9221120237041090561) }
+    try sync.send_record(out, sample)
+    let read = try sync.receive_record(input)
+    assert_equal(read.third, 2.5)
+    assert_equal(f64_to_bits(read.fourth), 9221120237041090561)
+}
+
+fn main() -> i32 {
+    roundtrip() catch return 1
+    return 0
+}
+
+test "floating channels retain signed zeros and NaN payloads" {
+    try roundtrip()
+}

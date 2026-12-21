@@ -1,6 +1,6 @@
 # Bounded channels
 
-`core:sync` provides typed FIFOs with one receiver and one to eight senders.
+`core:sync` provides typed FIFOs with one to eight senders and one to eight receivers.
 Both single-sender and multi-sender rings support scalars, records and
 fixed-width blocks. Operations return immediately with a value, success or
 a typed error. They never wait for another task. The same calls work in
@@ -27,9 +27,9 @@ test "last message survives the sender" {
 ## Choosing the message type
 
 Use `sync.channel_of(T, capacity, mut allocator)` for a `sync.TypedChannel(T)`.
-The accepted scalar message types are `bool`, `usize`, and the signed and unsigned
+The accepted scalar message types are `bool`, `f32`, `f64`, `usize`, and the signed and unsigned
 8-, 16-, 32- and 64-bit integers. Each message occupies one atomic cell
-of its own width. This scalar constructor rejects floats, records, owners and
+of its own width. This scalar constructor rejects records, owners and
 other unsupported types at compile time. Sending a different type requires
 an explicit conversion.
 
@@ -94,6 +94,75 @@ The receiver scans at most eight leases before checking the ring.
 No operation waits for another endpoint. The [two-task example](../../tests/pass/sync-channel-multi.crk)
 retries a contested send after joining both producers.
 
+## Multiple receivers
+
+Use `sync.shared_channel(T, capacity, senders, receivers, mut allocator)`
+for a scalar work queue. Each item goes to exactly one successful reader.
+Both endpoint counts must be between one and eight. The queue holds one
+ring and two inline arrays of eight atomic lease words. Creating another
+endpoint never allocates a ring or copies buffered messages.
+
+```crk test
+import "core:sync"
+
+test "distribute work and retire a reader" {
+    mut heap = system_allocator()
+    let ch = try sync.shared_channel(u16, 2, 1, 2, mut heap)
+    let tx = try sync.shared_sender(ch, 0)
+    let first = try sync.shared_receiver(ch, 0)
+    let second = try sync.shared_receiver(ch, 1)
+    try sync.send_multi(tx, 17)
+    try sync.send_multi(tx, 25)
+    assert_equal(try sync.receive_shared(first), 17)
+    try sync.close_shared_receiver(first)
+    assert_equal(try sync.receive_shared(second), 25)
+}
+```
+
+`shared_sender` returns the existing `MultiSender(T)`. Claim each
+`SharedReceiver(T)` by zero-based index once. Unclaimed indices count
+as open. Claim and close unused indices on both sides. Closing or dropping
+the final receiver abandons the queue. Closing the final sender allows
+receivers to drain the queue before they observe `Closed`.
+
+A receive tries its own lease and the shared read gate once each.
+A contending reader gets `Busy` without removing an item. The
+[two-consumer example](../../tests/pass/sync-channel-shared.crk) retries
+after the join. The queue preserves FIFO order but makes no fairness
+promise about which reader wins.
+
+Two related constructors distribute whole messages to competing readers.
+They use the same zero-based claims, closure rules and independent gates
+as the scalar queue.
+
+| Payload | Create a queue | Claim a sender and receiver by index | Receive and close |
+| --- | --- | --- | --- |
+| [Record](../../tests/pass/sync-channel-shared-records.crk) | `shared_record_channel(A, B, C, D, capacity, senders, receivers, mut allocator)` | `shared_record_sender`, `shared_record_receiver` | `receive_shared_record`, `close_shared_record_receiver` |
+| [Block](../../tests/pass/sync-channel-shared-blocks.crk) | `shared_block_channel(T, width, capacity, senders, receivers, mut allocator)` | `shared_block_sender`, `shared_block_receiver` | `receive_shared_block`, `close_shared_block_receiver` |
+
+Use the same sender operations as for the multiple-producer queues below.
+A reader holds the read gate through the last field or cell. A failed
+block receive leaves the output untouched, including on `WrongWidth`.
+
+```crk test
+import "core:sync"
+
+test "distribute complete byte pairs" {
+    mut heap = system_allocator()
+    let ch = try sync.shared_block_channel(u8, 2, 2, 1, 2, mut heap)
+    let tx = try sync.shared_block_sender(ch, 0)
+    let first = try sync.shared_block_receiver(ch, 0)
+    let second = try sync.shared_block_receiver(ch, 1)
+    try sync.send_multi_block(tx, view("hi"))
+    try sync.send_multi_block(tx, view("ok"))
+    mut pair = [2]u8 { repeat 0 }
+    try sync.receive_shared_block(first, mut pair)
+    assert(pair[0] == 'h' and pair[1] == 'i')
+    try sync.receive_shared_block(second, mut pair)
+    assert(pair[0] == 'o' and pair[1] == 'k')
+}
+```
+
 ## Four-field records
 
 Use `sync.record_channel(A, B, C, D, capacity, mut allocator)` for a
@@ -101,7 +170,7 @@ Use `sync.record_channel(A, B, C, D, capacity, mut allocator)` for a
 selects one of the scalar types above. A message is a
 `sync.Record(A, B, C, D)` with fields `first`, `second`, `third` and `fourth`,
 in that order. The constructor rejects owners, capabilities, borrowed views,
-floats and nested records at compile time. Convert application records to
+and nested records at compile time. Convert application records to
 these four fields explicitly.
 
 ```crk test

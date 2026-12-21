@@ -65,7 +65,6 @@ class CachedEditTests(test_module_store.ModuleStoreTests):
     test_a_table_of_permissions_gives_the_verdict_of_the_whole_program = None
     test_a_unit_holds_no_body_of_another_module = None
     test_interfaces_are_those_of_the_whole_program = None
-    test_the_corpus_has_the_same_first_diagnostic = None
 
     def setUp(self):
         super().setUp()

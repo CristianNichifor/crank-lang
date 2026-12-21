@@ -41,6 +41,9 @@ def integer_case(bits, signed):
     add = [lane(x + y) for x, y in zip(a, b)]
     sub = [lane(x - y) for x, y in zip(a, b)]
     mul = [lane(x * y) for x, y in zip(a, b)]
+    def clamp(value):
+        return min(high - 1, max(-high, value)) if signed else min(modulus - 1, max(0, value))
+
     less = sum((x < y) << i for i, (x, y) in enumerate(zip(a, b)))
     flags = 0x55aa | 0xffff0000
     chosen = [x if flags & (1 << i) else y for i, (x, y) in enumerate(zip(a, b))]
@@ -57,6 +60,9 @@ fn check_{ty}() -> i32 {{
     if product != {vector(mul)} {{ return 2 }}
     if simd.wrapping_add(a, b) != {vector(add)} {{ return 3 }}
     if vi.wrapping_sub(a, b) != {vector(sub)} {{ return 4 }}
+    if vi.saturating_add(a, b) != {vector([clamp(x + y) for x, y in zip(a, b)])} {{ return 15 }}
+    if vi.saturating_sub(a, b) != {vector([clamp(x - y) for x, y in zip(a, b)])} {{ return 16 }}
+    if vi.saturating_mul(a, b) != {vector([clamp(x * y) for x, y in zip(a, b)])} {{ return 17 }}
     if mask.less(a, b).bits != {less} {{ return 5 }}
     if mask.equal(a, b).bits != {1 << (n-1)} {{ return 6 }}
     if mask.less_equal(a, b).bits != {less | (1 << (n-1))} {{ return 7 }}
@@ -112,6 +118,14 @@ fn check_{ty}() -> i32 {{
     let min_nan = vf.reduce_min(a)
     let max_nan = vf.reduce_max(a)
     if min_nan == min_nan or max_nan == max_nan {{ return 15 }}
+    let ones = simd.splat({ty}, {n}, 1.0)
+    let mul_nan = vf.reduce_mul(a)
+    let dot_nan = vf.dot(ones, a)
+    if mul_nan == mul_nan or dot_nan == dot_nan {{ return 16 }}
+    if {ty}_to_bits(vf.dot(negative, ones)) != {sign} {{ return 17 }}
+    if {ty}_to_bits(vf.reduce_mul(mixed)) != {sign} {{ return 18 }}
+    if vf.dot(pair, ones) != {expected} {{ return 19 }}
+    if vf.reduce_mul(simd.splat({ty}, {n}, 2.0)) != {2**n}.0 {{ return 20 }}
     return 0
 }}
 '''
@@ -188,6 +202,10 @@ class LaneParityTests(unittest.TestCase):
                         0x39: "i32x4.lt_s", 0x3a: "i32x4.lt_u", 0x3d: "i32x4.le_s", 0x3e: "i32x4.le_u",
                         0xd8: "i64x2.lt_s", 0xda: "i64x2.le_s",
                         0x43: "f32x4.lt", 0x45: "f32x4.le", 0x49: "f64x2.lt", 0x4b: "f64x2.le",
+                        0x6f: "i8x16.add_sat_s", 0x70: "i8x16.add_sat_u",
+                        0x72: "i8x16.sub_sat_s", 0x73: "i8x16.sub_sat_u",
+                        0x8f: "i16x8.add_sat_s", 0x90: "i16x8.add_sat_u",
+                        0x92: "i16x8.sub_sat_s", 0x93: "i16x8.sub_sat_u",
                         0x64: "i8x16.bitmask", 0x84: "i16x8.bitmask",
                         0xa4: "i32x4.bitmask", 0xc4: "i64x2.bitmask",
                         0x4e: "v128.and", 0x51: "v128.xor", 0x52: "v128.bitselect",
@@ -195,9 +213,9 @@ class LaneParityTests(unittest.TestCase):
                     self.assertEqual(seen - prices.keys(), additional.keys())
                     # The packed reductions pair arithmetic with shuffles in
                     # the same body, unlike element-wise arithmetic.
-                    for opcode in (0xe4, 0xe8, 0xe9):
+                    for opcode in (0xe4, 0xe6, 0xe8, 0xe9):
                         self.assertTrue(any(body[0x0d] >= 2 and opcode in body for body in bodies))
-                    for opcode in (0xf0, 0xf4, 0xf5):
+                    for opcode in (0xf0, 0xf2, 0xf4, 0xf5):
                         self.assertTrue(any(body[0x0d] == 1 and opcode in body for body in bodies))
                     names = {prices[op][0] for op in seen - additional.keys()}
                     required = {'v128.load32_splat', 'v128.load', 'v128.store', 'v128.any_true', 'v128.const'}
@@ -208,7 +226,7 @@ class LaneParityTests(unittest.TestCase):
                             if shape != 'i8x16':
                                 required.add(shape + '.mul')
                         else:
-                            required.update(f'{shape}.{op}' for op in ('add', 'min', 'max'))
+                            required.update(f'{shape}.{op}' for op in ('add', 'mul', 'min', 'max'))
                         if shape in ('i8x16', 'i16x8'):
                             required.update((shape + '.extract_lane_s', shape + '.extract_lane_u'))
                         else:

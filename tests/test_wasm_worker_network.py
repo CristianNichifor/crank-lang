@@ -47,6 +47,56 @@ def worker_host(cmd, *, cwd=None, env=None):
 
 @unittest.skipUnless(NODE and sys.platform in ('linux', 'darwin', 'win32'), 'requires a supported Node host')
 class WasmWorkerNetworkTests(unittest.TestCase):
+    def test_batch_cannot_use_preconnected_grant(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), ExitStack() as stack:
+                server, peer = bound(stack)
+                server.listen(1)
+                cmd = command(backend, peer, '--network', source=SOURCE.with_name('wasm-worker-batch.crk'))
+                result = subprocess.run(cmd, capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'net.batch requires a batch grant', result.stderr)
+                server.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    server.accept()
+
+    def test_batch_moves_data_between_two_ordered_grants(self):
+        for backend in BACKENDS:
+            for mismatch in (False, True):
+                with self.subTest(backend=backend, mismatch=mismatch), ExitStack() as stack:
+                    first, a = bound(stack)
+                    second, b = bound(stack)
+                    for sock in (first, second):
+                        sock.listen(1)
+                        sock.settimeout(35)
+                    source = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'batch.crk'
+                    fixture = SOURCE.with_name('wasm-worker-batch.crk').read_text()
+                    source.write_text(fixture.replace('127.0.0.1:8001', a).replace(
+                        '127.0.0.1:8002', a if mismatch else b))
+                    cmd = [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
+                           '--workers', '2', '--network', '--guest-dial', '--peer', a,
+                           '--also-peer', b, '--timeout', '15']
+                    with worker_host(cmd) as host:
+                        with first.accept()[0] as client:
+                            client.settimeout(15)
+                            client.sendall(b'\x00\xff')
+                            self.assertEqual(client.recv(1), b'')
+                        if not mismatch:
+                            with second.accept()[0] as client:
+                                client.settimeout(15)
+                                self.assertEqual(receive(client, 2), b'\x01\xfe')
+                                self.assertEqual(client.recv(1), b'')
+                        out, err = host.communicate(timeout=15)
+                        if mismatch:
+                            self.assertNotEqual(host.returncode, 0)
+                            self.assertIn(b'differs from next grant', err)
+                        else:
+                            self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    for sock in (first, second):
+                        sock.setblocking(False)
+                        with self.assertRaises(BlockingIOError):
+                            sock.accept()
+
     def test_deadline_reports_prefix_and_preserves_connection_and_sibling(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
@@ -199,7 +249,7 @@ syncBuiltinESMExports();
 
     def test_missing_explicit_grants_do_not_reach_peer(self):
         for backend in BACKENDS:
-            for grants, message in [((), b'preconnected --network grant'),
+            for grants, message in [((), b'explicit --network grant'),
                                     (('--network', '--clock'), b'files'),
                                     (('--network', '--read-file', 'payload'), b'forbidden effects: clock')]:
                 with self.subTest(backend=backend, grants=grants), ExitStack() as stack:

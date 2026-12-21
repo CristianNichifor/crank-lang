@@ -1,9 +1,10 @@
 # Reviewing Wasm SIMD prices
 
 The [instruction profiler](../wasm_instruction_profile.py) defaults to
-`simd-v2`, which prices 100 standard SIMD128 instructions. It carries forward
+`simd-v2`, which prices 108 standard SIMD128 instructions. It carries forward
 the original 74 prices and adds one unit each for 18 packed less-than and
-less-or-equal comparisons, four integer bitmasks, and `v128.and`, `v128.or`,
+less-or-equal comparisons, four integer bitmasks, eight saturating
+add and subtract operations on 8- and 16-bit lanes, and `v128.and`, `v128.or`,
 `v128.xor` and `v128.bitselect`. These operations each count as one guest
 instruction, as do the existing packed arithmetic operations. Scalar prices
 are unchanged. Unpriced instructions are rejected even in unreachable code.

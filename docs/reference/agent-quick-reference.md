@@ -233,8 +233,9 @@ from the fields; you never write `impl` for them (E238). After
 
 ## Borrowed trait views
 
-A shared trait view can live in an explicitly typed local through its
-last use. An exclusive view lasts for one synchronous call. Use qualified
+Both shared and exclusive trait views can live in explicitly typed locals
+through their last use. Only the exclusive view can access its receiver
+during the loan. Use qualified
 method calls and pass a named record. See [borrowed dispatch](borrowed-dispatch.md).
 
 ```crk test

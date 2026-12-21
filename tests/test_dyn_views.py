@@ -113,12 +113,23 @@ fn consume(s: ref dyn Use) {} fn main() {}""", "E228")
                       "trait Use { fn read(self: ref Self, a: Batch, b: Batch) } "
                       "fn consume(s: ref dyn Use) {} fn main() {}", "E228")
 
-    def test_record_siblings_of_exclusive_borrows_are_still_forbidden(self):
-        self.rejected("""type Cell { x: i32 }
+    def test_record_siblings_require_independent_named_copies_in_either_order(self):
+        for first in (True, False):
+            params = "s: mut dyn Set, n: Cell" if first else "n: Cell, s: mut dyn Set"
+            source = """type Cell { x: i32 }
 trait Set { fn write(self: mut Self, n: Cell) }
 impl Set for Cell { fn write(self: mut Self, n: Cell) { self = n } }
-fn set(s: mut dyn Set, n: Cell) { Set.write(mut s, n) }
-fn main() { mut x = Cell { x: 1 } set(dyn(Set, mut x), x) }""", "E171")
+fn set(""" + params + """) { Set.write(mut s, n) }
+fn main() { mut x = Cell { x: 1 } """
+            for prefix, value, code in (("let y = x", "y", None), ("", "x", "E171"),
+                                        ("let y = mut x", "y", "E172"), ("", "Cell { x: 0 }", "E171")):
+                args = ["dyn(Set, mut x)", value]
+                with self.subTest(first=first, value=value, prefix=prefix):
+                    case = source + prefix + " set(" + ", ".join(args if first else args[::-1]) + ") }"
+                    if code:
+                        self.rejected(case, code)
+                    else:
+                        self.compile(case)
 
     def test_imported_record_slot_preserves_field_order_and_scalar_abi(self):
         library = """pub type Pair { z: i32, a: i32 }

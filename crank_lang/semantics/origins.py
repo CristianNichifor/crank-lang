@@ -280,10 +280,13 @@ class Origins:
         # A writable descriptor redirected onto storage while an alias or mutable
         # iteration held it keeps that storage exclusive for as long as it is live,
         # after the granting scope ends. Only the descriptor itself may reach it.
+        # A local mut dyn descriptor also holds an exclusive loan through its last use.
         holder = self.place_identity(node)
         for identity, backing in self.locks.items():
             if (identity != holder and identity in self.live and identity in self.active
                     and roots & backing):
+                if self.info[identity]["type"].name.startswith("mutdyn$"):
+                    self.fail("E172", "Access overlaps a live exclusive trait view", node)
                 self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
 
     def check_iteration_access(self, roots, node):
@@ -1107,6 +1110,10 @@ class Origins:
                     self.bind_alias(node, roots)
                 elif node.attrs["resolved"].name == "slice" or borrowed_type(node.attrs["resolved"]) or "dyn_trait" in node.attrs:
                     self.bind_origins(node, roots)
+                    if node.attrs.get("dyn_mut"):
+                        # The maker has checked the initial exclusive lend. Keep it
+                        # live until the last use, including deferred method calls.
+                        self.locks[node.attrs["binding"]] = roots
                     # A mut result pins its argument as a view record with a mut view field does.
                     if node.attrs.get("mut_result"):
                         self.view_records.add(node.attrs["binding"])

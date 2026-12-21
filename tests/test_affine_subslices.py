@@ -50,6 +50,39 @@ class AffineSubsliceTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(run.stdout.count('6/6 tests passed'), 4, run.stdout)
 
+    def test_guarded_splits_and_traps_across_backends(self):
+        fixture = FIXTURE.with_name("guarded-subslices.crk")
+        run = subprocess.run([sys.executable, ROOT / "crank", "test", fixture, "--backend", "all"],
+                             cwd=ROOT, capture_output=True, text=True, timeout=300)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.count("3/3 tests passed"), 4, run.stdout)
+
+    def test_guard_order_is_local_to_the_edge_and_bindings(self):
+        header = "fn split(data: mut []u8, end: usize, start: usize) { "
+        call = "stamp(mut data[0..end], mut data[start..])"
+        for body in (
+            "if end > start { CALL }",
+            "if end <= start {} else { CALL }",
+            "if end <= start { print(end) } CALL",
+            "if end <= start { let end: usize = 5 CALL }",
+            "if end <= start { let start: usize = 0 CALL }",
+            "if end <= start { stamp(mut data[0..end + 1], mut data[start..]) }",
+            "if end < start { stamp(mut data[0..end + 2], mut data[start..]) }",
+            "mut cursor = end if cursor <= start { cursor += 1 stamp(mut data[0..cursor], mut data[start..]) }",
+        ):
+            with self.subTest(body=body):
+                self.rejected(header + body.replace("CALL", call) + " }", "E112")
+        self.rejected(header + "if end <= start { let pair = Parts { head: data[0..end + 1], tail: data[start..] } } }", "E172")
+
+    def test_ordered_affine_proofs_never_accept_overlap(self):
+        domain = range(-2, 3)
+        for a, b, delta, gap in product(range(-2, 3), range(-2, 3), range(-2, 3), (0, 1)):
+            bounds = {"x": (-2, 2), "y": (-2, 2)}
+            low = SliceBound(Affine(delta, (("x", a),)), bounds)
+            high = SliceBound(Affine(0, (("y", b),)), bounds)
+            if bound_at_most(low, high, [("x", "y", gap)]):
+                self.assertTrue(all(delta + a * x <= b * y for x, y in product(domain, repeat=2) if x + gap <= y))
+
     def test_calls_and_fields_require_a_proof_for_the_entire_range(self):
         for end, start in (
             ('k + k + 1', '2 * k'),               # one byte overlaps

@@ -1,0 +1,79 @@
+// expect: 42
+import "core:sync"
+
+type Reader = sync.SharedBlockReceiver(i32)
+error Error { include sync.BlockError, include task.Error }
+
+fn read(rx: ref Reader) -> Error!i32 {
+    mut block = [3]i32 { repeat 99 }
+    sync.receive_shared_block(rx, mut block) catch |why| {
+        assert(block[0] == 99 and block[1] == 99 and block[2] == 99)
+        if why == sync.BlockError.Busy { return 0 }
+        fail why
+    }
+    assert_equal(block[1], -block[0])
+    assert_equal(block[2], block[0] + 1)
+    return block[0]
+}
+
+fn exercise(executor: task.Executor) -> Error!i32 {
+    mut heap = system_allocator()
+    let ch = try sync.shared_block_channel(i32, 3, 2, 2, 2, mut heap)
+    let tx = try sync.shared_block_sender(ch, 0)
+    let other = try sync.shared_block_sender(ch, 1)
+    let first = try sync.shared_block_receiver(ch, 0)
+    let second = try sync.shared_block_receiver(ch, 1)
+    let left = [3]i32 { 17, -17, 18 }
+    let right = [3]i32 { 25, -25, 26 }
+    mut total: i32 = 0
+    for i in 0..8 {
+        try sync.send_multi_block(tx, view(left))
+        try sync.send_multi_block(other, view(right))
+        mut x = 0
+        mut y = 0
+        try task_scope group = task.scope(executor, task.Policy.join_all) {
+            let a = try spawn group, read(first)
+            let b = try spawn group, read(second)
+            x = try task.join(move a)
+            y = try task.join(move b)
+        }
+        assert(x != 0 or y != 0)
+        if x == 0 { x = try read(first) }
+        if y == 0 { y = try read(second) }
+        assert((x == 17 and y == 25) or (x == 25 and y == 17))
+        total = x + y
+    }
+    return total
+}
+
+fn main(host: Host) -> Error!void { print(try exercise(task.parallel(host))) }
+
+test "two block readers consume complete mixed messages over wraparound" {
+    assert_equal(try exercise(task.sequential()), 42)
+}
+
+fn refused(result: sync.BlockError!void, expected: sync.BlockError) -> bool {
+    result catch |why| { return why == expected }
+    return false
+}
+
+fn retire(rx: sync.SharedBlockReceiver(u8)) {}
+
+test "wrong width leaves the message queued and final reader cleanup abandons it" {
+    mut heap = system_allocator()
+    let ch = try sync.shared_block_channel(u8, 2, 1, 1, 2, mut heap)
+    let tx = try sync.shared_block_sender(ch, 0)
+    let a = try sync.shared_block_receiver(ch, 0)
+    let b = try sync.shared_block_receiver(ch, 1)
+    try sync.send_multi_block(tx, view("hi"))
+    mut short = [1]u8 { 9 }
+    assert(refused(sync.receive_shared_block(a, mut short), sync.BlockError.WrongWidth))
+    assert_equal(short[0], 9)
+    try sync.close_shared_block_receiver(a)
+    mut out = [2]u8 { repeat 0 }
+    try sync.receive_shared_block(b, mut out)
+    assert(out[0] == 'h' and out[1] == 'i')
+    try sync.send_multi_block(tx, view("ok"))
+    retire(move b)
+    assert(refused(sync.send_multi_block(tx, view("no")), sync.BlockError.Closed))
+}

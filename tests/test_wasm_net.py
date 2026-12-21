@@ -44,9 +44,21 @@ class WasmNetworkTests(unittest.TestCase):
         with self.assertRaises(BlockingIOError):
             server.accept()
 
+    def enable_workers(self, argv):
+        # Exercise the same socket negotiation after a real pool submission.
+        helper = ECHO.with_name('wasm-worker-batch.crk').read_text().split('fn main(')[0]
+        source = self.path.read_text().replace('        print(error_name(why))', '')
+        setup = """    mut probe = [2]u8 { 0, 1 }
+    transform(task.parallel(system), mut probe) catch return 91
+    if probe[0] != 1 or probe[1] != 0 { return 92 }
+"""
+        self.path.write_text(source.replace('fn main(', helper[helper.index('fn toggle('):] + 'fn main(')
+                             .replace('-> i32 {\n', '-> i32 {\n' + setup))
+        argv.extend(['--workers', '2'])
+
     def test_connect_and_guest_dial_binary_half_close(self):
-        for backend, dial in product(BACKENDS, (False, True)):
-            with self.subTest(backend=backend, dial=dial), ExitStack() as stack:
+        for backend, (dial, workers) in product(BACKENDS, ((False, False), (True, False), (True, True))):
+            with self.subTest(backend=backend, dial=dial, workers=workers), ExitStack() as stack:
                 server, peer = bound(stack)
                 server.listen(1)
                 if dial:
@@ -56,6 +68,8 @@ class WasmNetworkTests(unittest.TestCase):
                 else:
                     argv = command(ECHO, backend, peer, '--network', '--connect', peer)
                     expected = b'ready\n\0\xff\r\ndone\n'
+                if workers:
+                    self.enable_workers(argv)
                 with ThreadPoolExecutor(1) as pool:
                     reply = pool.submit(echo, server)
                     result = launch(argv)
@@ -63,8 +77,8 @@ class WasmNetworkTests(unittest.TestCase):
                     self.assertEqual(reply.result(), expected)
 
     def test_guest_listen_once_and_ordered_batch(self):
-        for backend, batch in product(BACKENDS, (False, True)):
-            with self.subTest(backend=backend, batch=batch), ExitStack() as stack:
+        for backend, batch, workers in product(BACKENDS, (False, True), (False, True)):
+            with self.subTest(backend=backend, batch=batch, workers=workers), ExitStack() as stack:
                 reserve, local = bound(stack)
                 address = reserve.getsockname()
                 first, peer = bound(stack)
@@ -75,6 +89,9 @@ class WasmNetworkTests(unittest.TestCase):
                     argv.extend(['--also-peer', other, '--clock'])
                 else:
                     guest(self.path, peer, local)
+
+                if workers:
+                    self.enable_workers(argv)
 
                 def connect():
                     first.connect(address)
