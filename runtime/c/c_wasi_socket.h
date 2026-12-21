@@ -48,3 +48,14 @@ static int uni_net_close(int handle) {
     uni_socket_active = 0;
     return uni_socket_close(UNI_SOCKET_FD) ? -1 : 0;
 }
+
+/* The blocking Preview 1 socket grant cannot bound a live wait. */
+static int uni_net_read_cancel(uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+    if (cancel >= 5 && (cancel & 1)) return -1;
+    return uni_net_read(data, len);
+}
+
+static int uni_net_write_cancel(const uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+    if (cancel >= 5 && (cancel & 1)) return -1;
+    return uni_net_write(data, len);
+}

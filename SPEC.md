@@ -1878,8 +1878,14 @@ native builds are **P001**.
   They return `net.TransferError!void`, including `net.Error` and
   `task.Error`. They reset the counter on entry, check the token immediately
   before each nonempty transfer and keep the count of completed bytes on
-  cancellation or deadline expiry. They do not interrupt a host call or
-  check the token after the final transfer.
+  cancellation or deadline expiry. A live monotonic token also bounds
+  each wait on the guest channel by the original absolute deadline.
+  A completed transfer counts even if the deadline passes during the
+  operation. There is no check after the final transfer. An adapter
+  unable to bound the wait reports `ReadFailed` or `WriteFailed`
+  before attempting the transfer. See [network deadlines](docs/reference/net.md#cancellation-and-deadlines)
+  for host coverage. A copied token cannot observe a later cancellation
+  request in a different task.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores

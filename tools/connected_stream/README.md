@@ -66,6 +66,12 @@ connection. Ordinary execution without a grant returns `NotGranted` from
 `net.take`. The launcher rejects network programs without `--network`
 and rejects `--network` for programs without a network effect.
 
+Add `--clock` with `--network` to grant the guest the clock effect,
+including clock reads and sleep. This lets a guest set a monotonic
+[task deadline](../../docs/reference/net.md#cancellation-and-deadlines)
+on an exact socket transfer. A project with a permissions table must
+also allow `clock`. The launcher keeps its separate session timeout.
+
 ## Several connections in one guest
 
 On POSIX and Windows, all four backends can keep one program running
@@ -526,7 +532,7 @@ the connection. It does not schedule guest I/O on worker threads.
   nonzero decimal port without leading zeroes. Unspecified addresses,
   IPv4-mapped IPv6 addresses and zone identifiers are refused.
 - Supply trusted Crank source. The tool checks reachable host effects and
-  permits input, output and the explicit network and scratch grants when requested.
+  permits input, output and the explicit network, clock and scratch grants when requested.
   It also rejects native-only features. This check does not sandbox
   arbitrary code.
 - In the default relay mode, use `io.read` and `io.write_stream`.

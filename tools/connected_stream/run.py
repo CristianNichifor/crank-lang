@@ -511,7 +511,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None, *, parent=
             yield accepted
 
 
-def program(path, target, network=False, scratch=False):
+def program(path, target, network=False, scratch=False, clock=False):
     _, checker, diagnostics, _ = compile_path(path, target=target)
     if diagnostics:
         raise ValueError(f'{diagnostics[0].code}: {diagnostics[0].message}')
@@ -527,6 +527,8 @@ def program(path, target, network=False, scratch=False):
     if not network and 'network' in used:
         raise PermissionError('core:net requires an explicit --network grant')
     denied = used - {'input', 'output', 'network'}
+    if clock and network:
+        denied.discard('clock')
     if scratch:
         denied.discard('files')
     if denied or typed.source_native_only_token is not None:
@@ -535,14 +537,16 @@ def program(path, target, network=False, scratch=False):
     return typed
 
 
-def command(path, backend, folder, pipes=None, request=False, scratch=False):
+def command(path, backend, folder, pipes=None, request=False, scratch=False, clock=False):
     if backend == 'interpreter':
         mode = ['--batch'] if request == 2 else ['--request'] if request else []
         if scratch:
             mode.append('--scratch-files')
+        if clock:
+            mode.append('--clock')
         return [sys.executable, '-I', HERE / 'interpret.py', path, *mode, *map(str, pipes or ())]
     target = 'native' if backend == 'native' else 'wasm'
-    typed = program(path, target, pipes is not None, scratch)
+    typed = program(path, target, pipes is not None, scratch, clock)
     if backend == 'direct-wasm':
         from crank_lang.backends.direct_wasm.direct_wasm import build
         build(typed, folder)
@@ -556,6 +560,8 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False):
     argv = ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
     if pipes is not None:
         argv.extend(['--network', str(int(request)), *map(str, pipes)])
+    if clock:
+        argv.append('--clock')
     if scratch:
         argv.append((ROOT / 'runtime/js/wasm-node-files.mjs').as_uri())
     return argv
@@ -891,8 +897,9 @@ def prepare_session(args, path, session, request):
     # Reject a missing grant or forbidden effect before initiating
     # an outbound connection or relaying any inherited peer bytes.
     scratch = getattr(args, 'scratch_files', False)
+    clock = getattr(args, 'clock', False)
     if args.backend == 'interpreter':
-        program(path, 'native', args.network, scratch)
+        program(path, 'native', args.network, scratch, clock)
     tmp = session.enter_context(guest_directory())
     # Node on Windows cannot use inherited raw HANDLE values as file descriptors.
     # Give the network adapter exclusive use of the child's two private stdio
@@ -904,7 +911,12 @@ def prepare_session(args, path, session, request):
         else:
             pipes = NetworkPipes(session, overlapped=os.name == 'nt' and args.poll_peers)
             handles = pipes.handles
-    argv = command(path, args.backend, Path(tmp), handles, request, scratch)
+            if clock and os.name == 'posix' and args.backend in ('wasm', 'direct-wasm'):
+                # Node must be able to retry a short pipe transfer without
+                # entering an unbounded synchronous read or write.
+                for fd in handles:
+                    os.set_blocking(fd, False)
+    argv = command(path, args.backend, Path(tmp), handles, request, scratch, clock)
     # Never make the compiler outputs accessible via the guest directory token.
     cwd = tmp
     if scratch:
@@ -1080,6 +1092,8 @@ def main():
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
                         help='grant a fresh temporary working directory per session (Linux)')
+    parser.add_argument('--clock', action='store_true',
+                        help='grant guest clock access for network deadlines (requires --network)')
     parser.add_argument('--network', action='store_true',
                         help='grant core:net a dedicated connection instead of relaying stdio')
     parser.add_argument('--peer', required=True, help='exact IPv4:port or [IPv6]:port')
@@ -1109,6 +1123,8 @@ def main():
             parser.error(str(exc))
     elif args.name_record:
         parser.error('--name-record requires --connect-name')
+    if args.clock and not args.network:
+        parser.error('--clock requires --network')
     if args.scratch_files and (not sys.platform.startswith('linux') or not Path('/proc/self/fd').is_dir()):
         parser.error('--scratch-files requires Linux with /proc/self/fd')
     if os.name == 'nt':

@@ -2377,15 +2377,16 @@ class CBackend(NativeBoundsFacts):
             into=self.expr(args[1].children[0])
             return self.temporary(ty, f"uni_file_read_some({self.expr(args[0])},{into}.data,{self.length(into,self.ty(args[1].children[0]))})")
         if name == "host_process_close": name = "host_file_close"
-        if name in {"host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
+        if name in {"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close"}:
             self.uses_network = self._body_uses_network = True
             if name == "host_net_take":
                 return self.temporary(ty, "uni_net_take()")
             if name == "host_net_close":
                 return self.temporary(ty, f"uni_net_close({self.expr(args[0])})")
-            data = args[0].children[0] if name == "host_net_read" else args[0]
+            data = args[0].children[0] if name in {"host_net_read", "host_net_read_cancel"} else args[0]
             value = self.expr(data)
-            return self.temporary(ty, f"uni_{name[5:]}({value}.data,{self.length(value, self.ty(data))})")
+            cancel = f",{self.expr(args[1])}" if len(args) == 2 else ""
+            return self.temporary(ty, f"uni_{name[5:]}({value}.data,{self.length(value, self.ty(data))}{cancel})")
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
@@ -4063,7 +4064,8 @@ class CBackend(NativeBoundsFacts):
                 mode = int(self.wasi_socket == "requests")
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
             else:
-                header += "\n" + self.runtime_text("c_network_runtime.h")
+                network = self.runtime_text("c_network_runtime.h")
+                header += "\n" + network.replace('#include "c_network_windows.h"', self.runtime_text("c_network_windows.h"))
         if getattr(self, "uses_files", False):
             # -std=c11 hides openat, fsync and O_NOFOLLOW unless this precedes the first include.
             header = "#define _DEFAULT_SOURCE 1\n" + header

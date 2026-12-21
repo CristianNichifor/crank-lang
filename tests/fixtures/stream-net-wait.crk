@@ -1,0 +1,32 @@
+import "core:host"
+import "core:net"
+
+fn bounded(conn: mut net.Connection, clock: time.Clock, frame: mut []u8, got: mut usize) -> net.TransferError!void {
+    try task_scope group = task.scope(task.sequential(), task.Policy.join_all) {
+        let cancel = task.cancel_token(group)
+        time.cancel_after(group, clock, time.from_millis(500))
+        let read = try spawn group, net.read_exact_cancellable(mut conn, mut frame, mut got, cancel)
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    let clock = time.monotonic(system)
+    mut conn = net.take(move system) catch return 1
+    defer net.discard(move conn)
+    mut frame = [4]u8 { repeat 255 }
+    mut got: usize = 0
+    mut sent: usize = 0
+    // Wait for the peer before starting the deadline.
+    net.read_exact(mut conn, mut frame[0..1], mut got) catch return 2
+    bounded(mut conn, clock, mut frame, mut got) catch |why| {
+        if why != net.TransferError.DeadlineExceeded { return 3 }
+        if got != 2 or frame[2] != 255 { return 4 }
+        net.write_all(mut conn, frame[0..got], mut sent) catch return 5
+        // Resume on the same connection. No timed-out operation may
+        // race this untimed read for the remainder of the frame.
+        net.read_exact(mut conn, mut frame[2..], mut got) catch return 6
+        net.write_all(mut conn, view(frame), mut sent) catch return 7
+        return 0
+    }
+    return 8
+}

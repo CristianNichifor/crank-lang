@@ -41,11 +41,13 @@ def receive(sock, size):
 
 
 def launch(stream, peer, backend, source=run.HERE / 'reply.crk', timeout=20, accept_local=None,
-           request_bytes=None, network=False):
+           request_bytes=None, network=False, clock=False):
     fd = stream.fileno()
     cmd = [sys.executable, HOST, source, '--peer', peer, '--backend', backend, '--timeout', str(timeout)]
     if network:
         cmd.append('--network')
+    if clock:
+        cmd.append('--clock')
     if request_bytes is not None:
         cmd.extend(['--request-bytes', str(request_bytes)])
     if accept_local is not None:

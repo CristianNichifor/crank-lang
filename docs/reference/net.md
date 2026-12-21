@@ -106,7 +106,7 @@ host waits for the peer. The caller must still consume the connection with
 [four-byte echo fixture](../../tests/fixtures/stream-net-exact.crk) for an
 example that closes the connection after either success or failure.
 
-## Cancellation between transfers
+## Cancellation and deadlines
 
 Pass a `task.Cancel` as the last argument to either helper.
 
@@ -120,10 +120,26 @@ Both return `net.TransferError!void`, which includes `net.Error` and
 before every nonempty host transfer. A cancelled token or expired deadline
 prevents the next call. An empty slice succeeds even with a cancelled token.
 
-A blocked call can still finish after a deadline. Its result stands if
-it completes the frame or reports an error. For a short transfer, the
-next check observes the deadline and leaves the completed prefix intact.
-Use the launcher's timeout to bound a stalled session.
+With `--network --clock`, arm a scope with
+`time.cancel_after(group, clock, duration)` using a monotonic clock
+obtained before moving the host. A live deadline bounds waits for pipe
+input or space, even if the peer stalls after a short transfer. Each
+retry uses the original deadline. `DeadlineExceeded` leaves the connection
+open and the count valid. A completed transfer still counts if the clock
+passes the deadline during the call. A copied token cannot observe a
+later `task.request_cancel` in another task.
+
+| Launcher or adapter | Live monotonic deadline |
+| --- | --- |
+| POSIX `crank-stream` | All four engines bound the wait. |
+| Windows `crank-stream` | Native and interpreter bound the wait. Hosted Wasm returns `ReadFailed` or `WriteFailed` before transfer. |
+| WASI Preview 1 socket | Returns `ReadFailed` or `WriteFailed` before transfer. |
+
+See the [stalled frame fixture](../../tests/fixtures/stream-net-wait.crk)
+for a timed read followed by a retry on the same stream. The wait covers
+the guest channel. Bytes accepted by that channel may still be in the
+relay when the deadline expires. Keep the launcher's session timeout for
+connection setup, relay shutdown and operations without a live deadline.
 
 The [mixed task fixture](../../tests/fixtures/stream-net-tasks.crk) uses
 `--network --scratch-files` on Linux. In a sequential `fail_fast` scope,

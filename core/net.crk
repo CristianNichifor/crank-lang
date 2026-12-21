@@ -111,14 +111,16 @@ export fn write_all(connection: mut Connection, data: []u8, sent: mut usize) -> 
 
 pub error TransferError { include Error, include task.Error }
 
-/// Check cancellation before each host read. A blocked read runs to completion.
+/// Check cancellation before each host read. Pass a live deadline to the host.
 export fn read_exact_cancellable(connection: mut Connection, into: mut []u8, received: mut usize, cancel: task.Cancel) -> TransferError!void {
     received = 0
     while received < into.len {
         try task.check(cancel)
-        let n = try read(mut connection, mut into[received..])
+        let n = host_net_read_cancel(mut into[received..], cancel)
+        if n == -2 { fail TransferError.DeadlineExceeded }
+        if n < 0 { fail TransferError.ReadFailed }
         if n == 0 { fail TransferError.UnexpectedEof }
-        received += n
+        received += n as usize
     }
 }
 
@@ -127,8 +129,10 @@ export fn write_all_cancellable(connection: mut Connection, data: []u8, sent: mu
     sent = 0
     while sent < data.len {
         try task.check(cancel)
-        let n = try write(mut connection, data[sent..])
-        sent += n
+        let n = host_net_write_cancel(data[sent..], cancel)
+        if n == -2 { fail TransferError.DeadlineExceeded }
+        if n <= 0 { fail TransferError.WriteFailed }
+        sent += n as usize
     }
 }
 
