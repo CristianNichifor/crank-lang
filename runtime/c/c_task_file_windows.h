@@ -6,9 +6,18 @@
 #define UNI_TASK_FILE_LIMIT 2
 #endif
 
+#ifdef _MSC_VER
+/* Network-only groups include the identity guard without the file runtime.
+   Keep invalid descriptor handling local to this thread and lookup. */
+static void uni_task_invalid_parameter(const wchar_t *expression, const wchar_t *function,
+                                       const wchar_t *file, unsigned line, uintptr_t reserved) {
+    (void)expression; (void)function; (void)file; (void)line; (void)reserved;
+}
+#endif
+
 static inline int uni_task_win_disk_id(int file, FILE_ID_INFO *identity) {
 #ifdef _MSC_VER
-    _invalid_parameter_handler previous = _set_thread_local_invalid_parameter_handler(uni_kind_invalid_parameter);
+    _invalid_parameter_handler previous = _set_thread_local_invalid_parameter_handler(uni_task_invalid_parameter);
 #endif
     intptr_t raw = _get_osfhandle(file);
 #ifdef _MSC_VER
