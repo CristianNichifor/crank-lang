@@ -1,0 +1,16 @@
+type Cursor { pos: usize }
+
+fn probe(state: Cursor) -> u8 {
+    let a = [3]u8 { 1, 2, 3 }
+    if state.pos < 3 { return a[state.pos] }
+    return 0
+}
+
+fn main() {
+    print(probe(Cursor { pos: 1 }), probe(Cursor { pos: 3 }))
+}
+
+test "record field indexes a fixed array only inside the guard" {
+    assert_equal(probe(Cursor { pos: 1 }), 2)
+    assert_equal(probe(Cursor { pos: 3 }), 0)
+}

@@ -126,3 +126,73 @@ def valid_offset(item, key, amount):
         else:
             found = True
     return found and amount == 0
+
+
+def _limit(fact):
+    """Exclusive upper endpoint of a literal bound, including MAX + 1."""
+    tag = fact[0]
+    if (type(tag) is tuple and len(tag) == 2 and tag[0] == "limit"
+            and type(tag[1]) is int and 0 < tag[1] <= _MAX + 1
+            and len(fact) == 3 and type(fact[2]) is int and fact[2] == 0):
+        return tag[1]
+    return None
+
+
+def _literal(item):
+    return (_node(item) and item.kind == "literal" and not item.children
+            and type(item.value) is int and 0 <= item.value <= _MAX)
+
+
+def valid_array_index(index, size, proven, address_taken):
+    """Reconstruct the maximum addressable element from the original access."""
+    if type(size) is not int or not 0 < size <= _MAX:
+        return False
+    if _literal(index):
+        return index.value <= size - 1
+    if not _typed(index, _USIZE):
+        return False
+    base, extra = index, 0
+    if index.kind == "binary":
+        if index.value != "+" or len(index.children) != 2:
+            return False
+        base, delta = index.children
+        if not (_typed(delta, _USIZE) and _literal(delta) and _typed(base, _USIZE)):
+            return False
+        extra = delta.value
+    for fact in proven:
+        limit = _limit(fact)
+        if limit is None or not _matches_index(base, fact[1]):
+            continue
+        owner = fact[1] if base.kind == "name" else fact[1][0]
+        if owner not in address_taken and limit - 1 <= size - 1 - extra:
+            return True
+    return False
+
+
+def valid_step(statement, proven, volatile_view):
+    """Recompute the largest possible result of a proposed unchecked +=.
+
+    Fact liveness is supplied by the emitter. A sum fact has a second
+    nonnegative index, so dropping it gives a conservative upper bound.
+    """
+    if not (_node(statement) and statement.kind == "assign" and statement.value == "+="
+            and len(statement.children) == 2):
+        return False
+    target, delta = statement.children
+    if not (_typed(target, _USIZE) and _typed(delta, _USIZE) and _literal(delta)):
+        return False
+    for fact in proven:
+        if not _matches_index(target, fact[1]):
+            continue
+        limit = _limit(fact)
+        if limit is not None:
+            largest = limit - 1
+        elif ((type(fact[0]) is int and fact[0] >= 0 or type(fact[0]) is volatile_view)
+              and len(fact) in (3, 4) and type(fact[2]) is int and fact[2] >= -1):
+            # index + slack < len and len <= 2**63 - 1.
+            largest = (1 << 63) - 2 - fact[2]
+        else:
+            continue
+        if 0 <= largest <= _MAX - delta.value:
+            return True
+    return False

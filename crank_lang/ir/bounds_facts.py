@@ -726,6 +726,11 @@ def range_proven(proven, view, start, end):
 
 
 def array_index_proven(proven, index, size, address_taken):
+    return (_array_candidate(proven, index, size, address_taken)
+            and guard_validation.valid_array_index(index, size, proven, address_taken))
+
+
+def _array_candidate(proven, index, size, address_taken):
     """True when `index` is below a fixed array's `size`.
 
     A literal below the size, or a usize `i` or `i + k` with a fact
@@ -743,6 +748,10 @@ def array_index_proven(proven, index, size, address_taken):
 
 
 def exact_step(n, proven):
+    return _step_candidate(n, proven) and guard_validation.valid_step(n, proven, VolatileView)
+
+
+def _step_candidate(n, proven):
     """True when `n` is `i += k` and a fact makes `i + k` fit a usize.
 
     Every length stays below 2**63 (backend_access), so under `i + j < len`

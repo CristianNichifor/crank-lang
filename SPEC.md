@@ -1570,7 +1570,10 @@ its address taken in the function holds none, but a read-only record parameter.
   array of `n >= limit + k'` elements needs no check. A literal index below
   the array size needs none either. An index whose address was taken never
   qualifies. Element addresses computed under such a fact are cached until a
-  statement may write the index.
+  statement may write the index. Before omitting the fixed-array check on
+  this basis, both emitters independently match the original binding or
+  record field and verify that the largest possible index is at most
+  `n - 1`. The addition is evaluated in mathematical integers for this proof.
 - Passed-check reuse (`sure_indexes`): a checked `s[i]` that the statement
   evaluates on every path (operands that always run, only the left side of
   `and`/`or`) leaves `(s, i, 0)` behind once the statement completes,
@@ -1587,6 +1590,12 @@ its address taken in the function holds none, but a read-only record parameter.
 - Exact steps: `i += k` with a fact `i + k' < len`, `0 <= k <= k' + 1`,
   cannot overflow, because the result is at most a length; for a length
   fact `k <= k' + 2` also holds, since every length stays below `2**63`.
+  For a proposed unchecked `usize` step based on these facts or a literal
+  limit, a separate validator reconstructs an upper bound from the live
+  facts at the assignment. It must be at most `2**64 - 1 - k`. If either
+  this validation or the fixed-array validation fails, the corresponding
+  proof cannot remove the check. Both validators rely on the emitter to
+  track fact lifetimes and invalidate facts on writes.
   `i += k` turns `(s, i, j)` into `(s, i, j - k)` while `j - k >= -1`.
 - While-loop invariants (Direct Wasm): a `while` without break or continue
   whose condition cannot write `i` tests its condition only on entry and
