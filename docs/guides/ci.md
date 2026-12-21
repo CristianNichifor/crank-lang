@@ -272,12 +272,16 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 and test Crank on the free GitHub-hosted `macos-latest` and `windows-latest`
 runners. One workflow per OS, so each run ends and shows its logs on its
 own. Windows runs everything on every pull request and push to `dev`, its
-units in four shards. GitHub's macOS runners are scarce (jobs queued on
-pull requests never started), so macOS runs only on pushes to `dev`,
-nightly (02:17 UTC) and on manual dispatch: the corpus and four unit
-shards. A macOS-only failure therefore shows up after the merge. Every job keeps its report
-(`junit.xml` or `corpus.log` in `outputs/platform/`) as an artifact, also
-when it fails:
+units in four shards.
+
+macOS runs nightly at 02:17 UTC and on manual dispatch. Two jobs each
+run half the unit suite and half the pass corpus on one runner. The unit
+shard uses the test path checksum. The corpus shard takes alternating
+files from the sorted list of pass files with tests. Both use zero-based
+shard numbers. A unit failure still lets the corpus run and the other
+job finish. Each macOS job has a 60-minute limit and uploads
+`outputs/platform/junit.xml` and `outputs/platform/corpus.log` together
+in its own artifact, retained for 14 days.
 
 - `units (OS)`: the unit suite through pytest-xdist on all runner cores
   (`python -m pytest -n auto -rfEs tests`); pytest and its plugins come from
