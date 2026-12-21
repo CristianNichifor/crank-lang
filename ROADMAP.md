@@ -15,6 +15,8 @@ with [#259](https://github.com/CristianNichifor/crank-lang/pull/259), merged as 
 and streaming peer admission. Both merged after 34 checks passed per PR.
 [#262](https://github.com/CristianNichifor/crank-lang/pull/262) added Windows teams,
 hosted TCP grants, record calls and checked guard normalization.
+[#263](https://github.com/CristianNichifor/crank-lang/pull/263) added POSIX polling,
+WASI preconnected TCP, Windows ARM64 validation and additional proof checks.
 Nightly changes have separate tests.
 The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
 remain partial. A passing example demonstrates the supported case on its
@@ -35,7 +37,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #262, nightly additions and private experiments.
+features merged through #263, nightly additions and private experiments.
 
 - [Native SIMD](docs/reference/simd-int.md) supports opt-in integer and
   floating-point arithmetic and comparisons. Scalar execution remains the

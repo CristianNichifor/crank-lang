@@ -8,7 +8,8 @@ merged as `af514bef` after 34 checks passed. [#260](https://github.com/CristianN
 [#261](https://github.com/CristianNichifor/crank-lang/pull/261) merged as
 `679d3855` and `5ce5d339`. Both passed 34 checks.
 [#262](https://github.com/CristianNichifor/crank-lang/pull/262) merged as
-`e23101f5` after 34 checks passed. The [nightly changes](#nightly)
+`e23101f5` after 34 checks passed. [#263](https://github.com/CristianNichifor/crank-lang/pull/263)
+merged as `5f53196e` after 35 checks passed. The [nightly changes](#nightly)
 have separate tests. All four [self-hosting prerequisites](completeness.md) F22–F25
 remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next gates.
 
@@ -47,10 +48,10 @@ remain partial. See the [roadmap](../../ROADMAP.md#phases-ahead) for the next ga
 
 ## Nightly
 
-This section covers #260 through #262 and newer work on nightly.
+This section covers #260 through #263 and newer work on nightly.
 Since #262, the [Windows ARM64 runtime probe](https://github.com/CristianNichifor/crank-lang/actions/runs/50762239513)
-has exercised scoped teams on a native runner. Nightly also adds a WASI
-socket and request adapter, POSIX and Windows event loops and further checks on compiler proofs.
+has exercised scoped teams on a native runner. Nightly extends the POSIX scheduler to Windows,
+adds guest requests to the WASI adapter and validates more slice proofs.
 
 - [Guard validation](../../crank_lang/ir/guard_validation.py) checks normalized
   comparisons and literal offsets against the original typed expressions.
