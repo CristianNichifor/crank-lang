@@ -108,7 +108,7 @@ A slot selects the same implementation as a direct call on the concrete
 record. A matching override takes precedence over a default body, including
 for inherited methods. A generic implementation is specialized for the
 concrete receiver. The function receiving the view must be ordinary and
-non-generic. Exclusive views are call-scoped.
+non-generic.
 Neither kind can be copied into another binding, stored in a container,
 returned, captured or sent to a task.
 
@@ -117,6 +117,11 @@ returned, captured or sent to a task.
 A `mut dyn` parameter borrows a writable record for one call. Use `mut`
 when creating the view, forwarding it or calling a method with a `mut Self`
 receiver. Shared methods still take the view without `mut`.
+
+To reuse the view across calls, give a `let` binding an explicit
+`mut dyn` type. The binding holds exclusive access through its last use,
+including deferred calls. Reading or modifying the receiver directly
+during that loan is E172.
 
 ```crk test
 trait Update {
@@ -142,9 +147,12 @@ fn forward(target: mut dyn Update, count: i32) -> i32 {
 
 test "mutation reaches the original record" {
     mut x = Count { value: 3 }
-    let result = forward(dyn(Update, mut x), 3 - 1)
+    let target: mut dyn Update = dyn(Update, mut x)
+    let result = forward(mut target, 3 - 1)
     assert_equal(result, 7)
-    assert_equal(x.value, 7)
+    Update.add(mut target, 2)
+    assert_equal(Update.get(target), 9)
+    assert_equal(x.value, 9)
 }
 ```
 

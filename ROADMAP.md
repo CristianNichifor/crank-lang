@@ -62,9 +62,9 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   [Wasm profiler](tools/profiling/simd_pricing_probe/pricing.md) defaults
   to `simd-v2` and retains `simd-v1` for historical comparisons.
 - [Borrowed dispatch](docs/reference/borrowed-dispatch.md) supports
-  `ref dyn Trait` and `mut dyn Trait` on all four backends. Shared views can
-  be bound to explicitly typed locals through their last use. Mutable
-  views remain call-scoped. Nightly supports inherited defaults,
+  `ref dyn Trait` and `mut dyn Trait` on all four backends. Both views can
+  be bound to [explicitly typed locals](tests/pass/dyn-local.crk) through
+  their last use. Nightly supports inherited defaults,
   [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
   with public scalar leaves as method arguments. Methods can also return
   independent plain records. The

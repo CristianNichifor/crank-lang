@@ -1,4 +1,4 @@
-"""Shared trait loans for calls and immutable locals, exclusive loans for calls only."""
+"""Shared and exclusive trait loans for calls and immutable local bindings."""
 from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_width
@@ -55,7 +55,7 @@ def _declare_view(checker, p):
 
 
 def local(checker, binding):
-    """Only explicit shared constructors can initialize a scoped trait loan."""
+    """Only explicit constructors can initialize a scoped trait loan."""
     if any(p.attrs["comptime"] for p in checker.current.attrs.get("params", ())):
         checker.fail("E228", "Local trait views require a non-generic function", binding)
     if not hasattr(checker, "dyn_layouts"):
@@ -63,7 +63,8 @@ def local(checker, binding):
     _declare_view(checker, binding)
     init = binding.children[0]
     if init.kind != "call":
-        checker.fail("E171", "Initialize a local trait view directly with dyn(Trait, ref value)", init)
+        mode = "mut" if binding.attrs.get("dyn_mut") else "ref"
+        checker.fail("E171", f"Initialize a local trait view directly with dyn(Trait, {mode} value)", init)
     argument(checker, binding, init, [init], [binding])
     init.attrs["dyn_local"] = True
 

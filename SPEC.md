@@ -5091,7 +5091,10 @@ borrows of `c` through the last use of `s`, including deferred uses (E172).
 For each exit, deferred uses count in the order the deferred statements
 run. A deferred write can follow the final deferred read if no other live
 loan prevents the write. A returned reference remains live during cleanup.
-An exclusive view lasts only for the synchronous call. Neither kind of view
+A local declared with `let s: mut dyn Shape = dyn(Shape, mut c)` holds
+an exclusive loan of the writable record through the last use of `s`,
+including deferred uses. Until then, access to the record must go through
+`s` (E172). The binding itself stays immutable. Neither kind of view
 can be copied into another binding, stored in a container, returned,
 captured or sent to a task (E171).
 

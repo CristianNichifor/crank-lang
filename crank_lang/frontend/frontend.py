@@ -2002,13 +2002,16 @@ class Parser:
             if (typed and self.t.text in {"ref", "mut"} and self.tokens[self.pos + 1].text == "dyn"
                     and self.tokens[self.pos + 2].kind == "id"):
                 from crank_lang.frontend.traits import trait_path
-                if text != "let" or self.t.text != "ref":
-                    raise Fault("E171", "A local trait view requires let and ref dyn Trait", self.t)
-                self.take(); self.take()
+                if text != "let":
+                    raise Fault("E171", "A local trait view requires a let binding", self.t)
+                exclusive = self.take().text == "mut"
+                self.take()
                 trait = trait_path(self)
                 self.expect("=")
                 n = Node("bind", name, name.text, [self.expr()],
-                         {"mutable": False, "type": Ty("dyn$" + trait), "dyn_trait": trait})
+                         {"mutable": False, "type": Ty(("mutdyn$" if exclusive else "dyn$") + trait),
+                          "dyn_trait": trait})
+                if exclusive: n.attrs["dyn_mut"] = True
             else:
                 ty = self.typ() if typed else None
                 self.expect("=")
