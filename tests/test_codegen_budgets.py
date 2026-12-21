@@ -114,3 +114,42 @@ export extern "C" fn probe(a: i32) -> i32 { return helper(a) }
         second = module.declare_function(("i32",), None)
         module.define_function(second, (), b"")
         self.assertEqual(declared_locals(module.encode()), {first: 4, second: 0})
+
+    def test_invalid_wasm_artifact_never_publishes_partial_metrics(self):
+        # One function with no locals. Corrupt only the sections used to
+        # attribute a final body's local declarations to its function slot.
+        header = b"\0asm\x01\0\0\0"
+        functions = b"\x03\x02\x01\x00"
+        code = b"\x0a\x04\x01\x02\x00\x0b"
+        cases = [
+            (functions + code + code, "duplicate"),
+            (functions + b"\x0a\x01\x00", "disagree"),
+            (functions + b"\x0a\x03\x01\x01\x00", "incomplete"),
+            (functions + b"\x0a\x06\x01\x04\x01\x01\xff\x0b", "local type"),
+            (functions + b"\x0a\x05\x01\x02\x00\x0b\x00", "trailing bytes"),
+        ]
+        for payload, reason in cases:
+            with self.subTest(reason=reason), patch(
+                    "tools.checks.codegen_budgets.DirectWasmBackend.generate",
+                    return_value=(header + payload, None)):
+                status, output, error = self.cli(FIXTURE)
+                self.assertEqual((status, output), (2, ""))
+                self.assertIn("direct-wasm (hosted, wasm)", error)
+                self.assertIn(reason, error)
+
+    def test_vector_locals_count_as_single_slots(self):
+        module = Module()
+        fn = module.declare_function((), None)
+        module.define_function(fn, ("v128", "i32", "v128"), b"")
+        self.assertEqual(declared_locals(module.encode()), {fn: 3})
+
+    def test_missing_native_counts_cannot_satisfy_zero_budget(self):
+        with patch("tools.checks.codegen_budgets.NativeBounds.generate", return_value=("", None)):
+            status, output, error = self.cli(FIXTURE)
+        self.assertEqual((status, output), (2, ""))
+        self.assertIn("no bounds metric for emitted function lookup", error)
+
+    def test_unrepresentable_limit_is_a_directive_error(self):
+        with patch("tools.checks.codegen_budgets.int", side_effect=ValueError("digit limit")):
+            with self.assertRaisesRegex(BudgetError, "line 1: invalid codegen limit"):
+                parse_budgets("// codegen: native function=f bounds==1")
