@@ -18,6 +18,24 @@ import "base:mem"
 
 fn count(data: []u8) -> usize { return data.len }
 
+fn returned_cleanup() -> mem.Error!void {
+    mut heap = system_allocator()
+    let owner = try buffer.fill(mut heap, 4, 17 as u8)
+    let decoy = try buffer.fill(mut heap, 4, 29 as u8)
+    let bytes = relay(view(decoy), view(owner), 2)
+    print(bytes[0])
+}
+
+fn relay(a: []u8, b: []u8, depth: i32) -> []u8 {
+    let answer = pick(b, a, depth)
+    return answer
+}
+
+fn pick(a: []u8, b: []u8, depth: i32) -> []u8 {
+    if depth > 0 { return relay(b, a, depth - 1) }
+    return a[0..]
+}
+
 fn view_cleanup() -> mem.Error!void {
     mut heap = system_allocator()
     let owner = try buffer.fill(mut heap, 4, 17 as u8)
@@ -41,6 +59,7 @@ fn task_cleanup(executor: task.Executor) -> Error!void {
 error Error { include mem.Error, include task.Error }
 
 fn main(system: host.Host) -> Error!void {
+    try returned_cleanup()
     try view_cleanup()
     try task_cleanup(task.parallel(system))
 }
@@ -73,7 +92,34 @@ class OriginReplayTests(unittest.TestCase):
 
     def test_correct_origins_survive_cleanup_and_join(self):
         with verification("native"):
-            lower(self.checker)
+            ir = lower(self.checker)
+        self.assertEqual(ir.functions["relay"].attrs["return_origins"], [1])
+        self.assertEqual(ir.functions["pick"].attrs["return_origins"], [0])
+
+    def test_replayed_slice_result_rejects_stale_callee_and_caller(self):
+        def corrupt(ir):
+            ir.functions["relay"].attrs["return_origins"] = [0]
+            fn = ir.functions["returned_cleanup"]
+            ir.binding_info[let(fn, "bytes").attrs["binding"]]["origins"] = {let(fn, "decoy").attrs["binding"]}
+
+        self.check_forgery(corrupt, r"origin replay.*function relay: slice result omits a backing parameter")
+
+    def test_replayed_slice_result_rejects_wrong_call_site_origin(self):
+        def corrupt(ir):
+            fn = ir.functions["returned_cleanup"]
+            ir.binding_info[let(fn, "bytes").attrs["binding"]]["origins"] = {let(fn, "decoy").attrs["binding"]}
+
+        self.check_forgery(corrupt, r"origin replay.*binding 'bytes' origin omits backing storage 'owner'")
+
+    def test_reused_ir_retains_the_actual_returned_slice_owner(self):
+        ir = lower(self.checker)
+        fn = ir.functions["returned_cleanup"]
+        owner = let(fn, "owner").attrs["binding"]
+        drop = next(node for node in nodes(fn.children) if node.kind == "drop" and node.attrs["binding"] == owner)
+        fn.children.insert(fn.children.index(let(fn, "bytes")) + 1, deepcopy(drop))
+        with verification("direct-wasm"):
+            with self.assertRaisesRegex(IRInvariantError, r"cleanup would destroy live backing storage 'owner'"):
+                structural(ir, "Direct Wasm reused IR")
 
     def test_wrong_live_view_origin_cannot_license_cleanup(self):
         def corrupt(ir):

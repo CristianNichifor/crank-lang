@@ -1,8 +1,9 @@
 """A read-only lower bound on local storage origins and outstanding task loans.
 
-The producer handles returned views, mutable redirection and disjoint places.
+The producer handles mutable redirection, aggregate results and disjoint places.
 This replay checks independently derivable roots at lifetime boundaries.
 """
+from collections import defaultdict, deque
 from copy import deepcopy
 
 from crank_lang.frontend.frontend import borrowed_type, expression_children
@@ -24,6 +25,8 @@ class OriginEvidence:
         self.view_origins = {}
         self.aliases = set()
         self.loans_after = {}
+        self.returned = {}
+        self.replay_slice_results()
         for name, function in ir.functions.items():
             if name in ir.imported:
                 continue
@@ -33,6 +36,55 @@ class OriginEvidence:
             self.block(function.children, {})
             if verify_drops:
                 self.check_drops(function)
+
+    def replay_slice_results(self):
+        """Infer immutable slice lenders from concrete bodies, including recursive calls.
+
+        Parameter positions are the only facts propagated between functions.
+        Each new position revisits its callers, independent of declaration order.
+        Never seed the replay from the summary being checked.
+        """
+        callers = defaultdict(set)
+        bodies = {}
+        for name, fn in self.ir.functions.items():
+            if name in self.ir.imported or fn.attrs["return"].name != "slice":
+                continue
+            self.returned[name] = set()
+            bodies[name] = []
+            for node in nodes(fn.children):
+                if node.kind == "call" and not node.attrs.get("indirect"):
+                    callers[self.ir.call_parts(node)[0]].add(name)
+                elif node.kind in {"bind", "return"} and node.children:
+                    bodies[name].append(node)
+
+        work = deque(bodies)
+        queued = set(work)
+        while work:
+            name = work.popleft()
+            self.name = name
+            queued.remove(name)
+            fn = self.ir.functions[name]
+            params = fn.attrs["params"]
+            self.parameters = {param.attrs["binding"]: param for param in params}
+            positions = {param.attrs["binding"]: i for i, param in enumerate(params)
+                         if param.attrs["type"].name == "slice" and not param.attrs.get("mutable")}
+            roots = set()
+            for node in bodies[name]:
+                if node.kind == "return":
+                    roots.update(self.view_roots(node.children[0]))
+                elif (node.attrs["resolved"].name == "slice" and not node.attrs.get("mutable")
+                      and not node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable")):
+                    self.view_origins[node.attrs["binding"]] = self.view_roots(node.children[0])
+            self.view_origins.clear()
+            added = {positions[root] for root in roots if root in positions} - self.returned[name]
+            if not added:
+                continue
+            if not added.issubset(fn.attrs.get("return_origins", ())):
+                failure(self.stage, name, fn, "slice result omits a backing parameter")
+            self.returned[name].update(added)
+            for caller in sorted(callers[name] - queued):
+                work.append(caller)
+                queued.add(caller)
 
     def check_drops(self, function):
         from crank_lang.semantics.liveness import live_block
@@ -78,8 +130,15 @@ class OriginEvidence:
                 return self.view_roots(base)
         elif kind == "prefix" and expression.value in {"ref", "mut", "move", "try"}:
             return self.view_roots(expression.children[0])
-        elif kind == "call":
+        elif kind == "call" and not expression.attrs.get("indirect"):
             callee, args = self.ir.call_parts(expression)
+            if callee in self.returned:
+                roots = set()
+                for index in self.returned[callee]:
+                    if index >= len(args):
+                        failure(self.stage, self.name, expression, "slice result has no backing operand")
+                    roots.update(self.view_roots(args[index]))
+                return roots
             if callee in {"view", "arena_from_slice", "allocator_of"} and args:
                 ty = args[0].attrs.get("resolved")
                 if callee != "view" or ty is None or ty.name != "str":
