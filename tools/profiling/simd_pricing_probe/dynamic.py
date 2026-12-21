@@ -1,4 +1,5 @@
 """Review-only execution counts. Never install candidate prices in the gate."""
+from functools import partial
 import importlib.util
 import struct
 import sys
@@ -18,6 +19,8 @@ def candidate_profiler(prices):
     finally:
         sys.path[:] = path  # The standalone profiler prepends the repository root.
     review.OP_WEIGHTS.update({(0xfd, op): weight for op, (_, _, weight) in prices.items()})
+    for entry in ("instrument", "run", "run_main"):
+        setattr(review, entry, partial(getattr(review, entry), simd_model=None))
     return review
 
 

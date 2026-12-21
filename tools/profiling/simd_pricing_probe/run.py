@@ -300,7 +300,7 @@ def report_inventory(path, binary, functions, mnemonics, enabled, prices):
         raise ValueError(f'Unexpected SIMD emission: {path}')
     # Test the real enforcement path without installing any candidate weights.
     try:
-        profile.instrument(binary)
+        profile.instrument(binary, simd_model=None)
     except ValueError as error:
         if not combined or 'Unpriced SIMD instruction' not in str(error):
             raise

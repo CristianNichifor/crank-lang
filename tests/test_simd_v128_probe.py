@@ -220,7 +220,7 @@ class V128ProbeTests(unittest.TestCase):
             self.assertNotIn(b"target_features", scalar)
             self.assertIn(b"target_features", vector)
             with self.assertRaisesRegex(ValueError, "Unpriced SIMD instruction"):
-                profile.instrument(vector)
+                profile.instrument(vector, simd_model=None)
             counts = sum((ops for _, ops in body_counts(vector)), Counter())
             for splat, replace, extract, ne in ((0x13, 0x20, 0x1f, 0x42), (0x14, 0x22, 0x21, 0x48)):
                 self.assertEqual([counts[op] for op in (splat, replace, extract, ne)], [1, 1, 3, 2])
@@ -272,7 +272,7 @@ class V128ProbeTests(unittest.TestCase):
             DirectWasmBackend(checker, experimental_v128="false")
         self.assertEqual(manifest, original)
         with self.assertRaisesRegex(ValueError, "Unpriced SIMD instruction"):
-            profile.instrument(vector)
+            profile.instrument(vector, simd_model=None)
         # Each shape has eight conversions, eight comparisons, two adds,
         # three splats, two extracts and one replacement.
         expected = Counter({0x00: 8 * 31, 0x0b: 8 * 14, 0x53: 8 * 8})

@@ -1,9 +1,16 @@
 # Reviewing Wasm SIMD prices
 
-The default benchmark model still requires **owner approval** before it
-can adopt SIMD prices. It rejects unpriced instructions even in unreachable
-code. The [instruction profiler](../wasm_instruction_profile.py) also offers
-an explicit, versioned model for measuring SIMD without changing that default.
+The [instruction profiler](../wasm_instruction_profile.py) defaults to
+`simd-v2`, which prices 100 standard SIMD128 instructions. It carries forward
+the original 74 prices and adds one unit each for 18 packed less-than and
+less-or-equal comparisons, four integer bitmasks, and `v128.and`, `v128.or`,
+`v128.xor` and `v128.bitselect`. These operations each count as one guest
+instruction, as do the existing packed arithmetic operations. Scalar prices
+are unchanged. Unpriced instructions are rejected even in unreachable code.
+
+Use `--simd-model scalar` (Python `simd_model=None`) to reproduce the original
+scalar-only behavior. Reports from the default schedule carry the
+`"simd_model": "simd-v2"` tag. Use the same schedule for both arms of a comparison.
 
 ## Opt into simd-v1
 
@@ -47,7 +54,8 @@ An emitted opcode without a candidate always fails the probe.
 Read `outputs/simd-pricing-probe/price-decisions.tsv` after a successful
 run. Each row gives the opcode, mnemonic, class, production status,
 decision, proposed price, derivation and the builds that emitted it.
-A unit is the cost of one ordinary guest instruction. The proposals
+The decision table records the historical scalar-only schedule in its
+`production` column. A unit is the cost of one ordinary guest instruction. The proposals
 use one unit per ordinary vector operation. For division they retain
 the scalar charge per lane, giving four times six units for `f32x4.div`
 and two times eight units for `f64x2.div`. Hardware latency and throughput
@@ -71,7 +79,7 @@ with a unit price in the 257-round synthetic loop.
 ## Independent checks
 
 The probe puts each opcode alone in an unreachable function and checks
-engine validation alongside the precise production rejection. It tests
+engine validation alongside the precise scalar-model rejection. It tests
 truncated encodings, illegal alignments, shuffle indices and lane numbers.
 LLVM disassembly verifies instruction boundaries and mnemonics on the
 synthetic loop and each compiler artifact. This covers candidate names

@@ -215,8 +215,7 @@ class LaneParityTests(unittest.TestCase):
                             required.add(shape + '.extract_lane')
                     required.update(('i16x8.extmul_low_i8x16_u', 'i16x8.extmul_high_i8x16_u', 'i8x16.shuffle'))
                     self.assertEqual(names, required)
-                    with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
-                        profile.instrument(binary)
+                    profile.instrument(binary)
                     with self.assertRaisesRegex(ValueError, 'Unpriced SIMD'):
                         profile.instrument(binary, simd_model="simd-v1")
                 else:

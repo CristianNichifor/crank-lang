@@ -182,7 +182,7 @@ console.log(JSON.stringify(modules.map(binary => WebAssembly.validate(Buffer.fro
             with self.subTest(opcode=hex(opcode)):
                 self.assertEqual(ours, engine)
 
-    def test_signed_extracts_decode_but_remain_unpriced(self):
+    def test_signed_extracts_decode_but_scalar_model_rejects_them(self):
         for opcode, lanes in ((0x15, 16), (0x18, 8)):
             with self.subTest(opcode=hex(opcode)):
                 encoded = uleb(opcode) + bytes([lanes - 1])
@@ -192,12 +192,12 @@ console.log(JSON.stringify(modules.map(binary => WebAssembly.validate(Buffer.fro
                 with self.assertRaisesRegex(ValueError, 'lane index'):
                     profile.decode_simd(profile.Reader(uleb(opcode) + bytes([lanes])))
                 # Isolate each opcode so a preceding v128.load cannot mask
-                # its rejection by the production profiler.
+                # its rejection by the scalar model.
                 module = Module()
                 index = module.declare_function((), None)
                 module.define_function(index, (), OP['unreachable'] + b'\xfd' + encoded + OP['drop'])
                 with self.assertRaisesRegex(ValueError, f'Unpriced SIMD instruction 0xfd {opcode:#x}'):
-                    profile.instrument(module.encode())
+                    profile.instrument(module.encode(), simd_model=None)
 
     def test_counting_rejects_unpriced_simd_even_in_dead_code(self):
         vector = b'\xfd\x0c' + bytes(16)
@@ -208,7 +208,7 @@ console.log(JSON.stringify(modules.map(binary => WebAssembly.validate(Buffer.fro
                 module.define_function(index, (), prefix + vector + OP['drop'])
                 with patch.dict(profile.OP_WEIGHTS, clear=True):
                     with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction'):
-                        profile.instrument(module.encode())
+                        profile.instrument(module.encode(), simd_model=None)
 
     def test_counting_requires_an_explicit_weight_for_each_simd_instruction(self):
         vector = b'\xfd\x0c' + bytes(16)
@@ -221,9 +221,9 @@ console.log(JSON.stringify(modules.map(binary => WebAssembly.validate(Buffer.fro
         # added to the production cost model.
         with patch.dict(profile.OP_WEIGHTS, {(0xfd, 0x0c): 2}, clear=True):
             with self.assertRaisesRegex(ValueError, 'Unpriced SIMD instruction 0xfd 0xae'):
-                profile.instrument(binary)
+                profile.instrument(binary, simd_model=None)
             with patch.dict(profile.OP_WEIGHTS, {(0xfd, 0xae): 3}):
-                _, blocks, _ = profile.instrument(binary)
+                _, blocks, _ = profile.instrument(binary, simd_model=None)
         self.assertEqual(blocks[0]['classes'], {'const': 2, 'arithmetic': 1, 'other': 1})
         self.assertEqual(blocks[0]['op_weight'], 2 * (2 - 1) + (3 - 1))
 

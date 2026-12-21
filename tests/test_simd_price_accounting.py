@@ -73,7 +73,7 @@ class ReviewPriceTests(unittest.TestCase):
         self.assertEqual(row["operations"]["0x0c v128.const"]["count"], 42)
         self.assertFalse(row["production"])
         with self.assertRaisesRegex(ValueError, "Unpriced SIMD"):
-            profile.instrument(binary)
+            profile.instrument(binary, simd_model=None)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_path_sensitive_counts_and_scalar_defaults(self):
@@ -94,17 +94,17 @@ class ReviewPriceTests(unittest.TestCase):
 
 
 class VersionedPriceTests(unittest.TestCase):
-    def test_exact_v1_prices_and_default_isolation(self):
+    def test_exact_v1_prices_and_scalar_isolation(self):
         independent = accounting.review_prices(packed=True)
         self.assertEqual(profile.SIMD_MODEL, "simd-v1")
         self.assertEqual(profile.SIMD_WEIGHTS, {op: row[2] for op, row in independent.items()})
         before = profile.OP_WEIGHTS.copy()
         with self.assertRaisesRegex(ValueError, "Unknown SIMD cost model"):
-            profile.instrument(packed_main(), simd_model="simd-v2")
+            profile.instrument(packed_main(), simd_model="unknown")
         profile.instrument(packed_main(), simd_model="simd-v1")
         self.assertEqual(profile.OP_WEIGHTS, before)
         with self.assertRaisesRegex(ValueError, "Unpriced SIMD"):
-            profile.instrument(packed_main())
+            profile.instrument(packed_main(), simd_model=None)
         scalar = dynamic._countdown(b"")
         self.assertEqual(profile.instrument(scalar), profile.instrument(scalar, simd_model="simd-v1"))
 
@@ -113,7 +113,7 @@ class VersionedPriceTests(unittest.TestCase):
         binary = dynamic._countdown(b"")
         low, high = profile.run(binary, "verify", [0, 3])
         first, second = profile.run(binary, "verify", [0, 3], simd_model="simd-v1")
-        self.assertNotIn("simd_model", low)
+        self.assertEqual(low["simd_model"], "simd-v2")
         self.assertEqual(profile.per_iteration(low, high), profile.per_iteration(first, second))
         with self.assertRaisesRegex(ValueError, "different SIMD cost models"):
             profile.per_iteration(low, second)
@@ -124,22 +124,64 @@ class VersionedPriceTests(unittest.TestCase):
             module = Path(folder) / "module.wasm"
 
             def cli(*options):
-                command = [sys.executable, profile.__file__, str(module), "--json",
-                           "--simd-model", "simd-v1", *options]
-                result = json.loads(subprocess.check_output(command, timeout=60))["module"]
-                self.assertEqual(result["simd_model"], "simd-v1")
-                return result
+                command = [sys.executable, profile.__file__, str(module), "--json", *options]
+                return json.loads(subprocess.check_output(command, timeout=60))["module"]
 
             module.write_bytes(dynamic.loop_module())
-            row = cli("--rounds", "0", "257")
+            row = cli("--simd-model", "simd-v1", "--rounds", "0", "257")
+            self.assertEqual(row["simd_model"], "simd-v1")
             self.assertEqual(row["values"], ["0", "257"])
             self.assertEqual(row["totals"]["total"], 189)
             self.assertEqual(row["totals"]["op_weight"], 38)
             module.write_bytes(packed_main())
             whole = cli("--main")
-            counted = profile.count(folder, simd_model="simd-v1")
+            counted = profile.count(folder)
             review = accounting.account(module.read_bytes(), packed=True)
-            self.assertEqual(counted["simd_model"], "simd-v1")
+            self.assertEqual(whole["simd_model"], "simd-v2")
+            self.assertEqual(counted["simd_model"], "simd-v2")
             for key in ("status", "consumed", "instructions", "op_weight", "copy_bytes", "fill_bytes"):
                 self.assertEqual(whole[key], counted[key])
                 self.assertEqual(whole[key], review[key])
+
+
+class ProductionPriceTests(unittest.TestCase):
+    # Opcode groups are specified by operand count and profile class.
+    COMPARISONS = (0x25, 0x26, 0x29, 0x2a, 0x2f, 0x30, 0x33, 0x34,
+                   0x39, 0x3a, 0x3d, 0x3e, 0xd8, 0xda, 0x43, 0x45, 0x49, 0x4b)
+    BITMASKS = (0x64, 0x84, 0xa4, 0xc4)
+    BINARY_BITS = (0x4e, 0x50, 0x51)
+
+    def test_exact_v2_extension_and_dead_code_rejection(self):
+        extension = self.COMPARISONS + self.BITMASKS + self.BINARY_BITS + (0x52,)
+        v1 = {op: row[2] for op, row in accounting.review_prices(packed=True).items()}
+        self.assertEqual(profile.SIMD_V2_WEIGHTS, {**v1, **dict.fromkeys(extension, 1)})
+        for op in extension:
+            binary = audit._isolated(simd(op))
+            profile.instrument(binary)
+            with self.assertRaisesRegex(ValueError, f"Unpriced SIMD instruction 0xfd {op:#x}"):
+                profile.instrument(binary, simd_model="simd-v1")
+        for op, reason in ((0x4d, "Unpriced"), (0x100, "Unsupported"), (0xe2, "Unsupported")):
+            with self.assertRaisesRegex(ValueError, reason):
+                profile.instrument(audit._isolated(simd(op)))
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_repeated_v2_execution_matches_independent_counts(self):
+        groups = ((self.COMPARISONS, 2), (self.BITMASKS, 1),
+                  (self.BINARY_BITS, 2), ((0x52,), 3), ((0xe3,), 1))
+        payload = b"".join(VECTOR * operands + simd(op) + OP["drop"]
+                           for ops, operands in groups for op in ops)
+        rounds = [0, 3, 257]
+        baseline = profile.run(dynamic._countdown(b""), "verify", rounds)
+        records = profile.run(dynamic._countdown(payload), "verify", rounds)
+        for n, scalar, packed in zip(rounds, baseline, records, strict=True):
+            self.assertEqual(packed["simd_model"], "simd-v2")
+            self.assertEqual(packed["value"], "0")
+            before = profile.totals(profile.whole_run(scalar))
+            after = profile.totals(profile.whole_run(packed))
+            for key, units in {"total": 104, "const": 50, "compare": 18,
+                               "other": 31, "arithmetic": 5, "op_weight": 23}.items():
+                self.assertEqual(after[key] - before[key], units * n, key)
+            counts = {op: count for row in packed["functions"].values()
+                      for op, count in row.get("simd", {}).items()}
+            self.assertEqual(counts, {0x0c: 50 * n,
+                                     **{op: n for ops, _ in groups for op in ops}} if n else {})
