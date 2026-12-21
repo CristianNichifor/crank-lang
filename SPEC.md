@@ -692,6 +692,29 @@ stream, obtain the separate host grant required by `core:net`.
   cannot be written while the value is live (E715). Elements that own storage
   are not accepted: a view of them cannot be stored in the record (E120).
 
+- `split_mut(T, mut items, middle)` returns a `Split(T)` with two disjoint
+  mutable slices. The left part ends just before `middle` and the right
+  part starts there. Either part may be empty. A midpoint greater than
+  `items.len` traps with R004. The two slices borrow the original storage.
+
+```crk test
+import "core:views"
+
+test "splitting at the end" {
+    mut values = [2]i64 { 1, 2 }
+    mut parts = views.split_mut(i64, mut values[0..], 2)
+    assert_equal(parts.right.len, 0)
+    parts.left[1] = 9
+    assert_equal(values[1], 9)
+}
+
+test "splitting past the end" traps index_out_of_bounds {
+    mut values = [2]i64 { 1, 2 }
+    mut parts = views.split_mut(i64, mut values[0..], 3)
+    print(parts.left.len)
+}
+```
+
 ### Field alignment
 
 `align(N) name: T` in a record (`type` or `extern "C" type`) starts the field
@@ -1520,6 +1543,16 @@ its address taken in the function holds none, but a read-only record parameter.
   values. `s[i + k']` is then unchecked for `0 <= k' <= k`, and the
   addition cannot overflow because it stays below a length. A fact is
   dropped when another operand of the same condition may write the index.
+- Native and Direct Wasm can use the same guard facts for reversed or
+  negated comparisons and for nested checked `usize` additions of literal
+  offsets. For example, `!(i >= s.len)` implies `i < s.len`, while
+  `i != s.len` alone does not. Normalization leaves the evaluated expressions
+  intact. A separate validator checks that the original branch forces the
+  comparison, the comparison has the same truth value for every ordering,
+  and the offset matches the same binding and literal sum. Validation
+  examines at most 64 guard nodes and eight literal additions per offset.
+  If validation fails, that proposal supplies no fact. The ordinary rules
+  for writes and stable views still apply.
 - Length facts: `a.len <= b.len`, `<` or `==` between two stable views (also `!=`
   negated) records `(("covers", b), a, 0)`, so an index proven below `a.len` is
   below `b.len`, also through a chain of views. `a.len >= L` with a literal `L`
@@ -1755,20 +1788,26 @@ waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
 
-`core:net` supports explicitly granted connections on hosted native builds
-and the interpreter. Reachable operations require the `network` permission
-when a permissions table is present. Neither that permission, standard
-streams nor numeric addresses supply the grant. Importing `core:net` on
-Wasm is **E209**, including WASI. Reachable network calls under the
-freestanding profile are **P001**.
+`core:net` supports explicitly granted connections on the interpreter,
+hosted native builds and both hosted Wasm backends with the
+[`env` network imports](HOST-ABI.md#network-channel). Reachable operations
+require the `network` permission when a permissions table is present.
+Neither that permission, standard streams nor numeric addresses supply
+a grant. Importing `core:net` in a WASI Preview 1, freestanding Wasm or
+component build is **E209**. Reachable network calls in freestanding
+native builds are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the
-  [launcher](tools/connected_stream/README.md). On POSIX a launcher with an
-  inherited listener can serve up to eight distinct numeric peers in a
-  specified order. Each accepted source address and port must match the next
-  grant. Each connection gets a fresh guest. A setup, relay or guest failure
-  ends the sequence. No guest receives the listener.
-- On POSIX, the launcher can authorize one [guest endpoint request](tools/connected_stream/guest-endpoints.md).
+  [launcher](tools/connected_stream/README.md). A POSIX inherited listener
+  or Windows shared listener can serve an ordered list of grants. Every
+  accepted source address and port must match the next grant. Each
+  connection gets a fresh guest. No guest receives the listener.
+  By default the launcher serves up to eight peers sequentially, stopping
+  on failure. With `--parallel-peers`, all 2 to 8 peers must be admitted
+  before any guest starts. `--peer-workers N` admits up to 32 peers and
+  runs at most N guests at a time, with N from one to eight.
+- On POSIX and Windows the launcher can authorize one
+  [guest endpoint request](tools/connected_stream/guest-endpoints.md).
   `net.dial(move system, peer)` requests a connection to the exact numeric
   peer granted by `--network --guest-dial --peer PEER`.
   `net.accept_once(move system, local, peer)` requests a single bind, listen
@@ -1804,7 +1843,7 @@ freestanding profile are **P001**.
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
   the status. The host retains responsibility for the TCP socket.
 
-On POSIX, [ordered batches](docs/reference/net.md#ordered-batches) allow
+On POSIX and Windows, [ordered batches](docs/reference/net.md#ordered-batches) allow
 two to eight connections in the same guest. `net.batch(move system)`
 consumes the Host and returns `net.Error!net.Batch`. This affine
 `MustConsume` token requires a distinct launch grant. Single-connection
@@ -3325,16 +3364,26 @@ with ordinary call syntax, `f(x)`; a function value stored in a record field
 is read into a local first (`let g = r.apply; g(x)`), since calls are
 qualified and `value.method()` is not a call through a field.
 
-- Parameters and result are numbers or `bool` (`void` result allowed), so a
-  value is a plain code address with the callee's ordinary calling convention
-  (E711 otherwise).
+- Parameters and results may be numbers, `bool` or plain records. A result may
+  also be `void`. A plain record here is a nonempty, copyable, non-generic
+  Crank `type` whose fields are all public numbers or `bool`. Field alignment
+  is allowed. Nested records, tokens, distinct types, C-layout records and
+  types with `Cleanup` are excluded (E711).
+- A call selects the function before evaluating arguments. Each argument
+  is copied by value from left to right, so a later argument may change the
+  original binding without changing the copy already passed. A record result
+  is an independent value.
 - Only functions without `comptime`, `mut` or read-only `ref` parameters,
   without a capability and without `extern` linkage are values (E710).
 - Function values are copyable, own nothing, and cannot be printed.
-- Lowering: the interpreter keeps the callee name; C uses a function pointer;
+- Calls use the callee's ordinary calling convention. The interpreter keeps
+  the callee name. C uses a function pointer with records passed by value.
   Direct Wasm stores the callee's slot in one funcref table and calls it with
-  `call_indirect`. The table and element section exist only in modules that
-  take a function value, so programs without function values are unchanged.
+  `call_indirect`. The caller provides a slot for each record argument and a
+  leading result address for a returned record. A signature using records
+  may have at most 1000 parameters counting that result address (E711).
+  The table and element section exist only in modules that take a function
+  value.
 
 Capturing closures are a later slice: they need an environment record whose
 ownership and lifetime follow the existing value rules, a two-word value
@@ -3369,8 +3418,8 @@ type: a borrowed callable that the callee may call or pass on to another
   and no indirect call. A `ref` capture of a number or `bool` is passed by
   value, since the borrow already forbids writes during the call. The number of such
   copies has no limit; a chain of them without end is E183 ("Copies without end").
-- Unlike thin `fn` values (E711), a `ref fn` type may take and return any
-  value type, including records, slices and `E!T`, since every call is direct.
+- A `ref fn` type may take and return any value type, including nested
+  records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
   come from its plain arguments, then from the literal's parameter types, in
@@ -4740,9 +4789,11 @@ cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
 `mut Self`. Additional arguments are by-value integers, floats, booleans
-or nonempty plain records containing only public fields of those scalar
-types. The caller evaluates each record argument once and passes its
-fields in declaration order. A method taking records may have at most 998
+or nonempty plain records. Each field must be public and contain one of
+those scalars or another such record. The caller evaluates each argument
+once in source order. The slot takes its scalar leaves in depth-first
+declaration order, including each occurrence of a repeated record type.
+A method taking records may have at most 998
 scalar arguments after expansion, excluding the receiver (E228). This
 reserves two Wasm parameters for the receiver and a possible result address.
 The result is one of those scalars or `void`, optionally wrapped

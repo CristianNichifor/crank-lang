@@ -244,7 +244,7 @@ Python source has no row here and falls in no "Assigned" cell above.
 | E206 | private enum variant or context field |
 | E207 | identifier reserved for compiler-generated names |
 | E208 | import of a `core:` module whose runtime the target platform does not have |
-| E209 | Wasm build of a program that imports a `core:` module only native builds have (`core:process`) |
+| E209 | Wasm import of `core:process`, or import of `core:net` under WASI Preview 1, freestanding Wasm or component builds |
 | E210 | invalid `extern` ABI, C signature conflict or native allocator descriptor |
 | E211 | foreign call outside a lexical `unsafe` block |
 | E212 | C interop or native allocator on a non-native target |

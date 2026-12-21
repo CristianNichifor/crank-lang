@@ -1,6 +1,26 @@
-/* A single host-lent connection. Only crank-stream's private guest build
-   names pipe ends. Ordinary builds have no network grant, regardless of
-   their arguments, environment and inherited descriptors. */
+/* A single host-lent connection. Wasm receives only the stream operations
+   it calls. No import opens a socket or selects a descriptor. */
+#ifdef __wasm__
+__attribute__((import_module("env"), import_name("net_take")))
+extern int uni_net_take(void);
+__attribute__((import_module("env"), import_name("net_read")))
+extern int uni_host_net_read(uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("net_write")))
+extern int uni_host_net_write(const uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("net_close")))
+extern int uni_net_close(int);
+
+static int uni_net_read(uni_u8 *data, uni_u64 len) {
+    return len ? uni_host_net_read(data, len > 65536 ? 65536 : (uni_u32)len) : 0;
+}
+
+static int uni_net_write(const uni_u8 *data, uni_u64 len) {
+    return len ? uni_host_net_write(data, len > 65536 ? 65536 : (uni_u32)len) : 0;
+}
+#else
+/* Only crank-stream's private native guest build names pipe ends. Ordinary
+   builds have no network grant, regardless of arguments, environment and
+   inherited descriptors. */
 UNI_RUNTIME_STORAGE int uni_net_input UNI_RUNTIME_INIT(= -1);
 UNI_RUNTIME_STORAGE int uni_net_output UNI_RUNTIME_INIT(= -1);
 #ifdef UNI_NET_INPUT
@@ -70,3 +90,4 @@ static __attribute__((unused)) int uni_net_close(int handle) {
     uni_net_input = uni_net_output = -1;
     return a || b ? -1 : 0;
 }
+#endif

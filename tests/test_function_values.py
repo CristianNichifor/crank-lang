@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from crank_lang.frontend.frontend import compile_source
@@ -38,7 +39,6 @@ class FunctionValueTests(unittest.TestCase):
                 self.assertEqual(lines, EXPECTED)
 
     def test_a_parameter_named_like_a_function_of_another_module(self):
-        import tempfile
         from crank_lang.backends.c.backend import CBackend
         from crank_lang.frontend.modules import compile_path
         twice = 'import "project:lib"\nfn twice(x: i32) -> i32 { return x * 2 }\n'
@@ -60,6 +60,67 @@ class FunctionValueTests(unittest.TestCase):
                     _, checker, diagnostics, _ = compile_path(entry)
                     self.assertEqual(diagnostics, [])
                     CBackend(checker).generate()
+
+    def test_imported_record_calls_and_callee_evaluation_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            entry = Path(folder) / 'main.crk'
+            entry.with_name('lib.crk').write_text('''pub type Point { x: i32, active: bool }
+
+pub fn advance(p: Point) -> Point { return Point { x: p.x + 1, active: p.active } }
+
+pub fn same(p: Point) -> Point { return p }
+''')
+            entry.write_text('''import "project:lib"
+
+fn retarget(f: mut fn(i32) -> i32) -> i32 {
+    f = same
+    return 17
+}
+
+fn next(x: i32) -> i32 { return x + 1 }
+fn same(x: i32) -> i32 { return x }
+
+fn apply(f: fn(lib.Point) -> lib.Point, p: lib.Point) -> lib.Point { return f(f(p)) }
+
+test "imported record arguments and independent results" {
+    mut p = lib.Point { x: 40, active: true }
+    let saved = apply(lib.same, p)
+    p = apply(lib.advance, p)
+    assert_equal(saved.x, 40)
+    assert_equal(p.x, 42)
+    assert(p.active)
+}
+
+test "select the caller's scalar function before an argument rebinds it" {
+    mut f = next
+    assert_equal(f(retarget(mut f)), 18)
+    assert_equal(f(17), 17)
+}
+''')
+            run = subprocess.run([sys.executable, 'crank', 'test', str(entry), '--backend', 'all'],
+                                 cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_record_fields_exclude_tokens_and_nominal_scalars(self):
+        for field in ('Id(i32)', 'task.Cancel', 'task.Executor', 'time.Clock', 'time.Instant', 'time.Duration'):
+            for signature in ('fn(P)', 'fn() -> P'):
+                with self.subTest(field=field, signature=signature):
+                    source = f'type P {{ x: {field} }}\nfn probe(f: {signature}) {{}}\nfn main() {{}}\n'
+                    self.assertEqual([d.code for d in compile_source(source)[3]], ['E711'])
+
+    def test_record_signatures_do_not_extend_callback_or_borrow_rules(self):
+        for signature, error in (('CFn(fn(P) -> P)', 'E215'), ('fn(ref P) -> P', 'E172'),
+                                 ('fn(own fn(P) -> P) -> P', 'E711'), ('fn(P) -> own fn(P) -> P', 'E711')):
+            with self.subTest(signature=signature):
+                source = f'type P {{ x: i32 }}\nfn probe(f: {signature}) {{}}\nfn main() {{}}\n'
+                self.assertEqual([d.code for d in compile_source(source)[3]], [error])
+
+    def test_wasm_parameter_limit_counts_the_hidden_record_result(self):
+        for count, result, errors in ((999, ' -> P', []), (1000, '', []), (1000, ' -> P', ['E711']), (1001, '', ['E711'])):
+            with self.subTest(count=count, result=result):
+                params = ', '.join(['P'] + ['i32'] * (count - 1))
+                source = f'type P {{ x: i32 }}\nfn probe(f: fn({params}){result}) {{}}\nfn main() {{}}\n'
+                self.assertEqual([d.code for d in compile_source(source)[3]], errors)
 
     def test_table_only_when_a_value_is_taken(self):
         plain = direct_module('fn add(x: i32) -> i32 { return x + 1 }\nexport fn run(x: i32) -> i32 { return add(x) }\n')

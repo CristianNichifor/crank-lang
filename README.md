@@ -49,22 +49,26 @@ change. The Python compiler remains authoritative.
 | [#257](https://github.com/CristianNichifor/crank-lang/pull/257) · merged as `362892d2` | Exclusive trait parameters and scoped shared trait locals, typed integer and boolean channels, up to eight Wasm workers with shared atomics, additional native SIMD operations, Direct Wasm debugger locals, single-read deadlines and a preconnected `core:net` stream |
 | [#258](https://github.com/CristianNichifor/crank-lang/pull/258) · merged as `038f953a` | Plain record arguments and results for Clang Wasm workers, exact TCP transfers with partial progress, replay of application fuzz cases and Direct Wasm debug locations for mutable scalars and shared flat records |
 | [#259](https://github.com/CristianNichifor/crank-lang/pull/259) · merged as `af514bef` | Guarded groups of up to eight file reads, four-field record channels, guest TCP requests on POSIX, direct-child wait budgets, field-derived ordering and streaming JSON Lines |
-| [Nightly](docs/status/production-readiness.md#nightly) | Trait bounds on records and enums, concrete associated types, derived hashing and descriptions, flat record arguments in borrowed methods, grouped read deadlines, block channels, floating-point Wasm workers, Direct Wasm artifact reuse and native statement coverage |
+| [#260](https://github.com/CristianNichifor/crank-lang/pull/260) · merged as `679d3855` | Record and enum bounds, concrete associated types, derived hashing and descriptions, scoped POSIX worker teams, ordered TCP batches and guarded file writes |
+| [#261](https://github.com/CristianNichifor/crank-lang/pull/261) · merged as `5ce5d339` | Mixed file operations with `--parallel-io`, rolling TCP admission with `--peer-workers` |
+| [Nightly](docs/status/production-readiness.md#nightly) | Windows worker teams, hosted Wasm network grants, nested record arguments in borrowed methods, record-valued function calls and checked guard normalization |
 
 See the [production readiness matrix](docs/status/production-readiness.md)
-for backend coverage, opt-in features and remaining limits. The 34 passing
-checks for #259 cover the merged snapshot. Nightly changes have separate tests.
+for backend coverage, opt-in features and remaining limits. All 34 checks
+passed on #261. Nightly changes have separate tests.
 
 ## Choose a feature
 
 | Goal | Start here | Boundary |
 | --- | --- | --- |
+| Understand a diagnostic | [`./crank --explain E172`](docs/reference/diagnostic-explanations.md) | Add `--json` for editor integration. Some codes have several meanings. |
+| Find a retained bounds check | `./crank --explain-checks FILE --json` | Reports native element accesses. The [source-shape inventory](tools/checks/rule_inventory/README.md) compares equivalent programs across spellings. |
 | Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One sender and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
 | Mix reads, writes and syncs on independent files | [Parallel file I/O](docs/design/threads-and-task-io.md#parallel-file-io) | Use `--parallel-io --threads 2` for groups of 2 to 32 on hosted native Linux or macOS. Check file stability, exclusive output access and independent storage budgets first. |
 | Read two to eight files concurrently | [Guarded reads](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs) | Opt in with `--parallel-file-reads --threads 2` on hosted Linux or macOS with stable files. |
 | Write to independent files | [Guarded writes](docs/design/threads-and-task-io.md#guarded-writes) | Use `--parallel-file-writes --threads 2` for eligible literal writes only when storage and failure budgets are independent. |
-| Submit native jobs from C | [Scoped team example](tools/checks/native_team/README.md) | A POSIX host can submit, cancel and join bounded batches of scalar calls to a pure Crank export. |
+| Submit native jobs from C | [Scoped team example](tools/checks/native_team/README.md) | C11 hosts on POSIX and Windows can submit, cancel and join bounded batches of scalar calls to a pure Crank export. |
 | Limit a wait for input | [File read deadlines](docs/design/threads-and-task-io.md#file-read-deadlines) | Use `--file-read-deadlines` alone for eligible single reads or combine it with `--parallel-file-reads --threads 2` for a checked group. A syscall can outlast the deadline. |
 | Compare and hash records | [Generic bounds](docs/reference/generic-data-contract.md) · [Derived hashing](docs/reference/derived-hash.md) | Field-derived ordering and hashing require equality and matching field implementations. |
 | Print a record or enum | [Derived descriptions](docs/reference/derived-describe.md) | Each field needs a compatible description. The caller supplies writer scratch space. |
@@ -129,29 +133,28 @@ See the [quickstart](docs/guides/mvp-quickstart.md) and
 [compiler guide](docs/guides/compiler-guide.md) for toolchain details and more examples.
 
 For TCP programs, use [`./crank-stream`](tools/connected_stream/README.md)
-on POSIX or `python crank-stream` on Windows. The host can connect once to
-an explicitly granted numeric endpoint or use a connection or listener
-passed by POSIX descriptor or Windows socket sharing. Crank programs
-read and write through `core:io` on all four backends. On POSIX, the host
-can use an inherited listener and [ordered peer grants](tools/connected_stream/README.md#accept-in-order-on-posix)
-to serve up to eight connections, each in a fresh guest. Add `--parallel-peers`
-to admit the full list before running the guests concurrently. Use
-[`--peer-workers N`](tools/connected_stream/README.md#start-guests-as-peers-arrive)
-to start guests as peers arrive, with up to 32 ordered grants and at most
-eight active guests. The
-[name table](tools/connected_stream/names.md) can select a destination
-from an explicit mapping. Its numeric peer grant is still required. Run
-`./crank-stream --help` for options.
+on POSIX or `python crank-stream` on Windows. The interpreter, native,
+Clang Wasm and Direct Wasm backends support both the `core:io` relay and
+[`core:net`](docs/reference/net.md) with `--network`. Both Wasm backends
+use Node and the [hosted `env` imports](HOST-ABI.md#network-channel).
+WASI Preview 1 has no such grant.
 
-For a separate application stream on the interpreter or hosted native
-backend, use [`--network`](tools/connected_stream/README.md) with
-[`core:net`](tests/fixtures/stream-net.crk). Use `net.take` for one preconnected
-stream. On POSIX, [guest requests](tools/connected_stream/guest-endpoints.md)
-let a program dial one granted numeric peer or accept one connection from
-an exact source address and port. For two to eight successive connections
-in the same guest, use [ordered batches](docs/reference/net.md#ordered-batches)
-and grant each additional peer with `--also-peer`. A `network` permission
-alone never opens a socket.
+- **One connection.** Use `net.take` for a preconnected stream. The host can
+  connect to an exact numeric peer, select it through a [pinned name](tools/connected_stream/names.md)
+  or use a socket passed by the supervisor. [Guest requests](tools/connected_stream/guest-endpoints.md)
+  let a program dial or accept once under an exact endpoint grant.
+- **Several connections in one guest.** Use [ordered batches](docs/reference/net.md#ordered-batches)
+  and grant each additional peer with `--also-peer`. The guest keeps its
+  state across two to eight successive connections.
+- **One guest per client.** Pass a listening socket with `--fd` on POSIX
+  or `--shared-socket` on Windows. Add [`--next-peer`](tools/connected_stream/README.md#accept-in-order)
+  for each additional client. Serve up to eight guests in order or add
+  `--parallel-peers` to admit the full list before running them concurrently.
+  [`--peer-workers N`](tools/connected_stream/README.md#start-guests-as-peers-arrive)
+  starts guests as peers arrive, with up to 32 ordered grants and at most
+  eight active guests.
+
+A `network` permission alone never opens a socket.
 For fixed-size messages, [`net.read_exact` and `net.write_all`](docs/reference/net.md)
 report how many bytes transferred even when a call fails.
 

@@ -42,6 +42,7 @@ from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operation
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
+                 "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                  "allocator_read_stdin", "allocator_read_file", "host_random_fill",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
@@ -844,7 +845,7 @@ class DirectWasmBackend:
 
     def indirect_call(self, ty):
         """call_indirect for a value of fn type ty; the slot is on top of the stack."""
-        params = tuple(SCALARS[p.name] for p in ty.args)
+        params = tuple("i32" if is_aggregate(p) else SCALARS[p.name] for p in ty.args)
         if is_aggregate(ty.elem):
             return call_indirect(self.module.signature_index(("i32", *params), None))
         result = None if ty.elem == VOID else SCALARS[ty.elem.name]
@@ -1353,6 +1354,8 @@ class FunctionEmitter:
         if n.kind == "function_ref": return self.backend.function_value(n.value)
         if n.kind == "call" and n.attrs.get("indirect"):
             callee, *args = n.children
+            # This emitter only reads the target from an unaliased Wasm local.
+            # A mut parameter selects MemoryEmitter, which snapshots the target.
             return self.eager(args) + self.expr(callee) + self.backend.indirect_call(callee.attrs["resolved"])
         if n.kind == "cast":
             if "raw_source" in n.attrs:
@@ -1725,7 +1728,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     if line_table and not trap_reports:
         raise ValueError("a line table needs a debug build (trap_reports)")
     from crank_lang.frontend.target_files import require_target
-    require_target(checker, "wasm")
+    require_target(checker, "wasm", wasi=wasi, profile=profile, component=component)
     validate_profile(profile, "wasm")
     validate_memory_bound(profile, memory_limit, wasm_memory_pages)
     bounded = profile == "bounded"

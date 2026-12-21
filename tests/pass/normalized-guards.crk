@@ -1,0 +1,56 @@
+fn swapped(data: []u8, i: usize) -> u8 {
+    while data.len > 1 + (i + 2) { return data[i + 3] }
+    return 0
+}
+
+fn negated(data: []u8, i: usize) -> u8 {
+    while !(i >= data.len or i == 0) { return data[i] }
+    return 0
+}
+
+fn nested(data: []u8, i: usize) -> u8 {
+    while !(!(i + 1 + 2 <= data.len)) { return data[i + 2] }
+    return 0
+}
+
+fn boundary(data: []u8, i: usize) -> u8 {
+    while i + 1 + 2 <= data.len { return data[i + 3] }
+    return 0
+}
+
+fn different(data: []u8, i: usize) -> u8 {
+    while i != data.len { return data[i] }
+    return 0
+}
+
+fn either(data: []u8, i: usize) -> u8 {
+    while !(i >= data.len and i == 0) { return data[i] }
+    return 0
+}
+
+fn advance(i: mut usize) -> bool {
+    i += 1
+    return true
+}
+
+fn changed(data: []u8, start: usize) -> u8 {
+    mut i = start
+    while !(i >= data.len) and advance(mut i) { return data[i] }
+    return 0
+}
+
+fn main() {
+    let a = [4]u8 { 1, 2, 3, 4 }
+    print(swapped(a, 0), negated(a, 1), nested(a, 1))
+    print(boundary(a, 0), different(a, 1), either(a, 2), changed(a, 0))
+}
+
+test "nested checked additions and inverted guards" {
+    let a = [4]u8 { 1, 2, 3, 4 }
+    assert_equal(swapped(a, 0), 4)
+    assert_equal(swapped(a, 1), 0)
+    assert_equal(negated(a, 1), 2)
+    assert_equal(negated(a, 4), 0)
+    assert_equal(nested(a, 1), 4)
+    assert_equal(nested(a, 2), 0)
+}

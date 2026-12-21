@@ -1,6 +1,6 @@
 # Scoped teams for native Crank exports
 
-A POSIX C11 host can call a pure Crank library export on a bounded worker
+A POSIX or Windows C11 host can call a pure Crank library export on a bounded worker
 team. The host can submit a runtime-sized batch, do independent work, join
 it and reuse the workers for another batch in the same scope. The optional
 [header](../../../runtime/c/crank_team.h) implements this API outside the
@@ -19,6 +19,18 @@ d=$(mktemp -d)
 printf '#define CRANK_TEAM_IMPLEMENTATION\n#include "crank_team.h"\n' > "$d/team.c"
 clang -std=c11 -O2 -pthread -Iruntime/c -I"$d" "$d/team.c" tools/checks/native_team/example.c "$d/module.so" -Wl,-rpath,"$d" -o "$d/host"
 "$d/host"
+```
+
+On Windows, run the same example with Clang in a Visual Studio developer
+PowerShell with the Windows SDK and CRT. Compile the generated C library
+as a separate translation unit.
+
+```powershell
+$d = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+python crank.py build tools/checks/native_team/job.crk --target native --release --library-name lib -o $d
+Set-Content -Encoding ascii -Path "$d/team.c" -Value '#define CRANK_TEAM_IMPLEMENTATION', '#include "crank_team.h"'
+clang -std=c11 -O2 -Iruntime/c -I "$d" "$d/team.c" tools/checks/native_team/example.c "$d/module.c" -o "$d/host.exe"
+& "$d/host.exe"
 ```
 
 The host prints `54`, the sum of the squares of 2, 3, 4 and 5. It explicitly
@@ -71,9 +83,13 @@ state and hidden host effects. The C type cannot prove these facts. No
 Crank owner or loan crosses the queue. The body context stays on the caller.
 A trap retains its ordinary ABI behavior.
 
-Use normal returns. Never jump out, cancel a pthread or unload the library
+Use normal returns. Never jump out, terminate a worker or unload the library
 mid-call. Unexpected synchronization failures abort the host. Batch storage
-is fixed. The host pays for POSIX threads, stacks and synchronization.
+is fixed. The host pays for threads, stacks and synchronization.
+POSIX uses pthreads. Windows uses CRT `_beginthreadex` with an 8 MiB
+stack reservation per worker, SRW locks and condition variables. Teams
+wait for every created worker before closing its handle, including after
+partial startup. A blocked job can hold up shutdown indefinitely.
 An ordinary Wasm instance still belongs to one thread. The separate
 [Wasm runners](../wasm_thread_probe/README.md) have their own memory rules.
 
@@ -83,3 +99,8 @@ with Clang and its sanitizers installed.
 ```sh
 PYTHONPATH=tests python3 -m unittest test_threaded_hosts.ThreadedHosts.test_scoped_host_team_joins_cancelled_and_outstanding_exports test_threaded_hosts.ThreadedHosts.test_host_team_public_api_works_across_translation_units
 ```
+
+
+On Windows with Clang, run the cancellation and startup regression with
+`python -m unittest discover -s tests -p test_windows_native_team.py`.
+The same test on Linux runs the Windows code against pthread stand-ins.

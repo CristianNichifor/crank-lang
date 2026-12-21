@@ -85,6 +85,7 @@ class ProgramIR:
     module_names: tuple = ()  # by module number, for names in emitted C (stable_names.py)
     made_names: dict = field(default_factory=dict)  # generated name -> what it was made from
     imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
+    target_restricted_imports: dict = field(default_factory=dict)  # module -> import token for E209
 
     @property
     def exports(self):
@@ -162,6 +163,8 @@ class Lowerer:
         self._transfer_owned_functions = _owned_entry
         self.data = checker.data.fork()
         self.ir = ProgramIR(native_providers=clone_ast(checker.native_providers), records=clone_ast(checker.records), contexts=clone_ast(checker.contexts), c_library=checker.c_library, imported=checker.imported)
+        if checker.target_restricted_imports:
+            self.ir.target_restricted_imports = clone_ast(checker.target_restricted_imports)
         # Generic definitions may disappear during specialization. Preserve their
         # target restrictions before erasing source declarations and bodies.
         from crank_lang.tooling.compiler_profile import phase

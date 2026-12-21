@@ -133,6 +133,54 @@ a UTF-8 decoder before delivery. Formatted output and byte output preserve their
 program order. `print` retains its existing capability-free diagnostic behavior;
 `io.read_all` and `io.write_all` require the language's `IO` context.
 
+## Network channel
+
+Both hosted Wasm backends use synchronous `env` imports for
+[`core:net`](docs/reference/net.md). The host supplies one channel per
+instance and retains the TCP socket. An instance without a grant gets
+`net.Error.NotGranted`. The library needs the `network` permission when a
+permissions table is present. WASI Preview 1, freestanding Wasm and
+component builds reject the import with E209.
+
+| Import | Core signature | Result |
+| --- | --- | --- |
+| `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
+| `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or `-1` on failure |
+| `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or `-1` on failure |
+| `net_close` | `(i32 handle) -> i32` | Consume handle 1 and return 0 on success or `-1` on failure |
+
+One claim attempt consumes the grant, including a failed attempt.
+A valid mode that differs from the guest request causes the guest to
+close the channel and report `NotGranted`. Modes 1 and 2 use the
+[launcher protocol](core/net.crk) for endpoint negotiation. The host
+must validate the requested direction and exact numeric endpoints before
+opening a socket. Only mode 0 starts with application bytes.
+
+A single read or write transfers at most 65,536 bytes. Counts can be
+short. A nonempty write returning zero fails with `WriteFailed`.
+The guest skips empty transfers. Batch payloads are limited to 65,535
+bytes per command by their separate two-byte length field.
+
+### JavaScript provider
+
+Set `options.network` to an explicit provider and pass the options as
+the third argument of [`instantiate(bytes, write, options)`](runtime/js/wasm-runtime.mjs).
+The provider implements synchronous `take()`, `read(bytes)`,
+`write(bytes)` and `close(handle)` callbacks with the return values
+above. All four must be present for a grant. Supply a separate provider
+for each instance. Without an explicit provider, ordinary standard
+stream callbacks supply no network authority.
+
+The adapter validates the guest range and passes a temporary
+`Uint8Array` to each transfer callback. A read fills the array and
+returns the number of initialized bytes. Only that prefix reaches the
+guest. A write receives a copy of the input. Return a signed integer
+status. Out-of-range counts, promises and changes to guest memory size
+during a transfer violate the contract. The adapter releases its claim
+before invoking `close`, even if that callback fails. Closing an invalid
+handle returns `-1` and leaves the live claim unchanged. The embedding host
+must also release its resources when an instance traps or is abandoned.
+
 ## C exports
 
 `export extern "C" fn name` is exported as `name`, with the same signature from
@@ -186,9 +234,11 @@ at the same time.
 
 ### Scoped native worker teams
 
-A POSIX C11 host may opt into [crank_team.h](runtime/c/crank_team.h) for
+A C11 host on POSIX or Windows may opt into [crank_team.h](runtime/c/crank_team.h) for
 pure, terminating Crank exports of shape `fn(i32) -> E!i64`. Define
-`CRANK_TEAM_IMPLEMENTATION` in one host translation unit. The owner calls
+`CRANK_TEAM_IMPLEMENTATION` in one host translation unit. The POSIX
+adapter uses pthreads. The Windows adapter uses the CRT's
+`_beginthreadex`, an SRW lock and condition variables. The owner calls
 `crank_team_scope` with one to eight participants, submits up to 64 copied
 inputs per batch and receives ordered values, errors or cancellations.
 Only unclaimed jobs can be cancelled. A normal return drains outstanding
@@ -537,7 +587,7 @@ its WASI is no sandbox; use Wasmtime where another program can write to the dire
 `using` passes a lexical context pointer; `IO` is a 16-byte record of two `Stream` fields, input and output (SPEC.md, Host capability tokens).
 It does not select an arbitrary runtime, grant an unforgeable permission, or choose
 an allocator. Authority comes from the embedding application's supplied imports.
-No filesystem or network access is exposed by this contract.
+Filesystem and network operations require separate host grants.
 
 WASI, Component Model interfaces, suspension, task cancellation, resource handles,
 and bounded allocator profiles require their own contracts and validation. They

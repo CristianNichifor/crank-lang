@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from crank_lang.interpreter.runtime import Interpreter
 from tools.checks.conformance import checked
@@ -150,16 +150,65 @@ class WindowsRequestTests(unittest.TestCase):
             stream.recv.assert_not_called()
             child.kill.assert_called_once_with()
 
-    def test_windows_public_gate_and_required_network(self):
-        for mode in (['--guest-dial'], ['--guest-listen', '127.0.0.1:9000']):
-            for private, flags in [(False, ['--network']), (True, [])]:
-                argv = ['crank-stream', 'missing.crk', '--peer', '127.0.0.1:8080', *mode, *flags]
-                with patch.object(sys, 'argv', argv), patch.object(sys, 'stderr', io.StringIO()) as err, \
-                        patch.object(run, 'os') as platform, self.assertRaises(SystemExit) as failure:
+    def test_windows_launch_failure_restores_inheritance_and_releases_pipes(self):
+        for partial in (True, False):
+            with self.subTest(partial=partial), ExitStack() as session:
+                pipes = run.NetworkPipes(session)
+                reader, writer = pipes.handles
+                with patch.object(run, 'os') as platform, patch.object(run, 'subprocess') as processes:
                     platform.name = 'nt'
-                    run.main(_windows_requests=private)
+                    toggle = platform.set_handle_inheritable
+                    if partial:
+                        toggle.side_effect = [None, OSError('set failed'), None]
+                    processes.Popen.side_effect = OSError('launch failed')
+                    with self.assertRaises(OSError):
+                        pipes.launch(['guest'], '.')
+                    expected = [call(reader, True), call(writer, True)]
+                    if partial:
+                        processes.Popen.assert_not_called()
+                    else:
+                        expected.append(call(writer, False))
+                        options = processes.Popen.call_args.kwargs
+                        self.assertTrue(options['close_fds'])
+                        self.assertEqual(options['startupinfo'].lpAttributeList,
+                                         {'handle_list': [reader, writer]})
+                    self.assertEqual(toggle.call_args_list, [*expected, call(reader, False)])
+            for pipe in (pipes.reader, pipes.writer, pipes.into_guest, pipes.from_guest):
+                self.assertTrue(pipe.closed)
+
+    def test_windows_listener_refuses_if_exclusive_bind_cannot_be_set(self):
+        local = run.endpoint('127.0.0.1:8080')
+        policy = run._NetworkPolicy(local=[local], peers=[run.endpoint('127.0.0.1:8081')])
+        with patch.object(socket, 'SO_EXCLUSIVEADDRUSE', 42, create=True), patch.object(socket, 'socket') as create:
+            server = create.return_value.__enter__.return_value
+            server.setsockopt.side_effect = OSError('exclusive bind unavailable')
+            with self.assertRaisesRegex(OSError, 'exclusive bind unavailable'), run.listen_once(local, policy, 1):
+                self.fail('unexpected accept')
+            server.setsockopt.assert_called_once_with(socket.SOL_SOCKET, 42, 1)
+            server.bind.assert_not_called()
+            create.return_value.__exit__.assert_called_once()
+
+    def test_windows_public_requests_require_explicit_network_grant(self):
+        peer = '127.0.0.1:8080'
+        for local in (None, '127.0.0.1:9000'):
+            mode = ['--guest-listen', local] if local else ['--guest-dial']
+            argv = ['crank-stream', 'missing.crk', '--peer', peer, *mode]
+            with patch.object(sys, 'argv', argv), patch.object(run, 'os') as platform, \
+                    patch.object(run.signal, 'signal'), patch.object(run, 'run_session', return_value=0) as session:
+                platform.name = 'nt'
+                with patch.object(sys, 'stderr', io.StringIO()) as err, self.assertRaises(SystemExit) as failure:
+                    run.main()
                 self.assertEqual(failure.exception.code, 2)
-                self.assertIn('require POSIX and --network', err.getvalue())
+                self.assertIn('require --network', err.getvalue())
+                session.assert_not_called()
+                argv.append('--network')
+                self.assertEqual(run.main(), 0)
+                session.assert_called_once()
+                _, _, transfer, _, stream, grant = session.call_args.args
+                self.assertIs(transfer, run.threaded_relay)
+                self.assertIsNone(stream)
+                self.assertFalse(grant.used)
+                self.assertEqual(grant.frame(), run.EndpointGrant(peer, local).frame())
 
 
 @unittest.skipUnless(os.name == 'nt' or (os.name == 'posix' and hasattr(run.select, 'poll')),
@@ -289,7 +338,7 @@ class EndpointTests(unittest.TestCase):
                     reply = pool.submit(respond)
                 with patch.object(sys, 'argv', argv), patch.object(run.signal, 'signal'), \
                         patch.object(socket, 'getaddrinfo', side_effect=AssertionError):
-                    self.assertEqual(run.main(_windows_requests=os.name == 'nt'), 0)
+                    self.assertEqual(run.main(), 0)
                 self.assertEqual(reply.result(timeout=15), b'\x00\xff\r\n')
 
     def test_rejected_programs_and_wrong_claims_leave_listener_empty(self):
@@ -313,9 +362,6 @@ class EndpointTests(unittest.TestCase):
                     else:
                         message = b'differs from grant'
                     launcher = [sys.executable, run.ROOT / 'crank-stream']
-                    if os.name == 'nt':
-                        launcher = [sys.executable, '-c', 'from tools.connected_stream import run; '
-                                    'raise SystemExit(run.main(_windows_requests=True))']
                     result = subprocess.run([*launcher, source, '--backend', backend, '--network',
                                              '--guest-dial', '--peer', peer],
                                             cwd=run.ROOT, capture_output=True, timeout=30)

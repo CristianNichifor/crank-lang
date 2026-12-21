@@ -31,6 +31,7 @@ outlive it. Everything here is target-neutral: each emitter keeps the facts
 in its own state and asks these functions what holds.
 """
 
+from crank_lang.ir import guard_validation, normalized_guards
 from crank_lang.semantics.liveness import expression_children
 
 EXITS = frozenset({"return", "break", "continue"})
@@ -167,6 +168,20 @@ def _writes(node, key, is_write):
         pending.extend((child, item, parent) for child in item.attrs.get("else", ()))
     return False
 
+def _comparisons(root, holds):
+    for candidate in normalized_guards.comparisons(root, holds):
+        if (isinstance(candidate, tuple) and len(candidate) == 5
+                and guard_validation.valid_comparison(root, holds, *candidate)):
+            yield candidate
+
+
+def _offset_index(item):
+    result = normalized_guards.offset_index(item, index_key)
+    if isinstance(result, tuple) and len(result) == 2 and guard_validation.valid_offset(item, *result):
+        return result
+    return None
+
+
 def bound_facts(node, slice_fields, aliases=None, holds=True):
     """(slice, index, k) binding triples where `node` proves `index + k < slice.len`.
 
@@ -192,18 +207,6 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     def view_of(item):
         return length_view(item, slice_fields)
 
-    def offset_index(item):
-        # `i` or `i + k` as (binding, k).
-        if usize_name(item):
-            return index_key(item), 0
-        if item.kind == "binary" and item.value == "+":
-            left, right = item.children
-            if usize_name(left) and literal(right) is not None:
-                return index_key(left), literal(right)
-            if usize_name(right) and literal(left) is not None:
-                return index_key(right), literal(left)
-        return None
-
     def remaining(item):
         # `s.len - i` or a let bound to it, as (slice, index).
         if item.kind == "name" and item.attrs.get("binding") in aliases:
@@ -222,7 +225,7 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
                 return {(("covers", long), short, 0)} if short != long else set()
             if literal(low) is not None:
                 return {(("atleast", literal(low) + 1 - slack), long, 0)} if literal(low) + 1 - slack > 0 else set()
-        index = offset_index(low)
+        index = _offset_index(low)
         if index is not None and view_length(high):
             # `i <= s.len` gives k = -1, which proves `s[i - c]` once i >= c.
             return {(view_of(high), index[0], index[1] - slack)}
@@ -250,30 +253,15 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         return found
 
     facts = set()
-    pending = [node]
-    while pending:
-        item = pending.pop()
-        if item.kind != "binary":
-            continue
-        if item.value == ("and" if holds else "or"):
-            pending.extend(item.children)
-            continue
-        left, right = item.children
-        if holds and "index_floor" in item.attrs and index_key(left) is not None:
+    for item, truth, left, relation, right in _comparisons(node, holds):
+        if truth and "index_floor" in item.attrs and index_key(left) is not None:
             # for i in L..b: i starts at L and only the loop's step changes it, upwards.
             facts.add((("lower", item.attrs["index_floor"]), index_key(left), 0))
-        relation = item.value if holds else {"<": ">=", ">": "<=", "<=": ">", ">=": "<", "!=": "=="}.get(item.value)
-        if relation == "<":
-            facts |= compare(left, right, True)
-        elif relation == ">":
-            facts |= compare(right, left, True)
-        elif relation == "<=":
-            facts |= compare(left, right, False)
-        elif relation == ">=":
-            facts |= compare(right, left, False)
+        if relation in {"<", "<="}:
+            facts |= compare(left, right, relation == "<")
         elif relation == "==" and (view_length(left) or view_length(right)):
             facts |= compare(left, right, False) | compare(right, left, False)
-        elif (relation or item.value) == "!=" or (not holds and item.value == "=="):
+        elif relation == "!=":
             # `s.len != 0`, or a false `s.len == 0`: an unsigned length is then at least 1.
             for length, other in ((left, right), (right, left)):
                 if view_length(length) and literal(other) == 0:
@@ -862,24 +850,15 @@ def transitive_facts(condition, proven):
     if not proven:
         return frozenset()
     facts = set()
-    pending = [condition]
-    while pending:
-        item = pending.pop()
-        if item.kind != "binary":
+    for _, _, low, relation, high in _comparisons(condition, True):
+        if relation not in {"<", "<="}:
             continue
-        if item.value == "and":
-            pending.extend(item.children)
-            continue
-        if item.value in {"<", "<="}:
-            low, high = item.children
-        elif item.value in {">", ">="}:
-            high, low = item.children
-        else:
-            continue
-        slack = 0 if item.value in {"<", ">"} else 1
+        slack = 0 if relation == "<" else 1
         upper = index_key(high) if high.kind == "name" else None
         parsed = offset_name(low)
         if upper is None or isinstance(upper, tuple) or parsed is None or parsed[2] == upper:
+            continue
+        if not guard_validation.valid_offset(low, parsed[2], parsed[1]):
             continue
         if may_write(condition, upper) or may_write(condition, parsed[2]):
             continue

@@ -82,6 +82,9 @@ def listen_once(local, policy, timeout):
     port = int.from_bytes(local[-2:], 'big')
     with ExitStack() as resources:
         with socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP) as server:
+            # Winsock otherwise permits another process to reuse the grant's port.
+            if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             if family == socket.AF_INET6:
                 server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
             server.bind((address, port))
@@ -210,7 +213,7 @@ class EndpointGrant:
 
 
 class EndpointBatch:
-    """One bounded POSIX guest session, one live TCP stream, a fixed grant order."""
+    """One bounded guest session, one live TCP stream, a fixed grant order."""
 
     def __init__(self, peers, local):
         self.grants = tuple(EndpointGrant(peer, local) for peer in peers)
@@ -230,20 +233,49 @@ class EndpointBatch:
                 raise TimeoutError('batch deadline expired')
             return budget
 
+        with ExitStack() as cleanup:
+            writable = None
+            if os.name == 'nt':
+                # Windows poll cannot watch pipe writes. The guest is the
+                # only reader and cannot start children. Terminating it at
+                # the session deadline releases a full synchronous pipe.
+                from threading import Timer
+                expiry = Timer(remaining(), child.kill)
+                expiry.start()
+                cleanup.callback(expiry.join)
+                cleanup.callback(expiry.cancel)
+            else:
+                writable = select.poll()
+                writable.register(child.stdin, select.POLLOUT)
+                os.set_blocking(child.stdin.fileno(), False)
+            try:
+                status = self._serve(child, remaining, writable)
+            except OSError:
+                # A blocked write can wake with BrokenPipeError on expiry.
+                remaining()
+                raise
+            remaining()
+            return status
+
+    def _serve(self, child, remaining, writable):
         read = _request_reader(child.stdout)
-        writable = select.poll()
-        writable.register(child.stdin, select.POLLOUT)
-        os.set_blocking(child.stdin.fileno(), False)
+
+        requested = replying = False
 
         def reply(data):
+            nonlocal replying
+            replying = True
             view = memoryview(data)
             while view:
-                if not writable.poll(math.ceil(1000 * remaining())):
+                if writable is not None and not writable.poll(math.ceil(1000 * remaining())):
                     continue
                 remaining()
                 count = child.stdin.write(view)
                 if count:
                     view = view[count:]
+                elif writable is None:
+                    raise BrokenPipeError('no progress writing a batch reply')
+            replying = False
 
         def receive(size):
             frame = bytearray()
@@ -264,6 +296,8 @@ class EndpointBatch:
                 server = scope.enter_context(socket.socket(family, socket.SOCK_STREAM, socket.IPPROTO_TCP))
                 if family == socket.AF_INET6:
                     server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+                    server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 server.bind((socket.inet_ntop(family, local[:-2]), int.from_bytes(local[-2:], 'big')))
                 policy.listener(local, wire(server, server.getsockname()))
                 server.listen(1)
@@ -279,6 +313,7 @@ class EndpointBatch:
             return server, stream
 
         def run(scope, active):
+            nonlocal requested
             server = stream = None
             index = 0
             while True:
@@ -289,6 +324,7 @@ class EndpointBatch:
                     if not index:
                         raise PermissionError('missing batch request')
                     return
+                requested = True
                 if opcode in (b'\1', b'\2'):
                     if stream is not None or index >= len(self.grants):
                         raise PermissionError('batch already connected or grants exhausted')
@@ -344,16 +380,19 @@ class EndpointBatch:
             # command after an uncertain transfer. Give the guest time to clean up.
             code = 1 if isinstance(exc, PermissionError) else 2 if isinstance(exc, TimeoutError) else 3
             try:
-                # A deadline can expire partway through a reply. Never append
-                # an error byte that the guest could mistake for TCP payload.
-                if time.monotonic() < deadline:
+                # No reply is due on initial EOF. Never append a status
+                # byte to an incomplete reply either.
+                if requested and not replying:
+                    remaining()
                     child.stdin.write(bytes([code]))
-            except BrokenPipeError:
+            except OSError:
+                # The guest can close both ends before this best-effort
+                # notification (Windows may report EINVAL). Keep the cause.
                 pass
             child.stdin.close()
             try:
-                child.wait(timeout=min(1, max(0, deadline - time.monotonic())))
-            except subprocess.TimeoutExpired:
+                child.wait(timeout=min(1, remaining()))
+            except (TimeoutError, subprocess.TimeoutExpired):
                 pass
             raise
         return child.wait(timeout=remaining())
@@ -415,10 +454,16 @@ def shared_socket(deadline):
 
 
 @contextmanager
-def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
+def granted_stream(fd, peer, accept_local, timeout, shared_mode=None, *, parent=None):
     deadline = time.monotonic() + timeout
     if shared_mode is None:
+        if parent is not None:
+            fd = os.dup(parent.fileno())
         inherited = socket.socket(fileno=fd)
+    elif parent is not None:
+        # A Winsock socket is not a CRT file descriptor. Duplicate the
+        # listener already received from the supervisor, never the handoff.
+        inherited = parent.dup()
     else:
         inherited = shared_socket(deadline)
     with inherited:
@@ -456,6 +501,7 @@ def granted_stream(fd, peer, accept_local, timeout, shared_mode=None):
                 else:
                     inherited.setblocking(blocking)
             inherited.close()
+            check_tcp(accepted)
             if wire(accepted, accepted.getsockname()) != listener.local:
                 raise PermissionError('accepted local endpoint differs')
             listener.accept(wire(accepted, address))
@@ -505,8 +551,12 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False):
             build(typed, folder, target='native', _network_pipes=pipes, _network_request=request)
             return [folder / host_target().program_name]
         build(typed, folder, target='wasm')
-    files = [(ROOT / 'runtime/js/wasm-node-files.mjs').as_uri()] if scratch else []
-    return ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder, *files]
+    argv = ['node', HERE / 'stream.mjs', (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), folder]
+    if pipes is not None:
+        argv.extend(['--network', str(int(request)), *map(str, pipes)])
+    if scratch:
+        argv.append((ROOT / 'runtime/js/wasm-node-files.mjs').as_uri())
+    return argv
 
 
 class NetworkPipes:
@@ -660,7 +710,7 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
                 continue
 
 
-def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None):
+def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, start=None, cancelled=None):
     """Relay one owned connection where socket polling cannot include pipes.
 
     Each pump holds at most one chunk. Killing the guest releases blocking pipe
@@ -678,6 +728,8 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
 
     def remaining(progress=False):
         nonlocal idle_end
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('parallel session cancelled')
         with lock:
             now = time.monotonic()
             if now >= min(end, idle_end):
@@ -744,9 +796,12 @@ def threaded_relay(stream, child, timeout, idle_timeout=None, request_bytes=None
             worker = threading.Thread(target=pump, args=(transfer,))
             worker.start()
             workers.append(worker)
-        while not stopped.wait(remaining()):
-            # Progress since the wait began can move the idle deadline.
-            pass
+        # Both pumps can be blocked on guest pipes. The supervising
+        # thread must still notice cancellation and kill the guest.
+        while True:
+            budget = remaining()
+            if stopped.wait(budget if cancelled is None else min(budget, 0.2)):
+                break
         if errors:
             raise errors[0]
         return child.returncode
@@ -783,8 +838,17 @@ def prepare_session(args, path, session, request):
     if args.backend == 'interpreter':
         program(path, 'native', args.network, scratch)
     tmp = session.enter_context(tempfile.TemporaryDirectory(prefix='crank-stream-'))
-    pipes = NetworkPipes(session) if args.network else None
-    argv = command(path, args.backend, Path(tmp), pipes.handles if pipes else None, request, scratch)
+    # Node on Windows cannot use inherited raw HANDLE values as file descriptors.
+    # Give the network adapter exclusive use of the child's two private stdio
+    # pipes there. The launcher never connects the guest's ordinary I/O to them.
+    pipes = handles = None
+    if args.network:
+        if os.name == 'nt' and args.backend in ('wasm', 'direct-wasm'):
+            handles = (0, 1)
+        else:
+            pipes = NetworkPipes(session)
+            handles = pipes.handles
+    argv = command(path, args.backend, Path(tmp), handles, request, scratch)
     # Never make the compiler outputs accessible via the guest directory token.
     cwd = tmp
     if scratch:
@@ -814,6 +878,10 @@ def exchange(args, transfer, session, prepared, stream, grant=None, *, cancelled
                 child.kill()
 
 
+def next_stream(args, listener, peer):
+    return granted_stream(None, peer, args.accept_local, args.timeout, args.shared_socket, parent=listener)
+
+
 def serve_parallel(args, path, transfer, listener, peers):
     """Admit the whole ordered list before starting any guest. Join in grant order."""
     from concurrent.futures import ThreadPoolExecutor, wait
@@ -822,9 +890,7 @@ def serve_parallel(args, path, transfer, listener, peers):
     cancelled = Event()
     with ExitStack() as batch:
         prepared = [prepare_session(args, path, batch, False) for _ in peers]
-        streams = [batch.enter_context(granted_stream(os.dup(listener.fileno()), peer,
-                                                     args.accept_local, args.timeout))
-                   for peer in peers]
+        streams = [batch.enter_context(next_stream(args, listener, peer)) for peer in peers]
 
         def run_one(stream, job):
             # Close promptly on completion even while another peer is stalled.
@@ -870,8 +936,7 @@ def serve_workers(args, path, transfer, listener, peers):
                 resources = ExitStack()
                 batch.callback(resources.close)
                 job = prepare_session(args, path, resources, False)
-                stream = resources.enter_context(granted_stream(os.dup(listener.fileno()), peer,
-                                                                args.accept_local, args.timeout))
+                stream = resources.enter_context(next_stream(args, listener, peer))
                 future = pool.submit(run_one, resources, job, stream)
                 jobs.append(future)
                 active.add(future)
@@ -892,8 +957,14 @@ def serve_peers(args, path, transfer):
         raise ValueError('listener and peer must use the same address family')
     if len(set(remotes)) != len(peers):
         raise ValueError('each peer may be granted only once')
-    with socket.socket(fileno=args.fd) as listener:
+    source = (socket.socket(fileno=args.fd) if args.shared_socket is None
+              else shared_socket(time.monotonic() + args.timeout))
+    with source as listener:
         listener.set_inheritable(False)
+        if args.shared_socket is not None:
+            # fromshare assumes blocking. dup copies the Python timeout
+            # setting to the shared socket, so restore it before duplicating.
+            listener.setblocking(args.shared_socket == 'blocking')
         if args.peer_workers is not None:
             return serve_workers(args, path, transfer, listener, peers)
         if args.parallel_peers:
@@ -902,15 +973,14 @@ def serve_peers(args, path, transfer):
             # granted_stream owns and closes this duplicate, restoring the
             # shared blocking mode before any guest executes.
             with ExitStack() as session:
-                stream = session.enter_context(granted_stream(os.dup(listener.fileno()), peer,
-                                                              args.accept_local, args.timeout))
+                stream = session.enter_context(next_stream(args, listener, peer))
                 status = run_session(args, path, transfer, session, stream)
             if status:
                 return status
     return 0
 
 
-def main(*, _windows_requests=False):
+def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
     parser.add_argument('--name-record', action='append', metavar='NAME=ENDPOINT',
@@ -923,11 +993,11 @@ def main(*, _windows_requests=False):
                            help='connect once through an exact --name-record matching --peer')
     transport.add_argument('--connect', help='connect once to this numeric IPv4:port or [IPv6]:port')
     transport.add_argument('--guest-dial', action='store_true',
-                           help='allow net.dial once to --peer (POSIX, requires --network)')
+                           help='allow net.dial once to --peer (requires --network)')
     transport.add_argument('--guest-listen', metavar='LOCAL',
-                           help='allow net.accept_once at this endpoint from --peer (POSIX, requires --network)')
+                           help='allow net.accept_once at this endpoint from --peer (requires --network)')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
-                        help='authorize another exact peer in this guest batch (POSIX, up to 7 times)')
+                        help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
                         help='grant a fresh temporary working directory per session (Linux)')
     parser.add_argument('--network', action='store_true',
@@ -936,7 +1006,7 @@ def main(*, _windows_requests=False):
     parser.add_argument('--accept-local', help='accept on a listener bound to this exact IP:port')
     scheduling = parser.add_mutually_exclusive_group()
     scheduling.add_argument('--peer-workers', type=int, metavar='N',
-                            help='run 1 to 8 sessions as peers arrive (POSIX listener, up to 32 grants)')
+                            help='run 1 to 8 sessions as peers arrive (inherited listener, up to 32 grants)')
     scheduling.add_argument('--parallel-peers', action='store_true',
                             help='admit the whole ordered listener grant list and run one guest per peer concurrently')
     parser.add_argument('--next-peer', action='append', metavar='PEER',
@@ -970,11 +1040,8 @@ def main(*, _windows_requests=False):
     else:
         parser.error('requires Windows or POSIX with poll and MSG_DONTWAIT')
     request = args.guest_dial or args.guest_listen is not None
-    # Private target tests only until the Windows transport is verified.
-    if request and (not args.network or (os.name == 'nt' and not _windows_requests)):
-        parser.error('guest endpoint requests require POSIX and --network')
-    if args.network and args.backend not in ('native', 'interpreter'):
-        parser.error('--network requires the interpreter or native backend')
+    if request and not args.network:
+        parser.error('guest endpoint requests require --network')
     if args.accept_local is not None and (request or args.connect is not None):
         parser.error('--accept-local requires --fd or --shared-socket')
     if args.peer_workers is not None:
@@ -985,8 +1052,8 @@ def main(*, _windows_requests=False):
     if args.parallel_peers and not args.next_peer:
         parser.error('--parallel-peers requires --next-peer')
     if args.next_peer:
-        if args.fd is None or args.accept_local is None:
-            parser.error('--next-peer requires --fd and --accept-local')
+        if args.accept_local is None or (args.fd is None and args.shared_socket is None):
+            parser.error('--next-peer requires --accept-local and --fd or --shared-socket')
         limit = 31 if args.peer_workers is not None else 7
         if len(args.next_peer) > limit:
             parser.error(f'at most {limit} --next-peer grants are allowed')
@@ -997,8 +1064,8 @@ def main(*, _windows_requests=False):
     if args.request_bytes is not None and not 0 <= args.request_bytes < 1 << 64:
         parser.error('use a request size between 0 and 18446744073709551615 bytes')
     if args.also_peer:
-        if os.name != 'posix' or not request:
-            parser.error('--also-peer requires POSIX and --guest-dial or --guest-listen')
+        if not request:
+            parser.error('--also-peer requires --guest-dial or --guest-listen')
         if args.request_bytes is not None or args.idle_timeout is not None:
             parser.error('batch requests use --timeout only')
     if not 0 < args.timeout <= 86400:

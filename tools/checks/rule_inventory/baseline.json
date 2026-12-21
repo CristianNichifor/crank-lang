@@ -1,0 +1,207 @@
+{
+  "dispatch/borrowed": {
+    "error": "E228",
+    "line": 9
+  },
+  "dispatch/flat": {
+    "emitted": 0,
+    "interpreter_steps": 38,
+    "kept": [],
+    "output": [
+      "42"
+    ],
+    "proven": 0
+  },
+  "dispatch/nested": {
+    "error": "E228",
+    "line": 9
+  },
+  "dispatch/scalar": {
+    "emitted": 0,
+    "interpreter_steps": 34,
+    "kept": [],
+    "output": [
+      "42"
+    ],
+    "proven": 0
+  },
+  "loop/direct": {
+    "emitted": 0,
+    "interpreter_steps": 54,
+    "kept": [],
+    "output": [
+      "0 131"
+    ],
+    "proven": 1
+  },
+  "loop/negated": {
+    "emitted": 1,
+    "interpreter_steps": 58,
+    "kept": [
+      {
+        "column": 22,
+        "kind": "slice read",
+        "line": 5,
+        "missing": "no guard gives `i < data.len` on every path here, unwritten since"
+      }
+    ],
+    "output": [
+      "0 131"
+    ],
+    "proven": 0
+  },
+  "loop/plus_zero": {
+    "emitted": 0,
+    "interpreter_steps": 62,
+    "kept": [],
+    "output": [
+      "0 131"
+    ],
+    "proven": 1
+  },
+  "loop/reversed": {
+    "emitted": 0,
+    "interpreter_steps": 54,
+    "kept": [],
+    "output": [
+      "0 131"
+    ],
+    "proven": 1
+  },
+  "loop/saved": {
+    "emitted": 0,
+    "interpreter_steps": 56,
+    "kept": [],
+    "output": [
+      "0 131"
+    ],
+    "proven": 1
+  },
+  "offset/commuted": {
+    "emitted": 0,
+    "interpreter_steps": 32,
+    "kept": [],
+    "output": [
+      "66 0"
+    ],
+    "proven": 1
+  },
+  "offset/direct": {
+    "emitted": 0,
+    "interpreter_steps": 32,
+    "kept": [],
+    "output": [
+      "66 0"
+    ],
+    "proven": 1
+  },
+  "offset/left_nested": {
+    "emitted": 1,
+    "interpreter_steps": 36,
+    "kept": [
+      {
+        "column": 42,
+        "kind": "slice read",
+        "line": 2,
+        "missing": "no guard gives `i + 1 < data.len` on every path here, unwritten since"
+      }
+    ],
+    "output": [
+      "66 0"
+    ],
+    "proven": 0
+  },
+  "offset/reversed": {
+    "emitted": 0,
+    "interpreter_steps": 32,
+    "kept": [],
+    "output": [
+      "66 0"
+    ],
+    "proven": 1
+  },
+  "offset/right_nested": {
+    "emitted": 1,
+    "interpreter_steps": 36,
+    "kept": [
+      {
+        "column": 44,
+        "kind": "slice read",
+        "line": 2,
+        "missing": "no guard gives `i + 1 < data.len` on every path here, unwritten since"
+      }
+    ],
+    "output": [
+      "66 0"
+    ],
+    "proven": 0
+  },
+  "offset/too_weak": {
+    "emitted": 1,
+    "interpreter_steps": 28,
+    "kept": [
+      {
+        "column": 34,
+        "kind": "slice read",
+        "line": 2,
+        "missing": "no guard gives `i + 1 < data.len` on every path here, unwritten since"
+      }
+    ],
+    "output": [
+      "66 0"
+    ],
+    "proven": 0
+  },
+  "split/affine": {
+    "emitted": 2,
+    "interpreter_steps": 43,
+    "kept": [
+      {
+        "column": 9,
+        "kind": "slice write",
+        "line": 2,
+        "missing": "no fact gives `left.len > 0`"
+      },
+      {
+        "column": 10,
+        "kind": "slice write",
+        "line": 3,
+        "missing": "no fact gives `right.len > 0`"
+      }
+    ],
+    "output": [
+      "4 2"
+    ],
+    "proven": 2
+  },
+  "split/nonlinear": {
+    "error": "E112",
+    "line": 7
+  },
+  "split/overlap": {
+    "error": "E112",
+    "line": 7
+  },
+  "split/same": {
+    "emitted": 2,
+    "interpreter_steps": 43,
+    "kept": [
+      {
+        "column": 9,
+        "kind": "slice write",
+        "line": 2,
+        "missing": "no fact gives `left.len > 0`"
+      },
+      {
+        "column": 10,
+        "kind": "slice write",
+        "line": 3,
+        "missing": "no fact gives `right.len > 0`"
+      }
+    ],
+    "output": [
+      "4 2"
+    ],
+    "proven": 2
+  }
+}

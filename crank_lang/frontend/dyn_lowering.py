@@ -25,8 +25,17 @@ def _argument_types(checker, tag):
 
 
 def _fields(checker, ty):
-    # The source checker has already restricted records to plain scalar fields.
+    # The source checker has already bounded the depth and scalar leaf count.
     return checker.records[ty.name].children if ty.name in checker.records else ()
+
+
+def _leaves(checker, ty, path=()):
+    """The signature and caller must agree on every leaf, including repeated subrecords."""
+    fields = _fields(checker, ty)
+    if not fields:
+        yield path, ty
+    for field in fields:
+        yield from _leaves(checker, field.attrs["type"], path + (field.value,))
 
 
 def declare(checker, view, exclusive):
@@ -39,8 +48,7 @@ def declare(checker, view, exclusive):
         # once, then projects their fields. Only the matching adapter rebuilds them.
         words = [_ENV]
         for ty in _argument_types(checker, tag):
-            fields = _fields(checker, ty)
-            words.extend([f.attrs["type"] for f in fields] if fields else [ty])
+            words.extend(leaf for _, leaf in _leaves(checker, ty))
         signature = function_type(tuple(words), method.attrs["return"])
         slots.append(_field(method.token, "code" if len(tags) == 1 else f"code{i}", signature))
     token = slots[0].token
@@ -72,14 +80,12 @@ def _operands(token, types):
 def _entry(checker, token, name, concrete, slot, signature):
     params, values = _operands(token, signature.args[1:])
     words = iter(values)
-    args = []
-    for ty in _argument_types(checker, slot.method):
+    def rebuild(ty):
         fields = _fields(checker, ty)
-        if fields:
-            literal = {f.value: next(words) for f in fields}
-            args.append(Node("record", token, ty.name, attrs={"fields": literal}))
-        else:
-            args.append(next(words))
+        if not fields: return next(words)
+        literal = {f.value: rebuild(f.attrs["type"]) for f in fields}
+        return Node("record", token, ty.name, attrs={"fields": literal})
+    args = [rebuild(ty) for ty in _argument_types(checker, slot.method)]
     # The adapter's environment came from a borrowed parameter of exactly this type.
     receiver = Node("call", token, children=[Node("name", token, "closure_env_read"),
                                             Node("name", token, "$address"), Node("name", token, concrete.name)])
@@ -154,11 +160,11 @@ def caller(checker, view, tag, token):
     params, values = _operands(token, _argument_types(checker, tag))
     args = []
     for param, value in zip(params, values):
-        fields = _fields(checker, param.attrs["type"])
-        if fields:
-            args.extend(Node("member", token, f.value, [Node("name", token, value.value)]) for f in fields)
-        else:
-            args.append(value)
+        for path, _ in _leaves(checker, param.attrs["type"]):
+            part = Node("name", token, value.value) if path else value
+            for field in path:
+                part = Node("member", token, field, [part])
+            args.append(part)
     bind = Node("bind", token, "$code", [code], dict(mutable=False, type=None))
     call = Node("call", token, children=[Node("name", token, "$code"), env, *args])
     return _function(checker, token, name, [_param(token, "$view", view), *params], signature.elem,

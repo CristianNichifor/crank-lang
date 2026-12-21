@@ -1,9 +1,10 @@
 # Network capabilities, first slices
 
 The numeric IPv4 and IPv6 foundation is implemented in [core:net_address](../../core/net_address.crk).
-[core:net](../../core/net.crk) supports a preconnected stream on hosted
-native builds and the interpreter. On POSIX, a guest can also request one
-TCP dial or accept from the launcher. Reusable connectors and listeners
+[core:net](../../core/net.crk) supports a preconnected stream on the
+interpreter, native and both hosted Wasm backends. On POSIX and Windows
+a guest can request a single TCP dial or accept, or consume an ordered
+batch of up to eight connections. Reusable connectors and listeners
 remain proposals. These operations follow the host token rules in
 [SPEC.md](../../SPEC.md) and the [thread and I/O plan](threads-and-task-io.md).
 There are no new host capabilities, permissions or socket imports in the
@@ -32,10 +33,10 @@ strip a scope identifier to compare addresses. Scopes and DNS are unsupported.
 The portable module is separate from `core:net`.
 Programs that only inspect or encode numeric addresses remain usable on
 the interpreter, native, Clang Wasm and Direct Wasm, including WASI preview 1.
-The proposed socket API requires WASI 0.2 for Wasm, as the thread and I/O
-plan specifies.
+Hosted Wasm uses an explicit [`env` network channel](../../HOST-ABI.md#network-channel).
+Preview 1 rejects `core:net`. Direct socket resources remain a proposal.
 
-## Guest requests on POSIX
+## Guest requests on POSIX and Windows
 
 The [one-shot API](../reference/net.md) consumes the host on every path.
 In a [guest request launch](../../tools/connected_stream/guest-endpoints.md),
@@ -125,7 +126,7 @@ an explicit numeric peer grant and retains the TCP socket. Its optional
 the response path open. By default the guest receives ordinary pipes
 through `core:io`. Standard streams never confer the `core:net` grant.
 
-With a preconnected `--network` grant, an interpreter or native guest may claim a dedicated
+With a preconnected `--network` grant, any of the four backends can claim a dedicated
 channel for this launch. The [guest fixture](../../tests/fixtures/stream-net.crk)
 claims it with `net.take(move system)`, retries only unsent suffixes on
 short writes, and consumes the connection on both success and failure.
