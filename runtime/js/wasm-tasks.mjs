@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {fileImports} from './wasm-task-files.mjs';
+import {networkImports} from './wasm-task-network.mjs';
 
 export function load(directory, mode) {
     return new WebAssembly.Module(readFileSync(join(directory, 'spawn-' + mode + '.wasm')));
@@ -51,9 +52,11 @@ export async function execute(module, threaded = true, workers = 1, grants) {
         tickets: [], reports: [], workerStackTop: 4 * 65536 - slot * 16384,
     }));
     let workerError;
+    const laneCancelled = () => taskLaneCancelled(words);
     const guest = new WebAssembly.Instance(module, {env: {
         memory,
-        ...fileImports(memory, grants, 0, () => taskLaneCancelled(words)),
+        ...fileImports(memory, grants, 0, laneCancelled),
+        ...networkImports(memory, grants?.network, laneCancelled),
         start_worker(selector, ticket) {
             const slot = selector - 1;
             const peer = peers[slot];
@@ -98,7 +101,7 @@ export async function execute(module, threaded = true, workers = 1, grants) {
         await Promise.all(active.map(drain));
         const report = {result, submissions, threadId: peers[0].threadId};
         if (workers > 1) report.threadIds = active.map(peer => peer.threadId);
-        if (grants) {
+        if (grants?.reads) {
             report.fileReadsByLane = Array.from(grants.reads);
             if (grants.writes.some(Boolean)) report.fileWritesByLane = Array.from(grants.writes);
         }

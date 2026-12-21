@@ -74,6 +74,20 @@ also allow `clock`. On Windows, both Node-hosted Wasm engines use private
 nonblocking byte pipes when the launcher grants the clock. The launcher
 keeps its separate session timeout.
 
+## Node Wasm workers
+
+Use `--workers N` with `--backend wasm` or `--backend direct-wasm` and
+`--network` to run a worker program on a preconnected stream. Use
+`--connect`, `--connect-name`, or the platform's inherited-socket grant
+to supply the connection. The guest claims it with `net.take`. A worker
+budget is 1 to 8. Repeat `--read-file PATH` for the regular files the
+program reads. Relative paths resolve in the launcher's working directory.
+
+Add `--clock` when the program uses monotonic task deadlines. A timed
+transfer can report a partial prefix and resume on the same connection.
+The [worker network example](../../tests/fixtures/wasm-worker-network.crk)
+pairs a receive with an independent file read.
+
 ## Several connections in one guest
 
 On POSIX and Windows, all four backends can keep one program running

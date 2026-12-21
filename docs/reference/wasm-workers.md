@@ -194,8 +194,10 @@ spawn order.
 
 A `join_all` group can combine one direct `io.read` or
 `io.write_stream` call, including their cancellable forms, with eligible
-compute work or independent file operations. Hosted Node workers do
-not accept network grants. Native TCP scheduling uses
+compute work or independent file operations. Node worker programs can
+claim one preconnected TCP stream when started with
+[`crank-stream --network --workers N`](../../tools/connected_stream/README.md#node-wasm-workers).
+Native TCP scheduling uses
 [parallel I/O](../design/threads-and-task-io.md#parallel-file-io).
 
 | Flag | Grant |
@@ -220,6 +222,21 @@ Project permissions still apply to every operation.
 The invocation timeout bounds the entire Node process, including
 worker startup and shutdown. Programs can use supported task
 cancellation operations without an additional CLI grant.
+
+## Preconnected TCP for Node workers
+
+Use either `--backend wasm` or `--backend direct-wasm` with
+`crank-stream --network --workers N`. The launcher owns and validates the TCP
+session. The guest claims the channel once with `net.take`. A group can
+schedule a direct network transfer beside eligible file work. Add
+`--read-file PATH` for each regular-file read grant and `--clock` for
+monotonic task deadlines.
+
+The caller and workers share one claim and one operation slot in each
+direction. A timed operation records the bytes it transferred before
+returning. It can resume on the same connection because the host uses
+synchronous nonblocking pipe operations. The session timeout still
+bounds the guest process and relay.
 
 ## Direct Wasm stack and task limits
 

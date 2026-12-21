@@ -163,6 +163,12 @@ close the channel and report `NotGranted`. Modes 1 and 2 use the
 must validate the requested direction and exact numeric endpoints before
 opening a socket. Only mode 0 starts with application bytes.
 
+In Node worker mode, all instances in one invocation share the claim.
+The launcher supplies only a mode 0 channel. Workers use synchronous
+nonblocking pipe operations with one active transfer per direction.
+The guest may close the channel once the operations finish. Runner
+cleanup releases an unclosed channel after the workers have stopped.
+
 A single read or write transfers at most 65,536 bytes. Counts can be
 short. A nonempty write returning zero fails with `WriteFailed`.
 The guest skips empty transfers. Batch payloads are limited to 65,535
