@@ -9,6 +9,7 @@ import subprocess
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 
 
@@ -251,10 +252,7 @@ def diagnostic_header(mode):
         "    config_profile_memcpy_requested_bytes += count;\n"
         "    return memcpy(dest, src, count);\n}\n"
         if mode == "counters" else
-        "static unsigned long long config_profile_now(void) {\n"
-        "    struct timespec time;\n"
-        "    if (clock_gettime(CLOCK_MONOTONIC, &time)) abort();\n"
-        "    return (unsigned long long)time.tv_sec * 1000000000ULL + time.tv_nsec;\n}\n"
+        "#define config_profile_now() ((unsigned long long)uni_monotonic_ns())\n"
     )
     return (
         "#define _POSIX_C_SOURCE 200809L\n"
@@ -306,11 +304,12 @@ def prepare(dest: Path, tools: dict) -> dict:
     commands, executables = {}, {}
     for key in variants:
         c_path = dest / ("module.c" if key == "baseline" else f"{key}.c")
-        exe = dest / key
+        target = host_target()
+        exe = dest / (key + Path(target.program_name).suffix)
         command = [
             str(tools["clang"]), "-std=c11", "-O2", "-g", "-ffp-contract=off", "-fno-fast-math",
             "-Wall", "-Werror", "-Wno-unused-variable", "-Wno-unused-function",
-            str(c_path), "-lm", "-o", str(exe),
+            str(c_path), *target.link_options(), *target.math_library(), "-o", str(exe),
         ]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
         if result.returncode:

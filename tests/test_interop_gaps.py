@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crank_lang.backends.c.native_build import rule_prerequisites
+from crank_lang.backends.c.native_build import host_target, rule_prerequisites
 
 ROOT = Path(__file__).resolve().parents[1]
 CAST = '''import "base:c"
@@ -78,21 +78,26 @@ class NativeGapTests(unittest.TestCase):
 
     def test_a_store_through_a_cast_pointer_is_seen(self):
         self.build(self.root / 'cast', CAST, '--target', 'native')
-        self.assertEqual(self.output(self.root / 'cast/out/program'), SEEN)
+        self.assertEqual(self.output(self.root / 'cast/out' / host_target().program_name), SEEN)
 
     def test_emitted_c_sees_it_too(self):
         self.build(self.root / 'c', CAST, '--emit', 'c')
         for compiler in filter(shutil.which, ('gcc', 'clang')):
             with self.subTest(compiler):
-                subprocess.run([compiler, '-std=c11', '-O2', '-w', str(self.root / 'c/out/module.c'), '-lm',
-                                '-o', str(self.root / compiler)], check=True, timeout=120)
-                self.assertEqual(self.output(self.root / compiler), SEEN)
+                target = host_target()
+                program = self.root / target.program_name
+                linker = target.link_options() if compiler == 'clang' else []
+                subprocess.run([compiler, '-std=c11', '-O2', '-w', str(self.root / 'c/out/module.c'),
+                                *linker, *target.math_library(), '-o', str(program)], check=True, timeout=120)
+                self.assertEqual(self.output(program), SEEN)
 
     def test_a_native_build_works_in_a_folder_with_shell_characters(self):
-        for name in ('a$b', "a'b", 'a"b', 'a\\b', 'a b#c'):
+        # Windows reserves double quotes and treats backslashes as separators.
+        special = ('a%PATH%b', 'a&b') if sys.platform == 'win32' else ('a"b', 'a\\b')
+        for name in ('a$b', "a'b", *special, 'a b#c'):
             with self.subTest(name):
                 self.build(self.root / name, 'fn main() { print(1) }\n', '--target', 'native')
-                self.assertEqual(self.output(self.root / name / 'out/program'), '1\n')
+                self.assertEqual(self.output(self.root / name / 'out' / host_target().program_name), '1\n')
 
 
 if __name__ == '__main__': unittest.main()

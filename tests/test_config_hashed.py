@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
@@ -104,7 +105,7 @@ class HashedConfigTests(unittest.TestCase):
         for name, ir in (('hashed', cls.hashed), ('linear', cls.linear)):
             out = cls.folder / f'native-{name}'
             build(ir, out, target='native', optimize=True)
-            cls.native[name] = out / 'program'
+            cls.native[name] = out / host_target().program_name
 
     def interpret(self, ir, wire):
         output = []

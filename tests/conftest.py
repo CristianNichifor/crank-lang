@@ -31,6 +31,7 @@ WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
+WINDOWS_FOREIGN = "foreign object publication validates Linux ELF inputs only"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
 MACOS_NODE_DIR = "descriptor-relative directory operations need the opt-in macOS Node addon"
 PLATFORM_GAPS = {
@@ -41,35 +42,25 @@ PLATFORM_GAPS = {
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_failed_foreign_link_preserves_every_previous_artifact_and_cache": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_link_receipt_records_order_and_exact_immutable_staged_bytes": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_object_byte_change_relinks_without_recompiling_guest_units": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_object_mutation_during_link_aborts_publication": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_permanent_gate_builds_fixture_and_requires_leak_detection": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_sanitized_guest_accepts_uninstrumented_foreign_object": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_source_mutation_after_check_or_during_link_aborts_publication": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_uninstrumented_c_objects_link_with_thin_and_full_lto": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_workspace_output_publication_works_across_temp_filesystems": WINDOWS_FOREIGN,
+        "tests/test_provider_profile_integration.py::ProviderProfileIntegrationTests::test_imported_provider_artifacts_and_cache_are_profile_independent": WINDOWS_FOREIGN,
         # Remaining native build gaps
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_build_facts.py": WINDOWS_NATIVE,
         "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
-        "tests/test_c_export_errors.py::BorderTests": WINDOWS_NATIVE,
-        "tests/test_c_export_errors.py::NativeErrorTests": WINDOWS_NATIVE,
         "tests/test_c_export_errors.py::WasmErrorTests": "requires Windows Wasm toolchain verification",
         "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_c_exports.py::HostTests": WINDOWS_NATIVE,
-        "tests/test_c_exports.py::BorderTests": WINDOWS_NATIVE,
-        "tests/test_c_exports.py::VisibilityTests": WINDOWS_NATIVE,
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts":
-            WINDOWS_NATIVE,
-        "tests/test_compiler_workload.py": WINDOWS_NATIVE,
         "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_config_hashed_harness.py": WINDOWS_NATIVE,
-        "tests/test_config_profile.py": WINDOWS_NATIVE,
-        "tests/test_debug_lines.py": WINDOWS_NATIVE,
-        "tests/test_extern_pointer_address.py": WINDOWS_NATIVE,
-        "tests/test_gcc_emitted_c.py": WINDOWS_NATIVE,
-        "tests/test_interop_gaps.py": WINDOWS_NATIVE,
-        "tests/test_io_context.py": WINDOWS_NATIVE,
-        "tests/test_kernel_k0.py": WINDOWS_NATIVE,
         "tests/test_kv_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_many_locals.py": WINDOWS_NATIVE,
-        "tests/test_msvc_emitted_c.py": WINDOWS_NATIVE,
-        "tests/test_native_c_interop.py": WINDOWS_NATIVE,
         "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":
             "uses a shell compiler wrapper and /proc to check child lifetime",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers":
@@ -81,20 +72,9 @@ PLATFORM_GAPS = {
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
         "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_provider_profile_integration.py": WINDOWS_NATIVE,
-        "tests/test_reproducible_builds.py": WINDOWS_NATIVE,
-        "tests/test_resident_parser_contract.py": WINDOWS_NATIVE,
-        "tests/test_resource_profiles.py": WINDOWS_NATIVE,
-        "tests/test_scalability_benchmark.py": WINDOWS_NATIVE,
-        "tests/test_selfhost_parser.py": WINDOWS_NATIVE,
-        "tests/test_small_integers.py": WINDOWS_NATIVE,
-        "tests/test_syntax_control.py::LevelReportTests::test_both_versions_print_the_same_report": WINDOWS_NATIVE,
         "tests/test_task_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
-        "tests/test_threaded_hosts.py": WINDOWS_NATIVE,
-        "tests/test_typed_errors.py": WINDOWS_NATIVE,
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_python_binding.py::PythonBinding": WINDOWS_NATIVE,
         # The Windows runner may lack permission to create symlinks.
         "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
             "requires creating file symlinks",
@@ -142,16 +122,7 @@ PLATFORM_GAPS = {
         # shards 2 and 3 of run 50260339071
         # remaining native build gaps
         "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_borrowing_workload.py": WINDOWS_NATIVE,
-        "tests/test_c_buffer_interop.py::CBufferInteropTests::test_checksum_write_order_zero_length_and_owner_cleanup":
-            WINDOWS_NATIVE,
-        "tests/test_c_types.py": WINDOWS_NATIVE,
-        "tests/test_config_hashed.py": WINDOWS_NATIVE,
-        "tests/test_field_alignment.py::HeaderTest::test_c_and_cxx_hosts_agree_on_the_layout": WINDOWS_NATIVE,
-        "tests/test_hash_primitives.py": WINDOWS_NATIVE,
-        "tests/test_native_byte_equality.py": WINDOWS_NATIVE,
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_wasmtime_runner.py": WINDOWS_NATIVE,
         # not yet traced: 6 entries, 22 failing tests
         "tests/test_config_program.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_fs_metadata.py": WINDOWS_OTHER,

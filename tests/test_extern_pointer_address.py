@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from crank_lang.backends.c.native_build import COFF, host_target
+
 ROOT = Path(__file__).resolve().parents[1]
 BODY = '''import "base:ptr"
 type Cell { value: u64 }
@@ -50,6 +52,15 @@ def build(source, folder, *options):
     return folder / "out"
 
 
+def build_with_libc(source, folder):
+    if host_target() != COFF:
+        return build(source, folder, "--target", "native", "--link-library", "c")
+    # Windows provides these C imports in the default CRT, without a libc.so.
+    output = build(source, folder, "--target", "native", "--emit", "c")
+    run("clang", "-std=c11", output / "module.c", *COFF.link_options(), "-o", output / COFF.program_name)
+    return output
+
+
 class ExternPointerAddressTests(unittest.TestCase):
     def test_four_backends_agree_without_extern(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -58,7 +69,7 @@ class ExternPointerAddressTests(unittest.TestCase):
             interpreter = run(sys.executable, ROOT / "crank", "run", root / "plain.crk").stdout.splitlines()
             self.assertIn("1", interpreter)
             native = build(PLAIN, root / "native", "--target", "native")
-            self.assertEqual(run(native / "program").stdout.splitlines(), [line for line in interpreter if "interpreter steps" not in line])
+            self.assertEqual(run(native / host_target().program_name).stdout.splitlines(), [line for line in interpreter if "interpreter steps" not in line])
             for backend in ("clang", "direct"):
                 wasm = build(PLAIN, root / backend, "--target", "wasm", "--wasm-backend", backend)
                 done = run("node", ROOT / "runtime/js/wasm-call.mjs", wasm, "__run")
@@ -66,8 +77,8 @@ class ExternPointerAddressTests(unittest.TestCase):
 
     def test_native_build_with_scalar_extern_functions_reads_the_address(self):
         with tempfile.TemporaryDirectory() as folder:
-            native = build(EXTERN, Path(folder) / "native", "--target", "native", "--link-library", "c")
-            self.assertEqual(run(native / "program").stdout.splitlines(), ["1"])
+            native = build_with_libc(EXTERN, Path(folder) / "native")
+            self.assertEqual(run(native / host_target().program_name).stdout.splitlines(), ["1"])
 
     def test_native_build_with_pointer_extern_functions_reads_the_address(self):
         source = 'extern "C" fn strlen(s: Ptr(u8)) -> usize;\n' + MOVES
@@ -77,8 +88,8 @@ class ExternPointerAddressTests(unittest.TestCase):
             expected = [line for line in run(sys.executable, ROOT / "crank", "run", root / "plain.crk").stdout.splitlines()
                         if "interpreter steps" not in line]
             self.assertEqual(expected, ["9 7 true false"])
-            native = build(source, root / "native", "--target", "native", "--link-library", "c")
-            self.assertEqual(run(native / "program").stdout.splitlines(), expected)
+            native = build_with_libc(source, root / "native")
+            self.assertEqual(run(native / host_target().program_name).stdout.splitlines(), expected)
 
 
 if __name__ == "__main__":

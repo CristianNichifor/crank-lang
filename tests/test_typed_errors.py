@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from tools.bench import benchmark_programs
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.shared.backend_layouts import BackendLayouts
 from crank_lang.frontend.frontend import Ty
 
@@ -244,7 +245,7 @@ def outputs(source, work, data=b'', status=0):
             continue
         out = Path(work) / engine
         crank('build', source, *flags, '-o', out)
-        command = [out / 'program'] if engine == 'native' else ['node', ROOT / 'runtime/js/wasm-call.mjs', out]
+        command = [out / host_target().program_name] if engine == 'native' else ['node', ROOT / 'runtime/js/wasm-call.mjs', out]
         ran = subprocess.run(command, capture_output=True, input=data, timeout=60)
         assert ran.returncode == status, (engine, ran.returncode, ran.stdout, ran.stderr)
         found[engine] = ran.stdout

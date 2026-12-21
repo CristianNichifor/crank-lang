@@ -94,7 +94,7 @@ class ScalabilityBenchmarkTests(unittest.TestCase):
                     for engine in bench.ENGINES:
                         old = original['engines'][engine]
                         new = repeated['engines'][engine]
-                        artifact = 'program' if engine == 'native' else 'module.wasm'
+                        artifact = bench.PROGRAM if engine == 'native' else 'module.wasm'
                         self.assertEqual(old['build']['command'], new['build']['command'])
                         self.assertEqual(old['artifacts'][artifact], new['artifacts'][artifact])
                         self.assertEqual(new['execution']['stdout'], repeated['expected'])
@@ -103,13 +103,13 @@ class ScalabilityBenchmarkTests(unittest.TestCase):
             # retain the newly built artifact as evidence instead of accepting
             # stdout alone as proof of the verified binary's identity.
             corrupted = copy.deepcopy(baseline)
-            corrupted['scenarios']['cold']['engines']['native']['artifacts']['program'] = '0' * 64
+            corrupted['scenarios']['cold']['engines']['native']['artifacts'][bench.PROGRAM] = '0' * 64
             with patch.object(bench, 'run_artifact', wraps=bench.run_artifact) as execute:
                 with self.assertRaisesRegex(ValueError, 'executable differs'):
                     bench.sequence(working, root / 'rejected', config,
                                    timed=False, reference=corrupted)
                 execute.assert_not_called()
-            self.assertTrue((root / 'rejected/cold/native/program').exists())
+            self.assertTrue((root / 'rejected/cold/native' / bench.PROGRAM).exists())
             self.assertEqual(bench.inventory(root / 'baseline'), immutable)
 
     def test_successful_evidence_cannot_be_overwritten(self):
@@ -170,7 +170,7 @@ class ScalabilityBenchmarkTests(unittest.TestCase):
             with patch.object(bench, 'command', return_value=clean), patch.object(bench, 'pins', return_value={'changed': True}):
                 with self.assertRaisesRegex(ValueError, 'compiler/tool drift'):
                     bench.measure(root)
-            for relative in ('small/work/bench/main.crk', 'small/verified/cold/native/program'):
+            for relative in ('small/work/bench/main.crk', f'small/verified/cold/native/{bench.PROGRAM}'):
                 target = root / relative
                 original = target.read_bytes()
                 target.write_bytes(original + b'changed')

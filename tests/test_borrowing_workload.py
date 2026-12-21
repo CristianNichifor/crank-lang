@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.semantics.allocator_effects import require_allocation_free_effects
-from crank_lang.backends.c.backend import CBackend, build, native_call
+from crank_lang.backends.c.backend import CBackend, build
+from native_fixture import workload_results
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.frontend.frontend import expression_children
@@ -95,8 +96,7 @@ class BorrowingWorkloadTests(unittest.TestCase):
             self.assertEqual(vm.live, 0)
         with tempfile.TemporaryDirectory() as directory:
             build(self.ir, directory, target='native', optimize=True)
-            for (name, args), digest in zip(cases, expected):
-                self.assertEqual(native_call(directory, name, args), digest)
+            self.assertEqual(workload_results(directory, cases), expected)
         for engine in ('direct', 'clang'):
             with tempfile.TemporaryDirectory() as directory:
                 if engine == 'direct':

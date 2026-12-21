@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from crank_lang.backends.c.native_build import COFF, host_target
+from native_fixture import temporary_library
 from tools.checks import kernel_k0_checks
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -203,10 +205,14 @@ def darwin_test_library_options():
 
 def freestanding_library(output):
     options = darwin_test_library_options() if sys.platform == "darwin" else ["-shared"]
+    if host_target() == COFF:
+        exports = json.loads((output / "module.json").read_text())
+        options += [*COFF.link_options(), "-Wl,/noentry,/noimplib",
+                    *(f"-Wl,/export:{entry['symbol']}" for entry in exports.values())]
     library = output / "module.so"
     subprocess.run(["clang", "-nostdlib", output / "module.o", *options, "-o", library],
                    check=True, timeout=60)
-    return ctypes.CDLL(str(library))
+    return temporary_library(library)
 
 
 class NativeFreestandingTests(unittest.TestCase):
@@ -248,14 +254,11 @@ install-name: '/usr/lib/libSystem.B.dylib'
         evidence = json.loads((output / "module.freestanding.json").read_text())
         self.assertEqual(evidence["trap_instructions"], 0)
         self.assertEqual(evidence["undefined_symbols"], [])
-        library = output / "module.so"
-        subprocess.run(["clang", "-shared", str(output / "module.o"), "-o", str(library)],
-                       check=True, capture_output=True)
-        lib = ctypes.CDLL(str(library))
-        for name, ctype, x, expected in cases:
-            f = getattr(lib, name)
-            f.argtypes, f.restype = [ctype], ctype
-            self.assertEqual(f(x), expected, (name, x))
+        with freestanding_library(output) as lib:
+            for name, ctype, x, expected in cases:
+                f = getattr(lib, name)
+                f.argtypes, f.restype = [ctype], ctype
+                self.assertEqual(f(x), expected, (name, x))
 
     def test_guarded_slice_native(self):
         from test_kernel_k0_integers import COMBINE_CASES, GUARDED_SLICE, SLICE_CASES
@@ -268,21 +271,19 @@ install-name: '/usr/lib/libSystem.B.dylib'
             evidence = json.loads((output / "module.freestanding.json").read_text())
             self.assertEqual(evidence["trap_instructions"], 0)
             self.assertEqual(evidence["undefined_symbols"], [])
-            library = output / "module.so"
-            subprocess.run(["clang", "-shared", str(output / "module.o"), "-o", str(library)], check=True)
-            lib = ctypes.CDLL(str(library))
-            data = (ctypes.c_uint8 * 5)(11, 12, 13, 14, 15)
-            for name, length, x, expected in SLICE_CASES:
-                f = getattr(lib, name)
-                f.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_int32]
-                f.restype = ctypes.c_uint8
-                self.assertEqual(f(data, length, x), expected, (name, length, x))
-            keys = (ctypes.c_uint8 * 5)(0, 1, 0, 1, 0)
-            table = (ctypes.c_uint8 * 6)(99, 8, 99, 15, 99, 99)
-            lib.combine.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t] * 3
-            lib.combine.restype = ctypes.c_uint8
-            for a, b, c, expected in COMBINE_CASES:
-                self.assertEqual(lib.combine(data, a, keys, b, table, c), expected, (a, b, c))
+            with freestanding_library(output) as lib:
+                data = (ctypes.c_uint8 * 5)(11, 12, 13, 14, 15)
+                for name, length, x, expected in SLICE_CASES:
+                    f = getattr(lib, name)
+                    f.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_int32]
+                    f.restype = ctypes.c_uint8
+                    self.assertEqual(f(data, length, x), expected, (name, length, x))
+                keys = (ctypes.c_uint8 * 5)(0, 1, 0, 1, 0)
+                table = (ctypes.c_uint8 * 6)(99, 8, 99, 15, 99, 99)
+                lib.combine.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t] * 3
+                lib.combine.restype = ctypes.c_uint8
+                for a, b, c, expected in COMBINE_CASES:
+                    self.assertEqual(lib.combine(data, a, keys, b, table, c), expected, (a, b, c))
 
     def test_range_loop_step_is_proven_on_every_no_trap_target(self):
         expected = [4, 1, 1, 1, 0, 1, 1, 0]
@@ -295,15 +296,15 @@ install-name: '/usr/lib/libSystem.B.dylib'
             evidence = json.loads((native / "module.freestanding.json").read_text())
             self.assertEqual(evidence["trap_instructions"], 0)
             self.assertEqual(evidence["undefined_symbols"], [])
-            lib = freestanding_library(native)
-            lib.at_max.argtypes, lib.at_max_i32.argtypes = [ctypes.c_uint8], [ctypes.c_int32]
-            lib.nested.argtypes, lib.reversed.argtypes = [ctypes.c_size_t] * 2, [ctypes.c_size_t]
-            lib.negative_start.restype = ctypes.c_int32
-            for name in ("checksum", "count_letters", "at_max", "at_max_i32", "nested", "reversed"):
-                getattr(lib, name).restype = ctypes.c_uint32
-            got = [lib.checksum(), lib.count_letters(), lib.negative_start(), lib.at_max(250),
-                   lib.at_max(255), lib.at_max_i32(2147483640), lib.nested(10, 5), lib.reversed(3)]
-            self.assertEqual(got, expected)
+            with freestanding_library(native) as lib:
+                lib.at_max.argtypes, lib.at_max_i32.argtypes = [ctypes.c_uint8], [ctypes.c_int32]
+                lib.nested.argtypes, lib.reversed.argtypes = [ctypes.c_size_t] * 2, [ctypes.c_size_t]
+                lib.negative_start.restype = ctypes.c_int32
+                for name in ("checksum", "count_letters", "at_max", "at_max_i32", "nested", "reversed"):
+                    getattr(lib, name).restype = ctypes.c_uint32
+                got = [lib.checksum(), lib.count_letters(), lib.negative_start(), lib.at_max(250),
+                       lib.at_max(255), lib.at_max_i32(2147483640), lib.nested(10, 5), lib.reversed(3)]
+                self.assertEqual(got, expected)
             for name, extra in (("direct", ("--wasm-backend", "direct")), ("clang", ())):
                 wasm = Path(directory) / name
                 run = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(source), "-o", str(wasm),
@@ -342,13 +343,15 @@ install-name: '/usr/lib/libSystem.B.dylib'
             self.assertEqual(evidence["undefined_symbols"], [])
             self.assertEqual(evidence["trap_instructions"], 0)
             self.assertTrue(evidence["no_trap"])
-            undefined = subprocess.run(["nm", "-u", str(output / "module.o")], check=True,
+            nm = "llvm-nm" if host_target() == COFF else "nm"
+            undefined = subprocess.run([nm, "-u", str(output / "module.o")], check=True,
                                        capture_output=True, text=True).stdout
             self.assertEqual(undefined.strip(), "")
-            function = freestanding_library(output).mix_checksum
-            function.argtypes, function.restype = [ctypes.c_uint64] * 2, ctypes.c_uint64
-            for seed, rounds in [(0, 0), (7, 1000), (2**64 - 1, 300)]:
-                self.assertEqual(function(seed, rounds), mix_checksum(seed, rounds))
+            with freestanding_library(output) as lib:
+                function = lib.mix_checksum
+                function.argtypes, function.restype = [ctypes.c_uint64] * 2, ctypes.c_uint64
+                for seed, rounds in [(0, 0), (7, 1000), (2**64 - 1, 300)]:
+                    self.assertEqual(function(seed, rounds), mix_checksum(seed, rounds))
 
     def test_trapping_build_keeps_checks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -364,11 +367,12 @@ install-name: '/usr/lib/libSystem.B.dylib'
             self.assertEqual(result.returncode, 0, result.stderr)
             evidence = json.loads((output / "module.freestanding.json").read_text())
             self.assertEqual((evidence["undefined_symbols"], evidence["trap_instructions"]), ([], 0))
-            function = freestanding_library(output).checksum
-            function.argtypes, function.restype = [ctypes.c_uint32] * 2, ctypes.c_uint32
-            self.assertEqual(kernel_checksum(0, 1), 33152)
-            for seed, count in [(0, 1), (7, 1000), (2**32 - 1, 300), (12345, 2**32 - 1)]:
-                self.assertEqual(function(seed, count), kernel_checksum(seed, count))
+            with freestanding_library(output) as lib:
+                function = lib.checksum
+                function.argtypes, function.restype = [ctypes.c_uint32] * 2, ctypes.c_uint32
+                self.assertEqual(kernel_checksum(0, 1), 33152)
+                for seed, count in [(0, 1), (7, 1000), (2**32 - 1, 300), (12345, 2**32 - 1)]:
+                    self.assertEqual(function(seed, count), kernel_checksum(seed, count))
 
     def test_direct_wasm_no_trap_leaves_no_executable_trap(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -517,9 +521,12 @@ class PortableBuiltinTests(unittest.TestCase):
             outputs = []
             for label, code in (("builtin", text), ("plain", hidden)):
                 (folder / f"{label}.c").write_text(code)
-                subprocess.run([compiler, "-std=c11", "-O1", "-fsanitize=undefined", "-fno-sanitize-recover=undefined", "-w",
-                                folder / f"{label}.c", "-o", folder / label, "-lm"], check=True, capture_output=True, timeout=120)
-                outputs.append(subprocess.run([folder / label], check=True, capture_output=True, timeout=60).stdout)
+                target = host_target()
+                program = folder / target.program_name
+                subprocess.run([compiler, "-std=c11", "-O1", "-fsanitize=undefined", "-fsanitize-trap=undefined", "-w",
+                                folder / f"{label}.c", "-o", program, *target.math_library(), *target.link_options()],
+                               check=True, capture_output=True, timeout=120)
+                outputs.append(subprocess.run([program], check=True, capture_output=True, timeout=60).stdout)
             self.assertEqual(outputs, [b"145 32768\n"] * 2)
 
 
