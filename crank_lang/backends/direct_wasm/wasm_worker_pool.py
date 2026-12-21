@@ -74,7 +74,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
             spawned.append(edge.target)
             if id(edge.node) not in io_spawns:
                 compute.append(edge.target)
-                if io:
+                if io or network:
                     check_worker_host_effects(
                         graph, [edge.target], io_effects,
                         'worker I/O operations require a complete group of independent direct I/O tasks')
