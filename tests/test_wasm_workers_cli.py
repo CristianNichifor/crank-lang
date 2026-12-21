@@ -402,12 +402,22 @@ syncBuiltinESMExports();
             self.assertIn('no parallel group executed', ungranted.stderr)
             self.assertEqual(ungranted.stdout, '')
 
+    @unittest.skipUnless(shutil.which('node') and sys.platform in ('linux', 'darwin'),
+                         'needs Node and POSIX file grants')
+    def test_direct_worker_accepts_read_grants(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'left').write_bytes(b'Ax')
+            (root / 'right').write_bytes(b'yB')
+            run = self.cli(folder, 'run-wasm-workers', READS, '--wasm-backend', 'direct',
+                           '--read-file', 'left', '--read-file', 'right')
+            self.assertEqual(run.returncode, 0, run.stderr)
+            row = json.loads(run.stdout)
+            self.assertEqual((row['result'], row['submissions']), (131, 1))
+
+    @unittest.skipUnless(TOOLCHAIN and sys.platform in ('linux', 'darwin'), 'needs Clang, Node and POSIX file grants')
     def test_read_group_refuses_unsupported_modes_and_loans(self):
         with tempfile.TemporaryDirectory() as folder:
-            direct = self.cli(folder, 'run-wasm-workers', READS, '--read-file', 'left', '--wasm-backend', 'direct')
-            self.assertEqual(direct.returncode, 1)
-            self.assertIn('--read-file requires the Clang', direct.stderr)
-
             no_grant = self.cli(folder, 'run-wasm-workers', READS)
             self.assertEqual(no_grant.returncode, 1)
             self.assertIn('unsupported host effects: anywhere, files', no_grant.stderr)

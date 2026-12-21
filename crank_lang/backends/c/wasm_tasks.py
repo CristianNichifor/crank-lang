@@ -8,6 +8,7 @@ import tempfile
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.wasm_work import work_batch
+from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, core_module_path, expression_children
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
@@ -224,16 +225,26 @@ def build(checker, output, *, worker_only=True, workers=1, file_reads=False):
                 '-Wl,--export=__heap_base', '-Wl,--export=uni_run', *memory, str(obj), '-o', str(binary))
 
 
-def run(checker, *, timeout_ms=30000, workers=1, read_files=()):
+def run(checker, *, timeout_ms=30000, workers=1, read_files=(), write_files=(),
+        read_dirs=(), write_dirs=(), stdin=False, stdout=False, stderr=False):
     """Compile and run the shared module once. A failed launch is terminal."""
-    if not 1 <= timeout_ms <= 30000:
+    if type(timeout_ms) is not int or not 1 <= timeout_ms <= 30000:
         raise ValueError('--timeout-ms must be between 1 and 30000')
+    grants = grant_arguments(read_files=read_files, write_files=write_files,
+                             read_dirs=read_dirs, write_dirs=write_dirs,
+                             stdin=stdin, stdout=stdout, stderr=stderr)
     with tempfile.TemporaryDirectory() as directory:
-        build(checker, Path(directory), workers=workers, file_reads=bool(read_files))
-        # A timer in Node cannot interrupt a caller stuck inside synchronous
-        # Wasm. Supervise the process and its workers together from Python.
+        output = Path(directory)
+        build(checker, output, workers=workers, file_reads=bool(read_files),
+              file_writes=bool(write_files), directory_ops=bool(read_dirs or write_dirs),
+              streams=stdin or stdout or stderr, cancellation=True)
+        launch = ('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, str(workers))
+        # Synchronous Wasm may never yield to a Node timer. Bound the process.
         try:
-            return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, str(workers), *read_files,
-                           timeout=timeout_ms / 1000)
+            if grants:
+                return run_granted((*launch, *grants), report=output / 'report.json',
+                                   timeout=timeout_ms / 1000, stdin=stdin,
+                                   stdout=stdout, stderr=stderr)
+            return command(*launch, timeout=timeout_ms / 1000)
         except subprocess.TimeoutExpired as error:
             raise ValueError(f'Wasm worker invocation exceeded {timeout_ms} ms') from error

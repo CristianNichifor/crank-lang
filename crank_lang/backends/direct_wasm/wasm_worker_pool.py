@@ -19,6 +19,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
 from crank_lang.backends.shared.wasm_work import work_batch
+from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
 from crank_lang.semantics.ownership import affine
@@ -354,20 +355,28 @@ def build(checker, *, workers=1):
     return binary, backend.workers
 
 
-def run(checker, *, workers=1, timeout_ms=30000):
+def run(checker, *, workers=1, timeout_ms=30000, read_files=(), write_files=(),
+        read_dirs=(), write_dirs=(), stdin=False, stdout=False, stderr=False):
     """Run once. Only the guest can choose a pre-publication caller path."""
     if type(timeout_ms) is not int or not 1 <= timeout_ms <= 30000:
         raise ValueError('--timeout-ms must be between 1 and 30000')
-    binary, slots = build(checker, workers=workers)
+    grants = grant_arguments(read_files=read_files, write_files=write_files,
+                             read_dirs=read_dirs, write_dirs=write_dirs,
+                             stdin=stdin, stdout=stdout, stderr=stderr)
+    binary, slots = build(checker, workers=workers, io=bool(grants))
     host = Path(__file__).resolve().parents[3] / 'runtime/js/wasm-direct-task-run.mjs'
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'direct.wasm'
         path.write_bytes(binary)
+        launch = ('node', host, path, str(slots), str(workers))
         try:
             # Synchronous Wasm may never yield to a Node timer. Bound the
             # whole process, including startup and all worker exits.
-            result = subprocess.run(['node', host, path, str(slots), str(workers)],
-                                    capture_output=True, text=True, timeout=timeout_ms / 1000)
+            if grants:
+                return run_granted((*launch, *grants), report=path.with_name('report.json'),
+                                   timeout=timeout_ms / 1000, stdin=stdin,
+                                   stdout=stdout, stderr=stderr)
+            result = subprocess.run(launch, capture_output=True, text=True, timeout=timeout_ms / 1000)
         except subprocess.TimeoutExpired as error:
             raise ValueError(f'Direct Wasm worker invocation exceeded {timeout_ms} ms') from error
         if result.returncode:

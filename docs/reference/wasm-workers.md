@@ -3,7 +3,7 @@
 Use `crank run-wasm-workers` to run a trusted Crank program
 once with up to eight Node workers. Clang Wasm is the default. Select
 Direct Wasm with `--wasm-backend direct`. Ordinary `crank run` and
-`crank build` keep their existing defaults. Worker file reads require explicit grants.
+`crank build` keep their existing defaults. Worker I/O requires explicit grants.
 
 Save this example as `sum.crk`. It computes the sums of two consecutive
 ranges and returns zero when their combined result is correct.
@@ -145,7 +145,7 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
 
 ## Independent file reads on Node
 
-Clang Wasm on Linux and macOS can run groups of two to eight direct
+Clang and Direct Wasm on Linux and macOS can run groups of two to eight direct
 `fs.read` or `fs.read_at` calls. Use `task.parallel(host)` in a `join_all`
 scope with adjacent spawns and implicit joins. Each operation requires its
 own mutable file token and output storage. The group completes before the
@@ -171,11 +171,28 @@ With file grants, `fileReadsByLane` counts successful nonempty read
 requests on the caller first, then on each configured worker slot.
 This pair produces `[1,1]` with the default of one worker.
 
-The runner supports caller-side open, close and bounded reads. It rejects
-writes, directory operations, streams, read deadlines and worker-side
-file operations outside the direct read groups. Direct Wasm, browser and
-WASI worker file I/O remain open. The invocation timeout applies to the
-entire Node process. There is no per-read cancellation.
+### Other I/O grants
+
+Use these flags with either backend. Repeat a path flag for each path
+the program needs.
+
+| Flag | Grant |
+| --- | --- |
+| `--write-file PATH` | Write access to an existing regular file |
+| `--read-dir PATH` | Read access through a directory |
+| `--write-dir PATH` | Write access through a directory |
+| `--stdin` | Read inherited standard input |
+| `--stdout` | Write inherited standard output |
+| `--stderr` | Write inherited standard error |
+
+The stream flags also accept the spellings `--allow-stdin`,
+`--allow-stdout`, and `--allow-stderr`. When the guest writes to
+stdout, those bytes precede the JSON report on the command's stdout.
+Project permissions still apply to every operation.
+
+The invocation timeout bounds the entire Node process, including
+worker startup and shutdown. Programs can use supported task
+cancellation operations without an additional CLI grant.
 
 ## Direct Wasm stack and task limits
 
