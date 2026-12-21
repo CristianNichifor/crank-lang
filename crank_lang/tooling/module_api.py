@@ -128,10 +128,22 @@ def _type_notes(item):
 
 
 def _notes(node, interface):
-    if node.kind == "fn": return _function_notes(interface.items[node.value])
+    def function_notes(name):
+        notes = _function_notes(interface.items[name])
+        if interface.may_effects is None:
+            return notes
+        summary = interface.may_effects.get(name)
+        if summary is None:
+            return [*notes, "inferred effects: unavailable"]
+        effects = ", ".join(sorted(flag.removeprefix("may_").replace("_", " ")
+                                   for flag, present in summary.items()
+                                   if flag.startswith("may_") and present))
+        return [*notes, f"inferred effects: {effects or 'none tracked'}"]
+
+    if node.kind == "fn": return function_notes(node.value)
     if node.kind in {"type", "enum"}: return _type_notes(interface.items[node.value])
     if node.kind != "impl": return []
-    return [f"{method.value.rsplit('__', 1)[-1]}: {note}" for method in node.children for note in _function_notes(interface.items[method.value])]
+    return [f"{method.value.rsplit('__', 1)[-1]}: {note}" for method in node.children for note in function_notes(method.value)]
 
 
 def api_text(source, interface=None):
@@ -161,11 +173,16 @@ def api_text(source, interface=None):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
-def api(path, *, as_json=False, declared=False, check=None, target=None):
+def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False):
     """Print the interface of one module, or compare it with the file check; return the exit status."""
-    interface = Interface(path, target)  # it also reports the faults of the module
-    text = (json.dumps(interface.document(declared), indent=1, sort_keys=True) + "\n" if as_json
-            else api_text(Path(path).read_text(), None if declared else interface))
+    interface = Interface(path, target, include_may_effects=effects and not declared)
+    if as_json:
+        document = interface.document(declared)
+        if interface.may_effects is not None:
+            document["inferred_effects"] = interface.may_effects
+        text = json.dumps(document, indent=1, sort_keys=True) + "\n"
+    else:
+        text = api_text(Path(path).read_text(), None if declared else interface)
     if check is None:
         sys.stdout.write(text)
         return 0

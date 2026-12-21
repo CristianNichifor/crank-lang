@@ -674,7 +674,9 @@ def run_command(folders):
     s = sub.add_parser("api", help="Print the declarations that other modules can use", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Print the whole interface in its canonical form, with the hash of each item")
-    s.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
+    api_view = s.add_mutually_exclusive_group()
+    api_view.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
+    api_view.add_argument("--effects", action="store_true", help="Show inferred may-effects beside function signatures")
     s.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
@@ -890,7 +892,8 @@ def run_command(folders):
             return 0
         if args.command == "api":
             from crank_lang.tooling.module_api import api
-            return api(args.file, as_json=args.json, declared=args.declared, check=args.check, target=args.target)
+            return api(args.file, as_json=args.json, declared=args.declared, check=args.check,
+                       target=args.target, effects=args.effects)
         if args.command == "report":
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")
