@@ -156,6 +156,16 @@ def worker_io_site(spawn, ir):
     return cancellable[0], 0
 
 
+def _cancel_capture(argument, ir):
+    if argument.attrs.get("resolved") != TASK_CANCEL: return None
+    if argument.kind == "call" and "indirect" not in argument.attrs:
+        target, args = ir.call_parts(argument)
+        fn = ir.functions.get(target)
+        if target == "__task_never_cancelled" and not args and fn and fn.attrs.get("compiler_helper"):
+            return set()
+    return _capture_roots(argument, ir)
+
+
 def _cancellable_spawn(spawn, ir, operation):
     call = spawn.children[0]
     target, args = ir.call_parts(call)
@@ -166,9 +176,9 @@ def _cancellable_spawn(spawn, ir, operation):
             or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int
             or fn.attrs.get("using") or len(params) != len(args)
             or not params[0].attrs["mutable"] or not native_file_parameter(params[0], ir)
-            or params[-1].attrs["type"] != TASK_CANCEL or args[-1].attrs.get("resolved") != TASK_CANCEL):
+            or params[-1].attrs["type"] != TASK_CANCEL):
         return None
-    token = _capture_roots(args[-1], ir)
+    token = _cancel_capture(args[-1], ir)
     if token is None: return None
     file = mut_name_binding(args[0])
     if file not in ir.binding_info: return None
@@ -202,8 +212,7 @@ def _stream_spawn(spawn, ir, operation):
     if stream is None: stream = _capture_roots(args[0], ir, "ref")
     token = set()
     if len(args) == 3:
-        if args[-1].attrs.get("resolved") != TASK_CANCEL: return None
-        token = _capture_roots(args[-1], ir)
+        token = _cancel_capture(args[-1], ir)
     if stream is None or token is None: return None
     exclusive = set()
     shared = set(stream)
