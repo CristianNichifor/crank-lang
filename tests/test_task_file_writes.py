@@ -38,7 +38,7 @@ class WriteSelectionTests(unittest.TestCase):
                  ("native", ("--threads", "2", "--emit", "c")),
                  ("native", ("--threads", "2", "--profile", "freestanding")),
                  ("wasm", ("--threads", "2")), ("both", ("--threads", "2"))]
-        if sys.platform not in ("linux", "darwin"):
+        if sys.platform not in ("linux", "darwin", "win32"):
             cases.append(("native", ("--threads", "2")))
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"

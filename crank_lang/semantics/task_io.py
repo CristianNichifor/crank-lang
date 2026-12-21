@@ -2,6 +2,7 @@
 
 from crank_lang.frontend.frontend import TASK_EXECUTOR, TIME_CLOCK, core_module_path
 from crank_lang.frontend.traits import source_name
+from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.task_file_candidates import (
     _file_scope, _implicit_join, _parallel_executor, _read_spawn,
     mut_name_binding, native_file_parameter, placed_file_groups,
@@ -10,6 +11,7 @@ from crank_lang.semantics.task_file_writes import _literal_bytes, _write_input, 
 
 
 MAX_IO_GROUP = 32
+_COMPUTE_SCALARS = LANGUAGE_INTEGERS | {"bool"}
 _NETWORK = {"net.read", "net.write", "net.read_exact", "net.write_all",
             "net.read_exact_interruptible", "net.write_all_interruptible"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
@@ -113,8 +115,7 @@ def _compute_spawn(spawn, ir, executor):
         if param.attrs["mutable"]: return None
         mode = "ref" if param.attrs.get("readonly") else None
         ty = param.attrs["type"]
-        if mode is None and (ty.name not in {"bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize"}
-                             or ty.elem is not None): return None
+        if mode is None and (ty.name not in _COMPUTE_SCALARS or ty.elem is not None): return None
         roots = _capture_roots(arg, ir, mode)
         if roots is None: return None
         shared.update(roots)

@@ -10,7 +10,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'tests/fixtures/task-file-deadline.crk'
 FLAG = '--file-read-deadlines'
-SUPPORTED = sys.platform in ('linux', 'darwin')
+SUPPORTED = sys.platform in ('linux', 'darwin', 'win32')
+POSIX_RUNTIME_TESTS = sys.platform in ('linux', 'darwin')
 
 
 class FileReadDeadlineTests(unittest.TestCase):
@@ -45,7 +46,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                     self.assertIn(f'error[E410]: project uses {denied}', run.stderr)
                     self.assertFalse((source.parent / 'out').exists())
 
-    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    @unittest.skipUnless(SUPPORTED, 'hosted Linux, macOS and Windows')
     def test_refuse_no_deadline_or_extra_work(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / 'main.crk'
@@ -56,7 +57,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                 self.assertIn(FLAG + ' requires a time.cancel_after scope', run.stderr)
                 self.assertFalse((source.parent / 'out').exists())
 
-    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    @unittest.skipUnless(POSIX_RUNTIME_TESTS, 'hosted Linux and macOS')
     def test_live_fifo_deadline_and_build_isolation(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -90,7 +91,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                     finally:
                         os.close(writer)
 
-    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    @unittest.skipUnless(SUPPORTED, 'hosted Linux, macOS and Windows')
     def test_group_requires_explicit_options_and_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -114,7 +115,7 @@ class FileReadDeadlineTests(unittest.TestCase):
                 self.assertIn(f'error[E410]: project uses {denied}', run.stderr)
                 self.assertFalse(out.exists())
 
-    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    @unittest.skipUnless(POSIX_RUNTIME_TESTS, 'hosted Linux and macOS')
     def test_group_expiry_fallback_and_cursor_progress(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -172,7 +173,7 @@ class FileReadDeadlineTests(unittest.TestCase):
             finally:
                 os.close(writer)
 
-    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    @unittest.skipUnless(POSIX_RUNTIME_TESTS, 'hosted Linux and macOS')
     def test_positioned_deadline_fallback_uses_held_files_once(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -204,7 +205,7 @@ class FileReadDeadlineTests(unittest.TestCase):
             finally:
                 os.close(writer)
 
-    @unittest.skipUnless(SUPPORTED, 'hosted Linux and macOS')
+    @unittest.skipUnless(POSIX_RUNTIME_TESTS, 'hosted Linux and macOS')
     def test_single_positioned_deadline_keeps_offset_and_cursor(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
