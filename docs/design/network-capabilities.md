@@ -34,7 +34,7 @@ The portable module is separate from `core:net`.
 Programs that only inspect or encode numeric addresses remain usable on
 the interpreter, native, Clang Wasm and Direct Wasm, including WASI preview 1.
 Hosted Wasm uses an explicit [`env` network channel](../../HOST-ABI.md#network-channel).
-Preview 1 rejects `core:net`. Direct socket resources remain a proposal.
+Preview 1 with `--wasi-socket` supports one [preconnected stream](../../HOST-ABI.md#wasi-socket). Direct socket resources remain a proposal.
 
 ## Guest requests on POSIX and Windows
 
@@ -103,7 +103,7 @@ or ambient socket operation is part of the proposal.
 3. Implement outbound numeric TCP connection, explicit close and bounded
    byte-slice reads/writes. Add a host adapter for the interpreter and
    native runtime, and the resource import path for both Wasm backends.
-   Preview 1 rejects the capability-bearing socket API at compile time.
+   Preview 1 requires the host to connect before the guest claims a stream.
    Keep the pure address module on every target.
 4. Implement listening and acceptance with the separate bind authority.
    Test local fixtures using isolated loopback endpoints and dynamically

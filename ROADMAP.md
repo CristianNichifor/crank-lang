@@ -86,8 +86,8 @@ features merged through #261, nightly additions and private experiments.
   while continuing to receive. `io.read_exact` reports progress on short
   input and errors. All four backends can claim a preconnected stream
   with `core:net` and an explicit `--network` grant. The [Wasm host](HOST-ABI.md#network-channel)
-  uses synchronous `env` imports. WASI Preview 1 remains unsupported for
-  `core:net`. On POSIX and Windows [guest requests](docs/reference/net.md)
+  uses synchronous `env` imports. WASI Preview 1 commands can
+  [claim a preconnected stream](tools/wasi_socket/README.md). On POSIX and Windows [guest requests](docs/reference/net.md)
   can dial or accept once, or work through two to eight ordered grants
   with one live connection. A mismatched client ends the attempt.
   An inherited or shared listener can also serve up to eight granted

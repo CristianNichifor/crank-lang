@@ -706,7 +706,7 @@ emits today, has files and `poll_oneoff` but no socket that can connect. So:
   them), then moves to WASI 0.2 with the phase D slice; the preview 1 path is deleted
   then.
 - Hosted Wasm uses an [`env` channel](../../HOST-ABI.md#network-channel) for
-  launcher-granted connections. Preview 1 rejects `core:net` with E209.
+  launcher-granted connections. Preview 1 with `--wasi-socket` supports one [preconnected stream](../../HOST-ABI.md#wasi-socket).
   Direct socket resources are proposed for WASI 0.2.
 - WASI 0.3 adds component-model async (`future`, `stream`) (unverified). When it is
   stable, the suspension loop of 3.2 maps a suspending primitive to a component async
@@ -730,7 +730,7 @@ sequential result of the same fixture.
 | W1 | Clang Wasm threads: `--threads N` for `--wasi` (wasi-threads under Wasmtime) and the `env` host (Node workers), fallback to the caller | threaded and non-threaded runs print the same bytes on Linux, macOS and Windows; module without `--threads` unchanged; 200-run allocator stress in the nightly lane |
 | W2 | Browser host: entry in a worker, cross-origin isolation documented in HOST-ABI.md | the JavaScript glue test runs a threaded fixture in a headless browser, or is listed as not covered with the reason |
 | W3 | Direct Wasm threads: shared flag, atomic opcodes, locked free list, per-instance stack pointer | same fixtures as W1 on Direct Wasm; count gate on single-threaded Direct Wasm unchanged |
-| N1 | `core:net` with blocking sockets natively and on WASI 0.2 (needs the phase D WASI 0.2 slice); `net.cancellable` | an echo fixture with one listener task and several connection tasks gives the same transcript on native and WASI 0.2; preview 1 refuses `core:net` at compile time |
+| N1 | `core:net` with blocking sockets natively and on WASI 0.2 (needs the phase D WASI 0.2 slice); `net.cancellable` | an echo fixture with one listener task and several connection tasks gives the same transcript on native and WASI 0.2; preview 1 requires the host to connect first |
 | S1 | Suspension (concurrency-design C7) with the host readiness loop: `epoll`, `kqueue`, completion ports, `wasi:io/poll` | 10,000 suspended connections on one thread on four backends; functions without the effect emit identical bodies |
 | S2 | `core:sync` channels under the recorded constraints | fixtures with one sender and one receiver give the same result under both executors |
 

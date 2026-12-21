@@ -1802,8 +1802,15 @@ hosted native builds and both hosted Wasm backends with the
 [`env` network imports](HOST-ABI.md#network-channel). Reachable operations
 require the `network` permission when a permissions table is present.
 Neither that permission, standard streams nor numeric addresses supply
-a grant. Importing `core:net` in a WASI Preview 1, freestanding Wasm or
-component build is **E209**. Reachable network calls in freestanding
+a grant. Importing `core:net` in freestanding Wasm, a component or
+a WASI Preview 1 command without `--wasi-socket` is **E209**.
+On hosted WASI Preview 1 commands, `--wasi-socket` enables one
+`net.take` claim on [descriptor 3](HOST-ABI.md#wasi-socket).
+The host supplies a preconnected blocking stream. The claim fails with
+`NotGranted` for missing, nonblocking, non-stream or insufficiently
+authorized descriptors. Dial, accept and batch claims fail with
+`NotGranted`. Combining this flag with WASI filesystem operations is
+**E214** because both adapters reserve descriptor 3. Reachable network calls in freestanding
 native builds are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the

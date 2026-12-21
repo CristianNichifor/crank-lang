@@ -577,6 +577,8 @@ def run_command(folders):
                    help="Immediate try-push fusion; direct Wasm only, default on")
     s.add_argument("--wasi", action="store_true",
                    help="Wasm: emit a WASI preview 1 command module (wasi_snapshot_preview1, _start)")
+    s.add_argument("--wasi-socket", action="store_true",
+                   help="With --wasi, let core:net claim a preconnected stream on descriptor 3")
     s.add_argument("--component", action="store_true",
                    help="Wasm: exports follow the component model's canonical ABI; also writes module.wit and module.component.wasm; E217 for what WIT cannot state")
     s.add_argument("--wasm-backend", choices=["clang", "direct"], default="clang",
@@ -789,7 +791,7 @@ def run_command(folders):
             from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
             if args.reuse_direct and (args.target != "wasm" or args.wasm_backend != "direct" or not args.release
                                       or args.output is None or args.profile != "hosted" or args.component
-                                      or args.no_trap or args.wasi or args.memory_limit is not None
+                                      or args.no_trap or args.wasi or args.wasi_socket or args.memory_limit is not None
                                       or args.wasm_memory_pages is not None):
                 raise ValueError("--reuse-direct requires --target wasm --wasm-backend direct --release -o DIR "
                                  "for a hosted core module without memory limits, --no-trap or --wasi")
@@ -899,7 +901,7 @@ def run_command(folders):
                 if args.target == "wasm" or args.threads: raise ValueError("--emit c writes C for a native build: drop --target wasm and --threads")
                 args.target = "native"
             if args.native_artifact == "static": args.target = "native"
-            require_target(checker, args.target, wasi=args.wasi, profile=args.profile, component=args.component)
+            require_target(checker, args.target, wasi=args.wasi, wasi_socket=args.wasi_socket, profile=args.profile, component=args.component)
             if args.output is None:
                 from crank_lang.tooling.run_folders import build_folder
                 args.output = folders.enter_context(build_folder(args.file))
@@ -951,7 +953,7 @@ def run_command(folders):
                                      wasm_memory_pages=args.wasm_memory_pages, memory_limit=args.memory_limit,
                                      fuse_try_push=args.wasm_fuse_try_push is not False,
                                      borrowed_dispatch=selection,
-                                     _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, recompile=recompile,
+                                     _owned_lowering=True, no_trap=args.no_trap, wasi=args.wasi, wasi_socket=args.wasi_socket, recompile=recompile,
                                      trap_reports=not args.release, component=args.component, line_table=args.line_table, dwarf=args.dwarf,
                                      build_facts=args.release or args.build_facts)
                 if reuse_key is not None:
@@ -971,7 +973,7 @@ def run_command(folders):
                                      native_simd=args.native_simd, borrowed_dispatch=selection,
                                      wasm_memory_pages=args.wasm_memory_pages, native_lto=args.native_lto,
                                      foreign_objects=args.foreign_object, source_inputs=source_inputs,
-                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi,
+                                     _owned_lowering=True, target_cpu=args.target_cpu, wasi=args.wasi, wasi_socket=args.wasi_socket,
                                      foreign_headers=args.foreign_header, no_trap=args.no_trap,
                                      foreign_bitcode=args.foreign_bitcode, link_libraries=args.link_library, emit=args.emit,
                                      memory_limit=getattr(args, "memory_limit", None), component=args.component,

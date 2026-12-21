@@ -137,7 +137,8 @@ on POSIX or `python crank-stream` on Windows. The interpreter, native,
 Clang Wasm and Direct Wasm backends support both the `core:io` relay and
 [`core:net`](docs/reference/net.md) with `--network`. Both Wasm backends
 use Node and the [hosted `env` imports](HOST-ABI.md#network-channel).
-WASI Preview 1 has no such grant.
+WASI Preview 1 commands can [claim one host-supplied TCP stream](tools/wasi_socket/README.md)
+with `--wasi --wasi-socket` and `net.take`.
 
 - **One connection.** Use `net.take` for a preconnected stream. The host can
   connect to an exact numeric peer, select it through a [pinned name](tools/connected_stream/names.md)

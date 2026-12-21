@@ -122,8 +122,9 @@ network adapters and the following compiler changes came after #261.
   group on the caller. A blocking system call can outlast the deadline.
 - [Typed TCP connections](../reference/net.md) use `--network` on all
   four backends. Hosted Clang and Direct Wasm use the [`env` network
-  channel](../../HOST-ABI.md#network-channel) with Node. WASI Preview 1,
-  freestanding Wasm and component builds reject `core:net`.
+  channel](../../HOST-ABI.md#network-channel) with Node. WASI Preview 1 can
+  [claim one preconnected stream](../../tools/wasi_socket/README.md).
+  Freestanding Wasm and component builds reject `core:net`.
 - On POSIX and Windows, guests can request a single dial or accept.
   [Ordered TCP batches](../reference/net.md#ordered-batches) keep
   application state across two to eight explicitly granted connections.
