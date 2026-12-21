@@ -1837,6 +1837,10 @@ class CBackend(NativeBoundsFacts):
             source = self.borrow(n.children[0])
             count = self.counted_end(n.children[1], n.children[2])
             if count is not None:
+                if self.bounds_audit_function is not None:
+                    from crank_lang.ir import bounds_audit
+                    bounds_audit.counted_range(self.bounds_audit_function, n, count, trap_reports=self.trap_reports,
+                                               forbidden_sums=self.call_count_sums)
                 # s[a..a + k]: one check covers the addition and the bounds,
                 # since a + k <= len exactly when k <= len and a <= len - k.
                 start = self.expr(n.children[1])
@@ -1844,6 +1848,9 @@ class CBackend(NativeBoundsFacts):
                 self.line(f"if ({length} > {source}.len || {start} > {source}.len - {length}) {self.trap('R004', 'Range is outside its backing storage')};")
                 return self.temporary(ty, f"({self.ctype(ty)}){{{start} ? {source}.data + {start} : {source}.data, {length}}}")
             proven = self.proven_range(n.children[0], n.children[1], n.children[2])
+            if proven and self.bounds_audit_function is not None:
+                from crank_lang.ir import bounds_audit
+                bounds_audit.slice_range(self.bounds_audit_function, n, self.stable_views, self.proven)
             start = self.expr(n.children[1])
             end = self.expr(n.children[2])
             if not proven:
@@ -3227,6 +3234,10 @@ class CBackend(NativeBoundsFacts):
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
             previous_store = key and key[:2]
+            if self.repeated_indexes and self.bounds_audit_function is not None:
+                from crank_lang.ir import bounds_audit
+                bounds_audit.repeated_store(self.bounds_audit_function, body[i - 1] if i else None,
+                                            n, self.repeated_indexes)
             if single and n is single[0]:
                 emit_single_read(self, single)
             else:

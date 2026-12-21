@@ -287,12 +287,13 @@ def valid_range(proven, view, start, end):
         return start.value == 0
     if not _typed(start, _USIZE):
         return False
-    for relation, key, *_ in proven:
+    for relation, key, slack, *others in proven:
         if not _matches_index(start, key):
             continue
         if _matches_index(end, key):
             return True
-        if type(relation) is tuple and relation[0] == "atmost" and _matches_index(end, relation[1]):
+        if (type(relation) is tuple and len(relation) == 2 and relation[0] == "atmost"
+                and type(slack) is int and slack == 0 and not others and _matches_index(end, relation[1])):
             return True
     return False
 
