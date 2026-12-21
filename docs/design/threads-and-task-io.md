@@ -293,9 +293,9 @@ host call returns. Other threads can keep running.
 
 #### Parallel file I/O
 
-On hosted Linux or macOS, `--parallel-io` lets one group of 2 to 32
-operations read, write or sync independent regular files. On hosted Windows
-it supports [groups of cursor reads](#windows-file-reads). The
+On hosted Linux, macOS or Windows, `--parallel-io` lets one group of 2 to 32
+operations read, write or sync independent regular files. On Windows,
+follow the [held file requirements](#windows-file-reads). The
 [mixed example](../../tests/support/parallel-io.crk) appends to two files
 while reading from two others. Inspect the spawns and build it with
 
@@ -360,12 +360,44 @@ undo a write. No operation is replayed. See the
 [task report](../reference/function-effects.md#parallel-file-io) for
 `io_candidate` and the `guarded_io` build facts.
 
+#### Mix a stream transfer with file or compute tasks
+
+On hosted Linux and macOS, `--parallel-io` also accepts one direct
+stream transfer in a `join_all` scope with 2 to 32 adjacent spawns.
+The other spawns may be the file operations above or tasks that
+ordinarily qualify for the pool and take only simple copied scalars
+or shared references. The compiler checks the loans of the entire
+group before selecting it. File spawns keep their rights and identity
+checks.
+
+Get `let executor = task.parallel(host)` before `net.take(move host)`.
+Use that executor in `task.scope(executor, task.Policy.join_all)`.
+Supported stream calls include `net.read`, `net.write`,
+`net.read_exact` and `net.write_all`. Use named mutable bindings for
+the connection and destinations, and a literal or a named byte slice
+for a write. The spawns must precede the scope's joins. An explicit
+join can handle a network error where the containing function uses a
+different error enum.
+
+The caller handles the stream while workers can finish independent
+file and compute work. The group retains every loan until all tasks
+finish. For example, a file can finish while a peer delays its reply,
+and the scope waits for that reply before proceeding to its joins.
+A disabled executor, failed file guard or unavailable pool selects
+source-order execution on the caller.
+
+Run the [mixed example](../../tests/support/parallel-mixed-io.crk)
+through `crank-stream` with `--backend native --network --parallel-io
+--threads 2` and a connection grant. Add `--scratch-files` for the
+example's output file on Linux. See the
+[launcher documentation](../../tools/connected_stream/README.md#file-tasks-on-a-tcp-stream).
+
 #### Windows file reads
 
-For Windows, use `--parallel-file-reads` with 2 to 8 direct `fs.read` calls
-or `--parallel-io` with 2 to 32. Both require hosted native compilation
-and at least two threads. This example includes two eligible pairs and
-two groups that stay on the caller.
+On hosted Windows with at least two threads, use `--parallel-file-reads`
+with 2 to 8 direct `fs.read` or `fs.read_at` calls, or use
+`--parallel-io` with 2 to 32 read, write and sync calls. This example
+includes cursor and positioned reads.
 
 ```sh
 ./crank build tests/fixtures/task-file-read-parallel.crk --target native --threads 2 --parallel-io --build-facts -o outputs/read-windows
@@ -374,7 +406,7 @@ two groups that stay on the caller.
 Open each file through `fs.open_path` and keep exclusive access to stable
 synchronous local disk files in binary mode through the last join. Allow
 access times to change in any order. The caller must guarantee these
-conditions. The caller checks all read rights
+conditions. The caller checks the rights required by each operation
 before the [Windows guard](../../runtime/c/c_task_file_windows.h)
 inspects held handles. Each handle must identify
 a disk file with a nonzero volume serial number and a nonzero 128-bit file
@@ -383,15 +415,15 @@ or repeated identities keep the whole group on the caller. No guard opens
 a path or moves a cursor. The same completion and error rules apply as
 for [guarded read pairs](#t3a-guarded-read-pairs).
 
-On Windows `fs.read_at` reopens a handle and needs another CRT descriptor.
-A shortage could change which call fails, so a group containing even one
-positioned read retains ordinary scheduling. Windows has no `core:dir` write
-grant. Writes, syncs and deadline groups stay outside this feature.
+On Windows `fs.read_at` reopens the held object and reads through its own
+Win32 handle with an independent cursor. It uses no additional CRT descriptor.
+[Guarded writes](#guarded-writes) and [read deadlines](#file-read-deadlines)
+use the same held-file identity checks when grouped.
 
 #### Guarded writes
 
 The [write fixture](../../tests/fixtures/task-file-write-group.crk) appends
-to three files. To opt in on hosted Linux or macOS, use
+to three files. To opt in on hosted Linux, macOS or Windows, use
 
 ```sh
 ./crank build tests/fixtures/task-file-write-group.crk --target native --threads 2 --parallel-file-writes --build-facts -o outputs/append
@@ -425,9 +457,8 @@ The same guard covers pairs and larger groups of up to eight reads.
 [This four-read example](../../tests/fixtures/task-file-read-group.crk)
 mixes cursor and positioned reads, then checks the next byte at each cursor.
 
-**Activation.** Opt in per executable or library build on hosted Linux or
-macOS, or use the [Windows subset](#windows-file-reads).
-For example, from the repository root on Linux or macOS run
+**Activation.** Opt in per executable or library build on hosted Linux,
+macOS or [Windows](#windows-file-reads). For example, from the repository root run
 
 ```sh
 ./crank build tests/fixtures/task-file-read-branches.crk --target native --threads 2 --parallel-file-reads --build-facts -o outputs/read-pairs
@@ -606,9 +637,11 @@ A task sees only its arguments (no inheritance, concurrency-design section 3). S
 
 ### File read deadlines
 
-On hosted Linux or macOS, use `crank build --target native --file-read-deadlines`
-when the task has exclusive read access to a held FIFO. Keep other readers
-away from the FIFO for the duration of the call, including through duplicated
+On hosted Linux, macOS or Windows, use
+`crank build --target native --file-read-deadlines` when the task has
+exclusive read access to the held input. The timed wait supports a FIFO on
+Linux and macOS and a synchronous byte pipe on Windows. Keep other readers
+away from the pipe for the duration of the call, including through duplicated
 descriptors and from other processes. If another reader takes the available
 bytes after the readiness check, the read can block past the deadline.
 
@@ -646,7 +679,7 @@ For a positioned read, add a third parameter `position: u64` to the
 forwarding function and use `return try fs.read_at(mut file, mut data, position)`.
 Pass a literal or simple name at the spawn. The captured value must be
 independent of all mutable loans in the group. A positioned read leaves the
-cursor unchanged and needs a regular file. It fails on a FIFO without
+cursor unchanged and needs a regular file. It fails on a pipe without
 waiting for data. The same rules apply to [mixed groups of cursor and
 positioned reads](../../tests/fixtures/task-file-deadline-at.crk).
 
@@ -661,8 +694,8 @@ This combination requires at least one eligible deadline group. In a
 `task.parallel(host)` scope with `join_all`, set one deadline and spawn
 two to eight tasks forwarding `fs.read` or `fs.read_at`. Use simple names,
 disjoint loans and implicit joins. The [placement and held-file checks](#t3a-guarded-read-pairs)
-apply. A FIFO or duplicate identity keeps the whole group on the caller in
-source order. Exclude competing FIFO readers even on fallback. Stable,
+apply. A pipe or duplicate identity keeps the whole group on the caller in
+source order. Exclude competing pipe readers even on fallback. Stable,
 distinct regular files may run together when access times can be reordered.
 Ordinary guarded groups and single-read deadlines still work in the same build.
 Build facts record `file_read_deadline_groups` for the combined flags.
@@ -683,7 +716,7 @@ The deadline limits the wait for input after open. Each check uses the
 original deadline. No wake descriptor is opened. A test clock never advances
 while waiting. A ready read may win a race with expiry, and a regular-file
 syscall already in progress can still block. Device types other than regular
-files and FIFOs fail with `ReadFailed` on this path. Scopes with extra work,
+files and supported pipes fail with `ReadFailed` on this path. Scopes with extra work,
 explicit joins and ordinary file calls retain their default behavior.
 
 ### 3.4 Cancelling I/O that is in flight (proposal)

@@ -112,3 +112,35 @@ class WindowsTaskFileTests(unittest.TestCase):
             subprocess.run(['clang', '-std=c11', '-DUNI_THREADS=1', '-O2', source, '-o', binary],
                            check=True, timeout=60)
             check_modes(self, [binary])
+
+    def test_public_deadline_waits_without_a_wake(self):
+        emitter = backend.CBackend(checked(FIXTURE))
+        emitter.windows_files = emitter.file_read_deadlines = emitter.task_file_cancel_experiment = True
+        source, _ = emitter.generate()
+        marker = 'static int uni_sys_open(const wchar_t *name, int flags) {'
+        source = source.replace(marker, '#include <wchar.h>\nstatic int held;\n' + marker +
+                                '\n    if (!wcscmp(name, L"held")) return held;')
+        source = source.replace('int main(void)', 'int original(void)') + r'''
+#undef NDEBUG
+#include <assert.h>
+
+int main(void) {
+    uni_binary_stdio();
+    int ends[2];
+    assert(_pipe(ends, 4096, _O_BINARY) == 0);
+    held = ends[0];
+    assert(_write(ends[1], "A", 1) == 1);
+    int status = uni_run();
+    assert(!uni_task_file_active.control);
+    assert(_close(ends[1]) == 0);
+    return status;
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'program.c'
+            path.write_text(source, encoding='utf-8')
+            binary = path.with_suffix('.exe')
+            subprocess.run(['clang', '-std=c11', '-O2', path, '-o', binary], check=True, timeout=60)
+            run = subprocess.run([binary], text=True, capture_output=True, timeout=15)
+            self.assertEqual((run.returncode, run.stdout, run.stderr),
+                             (0, 'Error.DeadlineExceeded\n33\n65\nError.DeadlineExceeded\n65\n', ''))

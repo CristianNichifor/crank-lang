@@ -70,8 +70,9 @@ class WindowsPollPeers(unittest.TestCase):
                 for peer in peers:
                     peer.connect(server.getsockname())
                     peer.settimeout(45)
+                clock = ('--clock',) if backend in ('wasm', 'direct-wasm') else ()
                 with shared_listener(server, peers, '--poll-peers', '--backend', backend,
-                                     '--request-bytes', '4', network=True) as host:
+                                     '--request-bytes', '4', *clock, network=True) as host:
                     for peer, data in zip(reversed(peers), (b'\xff\0\r\n', b'abcd')):
                         peer.sendall(data)
                         self.assertEqual(receive(peer, 5), data)

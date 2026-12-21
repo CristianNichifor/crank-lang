@@ -7,6 +7,10 @@ __attribute__((import_module("env"), import_name("net_read")))
 extern int uni_host_net_read(uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("net_write")))
 extern int uni_host_net_write(const uni_u8 *, uni_u32);
+__attribute__((import_module("env"), import_name("net_read_cancel")))
+extern int uni_host_net_read_cancel(uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("net_write_cancel")))
+extern int uni_host_net_write_cancel(const uni_u8 *, uni_u32, uni_i64);
 __attribute__((import_module("env"), import_name("net_close")))
 extern int uni_net_close(int);
 
@@ -16,6 +20,14 @@ static int uni_net_read(uni_u8 *data, uni_u64 len) {
 
 static int uni_net_write(const uni_u8 *data, uni_u64 len) {
     return len ? uni_host_net_write(data, len > 65536 ? 65536 : (uni_u32)len) : 0;
+}
+
+static int uni_net_read_cancel(uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+    return len ? uni_host_net_read_cancel(data, len > 65536 ? 65536 : (uni_u32)len, cancel) : 0;
+}
+
+static int uni_net_write_cancel(const uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+    return len ? uni_host_net_write_cancel(data, len > 65536 ? 65536 : (uni_u32)len, cancel) : 0;
 }
 #else
 /* Only crank-stream's private native guest build names pipe ends. Ordinary
@@ -77,6 +89,53 @@ static __attribute__((unused)) int uni_net_write(const uni_u8 *data, uni_u64 len
 #endif
     return n;
 }
+
+#ifdef _WIN32
+#include "c_network_windows.h"
+#else
+#include <fcntl.h>
+#include <poll.h>
+
+/* The guest owns this end of a private pipe exclusively. A readiness
+   notification alone cannot bound a large blocking write. Use nonblocking
+   I/O until this transfer returns, then restore ordinary stream behavior. */
+static int uni_net_transfer_until(int fd, uni_u8 *into, const uni_u8 *from,
+                                  uni_u64 len, uni_i64 deadline) {
+    if (fd < 0) return -1;
+    if (!len) return 0;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
+    struct pollfd wait = { fd, into ? POLLIN : POLLOUT, 0 };
+    unsigned size = len > 65536 ? 65536 : (unsigned)len;
+    int result = -1;
+    for (;;) {
+        uni_i64 remaining = deadline - uni_monotonic_ns();
+        if (remaining <= 0) { result = -2; break; }
+        int n = into ? (int)read(fd, into, size) : (int)write(fd, from, size);
+        if (n >= 0) { result = n; break; }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+        remaining = deadline - uni_monotonic_ns();
+        if (remaining <= 0) { result = -2; break; }
+        uni_i64 ms = (remaining + 999999) / 1000000;
+        int ready = poll(&wait, 1, ms > 2147483647 ? 2147483647 : (int)ms);
+        if (ready < 0 && errno != EINTR) break;
+        /* Retry on HUP too, so buffered bytes precede EOF. */
+    }
+    while (fcntl(fd, F_SETFL, flags) < 0 && errno == EINTR) {}
+    return result;
+}
+
+static __attribute__((unused)) int uni_net_read_cancel(uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+    if (cancel < 5 || !(cancel & 1)) return uni_net_read(data, len);
+    return uni_net_transfer_until(uni_net_input, data, 0, len, cancel / 2 - 2);
+}
+
+static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+    if (cancel < 5 || !(cancel & 1)) return uni_net_write(data, len);
+    return uni_net_transfer_until(uni_net_output, 0, data, len, cancel / 2 - 2);
+}
+#endif
 
 static __attribute__((unused)) int uni_net_close(int handle) {
     if (handle != 1 || uni_net_input < 0) return -1;

@@ -1,0 +1,13 @@
+// expect: E715
+import "core:sync"
+
+fn release(ch: sync.MultiBlockChannel(u8)) {}
+
+fn main() -> sync.BlockError!void {
+    mut heap = system_allocator()
+    let ch = try sync.multi_block_channel(u8, 2, 1, 2, mut heap)
+    let rx = try sync.multi_block_receiver(ch)
+    release(move ch)
+    mut out = [2]u8 { repeat 0 }
+    try sync.receive_multi_block(rx, mut out)
+}

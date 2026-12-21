@@ -2,7 +2,7 @@
 from pathlib import Path
 import socket
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 from crank_lang.interpreter.runtime import Interpreter
 from tools.checks.conformance import checked
@@ -57,7 +57,13 @@ class ExactTransferTests(unittest.TestCase):
 
                 reader.read.side_effect = read
                 writer.write.side_effect = write
-                self.assertEqual(vm.run(), status)
+                def completed(stream, payload, writing, deadline, clock):
+                    self.assertEqual(deadline, 10)
+                    self.assertEqual(clock(), 0)
+                    return stream.write(payload) if writing else stream.read(payload)
+
+                with patch('crank_lang.interpreter._network_wait.transfer', completed):
+                    self.assertEqual(vm.run(), status)
                 reader.read.assert_called_once_with(4)
                 if on_read:
                     writer.write.assert_not_called()

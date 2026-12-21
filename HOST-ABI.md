@@ -78,6 +78,10 @@ when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
 the type. `file_read`, `file_read_at`, `file_write`, `file_sync`, `file_size`, `file_kind`, `file_truncate` and `file_close` take
 the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
+The Windows native runtime uses handle-relative NT lookups, rejects trailing
+dots and spaces in path components, and classifies reparse points as links.
+Directory sync returns -13. Renaming over an existing directory can fail on
+Windows even when it is empty.
 `file_kind` inspects the open descriptor without looking up its former name. It
 works on read-only and write-only handles, leaves the sequential position and
 contents alone, and fails for invalid or closed handles, including -1. Only a
@@ -148,6 +152,8 @@ reject the import with E209. WASI Preview 1 uses the separate
 | `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
 | `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or `-1` on failure |
 | `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or `-1` on failure |
+| `net_read_cancel` | `(i32 pointer, i32 capacity, i64 cancel) -> i32` | As for `net_read`, plus `-2` on deadline expiry |
+| `net_write_cancel` | `(i32 pointer, i32 length, i64 cancel) -> i32` | As for `net_write`, plus `-2` on deadline expiry |
 | `net_close` | `(i32 handle) -> i32` | Consume handle 1 and return 0 on success or `-1` on failure |
 
 One claim attempt consumes the grant, including a failed attempt.
@@ -162,6 +168,15 @@ short. A nonempty write returning zero fails with `WriteFailed`.
 The guest skips empty transfers. Batch payloads are limited to 65,535
 bytes per command by their separate two-byte length field.
 
+The last argument of each cancellable operation is the raw `task.Cancel`
+token from [the specification](SPEC.md). The guest checks it before
+every nonempty transfer. A running token (0) or an even test-clock token
+at least 4 uses ordinary I/O. For an odd token at least 5, the absolute
+deadline in monotonic nanoseconds is `(cancel >> 1) - 2`. The host must
+bound the wait and leave no pending operation on return. A transfer
+that already made progress reports its count. A host without bounded
+waits returns `-1` for a live deadline.
+
 ### JavaScript provider
 
 Set `options.network` to an explicit provider and pass the options as
@@ -171,6 +186,12 @@ The provider implements synchronous `take()`, `read(bytes)`,
 above. All four must be present for a grant. Supply a separate provider
 for each instance. Without an explicit provider, ordinary standard
 stream callbacks supply no network authority.
+
+Live deadlines use additional synchronous `readUntil(bytes, until)` and
+`writeUntil(bytes, until)` callbacks. The absolute deadline `until` is a
+BigInt in the same clock domain as `monotonic_ns()`. Missing callbacks
+fail that operation. On POSIX and Windows, `crank-stream --network --clock`
+provides both callbacks using nonblocking private pipes.
 
 The adapter validates the guest range and passes a temporary
 `Uint8Array` to each transfer callback. A read fills the array and
@@ -434,10 +455,12 @@ the Wasm slot matches. Narrow integers and booleans retain their source
 byte sizes in an i32 slot. For a numeric or boolean `ref` parameter
 or a memory-backed `mut` parameter, the debugger reads linear memory at
 the address held in the wasm32 parameter slot. For a cached `mut`
-parameter, it reads the Wasm local after the initial load and up to the
-first possible lend of the address. If that lend is inside a loop, the
-location ends before the outermost enclosing loop. A parameter location
-also ends at the first possible overwrite of its ABI slot.
+parameter, it reads the Wasm local after the initial load. Between a call's
+flush and reload it reads the caller's memory. This also covers a lend in
+the arguments of an indirect call and a lend to a callee expanded in place.
+For an unverified lend inside a loop, the location ends before the outermost
+enclosing loop. A parameter location also ends at the first possible overwrite
+of its ABI slot.
 
 For a `ref` or `mut` record parameter the debugger reads the caller's
 storage. A by-value parameter can expose its snapshot when the callee
@@ -471,10 +494,13 @@ For an address-taken numeric or boolean local, an eligible record or a
 nonempty fixed array of supported elements without views,
 the debugger reads linear memory at the Wasm frame pointer plus the slot's
 byte offset. This includes updates through a mutable borrow. The location
-starts after the entire initializer matches uniquely in the declaring scope
-and ends at the scope boundary or first possible stack restore, whichever
-comes first. A return in an earlier arm can restore the stack without
-hiding declarations in a later arm.
+starts after the debugger can verify initialization in the declaring scope.
+For an address-taken mutable scalar, this includes a store after an inlined
+initializer. The location ends at the scope boundary or first possible
+stack restore, whichever comes first. A frame taken and restored by an inlined callee leaves the
+caller's frame locations active. Line-table builds retain frames that hold
+address-taken mutable scalars. A return in an earlier arm can restore
+the stack without hiding declarations in a later arm.
 On a loop backedge, the local remains hidden until the next iteration
 initializes it.
 
@@ -487,7 +513,11 @@ may expire earlier. Writes through the alias update the displayed value.
 The location ends at the enclosing scope boundary or first possible stack
 restore. Local records and aliases containing views, aliases into resizable
 buffers, ambiguous initializers and declarations without a surviving scope
-can be omitted.
+can be omitted. A callee expanded in place does not have a separate DWARF
+call frame exposing its parameters and locals. A breakpoint inside the
+expanded body can see the caller's last value written to memory until the
+callee flushes its cache. A breakpoint after the reload sees the updated
+value.
 
 Source paths and names are visible in the output. Use
 `llvm-dwarfdump --verify out/module.wasm` to validate the sections.
@@ -589,6 +619,18 @@ and zero input flags. Short transfers are allowed. Nonzero receive flags,
 errors and counts above the offered length fail the operation. Empty
 transfers return zero locally. Close invalidates the connection before
 calling `fd_close`, even if that call fails.
+
+Live deadlines require the right to set descriptor flags and poll the
+granted socket. The adapter temporarily adds `NONBLOCK` using
+`fd_fdstat_set_flags` and restores the original flags before returning.
+`poll_oneoff` waits on the corresponding socket event and an absolute
+monotonic clock subscription in the same domain as `clock_time_get`.
+If the transfer returns `AGAIN`, the adapter polls against the original
+deadline again. The adapter returns expiry before initiating a transfer
+when the deadline has passed and preserves any successful byte count.
+The embedder must keep exclusive use of the socket during the guest call.
+This contract applies to application transfers after the grant is active.
+Request negotiation uses the separate setup timeout.
 
 ### WASI files
 

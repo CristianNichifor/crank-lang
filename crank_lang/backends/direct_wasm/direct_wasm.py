@@ -43,6 +43,7 @@ from crank_lang.ir.monotone_offsets import module_monotone_offsets
 
 IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
                  "host_net_take", "host_net_read", "host_net_write", "host_net_close",
+                 "host_net_read_cancel", "host_net_write_cancel",
                  "allocator_read_stdin", "allocator_read_file", "host_random_fill",
                  "os.args", "os.env"}
 FLOAT_FORMATTER_MODULE = "core.format_float"
@@ -83,13 +84,13 @@ class FloatFormatterRequired(Exception):
 # Where a failed check copies its report: the words below STACK_BOTTOM, which
 # nothing else uses. A WASI build puts its iovec in front.
 TRAP_TEXT, TRAP_TEXT_BYTES = 16, 1000
-from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL
+from crank_lang.backends.direct_wasm.wasm_binary import LINE_MARK, LINE_MARK_BYTES, LINE_MARK_TAIL, LOCATION_MARK_BIT
 
 
-def _rewritten(code, local_count, function_arity):
+def _rewritten(code, local_count, function_arity, debug_frame=None):
     """(the code of a function after the rewrites every function gets, the
     locals they add after its local_count parameters and locals)."""
-    code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(code)), local_count, function_arity)
+    code, cells = promote_frame_cells(forward_frame_cells(fold_offsets(code)), local_count, function_arity, debug_frame)
     return thread_width_chains(reuse_checked_byte_loads(tee_pairs(drop_masked_range_checks(mask_tests(flatten_or(
         forward_loads(merge_frames(code)))))))), cells
 
@@ -255,6 +256,8 @@ class DirectWasmBackend:
         self.trap_function = self.trap_global = None
         self.line_ids = {}
         self.line_marks = {}
+        self.location_marks = []
+        self.location_events = {}
         self.report_paths = {}
 
     internal_results = internal_result_ids = frozenset()
@@ -692,7 +695,7 @@ class DirectWasmBackend:
         if self.memory and self.elide_frames:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir, self.graph)
-        emitted = {}
+        emitted, debug_frames = {}, {}
         for name, fn in self.ir.functions.items():
             if self.left_out is not None and name not in self.left_out: continue
             if self.memory:
@@ -704,6 +707,8 @@ class DirectWasmBackend:
                 # what turns unbounded recursion into a checked trap.
                 emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
+                if emitter.debug_frame:
+                    debug_frames[self.functions[name]] = emitter.frame
                 if emitter.frameless:
                     self.frameless.add(name)
             else:
@@ -715,6 +720,7 @@ class DirectWasmBackend:
             emitted[self.functions[name]] = wasm_inline.Function(*self.signature(fn), emitter.locals, code)
         if self.left_out is not None: return None
         unreferenced = set()
+        names = {index: name for name, index in self.functions.items()}
         if self.inline_calls:
             # Wrappers and the run entry call these; nothing else outside
             # language code does.
@@ -725,20 +731,19 @@ class DirectWasmBackend:
                 keep.add(self.functions["main"])
             # Float writers are defined outside language code and call these.
             keep.update(self.functions[name] for name in self.float_writer_callees())
-            names = {index: name for name, index in self.functions.items()}
             inlined, unreferenced = wasm_inline.inline_calls(emitted, keep, compact=self.formatter_function_indices())
             self.inlined = {names[index] for index in inlined}
             self.removed = {names[index] for index in unreferenced}
         for index, function in emitted.items():
             code, cells = _rewritten(function.code, len(function.params) + len(function.locals),
-                                     self.module.function_arity)
+                                     self.module.function_arity, debug_frames.get(index))
             # Debuggers can read source locals even when guest code never does.
             # Keep line-table builds compatible with the standalone DWARF probe.
             if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
                 code = remove_local_copies(code)
             locals_ = tuple(function.locals) + cells
-            if self.line_ids:
-                code, lines = self.source_lines(code)
+            if self.line_ids or self.location_marks:
+                code, lines = self.source_lines(code, names.get(index))
                 self.module.define_function(index, locals_, code, lines=lines)
             else:
                 self.module.define_function(index, locals_, code)
@@ -806,12 +811,20 @@ class DirectWasmBackend:
             self.line_marks[(token.file, token.line)] = mark
         return mark
 
+    def location_mark(self, fn, event, slot=None):
+        """Track an emitted storage transition through inlining and rewrites."""
+        if not self.line_table:
+            return b""
+        mark = const(LINE_MARK | LOCATION_MARK_BIT | len(self.location_marks), "i64") + OP["drop"]
+        self.location_marks.append((fn.value, event, slot))
+        return mark
+
     def without_line_marks(self, code):
         """code without its line marks."""
-        if not self.line_ids: return code
+        if not (self.line_ids or self.location_marks): return code
         return _split_line_marks(code)[0]
 
-    def source_lines(self, marked):
+    def source_lines(self, marked, name=None):
         """(code, [(offset in code, file, line)]): the code of a function
         without its line marks, and where each mark stood."""
         code, marks = _split_line_marks(marked)
@@ -819,7 +832,16 @@ class DirectWasmBackend:
         texts = self.line_texts if len(getattr(self, "line_texts", ())) == len(self.line_ids) else None
         if texts is None:
             texts = self.line_texts = list(self.line_ids)
-        return code, [(offset, *texts[line]) for offset, line in marks]
+        lines, events = [], []
+        for offset, mark in marks:
+            if mark & LOCATION_MARK_BIT:
+                owner, event, slot = self.location_marks[mark ^ LOCATION_MARK_BIT]
+                events.append((offset, owner == name, event, slot))
+            else:
+                lines.append((offset, *texts[mark]))
+        if events and name is not None:
+            self.location_events[name.encode()] = events
+        return code, lines
 
     def place(self, fn):
         """Where a function is declared, as a trap report names it."""
@@ -851,7 +873,7 @@ class DirectWasmBackend:
         params = tuple("i32" if is_aggregate(p) else SCALARS[p.name] for p in ty.args)
         if is_aggregate(ty.elem):
             return call_indirect(self.module.signature_index(("i32", *params), None))
-        result = None if ty.elem == VOID else SCALARS[ty.elem.name]
+        result = None if ty.elem == VOID else value_type(ty.elem)
         return call_indirect(self.module.signature_index(params, result))
     def float_writer_callees(self):
         if not self.float_writers:
@@ -1769,7 +1791,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
         binary, manifest = emitter.generate()
         if dwarf:
             from crank_lang.backends.direct_wasm.wasm_dwarf import append_dwarf, source_bindings
-            binary = append_dwarf(binary, source_bindings(emitter))
+            binary = append_dwarf(binary, source_bindings(emitter), location_events=emitter.location_events)
     wasm_memory_pages = emitter.wasm_memory_pages
     if wasi:
         from crank_lang.backends.shared.wasi_target import verify_wasi_imports

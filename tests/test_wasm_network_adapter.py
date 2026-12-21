@@ -19,6 +19,9 @@ class NetworkAdapterTests(unittest.TestCase):
         for name, arity in [('take', 0), ('read', 2), ('write', 2), ('close', 1)]:
             function = module.import_function('env', 'net_' + name, ('i32',) * arity, 'i32')
             module.export_function(name, function)
+        for name in ('read_cancel', 'write_cancel'):
+            function = module.import_function('env', 'net_' + name, ('i32', 'i32', 'i64'), 'i32')
+            module.export_function(name, function)
         module.declare_memory(2, 3, export='memory')
         setup = """
             import assert from 'node:assert/strict';
@@ -35,6 +38,33 @@ class NetworkAdapterTests(unittest.TestCase):
                                   setup + script, (ROOT / 'runtime/js/wasm-runtime.mjs').as_uri(), filename],
                                  capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr.decode())
+
+    def test_live_deadline_never_falls_back_to_an_unbounded_transfer(self):
+        self.run_guest("""
+            const clock = () => 10n;
+            const plain = await load({network: grant, monotonic_ns: clock});
+            assert.equal(plain.take(), 0);
+            assert.equal(plain.write_cancel(0, 4, 0n), 4);   // never cancelled
+            assert.equal(plain.write_cancel(0, 4, 26n), 4);  // deterministic clock
+            assert.equal(plain.write_cancel(0, 4, 25n), -2); // deadline now
+            assert.equal(plain.write_cancel(0, 4, 27n), -1); // no timed provider
+            assert.equal(plain.read_cancel(0, 4, 27n), -1);
+            const guest = await load({monotonic_ns: clock, network: {...grant,
+                readUntil(data, until) {
+                    assert.equal(until, 11n);
+                    data.fill(7);
+                    return -2;
+                },
+                writeUntil(data, until) {
+                    assert.equal(until, 11n);
+                    return data.length + 1;
+                },
+            }});
+            assert.equal(guest.take(), 0);
+            assert.equal(guest.read_cancel(0, 4, 27n), -2);
+            assert.equal(new Uint8Array(guest.memory.buffer)[0], 0);
+            assert.throws(() => guest.write_cancel(0, 4, 27n), TypeError);
+        """)
 
     def test_explicit_single_claim_and_consuming_close(self):
         self.run_guest("""

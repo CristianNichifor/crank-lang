@@ -106,7 +106,7 @@ host waits for the peer. The caller must still consume the connection with
 [four-byte echo fixture](../../tests/fixtures/stream-net-exact.crk) for an
 example that closes the connection after either success or failure.
 
-## Cancellation between transfers
+## Cancellation and deadlines
 
 Pass a `task.Cancel` as the last argument to either helper.
 
@@ -120,16 +120,53 @@ Both return `net.TransferError!void`, which includes `net.Error` and
 before every nonempty host transfer. A cancelled token or expired deadline
 prevents the next call. An empty slice succeeds even with a cancelled token.
 
-A blocked call can still finish after a deadline. Its result stands if
-it completes the frame or reports an error. For a short transfer, the
-next check observes the deadline and leaves the completed prefix intact.
-Use the launcher's timeout to bound a stalled session.
+Pass `--network --clock` when using `crank-stream`. Arm a scope with
+`time.cancel_after(group, clock, duration)` using a monotonic clock
+obtained before moving the host. A live deadline bounds waits for input
+or output capacity, even if the peer stalls after a short transfer. Each
+retry uses the original deadline. `DeadlineExceeded` leaves the connection
+open and the count valid. A completed transfer still counts if the clock
+passes the deadline during the call. A copied token cannot observe a
+later `task.request_cancel` in another task.
+
+| Launcher or adapter | Live monotonic deadline |
+| --- | --- |
+| POSIX `crank-stream` | All four engines bound the wait. |
+| Windows `crank-stream` | All four engines bound the wait. |
+| WASI Preview 1 socket | Both Wasm backends bound the wait with the Wasmtime socket runner or a host that supports socket polling and nonblocking transfers. |
+
+See the [stalled frame fixture](../../tests/fixtures/stream-net-wait.crk)
+for a timed read followed by a retry on the same stream. The wait covers
+the guest channel. Bytes accepted by that channel may still be in the
+relay when the deadline expires. Keep the launcher's session timeout for
+connection setup, relay shutdown and operations without a live deadline.
 
 The [mixed task fixture](../../tests/fixtures/stream-net-tasks.crk) uses
 `--network --scratch-files` on Linux. In a sequential `fail_fast` scope,
 a failed file task suppresses the following socket write. On the success
 path the guest stages a file before reading and joins the read before
 lending the same connection to the write task.
+
+## Interrupting a stalled transfer
+
+Create a one-shot `net.CancelSignal` with `net.cancel_signal()` and share it
+by reference. A sibling task can call `net.request_cancel(ref signal)`.
+The signal stays set for the rest of its lifetime. It carries no payload.
+
+| Call | Counter on cancellation |
+| --- | --- |
+| `net.read_exact_interruptible(mut conn, mut into, mut received, ref signal, clock)` | Bytes already read into the start of `into` |
+| `net.write_all_interruptible(mut conn, data, mut sent, ref signal, clock)` | Bytes already accepted by the host |
+
+Obtain `clock` with `time.monotonic(host)` before consuming the host and grant
+`--network --clock`. These helpers reset the counter to zero and complete
+empty slices immediately. Each bounds the next host wait with a fresh
+10 ms deadline and checks the signal before retrying or transferring more
+bytes. Cancellation returns `net.TransferError.Cancelled` with the connection
+still open. An operation that finishes before observing the signal succeeds.
+Actual wake-up time depends on the adapter and scheduling. Use an adapter
+that supports live monotonic deadlines, as listed above. The connection and
+byte counter remain exclusive to the transfer task.
 
 ## Temporary files with the stream relay
 

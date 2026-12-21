@@ -258,9 +258,16 @@ clear operations.
   one address for the duration of a checked shared or mutable loan.
   A [shared receiver produced by an expression](../../tests/fixtures/borrowed-dispatch-temporary.crk)
   is evaluated once and held until the call returns.
-- The receiver must be a plain concrete record. Other arguments are
-  by-value scalars. Results may be scalars or void, including nested typed
-  error results. Methods requiring capabilities are unsupported.
+- The receiver must be a plain concrete record. Other arguments pass by
+  value and may be scalars or nonempty plain records with public scalar leaves.
+  Results may be scalars, plain records with public scalar fields, or void.
+  Nested typed error results preserve each error boundary.
+- A method with a shared receiver can return `ref T` or `E!ref T`
+  from an addressable receiver. The original source ownership checks still
+  govern how long the result can be used. Mutable reference results,
+  slice results, secondary loans, and capabilities are unsupported.
+  These signature rules apply to build-time selection. Source trait views
+  retain the result rules described above.
 - The source checker and ownership checks still apply. The mode introduces
   no stored trait objects, escaping loans or new source syntax.
 - Check the diagnostics returned by `compile_path` before lowering. Ordinary

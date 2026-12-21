@@ -1,4 +1,5 @@
 """Preview 1 network grants in Wasmtime, including real loopback TCP."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import importlib.util
 from pathlib import Path
@@ -38,12 +39,8 @@ class WasiSocketHost(unittest.TestCase):
         data = bytes(range(256)) * 3 + b'\x00\xff'
         for backend in ('clang', 'direct'):
             with self.subTest(backend=backend):
-                out = self.root / backend
-                result = subprocess.run([sys.executable, ROOT / 'crank', 'build', GUEST, '-o', out,
-                                         '--target', 'wasm', '--wasi', '--wasi-socket', '--wasm-backend', backend],
-                                        capture_output=True, timeout=90)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                module = out / 'module.wasm'
+                module = self._build(GUEST, backend)
+                out = module.parent
                 self.assertEqual(run(module, None), 77)
 
                 # An ordinary Preview 1 directory preopen can also occupy fd 3.
@@ -69,6 +66,47 @@ class WasiSocketHost(unittest.TestCase):
                     stream.sendall(b'tail')
                     stream.shutdown(socket.SHUT_WR)
                     self.assertEqual(b''.join(iter(lambda: peer.recv(1024), b'')), b'ready\n' + data + b'done\ntail')
+
+    def _build(self, source, backend):
+        out = self.root / backend
+        result = subprocess.run([sys.executable, ROOT / 'crank', 'build', source, '-o', out,
+                                 '--target', 'wasm', '--wasi', '--wasi-socket', '--wasm-backend', backend],
+                                capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return out / 'module.wasm'
+
+    def test_read_deadline_preserves_partial_frame_and_allows_resume(self):
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), ThreadPoolExecutor(1) as pool, pair() as (stream, peer):
+                module = self._build(GUEST.with_name('stream-net-wait.crk'), backend)
+                with peer.makefile('rb') as reply:
+                    running = pool.submit(run, module, stream)
+                    peer.sendall(b'!ab')
+                    self.assertEqual(reply.read(2), b'ab')
+                    peer.sendall(b'cd')
+                    peer.shutdown(socket.SHUT_WR)
+                    self.assertEqual(reply.read(4), b'abcd')
+                    self.assertEqual(running.result(timeout=5), 0)
+
+    def test_write_deadline_keeps_progress_when_readiness_races_with_transfer(self):
+        from tools.wasi_socket.host import _Socket
+
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), pair() as (stream, peer):
+                module = self._build(GUEST.with_name('stream-net-write-wait.crk'), backend)
+                first = True
+
+                def short_then_block(host, operation, payload):
+                    nonlocal first
+                    if first:
+                        first = False
+                        return operation(payload[:2])
+                    raise BlockingIOError
+
+                with patch.object(_Socket, '_nonblocking_transfer', short_then_block):
+                    self.assertEqual(run(module, stream), 0)
+                stream.shutdown(socket.SHUT_WR)
+                self.assertEqual(b''.join(iter(lambda: peer.recv(1024), b'')), b'abcd')
 
     def test_validate_descriptor_flags_and_output_memory_before_any_io(self):
         import wasmtime

@@ -1,0 +1,12 @@
+// expect: E715
+import "core:sync"
+
+fn release(ch: sync.MultiRecordChannel(u8, u8, bool, i64)) {}
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.multi_record_channel(u8, u8, bool, i64, 1, 2, mut heap)
+    let tx = try sync.multi_record_sender(ch, 1)
+    release(move ch)
+    try sync.close_multi_record_sender(tx)
+}

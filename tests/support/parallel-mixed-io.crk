@@ -1,0 +1,23 @@
+import "core:dir"
+import "core:fs"
+import "core:net"
+import "core:path"
+
+error Error { include fs.Error, Network = "network", include path.Error, include task.Error }
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    let p = try path.parse(mut heap, "result")
+    mut file = try dir.append(host.files, p)
+    defer fs.discard(move file)
+    let executor = task.parallel(host)
+    mut connection = net.take(move host) catch |why| { fail Error.Network }
+    defer net.discard(move connection)
+    mut bytes = [1]u8 { 0 }
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let input = try spawn tasks, net.read(mut connection, mut bytes)
+        let output = try spawn tasks, fs.write(mut file, "ready")
+        let count = task.join(move input) catch 0
+    }
+    print(bytes[0])
+}

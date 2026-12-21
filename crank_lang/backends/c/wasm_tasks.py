@@ -12,6 +12,7 @@ from crank_lang.frontend.frontend import NUMBERS, core_module_path, expression_c
 from crank_lang.semantics.host_uses import HostUses
 from crank_lang.semantics.ownership import affine
 from crank_lang.semantics.task_report import report
+from crank_lang.semantics.task_file_candidates import native_file_read_groups
 
 
 RUNTIME = Path(__file__).resolve().parents[3] / "runtime"
@@ -31,14 +32,34 @@ class WasmTaskBackend(CBackend):
             raise ValueError(f'no shared atomic lowering for {fn.value}')
         return body
 
+    def task_file_wait(self, frames, spawns, deadline=None):
+        # The host grants distinct regular files and issues each handle once.
+        # Checked source loans keep each FileAccess and output buffer exclusive.
+        self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
+        group = self.fresh("task_group")
+        tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
+        self.line(f"uni_task *{group}[] = {{{tasks}}};")
+        self.line(f"uni_task_group({group}, {len(frames)}, {frames[0][2]});")
+        for frame, local, _ in frames:
+            self.line(f"{local} = {frame}.result;")
+        self.line("#endif")
+
     def runtime_text(self, name):
         text = super().runtime_text(name)
         if name == 'c_runtime.h':
             text += "\n" + super().runtime_text("c_wasm_tasks.h")
+            if self.task_file_pair_experiment:
+                text += "\n#ifdef UNI_WASM_TASKS\n#define UNI_TASK_FILE_PAIR_ENABLED 1\n#endif\n"
         return text
 
 
-def validate(ir):
+FILE_INTRINSICS = {
+    "fs": {"host_path_open", "host_file_read_at", "host_file_close"},
+    "file_read": {"host_file_read"},
+}
+
+
+def validate(ir, *, file_reads=False):
     """Restrict the bridge to nonrecursive, allocation-free task groups."""
     if 'main' not in ir.functions or ir.functions['main'].attrs['return'].name != 'i32':
         raise ValueError('expected main(host: Host) -> i32')
@@ -49,13 +70,29 @@ def validate(ir):
     graph = {}
     effects = set()
     spawned = []
+    read_calls = set()
+    counts = Counter()
+    if file_reads:
+        for name in live:
+            for group in native_file_read_groups(ir.functions[name].children, ir).values():
+                counts[len(group) - 1] += 1
+                read_calls.update(id(spawn.children[0]) for spawn in group[1:])
+        if not read_calls:
+            raise ValueError('--read-file requires a complete parallel join_all scope of direct fs.read or fs.read_at calls')
     for name in live:
         direct, edges = uses.direct(name)
         effects.update(direct)
-        spawned.extend(edge.target for edge in edges if edge.node.attrs.get('task_spawn'))
+        for edge in edges:
+            if edge.node.attrs.get('task_spawn'):
+                spawned.append(edge.target)
+                if file_reads and id(edge.node) not in read_calls:
+                    reached = uses.reachable([edge.target])
+                    if any(uses.direct(callee)[0].keys() & {'anywhere', 'files'} for callee in reached):
+                        raise ValueError('worker file operations require a complete group of independent direct reads')
         graph[name] = {edge.target for edge in edges}
-    if effects - {'threads'}:
-        raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - {'threads'})))
+    allowed = {'threads', 'files', 'anywhere'} if file_reads else {'threads'}
+    if effects - allowed:
+        raise ValueError('unsupported host effects: ' + ', '.join(sorted(effects - allowed)))
     if 'threads' not in effects:
         raise ValueError('main must reach task.parallel(host)')
     try:
@@ -74,12 +111,16 @@ def validate(ir):
     # The report lists each group once per task, with every other handle
     # in beside. Check widths independently so mixed groups cannot mask a
     # missing thunk or a mis-sized compiler submission.
-    counts = Counter()
+    compute_counts = Counter()
     for entry in tasks:
+        if file_reads and entry.get('runs') != 'pool':
+            continue
         if entry.get('runs') != 'pool' or not entry['beside']:
             raise ValueError(f"{entry['function']} line {entry['line']}: expected at least two adjacent pool-eligible spawns")
-        counts[len(entry['beside']) + 1] += 1
-    if any(total % width for width, total in counts.items()):
+        compute_counts[len(entry['beside']) + 1] += 1
+    if sum(compute_counts.values()) + len(read_calls) != len(tasks):
+        raise ValueError('all spawned file reads require independent loans and implicit joins')
+    if any(total % width for width, total in compute_counts.items()):
         raise ValueError('incomplete task group')
 
     scalar_fields = NUMBERS | {'bool'}
@@ -94,6 +135,8 @@ def validate(ir):
 
     def check_type(ty):
         if ty is None:
+            return
+        if file_reads and ty.name == 'str':
             return
         if ty.name in {'error', 'array', 'slice', 'ref'}:
             check_type(ty.elem)
@@ -122,17 +165,19 @@ def validate(ir):
                 # The scalar reference body of atomic.wrapping_add uses this
                 # intrinsic. The shared module emits one atomic fetch-add.
                 scalar_add = fn.attrs.get('base_atomic') and target == 'int.wrapping_add'
-                if target not in live and target != 'fail' and not scalar_add:
+                file_intrinsic = file_reads and target in FILE_INTRINSICS.get(core_module_path(fn.token), ())
+                if target not in live and target != 'fail' and not scalar_add and not file_intrinsic and not (file_reads and target == 'view'):
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
             if node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
-                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
+                                 'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant', *({'defer'} if file_reads else set())}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
             check_type(node.attrs.get('resolved'))
             pending.extend(expression_children(node))
             for key in ('body', 'else'):
                 pending.extend(node.attrs.get(key, ()))
-    return {width: total // width for width, total in counts.items()}
+    counts.update({width: total // width for width, total in compute_counts.items()})
+    return counts
 
 
 def command(*args, timeout=30):
@@ -142,13 +187,14 @@ def command(*args, timeout=30):
     return result.stdout
 
 
-def build(checker, output, *, worker_only=True, workers=1):
+def build(checker, output, *, worker_only=True, workers=1, file_reads=False):
     """Emit the shared module and optionally a matching scalar reference."""
     if type(workers) is not int or not 1 <= workers <= 8:
         raise ValueError('--workers must be between 1 and 8')
     checker.include_tests = False
     backend = WasmTaskBackend(checker)
-    sites = validate(backend.ir)
+    backend.task_file_pair_experiment = file_reads
+    sites = validate(backend.ir, file_reads=file_reads)
     source, _ = backend.generate()
     widths = Counter(map(int, re.findall(r'uni_task_group\(u_task_group_\w+, (\d+),', source)))
     thunks = sum(width * count for width, count in sites.items())
@@ -178,16 +224,16 @@ def build(checker, output, *, worker_only=True, workers=1):
                 '-Wl,--export=__heap_base', '-Wl,--export=uni_run', *memory, str(obj), '-o', str(binary))
 
 
-def run(checker, *, timeout_ms=30000, workers=1):
+def run(checker, *, timeout_ms=30000, workers=1, read_files=()):
     """Compile and run the shared module once. A failed launch is terminal."""
     if not 1 <= timeout_ms <= 30000:
         raise ValueError('--timeout-ms must be between 1 and 30000')
     with tempfile.TemporaryDirectory() as directory:
-        build(checker, Path(directory), workers=workers)
+        build(checker, Path(directory), workers=workers, file_reads=bool(read_files))
         # A timer in Node cannot interrupt a caller stuck inside synchronous
         # Wasm. Supervise the process and its workers together from Python.
         try:
-            return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, str(workers),
+            return command('node', str(RUNTIME / 'js/wasm-task-run.mjs'), directory, str(workers), *read_files,
                            timeout=timeout_ms / 1000)
         except subprocess.TimeoutExpired as error:
             raise ValueError(f'Wasm worker invocation exceeded {timeout_ms} ms') from error

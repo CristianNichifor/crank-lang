@@ -326,7 +326,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
   // One explicit network grant per instance. A failed claim or close cannot
   // be replayed, even if the host callback throws or returns an invalid status.
   let attempted = false, network;
-  function transfer(ptr, length, reading) {
+  function transfer(ptr, length, reading, cancel = 0n) {
     if (!network) return -1;
     const offset = ptr >>> 0, count = length >>> 0;
     const buffer = memory.buffer, size = buffer.byteLength;
@@ -338,10 +338,24 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     const limit = Math.min(count, 65536);
     const guest = new Uint8Array(buffer, offset, limit);
     const bytes = reading ? new Uint8Array(limit) : guest.slice();
-    const result = status(reading ? network.read(bytes) : network.write(bytes));
+    // Only odd live-clock tokens carry a real monotonic deadline. Never
+    // delegate such a wait to an ordinary (potentially blocking) provider.
+    if (cancel === 2n) return -2;
+    if (cancel < 0n || cancel === 1n || cancel === 3n) return -1;
+    const timed = (cancel & 1n) !== 0n;
+    let result;
+    if (timed) {
+      const until = (cancel >> 1n) - 2n;
+      if (imports.env.monotonic_ns() >= until) return -2;
+      const wait = reading ? network.readUntil : network.writeUntil;
+      if (typeof wait !== 'function') return -1;
+      result = status(wait.call(network, bytes, until));
+    } else {
+      result = status(reading ? network.read(bytes) : network.write(bytes));
+    }
     if (memory.buffer !== buffer || memory.buffer.byteLength !== size || bytes.byteLength !== limit)
       throw new WebAssembly.RuntimeError('Network buffer changed during transfer');
-    if (result < -1 || result > limit) throw new TypeError('Invalid network transfer count');
+    if (result < (timed ? -2 : -1) || result > limit) throw new TypeError('Invalid network transfer count');
     if (reading && result > 0) guest.set(bytes.subarray(0, result));
     return result;
   }
@@ -359,6 +373,8 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     },
     net_read(ptr, length) { return transfer(ptr, length, true); },
     net_write(ptr, length) { return transfer(ptr, length, false); },
+    net_read_cancel(ptr, length, cancel) { return transfer(ptr, length, true, cancel); },
+    net_write_cancel(ptr, length, cancel) { return transfer(ptr, length, false, cancel); },
     net_close(handle) {
       if (!network || handle !== 1) return -1;
       const provider = network;

@@ -1,7 +1,7 @@
 """Trait slot layouts for opt-in borrowed dispatch."""
 from dataclasses import dataclass, field
 
-from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS
+from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS, borrowed_type
 from crank_lang.frontend.traits import _borrowed_view_methods, _shape, impl_for, impl_self_type, implements, implied
 
 
@@ -105,12 +105,14 @@ def _view_width(checker, ty):
     return width(ty)
 
 
-def _validate_target(table, slot, *, source_view=False):
+def _validate_target(table, slot, *, allow_records=False, allow_ref_result=False):
     """Check the target against its declaring trait before binding any cells."""
     checker = table.checker
     dispatcher = checker.trait_dispatch.get(slot.method)
     if dispatcher is None or slot.method[0] not in implied(checker, [table.trait]):
         raise ValueError("method outside borrowed trait")
+    if dispatcher.attrs.get("mut_return"):
+        raise ValueError("borrowed dispatch does not support mutable reference results")
     # Use static resolution so a matching default cannot bypass an override.
     try:
         target, bindings = impl_for(checker, slot.method, table.concrete, dispatcher.token)
@@ -132,15 +134,19 @@ def _validate_target(table, slot, *, source_view=False):
         raise ValueError("receiver mode mismatch")
     # Inspect the payload only. The lowered method retains every typed
     # result boundary, including outer successes wrapping inner failures.
+    if borrowed_type(result) and allow_ref_result and slot.requires_mut:
+        raise ValueError("borrowed dispatch reference result requires a shared receiver")
+    ref_result = allow_ref_result and borrowed_type(result)
     while result.name == "error":
         result = result.elem
-    valid_result = (checker.function_value_part(result) if source_view
+    valid_result = (checker.function_value_part(result) if allow_records
                     else result.name in _PLAIN_SCALARS)
-    if using or (result != VOID and not valid_result):
-        allowed = "scalar, plain record or void" if source_view else "scalar or void"
+    if using or (result != VOID and not (valid_result or ref_result)):
+        allowed = "scalar, plain record or void" if allow_records else "scalar or void"
         raise ValueError(f"borrowed dispatch requires a {allowed} payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
         if mutable or readonly or comptime or (ty.name not in _PLAIN_SCALARS
-                                               and not (source_view and _view_width(checker, ty))):
-            raise ValueError("borrowed dispatch requires by-value scalar arguments")
+                                               and not (allow_records and _view_width(checker, ty))):
+            allowed = "scalar or plain record" if allow_records else "scalar"
+            raise ValueError(f"borrowed dispatch requires by-value {allowed} arguments")
     return expected

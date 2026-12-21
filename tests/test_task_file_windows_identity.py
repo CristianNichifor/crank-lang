@@ -190,21 +190,20 @@ def source(folder):
 
 
 class WindowsReadGuardTests(unittest.TestCase):
-    def test_only_groups_without_positioned_reads(self):
+    def test_group_with_positioned_read(self):
         ir = checked(FIXTURE)
-        self.assertNotIn('uni_task_win_disk_id', windows_emitter(ir).generate()[0])
+        windows = windows_emitter(ir)
+        generated = windows.generate()[0]
+        self.assertIn('uni_task_win_disk_id', generated)
+        self.assertIn('#define UNI_FILE_AT 1', generated)
+        self.assertIn('ReadFile(reopened,', generated)
+        self.assertNotIn('_open_osfhandle((intptr_t)reopened', generated)
         public = CBackend(ir)
         public.task_file_pair_experiment = True
         text = public.generate()[0]
         self.assertIn('uni_task_file_group(', text)
         self.assertNotIn('uni_task_win_disk_id', text)
         self.assertNotIn('c_task_file_windows.h', public.runtime_headers)
-        with tempfile.TemporaryDirectory() as temp:
-            probe = source(Path(temp))
-            self.assertIn('uni_task_win_disk_id', probe)
-            self.assertIn('uni_task_file_group(', probe)
-            self.assertNotIn('uni_task_file_requested', probe)
-            self.assertNotIn('#define UNI_FILE_AT 1', probe)
 
     @unittest.skipUnless(sys.platform != 'win32' and shutil.which('clang'), 'portable Win32 model needs Clang')
     def test_guard_and_whole_group_fallback(self):
@@ -237,7 +236,7 @@ class WindowsReadGuardTests(unittest.TestCase):
                 run = subprocess.run([binary, mode], cwd=folder, capture_output=True, timeout=20)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
 
-    def test_pair_dispatch_and_build_facts_exclude_entire_positioned_groups(self):
+    def test_pair_dispatch_and_build_facts_include_positioned_groups(self):
         facts = {'target': 'x86_64-pc-windows-msvc', 'compile': ['clang', '-DUNI_THREADS=2']}
         for unified in (True, False):
             with self.subTest(unified=unified):
@@ -245,12 +244,12 @@ class WindowsReadGuardTests(unittest.TestCase):
                 emitter.parallel_io = unified
                 text = emitter.generate()[0]
                 self.assertNotIn('uni_task_file_pair(', text)
-                self.assertEqual(text.count('uni_task_file_group('), 3)  # Definition plus two pairs.
+                self.assertEqual(text.count('uni_task_file_group('), 5)  # Definition plus four groups.
                 self.assertIn('#define UNI_TASK_FILE_LIMIT ' + ('32' if unified else '8'), text)
                 self.assertIn('c_task_file_windows.h', emitter.runtime_headers)
                 self.assertNotIn('c_task_file_identity.h', emitter.runtime_headers)
                 entries = _guarded_file_facts(emitter, facts)
-                self.assertEqual([entry['function'] for entry in entries], ['reads'] * 2 + ['reads_again'] * 2)
+                self.assertEqual(len(entries), 8)
                 for entry in entries:
                     condition = entry['conditional']['condition']
                     self.assertIn('hosted Windows', condition)
@@ -259,21 +258,43 @@ class WindowsReadGuardTests(unittest.TestCase):
                 for other in (dict(facts, target='x86_64-linux-gnu'), dict(facts, compile=['-DUNI_THREADS=1'])):
                     self.assertEqual(_guarded_file_facts(emitter, other), [])
 
-    def test_unified_option_needs_at_least_one_complete_cursor_group(self):
+    def test_unified_option_accepts_read_and_write_groups(self):
         for path in (FIXTURE, FIXTURE.with_name('task-file-write-group.crk'), ROOT / 'tests/support/parallel-io.crk'):
             with self.subTest(path=path):
                 emitter = windows_emitter(checked(path))
                 emitter.parallel_io = True
-                with self.assertRaisesRegex(ValueError, 'Windows requires a group of direct fs.read calls'):
-                    emitter.generate()
+                self.assertIn('uni_task_file_group(', emitter.generate()[0])
+
+    def test_deadline_group_uses_windows_wait_and_identity_guard(self):
+        emitter = windows_emitter(checked(FIXTURE.with_name('task-file-deadline-at.crk')))
+        emitter.task_file_cancel_experiment = emitter.file_read_deadlines = True
+        text = emitter.generate()[0]
+        self.assertIn('#define UNI_TASK_WIN_FILE_DEADLINES 1', text)
+        self.assertIn('uni_task_file_group_enter(', text)
+        self.assertIn('uni_task_win_disk_id', text)
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'Windows Clang')
+    def test_native_grouped_deadline_preserves_positioned_cursors(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for name, data in zip(('left', 'middle', 'right'), (b'ab', b'xy', b'12')):
+                (folder / name).write_bytes(data)
+            output = folder / 'out'
+            subprocess.run([sys.executable, ROOT / 'crank', 'build', FIXTURE.with_name('task-file-deadline-at.crk'),
+                            '--target', 'native', '--threads', '2', '--parallel-file-reads',
+                            '--file-read-deadlines', '--build-facts', '--native-artifact', 'exe', '-o', output],
+                           check=True, cwd=folder, timeout=120)
+            facts = json.loads((output / 'build.json').read_text())
+            self.assertEqual(len(facts['guarded_deadline_reads']), 3)
+            run = subprocess.run([output / COFF.program_name], cwd=folder, capture_output=True, timeout=20)
+            self.assertEqual((run.returncode, run.stdout, run.stderr), (0, b'97 121 50\n98 120 49\n', b''))
 
     @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'Windows Clang')
     def test_native_build_options_and_ordinary_rebuild(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             program = folder / 'read.crk'
-            program.write_text(FIXTURE.read_text().replace('fs.read_at(mut right, mut b, offset)',
-                                                          'fs.read(mut right, mut b)'))
+            program.write_text(FIXTURE.read_text())
             for name, data in zip(('left', 'right', 'middle', 'last'), (b'ab', b'xy', b'12', b'de')):
                 (folder / name).write_bytes(data)
             output = folder / 'out'
@@ -289,4 +310,4 @@ class WindowsReadGuardTests(unittest.TestCase):
                         self.assertEqual(len(facts[key]), 4)
                     run = subprocess.run([output / COFF.program_name], cwd=folder, capture_output=True, timeout=20)
                     self.assertEqual((run.returncode, run.stdout, run.stderr),
-                                     (0, b'97 120 49 100\n98 121 50 101\n', b''))
+                                     (0, b'97 121 49 100\n98 120 50 101\n', b''))

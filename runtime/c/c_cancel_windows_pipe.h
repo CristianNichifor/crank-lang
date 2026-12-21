@@ -17,7 +17,8 @@ enum { UNI_WIN_PIPE_FAILED = -1, UNI_WIN_PIPE_CANCELLED = -2, UNI_WIN_PIPE_DEADL
 /* Absolute GetTickCount64 milliseconds in standalone probes. Generated
    tasks use the same performance-counter nanoseconds as time.monotonic. */
 static inline int uni_win_pipe_check(HANDLE wake, const uint64_t *deadline, DWORD *delay) {
-    DWORD ready = WaitForSingleObject(wake, 0);
+    if (!wake && !deadline) return UNI_WIN_PIPE_FAILED;
+    DWORD ready = wake ? WaitForSingleObject(wake, 0) : WAIT_TIMEOUT;
     if (ready == WAIT_OBJECT_0) return UNI_WIN_PIPE_CANCELLED;
     if (ready != WAIT_TIMEOUT) return UNI_WIN_PIPE_FAILED;
     *delay = 8;
@@ -38,7 +39,7 @@ static inline int uni_win_pipe_check(HANDLE wake, const uint64_t *deadline, DWOR
 
 static inline int uni_win_pipe_read_until(HANDLE wake, HANDLE file, uint8_t *into,
                                           uint32_t capacity, const uint64_t *deadline) {
-    if (!wake || wake == INVALID_HANDLE_VALUE || !file || file == INVALID_HANDLE_VALUE ||
+    if ((!wake && !deadline) || wake == INVALID_HANDLE_VALUE || !file || file == INVALID_HANDLE_VALUE ||
         wake == file || (capacity && !into)) return UNI_WIN_PIPE_FAILED;
     DWORD delay;
     int stopped = uni_win_pipe_check(wake, deadline, &delay);
@@ -64,6 +65,7 @@ static inline int uni_win_pipe_read_until(HANDLE wake, HANDLE file, uint8_t *int
             if (ReadFile(file, into, available, &count, NULL)) return (int)count;
             return GetLastError() == ERROR_BROKEN_PIPE ? 0 : UNI_WIN_PIPE_FAILED;
         }
+        if (!wake) { Sleep(delay); continue; }
         DWORD ready = WaitForSingleObject(wake, delay);
         if (ready == WAIT_OBJECT_0) return UNI_WIN_PIPE_CANCELLED;
         if (ready != WAIT_TIMEOUT) return UNI_WIN_PIPE_FAILED;

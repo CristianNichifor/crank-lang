@@ -66,6 +66,14 @@ connection. Ordinary execution without a grant returns `NotGranted` from
 `net.take`. The launcher rejects network programs without `--network`
 and rejects `--network` for programs without a network effect.
 
+Add `--clock` with `--network` to grant the guest the clock effect,
+including clock reads and sleep. This lets a guest set a monotonic
+[task deadline](../../docs/reference/net.md#cancellation-and-deadlines)
+on an exact socket transfer. A project with a permissions table must
+also allow `clock`. On Windows, both Node-hosted Wasm engines use private
+nonblocking byte pipes when the launcher grants the clock. The launcher
+keeps its separate session timeout.
+
 ## Several connections in one guest
 
 On POSIX and Windows, all four backends can keep one program running
@@ -517,6 +525,15 @@ file. It joins each positioned read before sending that record. This
 uses at most 1,020 bytes of file contents. The host can read ahead on
 the connection. It does not schedule guest I/O on worker threads.
 
+For native guest I/O scheduling on Linux or macOS, pass
+`--backend native --network --parallel-io --threads 2`.
+On Linux, add `--scratch-files` if the guest needs files. The thread
+budget belongs to the guest. The caller inside the guest runs one
+stream transfer, while workers can run independent file operations
+or compute tasks from the same `join_all` scope. See
+[mixed stream scheduling](../../docs/design/threads-and-task-io.md#mix-a-stream-transfer-with-file-or-compute-tasks)
+for the scope shape and file checks.
+
 ## Operating limits
 
 - Select `interpreter` (default), `native`, `wasm` (Clang Wasm) or
@@ -526,7 +543,7 @@ the connection. It does not schedule guest I/O on worker threads.
   nonzero decimal port without leading zeroes. Unspecified addresses,
   IPv4-mapped IPv6 addresses and zone identifiers are refused.
 - Supply trusted Crank source. The tool checks reachable host effects and
-  permits input, output and the explicit network and scratch grants when requested.
+  permits input, output and the explicit network, clock and scratch grants when requested.
   It also rejects native-only features. This check does not sandbox
   arbitrary code.
 - In the default relay mode, use `io.read` and `io.write_stream`.

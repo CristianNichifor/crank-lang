@@ -34,7 +34,8 @@ class NativeTaskExecution(unittest.TestCase):
                 self.assertEqual(groups, ["2"])
 
     def test_release_channel_ends_share_one_pool_batch(self):
-        for kind, expected in (("tasks", "2016"), ("typed", "-128"), ("blocks", "18336")):
+        for kind, expected in (("tasks", "2016"), ("typed", "-128"), ("blocks", "18336"),
+                               ("multi", "42"), ("multi-records", "2016"), ("multi-blocks", "42")):
             with self.subTest(kind=kind):
                 result, groups = self.execute(f"pass/sync-channel-{kind}.crk", 4, "--release")
                 self.assertEqual(result.returncode, 0, result.stderr)

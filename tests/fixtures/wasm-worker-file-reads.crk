@@ -1,0 +1,19 @@
+import "core:fs"
+
+error Error { include task.Error, include fs.Error }
+
+fn read_pair(host: ref Host) -> Error!i32 {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fs.read(mut left, mut a)
+        let second = try spawn tasks, fs.read_at(mut right, mut b, 1)
+    }
+    return (a[0] as i32) + (b[0] as i32)
+}
+
+fn main(host: Host) -> i32 { return read_pair(ref host) catch -1 }

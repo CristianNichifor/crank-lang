@@ -1,0 +1,48 @@
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+error Failure { include fs.Error, include path.Error }
+
+fn make(root: ref host.DirectoryAccess, at: ref path.Path) -> fs.Error!void {
+    mut file = try dir.create_new(root, at)
+    defer fs.discard(move file)
+    try fs.write(mut file, "inside")
+    try fs.sync(mut file)
+}
+
+fn rejected(why: fs.Error) -> fs.Error!void { fail why }
+
+fn main(system: host.Host) -> Failure!void {
+    mut heap = system_allocator()
+    let root = try dir.open_path(system.anywhere, ".")
+    defer dir.discard(move root)
+    let tree = try path.parse(mut heap, "tree")
+    let original = try path.parse(mut heap, "tree/été.txt")
+    let renamed = try path.parse(mut heap, "tree/renamed.txt")
+    let portal = try path.parse(mut heap, "portal")
+    let escaped = try path.parse(mut heap, "portal/secret")
+    let alias = try path.parse(mut heap, "tree/été.txt.")
+    try dir.create_dir(root, tree)
+    try make(root, original)
+    assert(make(root, original) == rejected(fs.Error.AlreadyExists))
+    assert(dir.write_file(root, alias, "oops") == rejected(fs.Error.InvalidPath))
+    assert(dir.write_file(root, escaped, "oops") == rejected(fs.Error.SymbolicLink))
+    assert(make(root, portal) == rejected(fs.Error.AlreadyExists))
+    let view_only = try dir.read_only(root)
+    defer dir.discard(move view_only)
+    assert(dir.write_file(view_only, original, "oops") == rejected(fs.Error.NoWriteRight))
+    try dir.rename(root, original, renamed)
+    let bytes = try dir.read_file(root, mut heap, renamed)
+    assert(view(bytes) == "inside")
+    assert(dir.delete_dir(root, tree) == rejected(fs.Error.NotEmpty))
+    let listing = try dir.entries(root, mut heap)
+    assert_equal(dir.count(listing), 2)
+    assert(dir.name(listing, 0) == "portal")
+    assert_equal(dir.kind(listing, 0), dir.Kind.Link)
+    assert(dir.sync(root) == rejected(fs.Error.SyncUnsupported))
+    try dir.delete_file(root, portal)
+    try dir.delete_file(root, renamed)
+    try dir.delete_dir(root, tree)
+}

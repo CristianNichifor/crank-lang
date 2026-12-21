@@ -4,7 +4,7 @@ This pass validates representation contracts, not source ownership or lifetime
 soundness. Those remain the responsibility of ownership/origins/provenance.
 """
 from crank_lang.frontend.c_interop import pointer_converts
-from crank_lang.frontend.frontend import ALLOCATOR_FORMS, validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
+from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ENV_POINTER, validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
 from crank_lang.semantics.ownership import owns
 
 
@@ -53,7 +53,12 @@ def verify_ir(ir):
                 return
         if not isinstance(ty, Ty):
             fail('missing concrete runtime type', node)
-        if mentions_ref(ty):
+        # Compiler-generated dispatch holds the receiver in the first
+        # environment word. Its typed result may return a loan of that receiver.
+        dispatch_ref = (ty.name == 'fn' and ty.size is None and ty.args
+                        and ty.args[0] == Ty(ENV_POINTER) and borrowed_type(ty.elem)
+                        and not any(mentions_ref(arg) for arg in ty.args))
+        if mentions_ref(ty) and not dispatch_ref:
             target = ty.elem if ty.name == 'ref' else ty.elem.elem if borrowed_type(ty) else None
             if target is None or mentions_ref(target) or target.name in {'slice', 'error'}:
                 fail('nested or stored borrowed-result type', node)

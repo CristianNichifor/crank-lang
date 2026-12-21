@@ -1,0 +1,61 @@
+import "core:host"
+import "core:net"
+
+fn cancel_later(signal: ref net.CancelSignal, iterations: u32) -> u32 {
+    // Keep the worker occupied while the stalled transfer waits on the pipe.
+    mut state: u32 = 1
+    for i in 0..iterations {
+        state = int.wrapping_add(int.wrapping_mul(state, 1664525), i)
+    }
+    net.request_cancel(ref signal)
+    return state
+}
+
+fn interrupt(executor: task.Executor, conn: mut net.Connection, frame: mut []u8, got: mut usize, clock: time.Clock) -> net.TransferError!void {
+    let signal = net.cancel_signal()
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let cancel = try spawn group, cancel_later(ref signal, 200000000)
+        let read = try spawn group, net.read_exact_interruptible(mut conn, mut frame, mut got, ref signal, clock)
+    }
+}
+
+fn interrupt_write(executor: task.Executor, conn: mut net.Connection, data: []u8, sent: mut usize, clock: time.Clock) -> net.TransferError!void {
+    let signal = net.cancel_signal()
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let cancel = try spawn group, cancel_later(ref signal, 200000000)
+        let write = try spawn group, net.write_all_interruptible(mut conn, data, mut sent, ref signal, clock)
+    }
+}
+
+fn stalled_write(executor: task.Executor, conn: mut net.Connection, clock: time.Clock) -> i32 {
+    let data = [8192]u8 { repeat 'x' }
+    let bytes = view(data)
+    mut sent: usize = 0
+    interrupt_write(executor, mut conn, bytes, mut sent, clock) catch |why| {
+        if why != net.TransferError.Cancelled { return 13 }
+        if sent == 0 or sent >= data.len { return 14 }
+        return 0
+    }
+    return 15
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    mut conn = net.take(move system) catch return 1
+    defer net.discard(move conn)
+    mut frame = [4]u8 { repeat 255 }
+    mut got: usize = 0
+    mut sent: usize = 0
+    net.read_exact(mut conn, mut frame[0..1], mut got) catch return 2
+    if frame[0] == 'w' { return stalled_write(executor, mut conn, clock) }
+    interrupt(executor, mut conn, mut frame, mut got, clock) catch |why| {
+        if why != net.TransferError.Cancelled { return 3 }
+        if got != 2 or frame[2] != 255 { return 4 }
+        net.write_all(mut conn, frame[0..got], mut sent) catch return 5
+        net.read_exact(mut conn, mut frame[2..], mut got) catch return 6
+        net.write_all(mut conn, view(frame), mut sent) catch return 7
+        return 0
+    }
+    return 8
+}
