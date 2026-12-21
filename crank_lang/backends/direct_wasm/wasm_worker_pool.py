@@ -19,7 +19,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
     local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
-from crank_lang.backends.shared.wasm_work import work_batch
+from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import FIXED_WIDTH_INTEGERS, INTEGER_TYPES
@@ -106,6 +106,10 @@ def validate_groups(ir, graph, *, io=False):
                 return
             if work_batch(record, ir.records):
                 return
+            if work_owner(record, ir.records):
+                if worker:
+                    raise ValueError(f'work team ownership must stay on the caller: {ty}')
+                return
             if core_module_path(record.token) == 'host':
                 # The caller mints Host to select an executor. Even a
                 # borrowed, unused capability must stay out of task frames.
@@ -126,11 +130,15 @@ def validate_groups(ir, graph, *, io=False):
         pending = list(fn.children)
         while pending:
             node = pending.pop()
+            work_statement = False
+            if not worker and node.kind in {'drop', 'destructure'}:
+                record = ir.records.get(node.attrs['type'].name)
+                work_statement = record is not None and work_owner(record, ir.records)
             if node.kind == 'call':
                 target, _ = ir.call_parts(node)
                 if target not in live and target not in {'fail', 'assert', 'assert_equal', 'view', 'int.wrapping_add'}:
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
-            if node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
+            if not work_statement and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
                                  'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant'}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')

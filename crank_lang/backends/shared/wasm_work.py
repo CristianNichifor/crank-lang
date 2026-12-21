@@ -1,6 +1,6 @@
 """Shared Wasm worker eligibility for caller-owned range batches."""
 
-from crank_lang.frontend.frontend import core_module_path
+from crank_lang.frontend.frontend import TASK_EXECUTOR, core_module_path
 from crank_lang.frontend.traits import source_name
 
 
@@ -14,3 +14,19 @@ def work_batch(record, records):
     return (cell is not None and cell.attrs.get('base_atomic') and len(cell.children) == 1
             and cell.children[0].attrs['type'].name == 'u64'
             and count.attrs['type'].name == grain.attrs['type'].name == 'u32')
+
+
+def work_owner(record, records):
+    """Recognize the two bundled ownership records kept by the coordinator."""
+    if record.kind != 'type' or core_module_path(record.token) != 'work':
+        return False
+    fields = {field.value: field.attrs['type'] for field in record.children}
+    name = source_name(record.value)
+    if name == 'Team':
+        return fields == {'executor': TASK_EXECUTOR}
+    if name != 'Pending' or fields.keys() != {'owner', 'jobs'}:
+        return False
+    team = records.get(fields['owner'].name)
+    jobs = records.get(fields['jobs'].name)
+    return (team is not None and source_name(team.value) == 'Team' and work_owner(team, records)
+            and jobs is not None and work_batch(jobs, records))

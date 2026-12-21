@@ -27,6 +27,91 @@ class WasmWorkersCliTests(unittest.TestCase):
         return subprocess.run([sys.executable, ROOT / 'crank', *args], cwd=folder,
                               capture_output=True, text=True, timeout=60, env=env)
 
+    @unittest.skipUnless(TOOLCHAIN, 'needs Clang, wasm-ld and Node')
+    def test_scoped_team_reuse_shutdown_and_host_refusal(self):
+        fixture = ROOT / 'tests/fixtures/work-team.crk'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            hook = root / 'observe-workers.cjs'
+            hook.write_text("""
+const fs = require('node:fs');
+const {syncBuiltinESMExports} = require('node:module');
+const threads = require('node:worker_threads');
+
+if (threads.isMainThread) {
+    const workers = [];
+    const Worker = threads.Worker;
+    threads.Worker = class extends Worker {
+        constructor(...args) {
+            super(...args);
+            const row = {id: this.threadId};
+            workers.push(row);
+            this.on('exit', code => {
+                row.code = code;
+                row.retired = this.threadId === -1;
+            });
+        }
+    };
+    syncBuiltinESMExports();
+
+    if (process.env.CRANK_TEST_NO_SHARED_MEMORY) {
+        const Memory = WebAssembly.Memory;
+        WebAssembly.Memory = class extends Memory {
+            constructor(descriptor) {
+                if (descriptor.shared) throw new Error('test host does not support shared Wasm memory');
+                super(descriptor);
+            }
+        };
+    }
+
+    process.on('exit', () => fs.writeFileSync('worker-exits.json', JSON.stringify(workers)));
+}
+""")
+            trace = root / 'worker-exits.json'
+            env = {**os.environ, 'NODE_OPTIONS': '--require "./observe-workers.cjs"'}
+            trapped_source = root / 'trapped.crk'
+            # Both runners assign the last spawn to a worker. It traps in
+            # the second submission, after the cancelled first group joined.
+            trapped_source.write_text(fixture.read_text().replace(
+                'let d = try spawn group, total(ref second.jobs, false)',
+                'let d = try spawn group, trap_after_drain(ref second.jobs)') + """
+
+fn trap_after_drain(jobs: ref work.Batch) -> u64 {
+    let sum = total(ref jobs, false)
+    return sum / (sum % 1)
+}
+""")
+
+            for backend in ('clang', 'direct'):
+                with self.subTest(backend=backend):
+                    options = ('--wasm-backend', backend, '--workers', '2')
+                    run = self.cli(folder, 'run-wasm-workers', fixture, *options, env=env)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    report = json.loads(run.stdout)
+                    self.assertEqual((report['result'], report['submissions']), (0, 2))
+                    ids = report['threadIds']
+                    self.assertEqual(ids, [report['threadId']])
+                    self.assertGreater(ids[0], 0)
+                    self.assertEqual(json.loads(trace.read_text()),
+                                     [{'id': tid, 'code': 0, 'retired': True} for tid in ids])
+
+                    trace.unlink()
+                    trapped = self.cli(folder, 'run-wasm-workers', trapped_source, *options, env=env)
+                    self.assertEqual(trapped.returncode, 1)
+                    self.assertEqual(trapped.stdout, '')
+                    self.assertIn('Wasm worker trapped in task group 2', trapped.stderr)
+                    exits = json.loads(trace.read_text())
+                    self.assertEqual(len(exits), 1)
+                    self.assertTrue(all(row['retired'] for row in exits), exits)
+
+                    trace.unlink()
+                    refused = self.cli(folder, 'run-wasm-workers', fixture, *options,
+                                       env={**env, 'CRANK_TEST_NO_SHARED_MEMORY': '1'})
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertEqual(refused.stdout, '')
+                    self.assertIn('test host does not support shared Wasm memory', refused.stderr)
+                    self.assertEqual(json.loads(trace.read_text()), [])
+
     @unittest.skipUnless(shutil.which('node'), 'needs Node')
     def test_direct_is_explicit_and_runs_recursive_groups(self):
         with tempfile.TemporaryDirectory() as folder:

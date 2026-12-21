@@ -268,6 +268,35 @@ how many threads ran them.
 - A test asserts that a module built without `--threads` has no shared flag, no atomic
   opcode and an unchanged import section, so the zero-cost claim is checked.
 
+### 2.6 Node worker execution contract
+
+`crank run-wasm-workers` is the explicit request for concurrent Wasm
+execution. Clang Wasm and Direct Wasm use Node worker threads and shared
+memory. The interpreter and ordinary Wasm builds execute these task
+groups on the caller. Native builds can use their existing bounded pool.
+An explicit Node worker run fails if the engine cannot create shared
+memory, workers cannot start or no parallel group executes. It never
+retries a failed invocation on the caller.
+
+The caller owns submission, joins and result publication. Each group
+gets a fresh ticket generation within the invocation. Workers persist
+across successful joins. `work.submit` consumes the team and batch into
+a caller-owned pending submission. Workers borrow its `Batch`.
+`work.finish` consumes the submission and returns the team once the
+workers' loans have ended at join. Cancelling a `core:work` batch closes
+admission and preserves the exact claimed prefix. Tasks finish admitted
+chunks before joining, and a later batch starts with a fresh claim
+cursor. Joins both publish results and establish that the group has
+stopped writing. A trap fails the invocation and tears down its workers
+before the host reports failure.
+
+The [scoped team fixture](../../tests/fixtures/work-team.crk) cancels and
+drains the first batch and completes a second batch using the same team.
+It checks each result against the exact claimed range. The worker CLI
+tests observe both Node runners' worker IDs and exits. They check reuse across multiple groups,
+normal shutdown, shutdown after a worker trap in a later group and
+refusal when shared Wasm memory is unavailable.
+
 ## 3. File and network I/O inside tasks
 
 ### 3.1 Today (cited)

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from crank_lang.backends.c.backend import CBackend
-from crank_lang.backends.shared.wasm_work import work_batch
+from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
@@ -201,7 +201,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                 and all(field.attrs['type'].name in scalar_fields for field in record.children)
                 and not affine(ty, ir.records))
 
-    def check_type(ty):
+    def check_type(ty, worker):
         if ty is None or owner_io:
             return
         if cancellation and ty in (TASK_CANCEL, TIME_CLOCK):
@@ -209,7 +209,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
         if (file_io or streams) and ty.name == 'str':
             return
         if ty.name in {'error', 'array', 'slice', 'ref'}:
-            check_type(ty.elem)
+            check_type(ty.elem, worker)
         elif ty.name in ir.records and ir.records[ty.name].attrs.get('base_atomic'):
             # The frontend marks only declarations from the bundled base:atomic
             # module. It checks cell widths, privacy and constant memory orders.
@@ -217,6 +217,9 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
         elif ty.name in ir.records and (ir.records[ty.name].attrs.get('error_enum')
                                         or work_batch(ir.records[ty.name], ir.records)):
             return
+        elif ty.name in ir.records and work_owner(ir.records[ty.name], ir.records):
+            if worker:
+                raise ValueError(f'work team ownership must stay on the caller: {ty}')
         elif ty.name in ir.records and core_module_path(ir.records[ty.name].token) == 'host':
             return  # The compiler constructs Host to mint the executor.
         elif (extended and ty.name in ir.records
@@ -228,10 +231,11 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
 
     for name in sorted(live):
         fn = ir.functions[name]
-        owner_io = extended and name not in worker_functions
-        check_type(fn.attrs['return'])
+        worker = name in worker_functions
+        owner_io = extended and not worker
+        check_type(fn.attrs['return'], worker)
         for param in fn.attrs['params']:
-            check_type(param.attrs['type'])
+            check_type(param.attrs['type'], worker)
         pending = list(fn.children)
         while pending:
             node = pending.pop()
@@ -257,7 +261,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
                                  'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant', *({'defer', 'enum', 'enum_tag'} if file_io or streams else set())}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')
-            check_type(node.attrs.get('resolved'))
+            check_type(node.attrs.get('resolved'), worker)
             pending.extend(expression_children(node))
             for key in ('body', 'else', 'arms'):
                 pending.extend(node.attrs.get(key, ()))
