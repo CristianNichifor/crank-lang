@@ -5,6 +5,7 @@ allocation, ticket claims and result publication. Only the experimental
 worker runner selects this backend. Ordinary Wasm modules stay single-threaded.
 """
 from collections import Counter
+from copy import copy
 from pathlib import Path
 import re
 import subprocess
@@ -327,7 +328,11 @@ class DirectTaskBackend(DirectWasmBackend):
             return super().validate()  # Keep the ordinary, unshared diagnostic module.
         # Report disallowed effects even when the scalar backend cannot
         # lower the corresponding host intrinsic.
-        self.worker_targets, self.expected, groups = validate_groups(self.ir, HostUses(self.ir), io=self.worker_io)
+        # Compute-only admission checks the program before heap lowering can
+        # erase an unsupported type. I/O admission uses the emitted nodes so
+        # the selected spawns retain their identities in the emitter.
+        ir, graph = (self.ir, HostUses(self.ir)) if self.worker_io else (self.program, self.graph)
+        self.worker_targets, self.expected, groups = validate_groups(ir, graph, io=self.worker_io)
         self.io_spawns = {id(spawn): group for group in groups.values() for spawn in group[1:]}
         self.workers = min(self.workers, max(self.expected) - 1)
         self.static_base = (self.workers + 1) * STACK_TOP
@@ -449,7 +454,9 @@ class DirectTaskBackend(DirectWasmBackend):
 
 def build(checker, *, workers=1, io=False):
     """Return one admitted module and its fixed number of peer pages."""
-    checker.include_tests = False
+    if not hasattr(checker, 'exports'):
+        checker = copy(checker)
+        checker.include_tests = False
     backend = DirectTaskBackend(checker, workers, io=io)
     binary, _ = backend.generate()
     return binary, backend.workers

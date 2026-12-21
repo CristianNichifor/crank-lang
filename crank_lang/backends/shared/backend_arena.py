@@ -111,7 +111,8 @@ def reached_program(ir, keep=(), graph=None):
     reached = (graph or HostUses(ir)).reachable([*roots, *callbacks, *keep])
     if len(reached) == len(functions):
         return ir
-    return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached})
+    return replace(ir, functions={name: fn for name, fn in functions.items() if name in reached},
+                   task_functions=ir.task_functions & reached)
 
 
 def without_unused_arena(ir):
