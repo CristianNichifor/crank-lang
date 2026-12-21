@@ -321,6 +321,9 @@ class CBackend(NativeBoundsFacts):
             ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
         self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse, whole=whole)
 
+    def emission_program(self, ir):
+        return ir
+
     def _initialize(self, ir, *, profile, _function_emission_reuse, _producer_owned=False, whole=False):
         # Called after verification by the public constructor and by the
         # private session factory that still owns its freshly verified IR.
@@ -344,6 +347,8 @@ class CBackend(NativeBoundsFacts):
         if profile == "freestanding":
             self.ir, self.reachability = prepare_freestanding(self.ir)
         self.program = self.ir  # whole keeps its functions that no entry reaches
+        if not whole:
+            self.ir = self.emission_program(self.ir)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
             used = without_unused_arena(self.ir)

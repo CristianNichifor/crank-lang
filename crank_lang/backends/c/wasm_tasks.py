@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.shared.backend_arena import reached_program
 from crank_lang.backends.shared.wasm_work import work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
@@ -31,6 +32,11 @@ class WasmTaskBackend(CBackend):
     # The worker header rejects builds without wasm32 atomics. Keep the
     # same translation unit usable as a plain scalar reference.
     atomic_guard = "#ifdef UNI_WASM_TASKS"
+
+    def emission_program(self, ir):
+        # Admission and the fixed stack budget cover the command entry's
+        # reachable functions. Only those functions may emit worker frames.
+        return reached_program(ir)
 
     def atomic_body(self, fn, signature):
         body = super().atomic_body(fn, signature)

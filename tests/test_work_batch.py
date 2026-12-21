@@ -76,6 +76,21 @@ class WorkBatchTests(unittest.TestCase):
         return subprocess.run([sys.executable, ROOT / 'crank', *args], cwd=cwd,
                               capture_output=True, text=True, timeout=120)
 
+    def test_clang_worker_emits_only_reachable_task_thunks(self):
+        from crank_lang.backends.c.wasm_tasks import WasmTaskBackend, validate
+        from crank_lang.frontend.modules import compile_path
+
+        _, checker, diagnostics, _ = compile_path(TEAM, target='wasm')
+        self.assertEqual(diagnostics, [])
+        checker.include_tests = False
+        backend = WasmTaskBackend(checker)
+        self.assertIn('ordered', backend.program.task_functions)
+        self.assertNotIn('ordered', backend.ir.functions)
+        sites = validate(backend.ir, cancellation=True, effect_ir=backend.program)
+        self.assertEqual(sites, {2: 2})
+        source, _ = backend.generate()
+        self.assertEqual(source.count('static void uni_task_run_'), 4)
+
     def test_batch_is_never_copied_out_of_a_borrow(self):
         for body in [
             'fn steal(x: ref work.Batch) -> work.Batch { return move x }',
