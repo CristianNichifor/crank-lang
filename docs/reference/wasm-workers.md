@@ -248,8 +248,10 @@ Each call checks the captured token before starting I/O. Both Node worker
 backends also honor a live monotonic deadline while waiting for a granted
 pipe on Linux or macOS, or on an inherited Windows byte pipe. The Windows
 input pipe must have a single reader. Windows output pipes must allow the
-launcher to query and set the pipe mode. On macOS and Windows the launcher
-restores any inherited stream modes it changes after the invocation exits.
+launcher to query and set the pipe mode. The launcher temporarily changes
+inherited stream modes on macOS and for Windows output pipes. Give the
+invocation exclusive use of those stream ends until it exits and the
+launcher restores their modes.
 The wait returns `DeadlineExceeded` to the guest and the invocation can
 continue. For regular files, the host checks the token before
 starting a transfer and between write attempts. A synchronous host call that

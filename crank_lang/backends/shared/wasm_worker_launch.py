@@ -24,7 +24,7 @@ def _macos_nonblocking(resources, fd):
     # Restore them only once Node and all its worker threads have stopped.
     try:
         mode = os.fstat(fd).st_mode
-        if not (stat.S_ISFIFO(mode) or stat.S_ISCHR(mode)):
+        if not (stat.S_ISFIFO(mode) or os.isatty(fd)):
             return False
         blocking = os.get_blocking(fd)
         if blocking:

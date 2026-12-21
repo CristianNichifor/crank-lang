@@ -79,6 +79,8 @@ def run_windows(resources, command, report, timeout, stdin, stdout, stderr):
             command.extend(('--nonblocking-stream', str(fd)))
     reader = _byte_pipe(0, kernel) if stdin else None
     mailbox = report.with_name('stdin-readiness')
+    # A worker requests readiness only for an active read. The launcher
+    # never consumes bytes and has no read operation to cancel or drain.
     if reader is not None:
         mailbox.mkdir()
         command.extend(('--windows-stdin-ready', str(mailbox)))
