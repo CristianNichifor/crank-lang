@@ -1,6 +1,6 @@
 # Reviewing Wasm SIMD prices
 
-All rows in [candidate-prices.tsv](candidate-prices.tsv) are **pending review**.
+All rows in [candidate-prices.tsv](candidate-prices.tsv) are **pending owner approval**.
 The production [instruction profiler](../wasm_instruction_profile.py)
 rejects each unpriced instruction, even in unreachable code. Only a
 private profiler instance loads the proposed prices. The probe leaves
@@ -60,3 +60,47 @@ contributions against the whole workload. `observations.json` records
 the static inventories. `coverage.json` records which compiler builds
 saw each row, plus any unobserved candidates. Check `tool-versions.txt`
 before comparing different runs.
+
+## Accounting for one execution
+
+The [accounting tool](accounting.py) independently reconstructs all 51
+opcode identities, classes and prices from the SIMD operation families
+and the profiler's scalar weights. Any difference from the table stops
+the run. Review of the model found 49 ordinary one-unit operations and
+two divisions. Loads, stores, splats, shuffles, lane transfers, comparisons,
+arithmetic and widening each count once per guest instruction. A splatting
+load is a single instruction. A widening multiply expressed with two
+instructions pays twice. This model makes no claim that vector division
+takes as long as four or two sequential scalar divisions.
+
+After the complete inventory, reproduce the all-opcode loop with one
+guest invocation. The expected SIMD counts are 28,270 raw and 38,036
+weighted. Use the same tool on a hosted module with a main function by
+omitting the export and passing an optional input file.
+
+```sh
+python3 tools/profiling/simd_pricing_probe/accounting.py outputs/simd-pricing-probe/candidate-loop.wasm --export verify --rounds 257
+python3 tools/profiling/simd_pricing_probe/accounting.py path/to/module.wasm --input data.bin
+```
+
+The instrumenter records each SIMD opcode's multiplicity in its basic
+block and multiplies it by that block's observed execution count. Only
+executed opcodes appear in the report. An unpriced instruction anywhere
+in the module still blocks instrumentation. Each operation contributes
+one raw unit already, so its surcharge is its count times its price minus
+one price unit per execution. The total follows the benchmark formula
+`instructions + op_weight + (copy_bytes + fill_bytes) / 8`. The breakdown
+includes scalar surcharges and the SIMD contribution. Hosted reports
+also include status, consumed bytes and input and output digests.
+
+The review-only `--packed` option admits 23 additional instructions.
+They cover four integer subtractions, i16x8 multiplication, both unsigned
+byte widening multiplies and eight operations for each float shape
+(abs, sqrt, add, sub, mul, min, max and pmin). Packed square root follows
+the scalar square-root policy per lane, giving 24 units for single
+precision and 16 for double. The other 21 additions cost one unit each.
+[Focused tests](../../../tests/test_simd_price_accounting.py) check all
+74 against Node validation, compare the packed additions with LLVM
+disassembly and verify mixed scalar, vector and bulk-memory costs.
+The [SIMD design](../../../docs/design/simd-first-slice.md#wasm-instruction-pricing)
+requires owner approval before any production price is installed.

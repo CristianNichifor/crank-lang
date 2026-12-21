@@ -1,4 +1,5 @@
 """A file classification describes the held descriptor without consuming it."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ class FileKindTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), b'\x01\x02')
 
     def test_regular_files_preserve_rights_position_and_contents(self):
-        # The private Node adapter exposes directory-relative opens on Linux.
+        # The private Node adapter supports Linux and macOS with the addon.
         # The Windows native target has no core:dir runtime; the interpreter
         # reports Unavailable. WASI exercises the write and append handles on
         # that platform, and the path-open test above covers every backend.
@@ -55,7 +56,8 @@ class FileKindTests(unittest.TestCase):
                 self.assertIn(b'E208', run.stderr)
                 self.assertEqual(list(Path(folder).iterdir()), [])
             return
-        backends = BACKENDS if sys.platform == 'linux' else BACKENDS[:2]
+        addon = sys.platform == 'darwin' and os.environ.get('CRANK_NODE_DIR_ADDON')
+        backends = BACKENDS if sys.platform == 'linux' or addon else BACKENDS[:2]
         for backend in backends:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 self.assertEqual(self.run_ok([sys.executable, ROOT / 'crank', 'run',
@@ -148,6 +150,7 @@ fn main(system: host.Host) -> fs.Error!void {
         script = """
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+delete process.env.CRANK_NODE_DIR_ADDON;
 Object.defineProperty(process, 'platform', {value: 'darwin'});
 const {instantiate} = await import(process.argv[1]);
 const {nodeFiles} = await import(process.argv[2]);

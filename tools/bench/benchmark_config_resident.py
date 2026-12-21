@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "benchmarks/config-arena/resident.crk"
 FIELDS = ("status", "diagnostic", "start", "end", "entries", "section_bytes", "key_bytes", "value_bytes", "digest")
 BUDGET = 67108864
+RUNNER = "resident_runner.exe" if sys.platform == "win32" else "resident_runner"
 BASELINE = "638735c697dded21749cacbb80c22fe10c332760"
 
 
@@ -94,7 +95,12 @@ static uni_u64 number(const char *text) {{
 }}
 int main(int argc,char **argv) {{
     if(argc!={6 + len(FIELDS)}) return 64;
+#ifdef _MSC_VER
+    FILE *file=NULL;
+    if(fopen_s(&file,argv[1],"rb")) return 65;
+#else
     FILE *file=fopen(argv[1],"rb"); if(!file) return 65;
+#endif
     if(fseek(file,0,SEEK_END)) return 65; long size=ftell(file); if(size<0) return 65;
     rewind(file); uni_u8 *input=malloc(size ? (size_t)size : 1); if(!input) return 66;
     if(fread(input,1,(size_t)size,file)!=(size_t)size || fclose(file)) return 65;
@@ -104,16 +110,24 @@ int main(int argc,char **argv) {{
     resident_set_input(input,(uni_u64)size,budget);
     {c_slice} view={{.{data_field}=resident_bytes,.{length_field}=resident_length}};
     for(uni_u64 call=0;call<warmups+calls;++call) {{
-        struct timespec start,finish; int measured=timed && call>=warmups;
-        {c_outcome} outcome;
+        int measured=timed && call>=warmups;
+#ifdef _WIN32
+        uni_u64 start=measured ? uni_monotonic_ns() : 0;
+#else
+        struct timespec start,finish;
         if(measured && clock_gettime(CLOCK_MONOTONIC,&start)) return 67;
-        outcome={symbol}(view,resident_budget);
+#endif
+        {c_outcome} outcome={symbol}(view,resident_budget);
+#ifdef _WIN32
+        uni_u64 ns=measured ? (uni_u64)uni_monotonic_ns()-start : 0;
+#else
         if(measured && clock_gettime(CLOCK_MONOTONIC,&finish)) return 67;
+        uni_u64 ns=measured ? (uni_u64)((finish.tv_sec-start.tv_sec)*1000000000LL+finish.tv_nsec-start.tv_nsec) : 0;
+#endif
         resident_capture(outcome);
         int status=resident_result.{members['status']};
         if((uni_u64)status!=expected[0] || resident_live()) return 68;
         for(int i=0;i<{len(FIELDS)};++i) if(resident_field(i)!=expected[i]) return 68;
-        uni_u64 ns=measured ? (uni_u64)((finish.tv_sec-start.tv_sec)*1000000000LL+finish.tv_nsec-start.tv_nsec) : 0;
         printf("{{\\"call\\":%llu,\\"warmup\\":%s,\\"timed\\":%s,\\"elapsed_ns\\":%llu,{printer},\\"live\\":%llu}}\\n",
                (unsigned long long)call,call<warmups ? "true":"false",measured ? "true":"false",
                (unsigned long long)ns,{values},(unsigned long long)resident_live());
@@ -149,10 +163,19 @@ def build_variant(snapshot, wrapper, output, lto):
                "-fno-fast-math", "-Wall", "-Werror", "-Wno-unused-variable", "-Wno-unused-function"]
     if lto != "none": command.append("-flto=" + lto)
     link_options = lto_link_options(lto)
+    # Keep Linux snapshot builds compatible with compilers predating host_target.
+    windows = sys.platform == "win32"
+    if windows and not link_options:
+        from crank_lang.backends.c.native_build import COFF
+        link_options = COFF.link_options()
     objects = build_objects(emitter, output, command, link_options=link_options)
     commands = []
-    for shared, name in ((False, "resident_runner"), (True, "resident.so")):
-        link = [*command, *link_options, *map(str, objects), *(["-shared"] if shared else []), "-lm", "-o", str(output / name)]
+    for shared, name in ((False, RUNNER), (True, "resident.so")):
+        options = ["-shared"] if shared else []
+        if windows and shared:
+            options += ["-Wl,/noimplib", *(f"-Wl,/export:resident_{fn}" for fn in ("set_input", "run", "field", "live"))]
+        if not windows: options.append("-lm")
+        link = [*command, *link_options, *map(str, objects), *options, "-o", str(output / name)]
         subprocess.run(link, check=True, capture_output=True, timeout=120)
         commands.append(link)
     (output / "build.json").write_text(json.dumps({"abi": abi, "commands": commands,
@@ -211,6 +234,12 @@ class ResidentLibrary:
         self.library.resident_live.restype = ctypes.c_uint64
         self.inputs = []
 
+    def close(self):
+        if sys.platform == "win32" and self.library is not None:
+            from _ctypes import FreeLibrary
+            FreeLibrary(self.library._handle)
+        self.library = None
+
     def evaluate(self, wire, budget=BUDGET):
         if not isinstance(wire, bytes) or type(budget) is not int or not 0<=budget<2**64:
             raise ValueError("bytes input and unsigned 64-bit budget required")
@@ -226,7 +255,7 @@ class ResidentLibrary:
 
 
 def runner_command(output, input_file, expected, *, budget=BUDGET, warmups=3, calls=5, timed=False):
-    return [str(Path(output)/"resident_runner"),str(input_file),str(budget),str(warmups),str(calls),str(int(timed)),
+    return [str(Path(output)/RUNNER),str(input_file),str(budget),str(warmups),str(calls),str(int(timed)),
             *[str(expected[name]) for name in FIELDS]]
 
 
@@ -262,6 +291,13 @@ def collect_rss(command):
 
 def verify_library(output):
     library = ResidentLibrary(output)
+    try:
+        return verify_loaded_library(library)
+    finally:
+        library.close()
+
+
+def verify_loaded_library(library):
     cases = arena.verification_cases()
     if len(cases)!=223: raise AssertionError("resident preflight requires all 223 oracle cases")
     for wire, expected in cases.items():
@@ -279,7 +315,7 @@ def verify_library(output):
 
 def inventory(output):
     return {name:{"sha256":arena.sha((Path(output)/name).read_bytes()),"bytes":(Path(output)/name).stat().st_size}
-            for name in ("resident_runner","resident.so","resident_adapter.c","module.c","build.json")}
+            for name in (RUNNER,"resident.so","resident_adapter.c","module.c","build.json")}
 
 
 def paired_jobs(rounds=5,seed=arena.SEED):

@@ -1,7 +1,7 @@
 // Node adapter for the core.fs and core.dir host imports (HOST-ABI.md): paths
 // are raw bytes, handles are file descriptors, every failure is a negative status
 // that names its cause.
-import {win32} from 'node:path';
+import {isAbsolute, win32} from 'node:path';
 import {openSync, readSync, writeSync, closeSync, fsyncSync, fchmodSync, fstatSync, lstatSync, statSync, ftruncateSync, readdirSync, existsSync,
   mkdirSync, rmdirSync, unlinkSync, renameSync, constants} from 'node:fs';
 
@@ -243,3 +243,32 @@ export const nodeFiles = {
     } catch { return null; }
   },
 };
+
+// Explicit host opt-in only. Load the exact trusted binary, without searching
+// the guest's working directory or invoking a compiler at runtime.
+const addon = process.env.CRANK_NODE_DIR_ADDON;
+if (process.platform === 'darwin' && addon) {
+  if (!isAbsolute(addon) || !addon.endsWith('.node'))
+    throw new Error('CRANK_NODE_DIR_ADDON requires an absolute .node path');
+  const module = {exports: {}};
+  process.dlopen(module, addon);
+  const native = module.exports;
+  Object.assign(nodeFiles, {
+    openBeneath(handle, path, directory) { return native.open(handle, Buffer.from(path), directory ? 1 : 0); },
+    create(handle, path, how) { return native.create(handle, Buffer.from(path), how); },
+    mode(handle, path) { return native.mode(handle, Buffer.from(path)); },
+    change(handle, path, change) { return native.change(handle, Buffer.from(path), change); },
+    rename(handle, from, to) { return native.rename(handle, Buffer.from(from), Buffer.from(to)); },
+    list(handle) {
+      // The native listing returns the full length even if the buffer is
+      // short. Retry once, never exposing a partial entry or unfilled bytes.
+      let data = Buffer.alloc(4096);
+      let length = native.list(handle, data);
+      if (length > data.length) {
+        data = Buffer.alloc(length);
+        length = native.list(handle, data);
+      }
+      return length < 0 || length > data.length ? null : data.subarray(0, length);
+    },
+  });
+}

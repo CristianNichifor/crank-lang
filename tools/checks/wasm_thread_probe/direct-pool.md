@@ -69,28 +69,37 @@ result, leave the block or reuse this storage.
 ## Group lifecycle
 
 1. A dynamically selected sequential executor runs at each spawn. A
-   parallel group calls `env.begin_group(count, stack, frames)` with the
-   active peer count, stack pointer and address of the frame-pointer list.
+   parallel group calls `env.begin_group(count, stack, frames, queued)` with the
+   active peer count, stack pointer, address of the frame-pointer list and
+   number of surplus tasks. The list starts with one frame per worker,
+   then the queued frames in source order.
    The host validates these pointers and starts any additional peers.
    Each new worker claims its stack and publishes its thread ID atomically.
    The host checks all new claims before publishing one ticket per peer.
    Worker one takes the last task, worker two the next-to-last, and so on.
-   At least one task runs on the caller in source order. The import returns
+   The caller always runs the first task. The import returns
    one after publication. After 65,535 groups it returns zero without
    publishing, so all remaining work runs once on the caller.
 2. Each peer page has one atomic ticket at byte four. Bits 31–16 hold
    the nonzero generation, bits 15–3 hold the aligned page-zero frame
    address, and bits 2–0 encode pending, running, completed, cancelled or
    trapped. The guest checks the exact ticket in one compare-exchange
-   before touching the frame. It publishes completion by compare-exchange
-   after its final frame access and stack restoration.
+   before touching the frame. After their initial tasks, the caller and
+   peers each claim one extra frame at a time by atomically adding four to
+   the byte cursor at offset 12 in page zero. The previous cursor must be
+   below the exclusive end at offset 16 to read a pointer. An end of zero
+   skips the queue. The host sets these bounds before publishing tickets
+   and reuses them only after the join. A peer publishes completion by
+   compare-exchange after its final frame access and stack restoration.
 3. The caller invokes `env.join_group()` and checks every active peer's
    exact generation, address and state. A peer signals the shared event
    counter on completion or trap. A trap wakes a caller waiting for any
    peer. The caller permits reuse only when every peer completed. A join
    has a five-second deadline.
 4. A caller trap, worker trap, stale completion or timeout fails the
-   invocation. Pending tickets lose their claims. Already running work
+   invocation. A trapping worker moves the cursor past all queued pointers
+   even if the caller is still in Wasm. Caller teardown closes the queue
+   and cancels pending tickets. Already running work
    can continue until worker termination. No result or frame is reused,
    no invocation is retried and partial writes can remain. On normal
    shutdown each peer reports its thread ID, completion count and final

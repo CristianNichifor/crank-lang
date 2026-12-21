@@ -1,5 +1,5 @@
 """Lend a pair of file streams to HeldFilter using a trusted host's WASI 0.2 preopens."""
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 
 from crank_lang.tooling import wasm_held_streams as held
 
@@ -184,7 +184,8 @@ def _check_names(input_name, output_name):
 
 
 @contextmanager
-def _streams(store, files, input_dir, input_name, output_dir, output_name, checkpoint=lambda: None):
+def _owners(store):
+    """Release component resources in reverse acquisition order, including on setup errors."""
     import wasmtime
 
     with ExitStack() as owners:
@@ -200,6 +201,12 @@ def _streams(store, files, input_dir, input_name, output_dir, output_name, check
             owners.push(release)
             return resource
 
+        yield remember
+
+
+@contextmanager
+def _streams(store, files, input_dir, input_name, output_dir, output_name, checkpoint=lambda: None):
+    with _owners(store) as remember:
         checkpoint()
         directories = held._call(store, files, 'directories')
         for directory, _ in directories:
@@ -273,7 +280,7 @@ class PreopenedFilter:
     """Reuse a fixed set of components for sequential requests in one store."""
 
     def __init__(self, engine, linker, store, binary):
-        self._filter = held.HeldFilter(engine, linker, store, binary)
+        self._filter = held.HeldFilter(engine, linker, store, binary, drain_on_cancel=True)
         self._files = _instantiate(engine, linker, store, _FILES)
         if self._filter.cancellable:
             self._poll = _instantiate(engine, linker, store, _READY)
@@ -302,8 +309,48 @@ class PreopenedFilter:
             return held.Progress(0, 0, str(stopped))
 
 
+# Keep the input owner alive until the cancellation subscription is dropped.
+# The transform has no access to this stream, including its buffered bytes.
+_CANCEL_STDIN = """(component
+  (import "wasi:io/poll@0.2.3" (instance $poll
+    (export "pollable" (type (sub resource)))))
+  (alias export $poll "pollable" (type $item))
+  (import "wasi:io/streams@0.2.3" (instance $streams
+    (export "pollable" (type $signal (eq $item)))
+    (export "input-stream" (type $stream (sub resource)))
+    (export "[method]input-stream.subscribe"
+      (func (param "self" (borrow $stream)) (result (own $signal))))))
+  (alias export $streams "input-stream" (type $input))
+  (alias export $streams "[method]input-stream.subscribe" (func $subscribe))
+  (import "wasi:cli/stdin@0.2.3" (instance $stdin
+    (export "input-stream" (type $in (eq $input)))
+    (export "get-stdin" (func (result (own $in))))))
+  (alias export $stdin "get-stdin" (func $get))
+  (core func $source (canon lower (func $get)))
+  (core func $watch (canon lower (func $subscribe)))
+  (core func $end (canon resource.drop $input))
+  (core module $bridge
+    (import "host" "watch" (func $watch (param i32) (result i32)))
+    (import "host" "end" (func $end (param i32)))
+    (func (export "subscribe") (param i32) (result i32)
+      local.get 0 call $watch local.get 0 call $end))
+  (core instance $host (export "watch" (func $watch)) (export "end" (func $end)))
+  (core instance $app (instantiate $bridge (with "host" (instance $host))))
+  (func (export "source") (result (own $input)) (canon lift (core func $source)))
+  (func (export "subscribe") (param "source" (borrow $input)) (result (own $item))
+    (canon lift (core func $app "subscribe"))))"""
+
+
+@contextmanager
+def _stdin_signal(engine, linker, store):
+    instance = _instantiate(engine, linker, store, _CANCEL_STDIN)
+    with _owners(store) as remember:
+        source = remember(held._call(store, instance, 'source'))
+        yield remember(held._call(store, instance, 'subscribe', source))
+
+
 def transfer_files(engine, linker, store, config, binary, args):
-    """Use a fresh WASI context with no inherited streams or environment."""
+    """Only inherit stdin for an explicitly requested cancellation signal."""
     src, name, dst, output = args.preopen_files
     try:
         # Older bindings took permission enums. Never let a positional
@@ -312,10 +359,14 @@ def transfer_files(engine, linker, store, config, binary, args):
         config.preopen_dir(dst, 'target', fs_mutable=True)
     except (AttributeError, TypeError) as error:
         raise ValueError('--preopen-files requires Wasmtime directory permissions (tested with wasmtime==51.0.0)') from error
+    if args.cancel_stdin:
+        config.inherit_stdin()
     store.set_wasi(config)
     adapter = PreopenedFilter(engine, linker, store, binary)
     try:
-        return adapter.transfer(input_dir='source', input_name=name, output_dir='target', output_name=output,
-                                limit=args.limit, timeout_ms=args.timeout_ms, frames=args.frames)
+        signal = _stdin_signal(engine, linker, store) if args.cancel_stdin else nullcontext()
+        with signal as cancel:
+            return adapter.transfer(input_dir='source', input_name=name, output_dir='target', output_name=output,
+                                    limit=args.limit, timeout_ms=args.timeout_ms, frames=args.frames, cancel=cancel)
     except FileStreamError as error:
         raise ValueError(f'WASI filter filesystem: {error}') from error

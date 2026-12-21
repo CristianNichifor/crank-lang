@@ -1498,7 +1498,8 @@ class CBackend(NativeBoundsFacts):
         name = match[1]
         comparison = {"equal": "==", "less": "<", "less_equal": "<="}.get(name)
         arithmetic = {"add": "+", "sub": "-", "mul": "*", "div": "/"}.get(name)
-        unary = name in {"abs", "square_root"}
+        pair_sum = name == "reduce_add"
+        unary = pair_sum or name in {"abs", "square_root"}
         mask_select = name == "select"
         if name in {"wrapping_sub", "wrapping_mul"}:
             module = "simd_int"
@@ -1518,15 +1519,21 @@ class CBackend(NativeBoundsFacts):
                 or any(p.attrs["mutable"] or p.attrs.get("readonly") for p in params)):
             return False
         vector = params[-1].attrs["type"]
-        if (not unary and params[-2].attrs["type"] != vector) or (not comparison and result != vector):
+        if not unary and params[-2].attrs["type"] != vector:
             return False
         record = self.ir.records.get(vector.name)
         shape = record.attrs.get("simd_shape") if record else None
         if not shape:
             return False
+        if pair_sum:
+            # Two f64 lanes already need just one scalar add.
+            if shape.elem.name != "f32" or shape.size != 4 or result != shape.elem:
+                return False
+        elif not comparison and result != vector:
+            return False
         floating = shape.elem.name in {"f32", "f64"}
         if floating:
-            if module == "simd_int" or mask_select:
+            if module == "simd_int":
                 return False
         elif shape.elem.name not in INTEGER_TYPES or module == "simd_float":
             return False
@@ -1540,7 +1547,16 @@ class CBackend(NativeBoundsFacts):
             self.line("#ifdef UNI_USE_VECTOR_SQRT")
             self.line("#undef UNI_USE_VECTOR_SQRT")
         self.line("{")
-        if comparison:
+        if pair_sum:
+            # Match the scalar tree exactly. Keep the final addition separate
+            # so rounding occurs after each of the two adjacent pairs.
+            x, = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
+            pairs = self.fresh("pairs")
+            even = f"__builtin_shufflevector({x}, {x}, 0, 2)"
+            odd = f"__builtin_shufflevector({x}, {x}, 1, 3)"
+            self.line(f"__typeof__({even}) {pairs} = {even} + {odd};")
+            self.line(f"return {pairs}[0] + {pairs}[1];")
+        elif comparison:
             # Pack the low bit of each all-ones or zero lane in index order.
             x, y = self.native_vector_inputs(self.ctype(shape.elem), *inputs)
             lanes = self.fresh("mask")
@@ -1550,7 +1566,8 @@ class CBackend(NativeBoundsFacts):
         else:
             if mask_select:
                 mask, *inputs = inputs
-                width = INTEGER_TYPES[shape.elem.name].bits
+                # Blend the raw lane bits, including signed zeros and NaN payloads.
+                width = 128 // shape.size
                 unsigned = self.ctype(Ty(f"u{width}"))
                 x, y = self.native_vector_inputs(unsigned, *inputs)
                 # Broadcast the mask bits that fit in a lane, then compare each
@@ -3275,12 +3292,21 @@ class CBackend(NativeBoundsFacts):
     # The unified scheduler selects rights separately for each operation.
     parallel_io = False
     parallel_file_writes = False
+    windows_files = False
     task_file_target = "!defined(_WIN32) && !defined(__wasm__) && (defined(__linux__) || defined(__APPLE__))"
 
     def task_file_identity(self):
+        if self.windows_files:
+            return self.runtime_text("c_process_windows_prelude.h") + "\n" + self.runtime_text("c_task_file_windows.h")
         return self.runtime_text("c_task_file_identity.h")
 
     def task_file_groups(self, fn):
+        groups = self._candidate_file_groups(fn)
+        if not self.windows_files: return groups
+        from crank_lang.semantics.task_io import windows_file_group
+        return {key: group for key, group in groups.items() if windows_file_group(group, self.ir)}
+
+    def _candidate_file_groups(self, fn):
         if self.parallel_io:
             from crank_lang.semantics.task_io import native_io_groups
             return native_io_groups(fn.children, self.ir)
@@ -3332,7 +3358,8 @@ class CBackend(NativeBoundsFacts):
             scope_only = int(deadline is not None and self.file_read_deadlines)
             executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
                         f"{clock}, {limit}, {scope_only})")
-        if count == 2:
+        # Windows uses the same all-or-caller guard for pairs and larger groups.
+        if count == 2 and not self.windows_files:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
         else:
@@ -3803,7 +3830,7 @@ class CBackend(NativeBoundsFacts):
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
                 tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,
-                self.parallel_file_writes, self.parallel_io)
+                self.parallel_file_writes, self.parallel_io, self.windows_files)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -4051,7 +4078,8 @@ class CBackend(NativeBoundsFacts):
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
             raise ValueError("--parallel-io requires 2 to 32 adjacent direct file operations "
-                             "in a parallel join_all scope with implicit joins")
+                             "in a parallel join_all scope with implicit joins"
+                             + (" (Windows requires a group of direct fs.read calls)" if self.windows_files else ""))
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "
                              "in a top-level parallel join_all scope with implicit joins")
@@ -4073,7 +4101,8 @@ class CBackend(NativeBoundsFacts):
             # A caller-only executor still needs the cancellation slots. The
             # runtime skips the identity guard and pool with fewer than two threads.
             minimum = 1 if self.task_file_cancel_experiment else 2
-            header += (f"\n#if {self.task_file_target}"
+            target = "defined(_WIN32) && !defined(__wasm__)" if self.windows_files else self.task_file_target
+            header += (f"\n#if {target}"
                        f" && UNI_THREADS >= {minimum} && !defined(UNI_MEMORY_LIMIT)\n"
                        "#define UNI_TASK_FILE_PAIR_ENABLED 1\n")
             if has_group:
@@ -4120,8 +4149,7 @@ class CBackend(NativeBoundsFacts):
         structs = ""
         if self.c_records:
             from crank_lang.frontend.c_interop import c_struct_definitions
-            # usize has 64 bits on wasm32 too, where size_t has 32.
-            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records, self.c_arrays)).replace("{ size_t ", "{ uint64_t ").replace("; size_t ", "; uint64_t ") + "\n"
+            structs = "#include <stddef.h>\n" + "\n".join(c_struct_definitions(self.c_records, self.c_arrays)) + "\n"
         if self.foreign_functions:
             if not self.provider_enabled:
                 header += "\n#include <stdint.h>\n#include <errno.h>\n#if defined(__wasm__) && !defined(__wasm_atomics__)\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE\n#else\n#define UNI_FOREIGN_DEPTH_STORAGE UNI_RUNTIME_STORAGE _Thread_local\n#endif\n/* Foreign calls this runtime is inside on this thread (INTEROP-DESIGN A.3). */\nUNI_FOREIGN_DEPTH_STORAGE unsigned uni_foreign_depth UNI_RUNTIME_INIT(= 0);\n"
@@ -4537,8 +4565,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.task_file_pair_experiment = False
     if file_threads is not None:
         # Lowering checks manifest permissions first, including on unsupported hosts.
-        if sys.platform not in ("linux", "darwin"):
-            raise ValueError(f"{file_flag} requires Linux or macOS")
+        if sys.platform == "win32" and parallel_write_threads is not None:
+            raise ValueError("--parallel-file-writes requires Linux or macOS")
+        if sys.platform not in ("linux", "darwin", "win32"):
+            raise ValueError(f"{file_flag} requires Linux, macOS or Windows")
+        emitter.windows_files = sys.platform == "win32"
         emitter.file_threads = file_threads
         emitter.parallel_io = parallel_io_threads is not None
         emitter.parallel_file_writes = parallel_write_threads is not None
@@ -4712,7 +4743,8 @@ def _guarded_file_facts(emitter, facts):
     presence does not mean the preprocessor enabled the threaded path.
     """
     target = facts["target"]
-    if target.startswith("wasm") or not re.search(r"-(?:linux(?:-|$)|apple-(?:darwin|macos))", target): return []
+    supported = r"-windows(?:-|$)" if emitter.windows_files else r"-(?:linux(?:-|$)|apple-(?:darwin|macos))"
+    if target.startswith("wasm") or not re.search(supported, target): return []
     threads = next((flag.partition("=")[2] for flag in facts["compile"] if flag.startswith("-DUNI_THREADS=")), "")
     if not threads.isdecimal() or int(threads) < 2: return []
     from crank_lang.semantics.task_report import report
@@ -4724,10 +4756,10 @@ def _guarded_file_facts(emitter, facts):
         from crank_lang.backends.c.task_file_single import deadline_group
         query = deadline_group
     if emitter.parallel_io:
-        tasks = report(emitted, experimental_file_pairs=True, io_groups=True)
+        tasks = report(emitted, experimental_file_pairs=True, io_groups=True, windows_files=emitter.windows_files)
     else:
         tasks = report(emitted, experimental_file_pairs=True, deadline_group=query,
-                       write_groups=emitter.parallel_file_writes)
+                       write_groups=emitter.parallel_file_writes, windows_files=emitter.windows_files)
     entries = [entry for entry in tasks if "conditional" in entry]
     if emitter.task_file_cancel_experiment and not emitter.file_read_deadlines:
         for entry in entries:
@@ -4744,7 +4776,8 @@ def _with_build_facts(emitter, output, artifacts, sources):
         facts = {**facts, "file_read_deadlines": True}
         if emitter.task_file_pair_experiment:
             facts["file_read_deadline_groups"] = True
-    if facts is not None and "c_task_file_identity.h" in getattr(emitter, "runtime_headers", ()):
+    if facts is not None and {"c_task_file_identity.h", "c_task_file_windows.h"}.intersection(
+            getattr(emitter, "runtime_headers", ())):
         groups = _guarded_file_facts(emitter, facts)
         if emitter.parallel_file_writes and groups:
             facts = {**facts, "guarded_file_writes": groups}
@@ -4906,6 +4939,23 @@ def _macho_staged_objects(objects, staging, published):
     return inputs, ["-Xlinker", "-oso_prefix", "-Xlinker", str(root)]
 
 
+def _foreign_receipt_key(receipt, staging, published):
+    """Key the actual link by its published paths, independent of cache hits."""
+    from crank_lang.backends.c.native_build import content_key
+    mirror = str(staging / ".debug-map")
+
+    def canonical(arg):
+        # A fresh Darwin object is mirrored under the temporary root. A
+        # cached one is already at the absolute path ld64 records for both.
+        if arg.startswith(mirror + os.sep):
+            return str(Path(published.anchor) / arg[len(mirror) + 1:])
+        return arg.replace(str(staging), str(published))
+
+    return content_key({**receipt,
+                        "link_options": [canonical(arg) for arg in receipt["link_options"]],
+                        "commands": [[canonical(arg) for arg in cmd] for cmd in receipt["commands"]]})
+
+
 def _build_native(emitter, source, manifest, compiler, output, target, optimize, common, native_artifact,
                   debug_dir, native_lto, foreign_objects, foreign_inputs, target_cpu,
                   foreign_bitcode, bitcode_pin, libraries=(), hardening=None):
@@ -4998,6 +5048,9 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # Explicit LTO already selects a linker, including lld-link for COFF.
     driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
+    if native == COFF and not foreign_objects and not libraries:
+        # Keep the linker's default source root out of the PDB and PE GUID.
+        link_options.append("-Wl,/pdbsourcepath:.")
     # After the objects that need them, in command-line order.
     library_options = native.library_options(libraries)
     if getattr(emitter, "uses_random", False):
@@ -5043,7 +5096,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         added = len(thinlto_cache_entries(output) - cached_before)
         if active_profile(): active_profile().add_counter("native_thinlto_backends_compiled", added)
     if foreign_inputs or foreign_bitcode or libraries:
-        from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, content_key, digest_file
+        from crank_lang.backends.c.native_build import tool_identity, link_tool_identity, digest_file
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                    "tool": tool_identity(compiler), "link_options": link_options,
                    "target": "native", "optimize": optimize, "native_artifact": native_artifact,
@@ -5059,9 +5112,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
             receipt["native_providers"] = {"abi_version": 1,
                 "descriptor_symbols": [n.attrs['c_symbol'] for n in emitter.native_providers.values()],
                 "abi_header_sha256": digest_file(output / "uni_allocator_provider.h")}
-        receipt["key"] = content_key({**{k: v for k, v in receipt.items() if k != "commands"},
-                                      "commands": [[arg.replace(str(output), str(debug_dir or output))
-                                                    for arg in command] for command in links]})
+        receipt["key"] = _foreign_receipt_key(receipt, output, debug_dir or output)
         path = output / "module.native.json"
         path.write_text(json.dumps(receipt, indent=2) + "\n")
         artifacts.append(path)
@@ -5087,8 +5138,30 @@ def _link_reusing(command, output, *, reusable, published=None):
     link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            compiler_process.run(command, check=True, capture_output=True, text=True,
-                                 timeout=COMPILER_SECONDS, env=link_env)
+            if native == COFF and "-Wl,/pdbsourcepath:." in command:
+                # The PDB records object names. Cache keys include PATH and
+                # other machine inputs, so use stable aliases in link order
+                # for both new and previously published objects. Keep the
+                # original keys for reuse checks and isolate concurrent links.
+                from crank_lang.backends.c.native_build import coff_published_command
+                with TemporaryDirectory(dir=output, prefix=".coff-") as cwd:
+                    invocation = coff_published_command(command, output, Path(".."))
+                    unit = 0
+                    for index, word in enumerate(command):
+                        if not word.endswith(".o") or Path(word).parent.name != ".native-cache":
+                            continue
+                        alias = Path(cwd) / f"unit-{unit}.o"
+                        unit += 1
+                        try:
+                            os.link(word, alias)
+                        except OSError:
+                            shutil.copyfile(word, alias)
+                        invocation[index] = alias.name
+                    compiler_process.run(invocation, check=True, capture_output=True, text=True,
+                                         timeout=COMPILER_SECONDS, cwd=cwd)
+            else:
+                compiler_process.run(command, check=True, capture_output=True, text=True,
+                                     timeout=COMPILER_SECONDS, env=link_env)
     if not reusable: return link()
     compiler = Path(shutil.which(command[0]) or command[0]).resolve()
     environment = {name: os.environ.get(name) for name in TOOL_ENV}
@@ -5099,7 +5172,8 @@ def _link_reusing(command, output, *, reusable, published=None):
     if published is not None:
         from crank_lang.backends.c.native_build import coff_published_command
         keyed_command = coff_published_command(command, output, published)
-    key = content_key({"format": "unified.native-link.v1", "command": keyed_command,
+    link_format = "unified.coff-link.v2" if native == COFF else "unified.native-link.v1"
+    key = content_key({"format": link_format, "command": keyed_command,
                        "compiler": [str(compiler), digest_file(compiler)],
                        "linker": [str(Path(linker).resolve()), digest_file(Path(linker).resolve())] if linker else None,
                        "environment": environment})

@@ -32,12 +32,15 @@ def git_object(commit, suffix):
                                    text=True, timeout=30).strip()
 
 
-def check_run(run, repository_id):
+def check_run(run, repository_id, *, audit_only=False):
     require(run['repository']['id'] == repository_id == run['head_repository']['id'], 'repository differs')
     require(run['path'] == WORKFLOW, 'workflow differs')
-    require(run['event'] == 'pull_request' or
-            (run['event'] == 'push' and run['head_branch'] == 'dev'), 'unsupported event')
     require(run['run_attempt'] == 1, 'reruns require new tests')
+    # Full matrix reports on the new triggers are available for inspection.
+    # Neither the comparison nor the receipt builder opts into these events.
+    require((audit_only and run['event'] in ('schedule', 'workflow_dispatch')) or
+            run['event'] == 'pull_request' or
+            (run['event'] == 'push' and run['head_branch'] == 'dev'), 'unsupported event')
 
 
 def checked_tree(run, commit, trusted_commit):
@@ -104,8 +107,8 @@ def artifact_name(run, name):
     return f"platform-{part}-windows-{run['id']}-1"
 
 
-def check_archive(run, job, artifact, archive, repository_id):
-    check_run(run, repository_id)
+def check_archive(run, job, artifact, archive, repository_id, *, audit_only=False):
+    check_run(run, repository_id, audit_only=audit_only)
     name = job['name']
     require(name in JOBS and job['run_id'] == run['id'] and job['run_attempt'] == 1, 'job differs')
     expected = artifact_name(run, name)

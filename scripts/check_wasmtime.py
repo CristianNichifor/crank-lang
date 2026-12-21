@@ -348,6 +348,20 @@ def component_crank_tests():
     return '\n'.join(tests)
 
 
+def component_host_link(native):
+    """Return the host path and linker inputs for the generated shared library."""
+    if sys.platform != 'win32':
+        return native.parent / 'host', [str(native / 'module.so'), f'-Wl,-rpath,{native}']
+    # The COFF build deliberately publishes a DLL without an import library.
+    # Link the C consumer to its named exports and put it next to the DLL.
+    machine = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine().lower()]
+    exports = sorted({name for name, _, _ in COMPONENT_CASES})
+    (native / 'host.def').write_text('LIBRARY module.so\nEXPORTS\n' + '\n'.join(exports) + '\n', encoding='ascii')
+    subprocess.run(['lld-link', '/lib', f'/machine:{machine}', '/def:host.def', '/out:host.lib'],
+                   cwd=native, check=True, timeout=60)
+    return native / 'host.exe', ['-fuse-ld=lld', str(native / 'host.lib')]
+
+
 def component_c_host():
     """The table as a C program over module.h that prints one line per case."""
     lines = ['#include <inttypes.h>', '#include <stdio.h>', '#include "module.h"', 'int main(void) {']
@@ -623,10 +637,11 @@ def main():
                              cwd=root, capture_output=True, text=True, timeout=180)
         if run.returncode: raise RuntimeError('component: the native build failed\n' + run.stdout + run.stderr)
         (folder / 'host.c').write_text(component_c_host())
-        run = subprocess.run(['clang', '-std=c11', '-Wall', '-Werror', f'-I{native}', str(folder / 'host.c'), str(native / 'module.so'),
-                              f'-Wl,-rpath,{native}', '-o', str(folder / 'host')], capture_output=True, text=True, timeout=180)
+        host, link = component_host_link(native)
+        run = subprocess.run(['clang', '-std=c11', '-Wall', '-Werror', f'-I{native}', str(folder / 'host.c'),
+                              *link, '-o', str(host)], capture_output=True, text=True, timeout=180)
         if run.returncode: raise RuntimeError('component: the C host failed to build\n' + run.stdout + run.stderr)
-        run = subprocess.run([str(folder / 'host')], capture_output=True, text=True, timeout=60)
+        run = subprocess.run([str(host)], capture_output=True, text=True, timeout=60)
         check(('component', 'native'), (run.returncode, run.stdout.splitlines()), (0, expected))
         evidence['component'] = {'source_sha256': sha(component_source), 'expected': expected, 'interpreter_tests': len(COMPONENT_CASES),
                                  'native_lines': run.stdout.splitlines()}

@@ -271,13 +271,32 @@ Wasmtime 51.0.0 is installed using the two Linux wheel SHA-256 hashes in
 `.github/workflows/platforms-macos.yml` and `platforms-windows.yml` build
 and test Crank on the free GitHub-hosted `macos-latest` and `windows-latest`
 runners. One workflow per OS, so each run ends and shows its logs on its
-own. Windows runs everything on every pull request and push to `dev`, its
-units in four shards. GitHub's macOS runners are scarce (jobs queued on
-pull requests never started), so macOS runs only on pushes to `dev`,
-nightly (02:17 UTC) and on manual dispatch: the corpus and four unit
-shards. A macOS-only failure therefore shows up after the merge. Every job keeps its report
-(`junit.xml` or `corpus.log` in `outputs/platform/`) as an artifact, also
-when it fails:
+own. Run the [native cross-link preflight](native-cross.md) on Linux to
+catch target and linker errors before scheduling a hosted run.
+
+Windows runs one focused platform job on pull requests. It includes
+Windows-specific modules, the IOCP and native worker tests, changed unit
+modules, tests affected by platform exclusions, and additional suites for
+native or network changes. It also runs the byte-equality smoke fixture
+and changed pass fixtures with tests on all four engines. The
+[`selection.json` producer](../../scripts/ci_windows_focus.py) records
+the unit files and fixtures selected for that run. The separate Windows
+ARM64 job exercises the scoped worker team.
+
+At 02:43 UTC and on manual dispatch, Windows runs all four unit shards
+and the entire pass corpus. Use a manual run for broad platform changes
+before a release. Neither desktop workflow repeats the full suite on
+every push to `dev`. Scheduled runs test the default branch. For an
+unmerged batch, select the desired branch in the manual dispatch.
+
+macOS runs nightly at 02:17 UTC and on manual dispatch. Two jobs each
+run half the unit suite and half the pass corpus on one runner. The unit
+shard uses the test path checksum. The corpus shard takes alternating
+files from the sorted list of pass files with tests. Both use zero-based
+shard numbers. A unit failure still lets the corpus run and the other
+job finish. Each macOS job has a 60-minute limit and uploads
+`outputs/platform/junit.xml` and `outputs/platform/corpus.log` together
+in its own artifact, retained for 14 days.
 
 - `units (OS)`: the unit suite through pytest-xdist on all runner cores
   (`python -m pytest -n auto -rfEs tests`); pytest and its plugins come from
@@ -350,21 +369,24 @@ runs as four shards (`PLATFORM_UNIT_SHARD`).
 Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 "possible bug" still need a look):
 
-- The native back end links for Linux ELF: foreign objects, `--link-library c`
-  (looks for `libc.so`), `clang -shared -nostdlib` and
-  Mach-O symbol names all differ, and `bindgen` knows integer sizes only for
-  64-bit Linux.
+- Native macOS builds accept matching arm64 or x86_64 Mach-O objects and
+  regular archives. `tests/test_macho_objects.py` builds and runs a native
+  executable with each input and checks its link receipt. `--link-library c`
+  uses the SDK's `libSystem.tbd`. Linux-specific ELF symbol and linker checks
+  still require a Linux host.
 - Explicit `--native-lto thin` and `--native-lto full` use `ld64.lld` on macOS.
   Automatic release builds keep the system linker and compile one C unit.
   Tests specific to the ELF linker still need an ELF host.
 - Native binaries built in different folders can still differ. Staged links
   now record published object paths in Mach-O debug maps, so a first build
   and a rebuild in the same folder can use the same debug information.
-- Both Wasm backends use the Node host, whose descriptor-relative directory
-  operations require Linux's `/proc/self/fd`. On macOS the Node adapter can
-  open, create and delete single file names under `Host.files`, as in the
-  embedded KV tests. Nested paths and operations on held directory handles
-  remain unavailable because Node has no `openat`.
+- Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos)
+  with Apple Clang and the headers from the selected Node installation.
+  They load the binary before setting `CRANK_NODE_DIR_ADDON` for the
+  remaining steps. This enables descriptor-relative directory tests on
+  both Wasm backends. Without the adapter, the Node host on macOS supports
+  single file names under `Host.files` and lacks nested path and held
+  directory operations.
 - Some tests require Linux interfaces such as `linux/perf_event.h` and
   `os.sched_getaffinity`. Others need GNU GCC (the macOS `gcc` command runs
   Apple Clang), Go or Zig.

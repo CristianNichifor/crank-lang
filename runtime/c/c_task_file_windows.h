@@ -1,4 +1,4 @@
-/* Private synchronous read probe. The host supplies stable local files,
+/* Guarded synchronous file I/O. The host supplies stable local files,
    opened in binary mode, and keeps their descriptors live through the wait.
    Query only the held handles. No reopen, path lookup or cursor movement. */
 #define UNI_TASK_FILE_IDENTITY_SUPPORTED 1

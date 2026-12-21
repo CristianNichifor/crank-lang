@@ -4,7 +4,7 @@ import {once} from 'node:events';
 import {performance} from 'node:perf_hooks';
 import {isMainThread, parentPort, threadId, Worker, workerData} from 'node:worker_threads';
 
-const page = 65536, event = 2, limit = 5000;
+const page = 65536, event = 2, nextFrame = 3, endFrame = 4, limit = 5000;
 const running = 1, done = 2, cancelled = 3, trapped = 4, stop = 7;
 
 function workerLoop({module, memory, slot}) {
@@ -37,6 +37,8 @@ function workerLoop({module, memory, slot}) {
             last = ticket;
             ++count;
         } catch (error) {
+            // Prevent new queue claims even while the caller is still in Wasm.
+            Atomics.store(words, nextFrame, page);
             // A trap leaves the instance unusable. Only its exact claim
             // can be failed. The caller might be waiting for another peer.
             if (Atomics.compareExchange(words, word, ticket | running, ticket | trapped) !== (ticket | running))
@@ -105,16 +107,20 @@ export async function execute(module, workers) {
         }
     }
 
-    function begin_group(count, stack, frames) {
+    function begin_group(count, stack, frames, queued) {
         if (active || count < 1 || count > workers || stack < 1024 || (stack & 15) ||
-            frames < stack || (frames & 3) || frames > page - count * 4)
+            queued < 0 || frames < stack || (frames & 3) || frames > page - (count + queued) * 4)
             throw new Error('invalid Direct Wasm group');
         if (submissions === 65535) return 0; // No publication. Never reuse an epoch.
-        const addresses = words.slice(frames / 4, frames / 4 + count);
-        if (new Set(addresses).size !== count ||
+        const addresses = words.slice(frames / 4, frames / 4 + count + queued);
+        if (new Set(addresses).size !== count + queued ||
             addresses.some(frame => frame < stack || (frame & 7) || frame > page - 16))
             throw new Error('invalid Direct Wasm task address');
         if (count > peers.length) ensureWorkers(count);
+        // All participants keep their first task. The guest atomically
+        // claims surplus pointers before publishing its ticket completion.
+        Atomics.store(words, nextFrame, frames + count * 4);
+        words[endFrame] = queued ? frames + (count + queued) * 4 : 0;
         ++submissions;
         active = count;
         for (let i = 0; i < count; ++i) {
@@ -165,6 +171,7 @@ export async function execute(module, workers) {
         const threadIds = peers.map(peer => peer.threadId);
         return {result, submissions, threadIds};
     } catch (error) {
+        Atomics.store(words, nextFrame, page);
         // Pending work loses its claim. A running peer can still write:
         // discard the entire invocation and await actual termination.
         for (const {word, last} of peers) {

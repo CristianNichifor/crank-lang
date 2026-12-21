@@ -23,13 +23,32 @@ class Trap(Exception):
 class BuiltPrograms(unittest.TestCase):
     """The runner stops at the first program that does not build, and only CI has Wasmtime."""
 
-    def test_every_group_builds_without_wasmtime(self):
+    def load_runner(self):
         engine = types.SimpleNamespace(__file__='none', Trap=Trap, TrapCode=types.SimpleNamespace(UNREACHABLE=Trap.trap_code))
         path = Path(__file__).resolve().parents[1] / 'scripts/check_wasmtime.py'
         spec = importlib.util.spec_from_file_location('check_wasmtime_without_engine', path)
         script = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, wasmtime=engine), patch.object(sys, 'path', list(sys.path)):
             spec.loader.exec_module(script)
+        return script
+
+    def test_windows_component_host_uses_an_import_library(self):
+        script = self.load_runner()
+        for architecture, machine in [('AMD64', 'x64'), ('ARM64', 'arm64')]:
+            with self.subTest(architecture=architecture), tempfile.TemporaryDirectory() as folder:
+                native = Path(folder)
+                with patch.object(sys, 'platform', 'win32'), patch.object(script.platform, 'machine', return_value=architecture), \
+                        patch.object(script.subprocess, 'run') as command:
+                    host, link = script.component_host_link(native)
+                command.assert_called_once_with(['lld-link', '/lib', f'/machine:{machine}', '/def:host.def', '/out:host.lib'],
+                                                cwd=native, check=True, timeout=60)
+                self.assertEqual((native / 'host.def').read_text().splitlines(),
+                                 ['LIBRARY module.so', 'EXPORTS', 'checksum', 'grow', 'parse'])
+                self.assertEqual(host, native / 'host.exe')
+                self.assertEqual(link, ['-fuse-ld=lld', str(native / 'host.lib')])
+
+    def test_every_group_builds_without_wasmtime(self):
+        script = self.load_runner()
 
         class Guest:
             """Takes every call as answered; only the trap group looks at an answer, the trap of at(3)."""
@@ -56,7 +75,7 @@ class BuiltPrograms(unittest.TestCase):
         kept, checked = script.check, []
 
         def check(label, actual, expected):
-            if label[-1] == 'memory': kept(label, actual, expected)
+            if label[-1] == 'memory' or label == ('component', 'native'): kept(label, actual, expected)
             checked.append(label)
 
         with (tempfile.TemporaryDirectory() as folder, patch.object(script, 'Guest', Guest), patch.object(script, 'check', check),

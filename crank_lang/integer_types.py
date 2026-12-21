@@ -28,7 +28,7 @@ INTEGER_TYPES = {row.name: row for row in (
     IntegerType("u32", 32, False, "uni_u32", "uint32_t", "i32", "i32.load", "i32.store", "I"),
     IntegerType("i64", 64, True, "uni_i64", "int64_t", "i64", "i64.load", "i64.store", "q"),
     IntegerType("u64", 64, False, "uni_u64", "uint64_t", "i64", "i64.load", "i64.store", "Q"),
-    IntegerType("usize", 64, False, "uni_u64", "uint64_t", "i64", "i64.load", "i64.store", "Q"),
+    IntegerType("usize", 64, False, "uni_usize", "uint64_t", "i64", "i64.load", "i64.store", "Q"),
     IntegerType("u8", 8, False, "uni_u8", "uint8_t", "i32", "i32.load8_u", "i32.store8", "B"),
     IntegerType("i8", 8, True, "uni_i8", "int8_t", "i32", "i32.load8_s", "i32.store8", "b"),
     IntegerType("i16", 16, True, "uni_i16", "int16_t", "i32", "i32.load16_s", "i32.store16", "h"),

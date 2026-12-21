@@ -138,7 +138,8 @@ class HeldStreamTests(unittest.TestCase):
             self.assertEqual(dst.read_bytes(), data.upper())
 
     @contextmanager
-    def controlled_provider(self, reads, credits, *, cancel_at=None, deadline_at=None, read_some=False, binary=None):
+    def controlled_provider(self, reads, credits, *, cancel_at=None, deadline_at=None, read_some=False, binary=None,
+                            drain_on_cancel=False):
         import wasmtime
         from wasmtime import component
 
@@ -168,7 +169,8 @@ class HeldStreamTests(unittest.TestCase):
             polls += 1
             handles = [item.to_host(store).rep for item in items]
             self.assertIn(handles[0], (3, 4))
-            self.assertEqual(handles[1:], [5] if cancel_at is None else [5, 6])
+            draining = drain_on_cancel and cancel_at is not None and polls > cancel_at
+            self.assertEqual(handles[1:], [5] if cancel_at is None or draining else [5, 6])
             if polls == cancel_at:
                 return [0, 1, 2]
             if polls == deadline_at:
@@ -215,7 +217,7 @@ class HeldStreamTests(unittest.TestCase):
         with wasmtime.Store(engine) as store:
             if binary is None:
                 binary = build_filter(FILTER, cancellable=cancel_at is not None, read_some=read_some)
-            adapter = HeldFilter(engine, linker, store, binary)
+            adapter = HeldFilter(engine, linker, store, binary, drain_on_cancel=drain_on_cancel)
             reader = component.ResourceHost.own(1, input_type).to_any(store)
             writer = component.ResourceHost.own(2, output_type).to_any(store)
             cancel = component.ResourceHost.own(6, pollable).to_any(store) if cancel_at is not None else None
@@ -259,6 +261,28 @@ class HeldStreamTests(unittest.TestCase):
                 expected = [('read', 4), ('read', 2), ('write', b'AB'), ('write', b'CD')]
                 self.assertEqual(operations, expected[:at - 1] + (['flush'] if at == 5 else []))
                 self.assertEqual(drops, [5, 3] if at <= 2 else [5, 3, 5, 4])
+
+    def test_file_cancellation_confirms_the_accepted_prefix_before_drop(self):
+        for size in (2, 4):
+            with self.subTest(accepted=size), self.controlled_provider(
+                    [b'abcd'], [size, 0, 0, 1], cancel_at=3, drain_on_cancel=True) as provider:
+                adapter, reader, writer, cancel, operations, drops, timers = provider
+                self.assertEqual(adapter.transfer(reader, writer, 4, 5000, cancel=cancel),
+                                 Progress(4, size, 'cancelled'))
+                # Two zero-credit checks force a resumption, then credit
+                # confirms the flush. No second write or flush is allowed.
+                self.assertEqual(operations, [('read', 4), ('write', b'ABCD'[:size]), 'flush'])
+                self.assertEqual(drops, [5, 3, 5, 4, 5, 4, 5, 4])
+                self.assertEqual(timers, sorted(timers, reverse=True))
+
+    def test_file_cancellation_drain_honors_the_original_deadline(self):
+        with self.controlled_provider([b'abcd'], [4], cancel_at=3, deadline_at=4,
+                                      drain_on_cancel=True) as provider:
+            adapter, reader, writer, cancel, operations, drops, _ = provider
+            self.assertEqual(adapter.transfer(reader, writer, 4, 5000, cancel=cancel),
+                             Progress(4, 4, 'deadline'))
+            self.assertEqual(operations, [('read', 4), ('write', b'ABCD'), 'flush'])
+            self.assertEqual(drops, [5, 3, 5, 4, 5, 4])
 
     def test_cancel_resumed_flush_does_not_replay_bytes(self):
         with self.controlled_provider([b'abcd'], [4, 0, 0], cancel_at=5) as provider:

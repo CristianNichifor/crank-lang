@@ -474,7 +474,7 @@ def run_command(folders):
                            help="Run the `crk test` examples of FILE instead: a .md document, the /// comments of a "
                                 ".crk file, or every such file in a folder")
             s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
-                           help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, --backend native only)")
+                           help="Link a trusted native ELF or Mach-O .o or regular .a archive (repeatable, ordered, --backend native only)")
             s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                            help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, --backend native only)")
     s = sub.add_parser("run-wasi-filter", help="Build and run a byte filter on explicitly granted WASI 0.2 streams",
@@ -489,6 +489,8 @@ def run_command(folders):
                          help="Grant the host two trusted directories for one regular input and one new output. "
                               "Use single filenames. Excludes --allow-stdin and --allow-stdout.")
     s.add_argument("--allow-stdout", action="store_true", help="Grant output to inherited stdout")
+    s.add_argument("--cancel-stdin", action="store_true",
+                   help="With --preopen-files, cancel when inherited stdin becomes readable or closes")
     s.add_argument("--wasm-backend", choices=["direct", "clang"], default="direct")
     s.add_argument("--limit", type=int, required=True, help="Maximum bytes in a frame (1 to 4096)")
     s.add_argument("--frames", type=int, default=1, help="Maximum frames to transfer (default 1)")
@@ -531,7 +533,7 @@ def run_command(folders):
                    help="Start the C names of exported error enums with NAME (default: the name of the source file); "
                         "two libraries in one program need different names")
     s.add_argument("--foreign-object", action="append", default=[], metavar="PATH",
-                   help="Link a trusted native ELF .o or regular .a archive (repeatable, ordered, native only)")
+                   help="Link a trusted native ELF or Mach-O .o or regular .a archive (repeatable, ordered, native only)")
     s.add_argument("--link-library", action="append", default=[], metavar="NAME",
                    help="Link a system library, as -lNAME does; c is libc (repeatable, ordered, native only)")
     s.add_argument("--foreign-header", action="append", default=[], metavar="PATH",
@@ -552,15 +554,18 @@ def run_command(folders):
     s.add_argument("--parallel-io", action="store_true",
                    help="Allow 2 to 32 adjacent direct fs.read, fs.read_at, fs.sync or fs.write spawns "
                         "(writes take a literal or named []u8 slice) "
-                        "in a parallel join_all scope with implicit joins on hosted native Linux or macOS "
-                        "with --threads N (N >= 2). Requires stable regular files for reads, exclusive "
+                        "in a parallel join_all scope with implicit joins on hosted native Linux or macOS. "
+                        "Windows supports only fs.read groups on exclusively held synchronous local binary files. "
+                        "Use --threads N (N >= 2). Requires stable regular files for reads, exclusive "
                         "files for writes and syncs, independent storage budgets and unobservable inter-file order")
     s.add_argument("--parallel-file-writes", action="store_true",
                    help="Allow 2 to 8 independent literal fs.write spawns on hosted native Linux or macOS "
                         "with --threads N (N >= 2). Requires exclusive files, independent storage budgets "
                         "and unobservable inter-file order")
     s.add_argument("--parallel-file-reads", action="store_true",
-                   help="Allow groups of 2 to 8 independent regular-file reads on hosted native Linux or macOS with --threads N (N >= 2). Requires stable files and permits access-time reordering")
+                   help="Allow 2 to 8 independent regular-file reads on hosted native Linux, macOS or Windows "
+                        "with --threads N (N >= 2). Windows supports only fs.read groups on exclusively held "
+                        "synchronous local binary files. Requires stable files and permits access-time reordering")
     s.add_argument("--native-simd", action="store_true",
                    help="Use Clang vectors for wrapping integer and floating-point arithmetic and comparisons "
                         "(hosted --target native on x86-64 or AArch64)")

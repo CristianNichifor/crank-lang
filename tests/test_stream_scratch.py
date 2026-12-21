@@ -19,10 +19,10 @@ ENGINES = ('interpreter', 'native', 'wasm', 'direct-wasm')
 
 
 @contextmanager
-def session(folder, engine, *options):
+def session(folder, engine, *options, source=SOURCE):
     with pair() as (stream, peer, name):
         fd = stream.fileno()
-        args = [sys.executable, HOST, SOURCE, '--peer', name, '--fd', str(fd),
+        args = [sys.executable, HOST, source, '--peer', name, '--fd', str(fd),
                 '--backend', engine, '--scratch-files', *options]
         with subprocess.Popen(args, pass_fds=(fd,), env=dict(os.environ, TMPDIR=folder),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
@@ -73,6 +73,29 @@ class ScratchStreams(unittest.TestCase):
                         out, err = child.communicate(timeout=20)
                         self.assertEqual((child.returncode, out, err), (3 if short else 0, b'', b''))
                     self.assertFalse(list(Path(root).glob('crank-stream-*')))
+
+    @unittest.skipUnless(shutil.which('clang') and shutil.which('node'), 'requires Clang and Node')
+    def test_cancelled_socket_transfers_and_ordered_file_task(self):
+        source = run.ROOT / 'tests/fixtures/stream-net-tasks.crk'
+        for engine in ENGINES:
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as root:
+                with session(root, engine, '--network', source=source) as (peer, child):
+                    # Neither cancelled transfer may touch the socket. The
+                    # first live task must run before the second can block.
+                    until = time.monotonic() + 25
+                    while time.monotonic() < until and child.poll() is None:
+                        found = list(Path(root).glob('crank-stream-*/scratch/stage'))
+                        if found and found[0].read_bytes() == b'ready':
+                            break
+                        time.sleep(0.02)
+                    else:
+                        self.fail(f'guest did not stage marker, status {child.poll()}')
+                    peer.sendall(b'\xff\x00AB')
+                    peer.shutdown(socket.SHUT_WR)
+                    self.assertEqual(receive(peer, 5), b'\xff\x00AB')
+                    out, err = child.communicate(timeout=20)
+                    self.assertEqual((child.returncode, out, err), (0, b'', b''))
+                self.assertFalse(list(Path(root).glob('crank-stream-*')))
 
     def test_idle_deadline_removes_incomplete_spool(self):
         with tempfile.TemporaryDirectory() as root:

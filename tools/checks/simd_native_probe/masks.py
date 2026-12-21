@@ -1,4 +1,4 @@
-"""Check packed integer comparisons and mask selection in native code."""
+"""Check packed comparisons, selection and pairwise addition in native code."""
 import argparse
 import json
 from pathlib import Path
@@ -15,6 +15,7 @@ from crank_lang.frontend.modules import compile_path
 from tools.checks.simd_native_probe.run import LANES, execute
 
 
+MASK_LANES = {**LANES, "f32": 32, "f64": 64}
 OPERATIONS = ("equal", "less", "less_equal", "select")
 X86 = ("x86_64", "amd64")
 ARM64 = ("aarch64", "arm64")
@@ -24,8 +25,8 @@ FLAGS = ["-std=c11", "-O2", "-fno-inline", "-fno-vectorize", "-fno-slp-vectorize
 
 def fixture_for(output):
     """Call every specialization from a slice ABI with runtime operands."""
-    source = ['import "base:simd"', 'import "core:simd_mask"']
-    for ty, bits in LANES.items():
+    source = ['import "base:simd"', 'import "core:simd_mask"', 'import "core:simd_float"']
+    for ty, bits in MASK_LANES.items():
         n = 128 // bits
         source.extend(["", f'type Mask_{ty} = simd_mask.Mask(simd.Vector({ty}, {n}))',
                        "", f'export extern "C" fn mask_{ty}(a: []{ty}, b: []{ty}, bits: u32,'
@@ -39,6 +40,9 @@ def fixture_for(output):
                        "    let lanes = simd.to_array(selected)",
                        f"    for i in 0..{n} {{ out[i] = lanes[i] }}",
                        f"    return simd.extract(selected, {n - 1})", "}"])
+    source.extend(["", 'export extern "C" fn sum_pairs(a: []f32) -> f32 {',
+                   "    let x = simd.from_array([4]f32 { a[0], a[1], a[2], a[3] })",
+                   "    return simd_float.reduce_add(x)", "}"])
     fixture = output / "masks.crk"
     fixture.write_text("\n".join(source) + "\n")
     return fixture
@@ -50,7 +54,7 @@ def emit(checker, enabled):
     source, _ = backend.generate()
     symbols = {}
     for fn in backend.ir.functions.values():
-        match = re.fullmatch(r"m[0-9]+__(equal|less|less_equal|select)__ct_[0-9]+", fn.value)
+        match = re.fullmatch(r"m[0-9]+__(equal|less|less_equal|select|reduce_add)__ct_[0-9]+", fn.value)
         if not match:
             continue
         vector = fn.attrs["params"][-1].attrs["type"]
@@ -59,13 +63,24 @@ def emit(checker, enabled):
         if key in symbols:
             raise RuntimeError(f"Duplicate specialization for {key}")
         symbols[key] = backend.function_symbols[fn.value]
-    if symbols.keys() != {(op, ty) for op in OPERATIONS for ty in LANES}:
-        raise RuntimeError(f"Incomplete integer mask specializations: {sorted(symbols)}")
+    expected = {(op, ty) for op in OPERATIONS for ty in MASK_LANES}
+    if symbols.keys() != expected | {("reduce_add", "f32")}:
+        raise RuntimeError(f"Incomplete specializations: {sorted(symbols)}")
     return source, symbols
 
 
 def packed_instructions(arch, op, ty):
-    bits = LANES[ty]
+    bits = MASK_LANES[ty]
+    if op == "reduce_add":
+        if arch in X86:
+            return (r"\bv?addps\b", r"\bv?addss\b")
+        return (r"\bfaddp?\s+v[0-9]+\.(?:2|4)s\b", r"\bfaddp?\s+s[0-9]+,")
+    if ty.startswith("f") and op != "select":
+        if arch in X86:
+            test = {"equal": "eq", "less": "lt", "less_equal": "le"}[op]
+            return (rf"\bv?cmp{test}p{'s' if bits == 32 else 'd'}\b",)
+        test = {"equal": "eq", "less": "gt", "less_equal": "ge"}[op]
+        return (rf"\bfcm{test}\s+v[0-9]+\.{'4s' if bits == 32 else '2d'}\b",)
     if arch in X86:
         # SSE2 compares 32-bit halves when synthesizing a 64-bit comparison.
         lane = {8: "b", 16: "w", 32: "d", 64: "[dq]"}[bits]
@@ -143,7 +158,7 @@ def main():
                      str(path), str(HERE / "masks.c"), "-o", str(exe)])
             report[mode]["runtime"] = execute([str(exe)]).strip()
     (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"Integer mask probe passed. Report: {output / 'report.json'}")
+    print(f"SIMD mask and pairwise sum probe passed. Report: {output / 'report.json'}")
 
 
 if __name__ == "__main__":

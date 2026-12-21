@@ -224,6 +224,52 @@ def _lacks_equal(ty, decls, equal_types):
     return ty.name
 
 
+def _generic_equal_body(decl, head, trait, decls, sites, equal_types, report):
+    """Use trait calls to check symbolic fields and preserve custom equality after specialization."""
+    lines, missing = [], []
+    parameters = {param.value for param in decl.attrs["type_params"]}
+
+    def compare(left, right, label, token, ty):
+        if ty.name not in parameters and not ty.args:
+            # Fixed fields keep ordinary equality, including built-in scalar comparisons.
+            absent = _lacks_equal(ty, decls, equal_types)
+            if absent is not None:
+                missing.append((label, absent, token))
+            lines.append(f"if {left} != {right} {{ return false }}")
+            return
+        sites[len(lines) + 2] = (label, token)
+        lines.append(f"if !{trait}.equal({left}, {right}) {{ return false }}")
+
+    def fields(record, owner, left, right):
+        for field in record.children:
+            compare(f"{left}.{field.value}", f"{right}.{field.value}",
+                    f"Field {field.value} of {owner}", field.token, field.attrs["type"])
+
+    if decl.kind == "type":
+        fields(decl, decl.value, "m00__self", "m00__other")
+        lines.append("return true")
+    else:
+        lines.append("match borrow m00__self {")
+        for variant in decl.children:
+            tag = f"{head}.{variant.value}"
+            payload = variant.attrs["type"]
+            left = "" if payload == VOID else "(m00__left)"
+            right = "" if payload == VOID else "(m00__right)"
+            lines.append(f"{tag}{left} {{ match borrow m00__other {{ {tag}{right} {{")
+            if "named_fields" in variant.attrs:
+                fields(decls[payload.name], f"{decl.value}.{variant.value}", "m00__left", "m00__right")
+            elif payload != VOID:
+                compare("m00__left", "m00__right", f"Variant {decl.value}.{variant.value}", variant.token, payload)
+            lines.append("return true }")
+            if len(decl.children) > 1: lines.append("_ { return false }")
+            lines.append("} }")
+        lines.append("}")
+    for label, absent, token in missing:
+        report("E237", f"{label} has type {absent}, which does not implement Equal; "
+                       f"add impl Equal for {absent} from fields, or write equal() by hand", token)
+    return None if missing else "\n".join(lines)
+
+
 def _equal_body(decl, head, decls, equal_types, report, written=frozenset()):
     """The text of equal() for a record or enum, or None after reporting E237."""
     name = str(head)
@@ -402,11 +448,12 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     if trait not in DERIVABLE:
         report("E220", f"Only {', '.join(sorted(DERIVABLE))} can be implemented from fields", n.token); return False
     decl = decls.get(head.name)
-    if trait in {"Describe", "Hash", "Ordered"} and n.attrs["generics"]:
-        if decl is None or decl.kind != "type" or not decl.attrs.get("type_params"):
-            report("E220", f"A generic {trait} impl from fields needs a generic record declared in this module",
+    if n.attrs["generics"]:
+        if decl is None or not decl.attrs.get("type_params") or (trait == "Describe" and decl.kind != "type"):
+            kind = "record" if trait == "Describe" else "record or enum"
+            report("E220", f"A generic {trait} impl from fields needs a generic {kind} declared in this module",
                    n.token); return False
-    elif n.attrs["generics"] or decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
+    elif decl is None or head != Ty(head.name) or decl.attrs.get("type_params"):
         report("E220", f"impl {n.value} for {head} from fields needs a non-generic record or enum declared in this module",
                n.token); return False
     sites = {}
@@ -423,6 +470,10 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     elif trait == "Ordered":
         signature = f"less(m00__self: ref {head}, m00__other: ref {head}) -> bool"
         body = _ordered_body(decl, n.value, decls, sites)
+    elif n.attrs["generics"]:
+        signature = f"equal(m00__self: ref {head}, m00__other: ref {head}) -> bool"
+        body = _generic_equal_body(decl, head, n.value, decls, sites, equal_types, report)
+        if body is None: return False
     else:
         signature = f"equal(self: ref {head}, other: ref {head}) -> bool"
         body = _equal_body(decl, head, decls, equal_types, report, written)
@@ -431,7 +482,7 @@ def _from_fields(n, decls, equal_types, report, written=frozenset()):
     method = Parser(text, internal=True).program().children[0]
     _retarget(method, n.token, sites)
     # Only generated equality gets structural comparison privileges.
-    if trait == "Equal": method.attrs["from_fields"] = True
+    if trait == "Equal" and not n.attrs["generics"]: method.attrs["from_fields"] = True
     else: method.attrs["derived_trait"] = trait
     n.children = [method]
     return True

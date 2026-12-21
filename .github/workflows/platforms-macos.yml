@@ -2,10 +2,8 @@ name: platforms macOS
 # Builds and tests Crank on macOS, beside the Linux correctness jobs. One
 # workflow per system, so each run ends, and shows its logs, on its own. Not a
 # required check: docs/guides/ci.md lists what cannot run there yet.
-# GitHub's macOS runners are scarce, so jobs queued on pull requests never
-# started: macOS runs on pushes to dev, nightly and on demand, not on PRs.
+# Share setup across the two suites on scarce macOS runners.
 on:
-  push: { branches: [dev] }
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
@@ -15,16 +13,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   platform:
-    name: ${{ matrix.part }}${{ matrix.part == 'units' && format(' {0}/4', matrix.shard) || '' }} (macos-latest)
+    name: units and corpus ${{ matrix.shard }}/2 (macos-latest)
     strategy:
       fail-fast: false
       matrix:
-        part: [units, corpus]
-        shard: [0, 1, 2, 3]
-        exclude:
-          - { part: corpus, shard: 1 }
-          - { part: corpus, shard: 2 }
-          - { part: corpus, shard: 3 }
+        shard: [0, 1]
     runs-on: macos-latest
     timeout-minutes: 60
     defaults:
@@ -48,6 +41,13 @@ jobs:
         with:
           node-version: '24.11.1'
           package-manager-cache: false
+      - name: Build and load the Node directory adapter
+        run: |
+          NODE_INCLUDE="$(dirname "$(node -p process.execPath)")/../include/node"
+          ADDON="$RUNNER_TEMP/crank-node-dir.node"
+          /usr/bin/clang -O2 -bundle -undefined dynamic_lookup -I"$NODE_INCLUDE" runtime/js/wasm-node-dir.c -o "$ADDON"
+          node -e 'require(process.argv[1])' "$ADDON"
+          echo "CRANK_NODE_DIR_ADDON=$ADDON" >> "$GITHUB_ENV"
       # Apple Clang has no wasm32 target or wasm-ld; Homebrew LLVM has both.
       - name: Install LLVM
         run: |
@@ -55,33 +55,33 @@ jobs:
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
       - name: Show the tools
+        id: tools
         run: |
           clang --version
           wasm-ld --version
           node --version
           python --version
       - name: Install the test runner
-        if: matrix.part == 'units'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       - name: Unit tests
-        if: matrix.part == 'units'
         env:
-          PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
+          PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/2
         run: |
           mkdir -p outputs/platform
           python -m pytest -n auto -q -rfEs -p no:cacheprovider --junitxml=outputs/platform/junit.xml tests
       - name: crank test over the pass corpus
-        if: matrix.part == 'corpus'
+        # Collect both reports even when pytest or its installation failed.
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           mkdir -p outputs/platform
-          python scripts/ci_platform_corpus.py | tee outputs/platform/corpus.log
+          python scripts/ci_platform_corpus.py --shard-index ${{ matrix.shard }} --shard-count 2 | tee outputs/platform/corpus.log
       - name: Keep the report
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: platform-${{ matrix.part }}-${{ matrix.shard }}-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          name: platform-macos-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: outputs/platform/
           if-no-files-found: warn
           retention-days: 14

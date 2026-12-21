@@ -96,3 +96,19 @@ class FileFailureTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'posix', 'requires POSIX no-follow opens')
     def test_darwin_node_uses_only_single_names_in_the_working_directory(self):
         subprocess.run(['node', SUPPORT / 'fs-darwin-node.mjs'], cwd=self.root, check=True, timeout=30)
+
+    @unittest.skipUnless(os.name == 'posix', 'requires descriptor-relative POSIX operations')
+    def test_node_addon_keeps_directory_grant_after_rename(self):
+        env = os.environ.copy()
+        if not env.get('CRANK_NODE_DIR_ADDON'):
+            node = Path(subprocess.check_output(['node', '-p', 'process.execPath'], text=True).strip())
+            headers = node.parent.parent / 'include/node'
+            if not (headers / 'node_api.h').is_file():
+                self.skipTest('building the optional Node addon requires Node-API headers')
+            addon = self.root / 'dir.node'
+            flags = ['-bundle', '-undefined', 'dynamic_lookup'] if os.uname().sysname == 'Darwin' else ['-shared', '-fPIC']
+            subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                            *flags, '-I', headers, ROOT / 'runtime/js/wasm-node-dir.c', '-o', addon],
+                           check=True, timeout=30)
+            env['CRANK_NODE_DIR_ADDON'] = str(addon)
+        subprocess.run(['node', SUPPORT / 'fs-node-dir.mjs'], cwd=self.root, env=env, check=True, timeout=30)

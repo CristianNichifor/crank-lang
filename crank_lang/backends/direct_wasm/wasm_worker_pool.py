@@ -182,21 +182,28 @@ class TaskEmitter(MemoryEmitter):
         if list(self.pending_tasks) != list(handles) or len(handles) < 2:
             raise ValueError('mismatched task wait')
         tasks = [self.pending_tasks.pop(handle) for handle in handles]
+        if not self.backend.emitted:
+            self.backend.define_dispatch()
         self.backend.emitted[len(tasks)] += len(tasks)
         width = min(len(tasks) - 1, self.backend.workers)
-        frames = self.slot(Ty('array', Ty('u32'), width))
-        # Last spawn goes to worker one. Keep at least the first on the caller.
+        # The prefix reserves one task per peer. The caller runs the first
+        # task and everyone competes for the remaining frame pointers.
+        queued = tasks[1:-width]
+        frames = self.slot(Ty('array', Ty('u32'), width + len(queued)))
         code = self.enabled() + OP['if'] + BLOCK_VOID + self.flush_params(self.param_caches)
-        for i, (_, frame) in enumerate(reversed(tasks[-width:])):
+        for i, (_, frame) in enumerate(tasks[-width:][::-1] + queued):
             code += frames + frame + memory_op('i32.store', offset=4 * i)
         active = self.local(Ty('u32'))
-        code += i32(width) + global_get(self.backend.stack_global) + frames + call(self.backend.begin) + local_set(active)
-        for name, frame in tasks[:-width]:
-            code += invoke(self.backend, name, frame)
-        code += local_get(active) + OP['if'] + BLOCK_VOID + call(self.backend.join) + OP['else']
+        code += i32(width) + global_get(self.backend.stack_global) + frames + i32(len(queued))
+        code += call(self.backend.begin) + local_set(active)
+        code += invoke(self.backend, *tasks[0])
+        code += local_get(active) + OP['if'] + BLOCK_VOID
+        if queued:
+            code += call(self.backend.drain)
+        code += call(self.backend.join) + OP['else']
         # A zero response is permitted only before publication (ticket
         # exhaustion). After any publication all failures are terminal.
-        for name, frame in tasks[-width:]:
+        for name, frame in tasks[1:]:
             code += invoke(self.backend, name, frame)
         return code + OP['end'] + self.reload_params() + OP['end']
 
@@ -252,7 +259,7 @@ class DirectTaskBackend(DirectWasmBackend):
                 or self.strings or self.tables or self.dyn_tables or self.identity_global is not None
                 or self.io_calls):
             raise ValueError('Direct task groups require stack storage only')
-        self.begin = self.module.import_function('env', 'begin_group', ('i32',) * 3, 'i32')
+        self.begin = self.module.import_function('env', 'begin_group', ('i32',) * 4, 'i32')
         self.join = self.module.import_function('env', 'join_group', (), None)
         self.worker_stacks = WorkerStacks(self.module, self.workers + 1, initial=self.workers.to_bytes(4, 'little'))
         self.worker_emitter = TaskEmitter
@@ -306,14 +313,37 @@ class DirectTaskBackend(DirectWasmBackend):
         code += transition(0, 1) + reject + i32(1) + global_set(busy)
         # Never inspect the frame until the exact generation and address have
         # been claimed. The owner can recycle it immediately after completion.
-        code += frame + memory_op('i32.load') + local_set(2) + OP['block'] + BLOCK_VOID
-        for name, selector in self.worker_targets.items():
-            code += local_get(2) + i32(selector) + OP['i32.eq'] + OP['if'] + BLOCK_VOID
-            code += invoke(self, name, frame) + OP['br'] + b'\x01' + OP['end']
-        code += OP['unreachable'] + OP['end']
+        code += frame + call(self.dispatch)
+        if self.drain is not None:
+            code += call(self.drain)
         code += sp + top + OP['i32.ne'] + trap
         code += transition(1, 2) + reject + i32(0) + global_set(busy) + i32(1)
-        self.module.define_function(peer, ('i32', 'i32'), code)
+        self.module.define_function(peer, ('i32',), code)
+
+    def define_dispatch(self):
+        # The first group is emitted after reserving every language function
+        # index, before the scalar emitter checks all defined bodies.
+        self.dispatch = self.module.declare_function(('i32',), None)
+        self.drain = self.module.declare_function((), None) if max(self.expected) > self.workers + 1 else None
+        frame = local_get(0)
+        code = frame + memory_op('i32.load') + local_set(1) + OP['block'] + BLOCK_VOID
+        for name, selector in self.worker_targets.items():
+            code += local_get(1) + i32(selector) + OP['i32.eq'] + OP['if'] + BLOCK_VOID
+            code += invoke(self, name, frame) + OP['br'] + b'\x01' + OP['end']
+        code += OP['unreachable'] + OP['end']
+        self.module.define_function(self.dispatch, ('i32',), code)
+
+        if self.drain is not None:
+            # Page zero bytes 12 and 16 hold the next and exclusive end
+            # addresses. The host sets both before publishing any tickets.
+            # At most nine final fetches can overshoot the page boundary.
+            code = i32(16) + memory_op('i32.load') + local_tee(0) + OP['if'] + BLOCK_VOID
+            code += OP['block'] + BLOCK_VOID + OP['loop'] + BLOCK_VOID
+            code += i32(12) + i32(4) + b'\xfe\x1e\x02\x00' + local_tee(1)  # i32.atomic.rmw.add
+            code += local_get(0) + OP['i32.ge_u'] + OP['br_if'] + b'\x01'
+            code += local_get(1) + memory_op('i32.load') + call(self.dispatch)
+            code += OP['br'] + b'\x00' + OP['end'] * 3
+            self.module.define_function(self.drain, ('i32', 'i32'), code)
 
 
 def build(checker, *, workers=1):

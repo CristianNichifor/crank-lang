@@ -131,8 +131,10 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
   instructions and compares generated groups with the compiler's task report.
   A refusal ends the command before worker startup.
 - Workers take tasks from the end of the group, starting with the last
-  task. The caller runs the remaining tasks in source order. The group
-  joins before the next submission. After
+  task. The caller runs the first task. On Direct Wasm, the caller and
+  workers then share the remaining tasks, claiming one at a time in source
+  order. Completion order can vary. On Clang Wasm the caller runs all
+  remaining tasks in source order. The group joins before the next submission. After
   65,535 submissions, remaining tasks run on the caller so an old ticket
   can never claim a new frame.
 - Clang excludes recursive calls. Shared memory is fixed at four Wasm
@@ -142,6 +144,15 @@ dispatches the frames. A cast of a NaN to an integer traps the invocation.
   Each external tool has a 30-second default timeout.
 
 ## Direct Wasm stack and task limits
+
+For example, run nine tasks with one worker and the caller. The worker
+takes task nine and the caller takes task one. Either can claim tasks two
+through eight as it becomes available. A trap closes the queue to new claims
+and fails the invocation.
+
+```sh
+./crank run-wasm-workers tools/checks/wasm_thread_probe/spawn_nine.crk --wasm-backend direct --workers 1
+```
 
 Direct Wasm supports guarded recursion. Try the
 [recursive example](../../tools/checks/wasm_thread_probe/spawn_recursive.crk)

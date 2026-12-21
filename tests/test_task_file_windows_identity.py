@@ -1,4 +1,5 @@
-"""Private Windows read guard. An SDK model exercises refusal on other hosts."""
+"""Windows read guard. An SDK model exercises refusal on other hosts."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -6,10 +7,15 @@ import sys
 import tempfile
 import unittest
 
-from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.backend import CBackend, _guarded_file_facts
 from crank_lang.backends.c.native_build import COFF
 from tools.checks.conformance import checked
-from tools.checks.task_file_windows import WindowsReadProbe
+
+
+def windows_emitter(ir):
+    emitter = CBackend(ir)
+    emitter.windows_files = emitter.task_file_pair_experiment = True
+    return emitter
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,9 +131,39 @@ int main(int argc, char **argv) {
     assert(!uni_task_files_independent(held,same) && uni_task_files_independent(held,fresh));
     assert(!_close(same) && !_close(fresh) && !_close(held));
     assert(DeleteFileW(L"replace") && DeleteFileW(L"moved"));
+    mode=argv[1][0];
+    caller=GetCurrentThreadId();
+    queries=0;
     int result=uni_generated_main();
+    assert(queries==(mode=='d' ? 0 : 4));
+    assert(mode=='1' ? started==3 : ordered==4);
     assert(dispatches==1 && admitted==(argv[1][0]=='1'));
     return result;
+}
+'''
+
+
+TRACE = r'''
+#undef NDEBUG
+#include <assert.h>
+static DWORD caller;
+static const int *held_files;
+static unsigned ordered;
+static int started;
+static void trace_task(int file) {
+    unsigned i=0;
+    while (i<4 && held_files[i]!=file) ++i;
+    assert(i<4);
+    if (mode!='1') {
+        assert(GetCurrentThreadId()==caller && ordered++==i);
+    } else if (i==0) {
+        /* Hold the caller until the worker enters all three queued thunks. */
+        assert(GetCurrentThreadId()==caller);
+        while (__atomic_load_n(&started,__ATOMIC_ACQUIRE)!=3) UNI_POOL_YIELD();
+    } else {
+        assert(GetCurrentThreadId()!=caller);
+        __atomic_fetch_add(&started,1,__ATOMIC_RELEASE);
+    }
 }
 '''
 
@@ -136,17 +172,27 @@ def source(folder):
     program = folder / 'read.crk'
     program.write_text(FIXTURE.read_text().replace('fs.read_at(mut right, mut b, offset)',
                                                   'fs.read(mut right, mut b)'))
-    generated = WindowsReadProbe(checked(program)).generate()[0]
+    generated = windows_emitter(checked(program)).generate()[0]
     call = 'uni_task_group(tasks,count,executor);'
     assert generated.count(call) == 1
-    return ('#define main uni_generated_main\nstatic int admitted, dispatches;\n' +
-            generated.replace(call, '++dispatches; admitted=executor; ' + call) + '\n#undef main\n' + HOST)
+    site, = (line for line in generated.splitlines() if line.strip().startswith('uni_task_file_group('))
+    for marker, before, after in (
+        ('static inline int uni_task_win_disk_id(int file, FILE_ID_INFO *identity) {', TRACE, ' ++queries;'),
+        (call, 'held_files=files; ++dispatches; admitted=executor; ', ' held_files=NULL;'),
+        ('f->result = u_function_core_fs_read_', 'trace_task(f->a0->f_handle); ', ''),
+        (site, "if (mode=='d') arg_last->f_rights=0; ", " if (mode=='d') arg_last->f_rights=1;"),
+        ('int got=uni_file_input(file,', "if (mode=='d' && !failed_once++) return -1; ", ''),
+    ):
+        assert generated.count(marker) == (4 if marker.startswith('f->result') else 1)
+        generated = generated.replace(marker, before + marker + after)
+    return ('#define main uni_generated_main\nstatic int admitted, dispatches, queries, failed_once;\n'
+            'static char mode;\n' + generated + '\n#undef main\n' + HOST)
 
 
 class WindowsReadGuardTests(unittest.TestCase):
     def test_only_groups_without_positioned_reads(self):
         ir = checked(FIXTURE)
-        self.assertNotIn('uni_task_win_disk_id', WindowsReadProbe(ir).generate()[0])
+        self.assertNotIn('uni_task_win_disk_id', windows_emitter(ir).generate()[0])
         public = CBackend(ir)
         public.task_file_pair_experiment = True
         text = public.generate()[0]
@@ -182,9 +228,65 @@ class WindowsReadGuardTests(unittest.TestCase):
                            check=True, timeout=60)
             for name, data in zip(('left', 'right', 'middle', 'last'), (b'ab', b'xy', b'12', b'de')):
                 (folder / name).write_bytes(data)
-            for mode, expected in [('1', b'97 120 49 100\n98 121 50 101\n'), ('0', b'97 120 49 97\n98 121 50 98\n')]:
+            for mode, expected in [('1', b'97 120 49 100\n98 121 50 101\n'),
+                                   ('d', b'Error.ReadFailed\n0 120 49 0\n97 121 50 100\n'),
+                                   ('0', b'97 120 49 97\n98 121 50 98\n')]:
                 if mode == '0':
                     (folder / 'last').unlink()
                     (folder / 'last').hardlink_to(folder / 'left')
                 run = subprocess.run([binary, mode], cwd=folder, capture_output=True, timeout=20)
                 self.assertEqual((run.returncode, run.stdout, run.stderr), (0, expected, b''))
+
+    def test_pair_dispatch_and_build_facts_exclude_entire_positioned_groups(self):
+        facts = {'target': 'x86_64-pc-windows-msvc', 'compile': ['clang', '-DUNI_THREADS=2']}
+        for unified in (True, False):
+            with self.subTest(unified=unified):
+                emitter = windows_emitter(checked(FIXTURE.with_name('task-file-read-parallel.crk')))
+                emitter.parallel_io = unified
+                text = emitter.generate()[0]
+                self.assertNotIn('uni_task_file_pair(', text)
+                self.assertEqual(text.count('uni_task_file_group('), 3)  # Definition plus two pairs.
+                self.assertIn('#define UNI_TASK_FILE_LIMIT ' + ('32' if unified else '8'), text)
+                self.assertIn('c_task_file_windows.h', emitter.runtime_headers)
+                self.assertNotIn('c_task_file_identity.h', emitter.runtime_headers)
+                entries = _guarded_file_facts(emitter, facts)
+                self.assertEqual([entry['function'] for entry in entries], ['reads'] * 2 + ['reads_again'] * 2)
+                for entry in entries:
+                    condition = entry['conditional']['condition']
+                    self.assertIn('hosted Windows', condition)
+                    self.assertIn('128-bit file ID', condition)
+                    self.assertNotIn('inode', condition)
+                for other in (dict(facts, target='x86_64-linux-gnu'), dict(facts, compile=['-DUNI_THREADS=1'])):
+                    self.assertEqual(_guarded_file_facts(emitter, other), [])
+
+    def test_unified_option_needs_at_least_one_complete_cursor_group(self):
+        for path in (FIXTURE, FIXTURE.with_name('task-file-write-group.crk'), ROOT / 'tests/support/parallel-io.crk'):
+            with self.subTest(path=path):
+                emitter = windows_emitter(checked(path))
+                emitter.parallel_io = True
+                with self.assertRaisesRegex(ValueError, 'Windows requires a group of direct fs.read calls'):
+                    emitter.generate()
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('clang'), 'Windows Clang')
+    def test_native_build_options_and_ordinary_rebuild(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            program = folder / 'read.crk'
+            program.write_text(FIXTURE.read_text().replace('fs.read_at(mut right, mut b, offset)',
+                                                          'fs.read(mut right, mut b)'))
+            for name, data in zip(('left', 'right', 'middle', 'last'), (b'ab', b'xy', b'12', b'de')):
+                (folder / name).write_bytes(data)
+            output = folder / 'out'
+            for flags, key in [(('--parallel-file-reads',), 'guarded_file_reads'),
+                               (('--parallel-io',), 'guarded_io'), ((), None)]:
+                with self.subTest(flags=flags):
+                    subprocess.run([sys.executable, ROOT / 'crank', 'build', program, '--target', 'native',
+                                    '--threads', '2', '--build-facts', '--native-artifact', 'exe',
+                                    '-o', output, *flags], check=True, cwd=folder, timeout=120)
+                    facts = json.loads((output / 'build.json').read_text())
+                    self.assertEqual(set(facts) & {'guarded_file_reads', 'guarded_io'}, {key} if key else set())
+                    if key:
+                        self.assertEqual(len(facts[key]), 4)
+                    run = subprocess.run([output / COFF.program_name], cwd=folder, capture_output=True, timeout=20)
+                    self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                     (0, b'97 120 49 100\n98 121 50 101\n', b''))

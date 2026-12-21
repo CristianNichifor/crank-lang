@@ -1,0 +1,5 @@
+// expect: E228
+type Entry { bytes: []u8 }
+trait Read { fn read(self: ref Self) -> Entry }
+fn use(s: ref dyn Read) {}
+fn main() {}

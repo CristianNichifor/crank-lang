@@ -1,0 +1,17 @@
+// expect: R004
+// A final failed test mutates the index after both incoming edges established it.
+fn advance(i: mut usize) -> bool {
+    i += 1
+    return false
+}
+
+fn read(s: []u8, start: usize) -> u8 {
+    mut i = start
+    if i >= s.len { return 0 }
+    while advance(mut i) { assert(i < s.len) }
+    return s[i]
+}
+
+fn main() {
+    print(read("1234", 3))
+}

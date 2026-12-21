@@ -1,0 +1,12 @@
+module support.derived_generic_enum
+import "core:sort"
+
+pub trait Hash { fn hash(self: ref Self) -> u64 }
+impl Hash for u64 { fn hash(self: ref Self) -> u64 { return self ^ 42 } }
+
+pub enum Entry(comptime T: Type) { Empty, Value(T), Pair { first: T, second: T }, End }
+impl(comptime U: Type) Equal for Entry(U) {
+    fn equal(self: ref Self, other: ref Self) -> bool { return self == other }
+}
+impl(comptime K: Type) sort.Ordered for Entry(K) where K: sort.Ordered from fields
+impl(comptime K: Type) Hash for Entry(K) where K: Hash from fields

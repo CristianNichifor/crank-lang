@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from crank_lang.backends.c.native_build import COFF, host_target
 from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
@@ -57,9 +58,6 @@ class CBufferInteropTests(unittest.TestCase):
             uint32_t observed_events(void) { return events; }
             uint32_t observed_calls(void) { return marker_calls * 100 + checksum_calls; }
         ''')
-        obj = self.root / 'bytes.o'
-        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', fixture, '-o', obj],
-                       check=True, capture_output=True, timeout=30)
         source = '''import "base:mem"
 
 error Error { include mem.Error }
@@ -97,8 +95,18 @@ error Error { include mem.Error }
         imports = backend.foreign_header()
         self.assertIn('uint32_t byte_sum(const uint8_t *, size_t, uint32_t);', imports)
         self.assertIn('void byte_set_first(uint8_t *, size_t, uint32_t);', imports)
-        build(ir, self.output, target='native', foreign_objects=(obj,))
-        result = subprocess.run([self.output / 'program'], capture_output=True,
+        program = self.output / host_target().program_name
+        if host_target() == COFF:
+            # --foreign-object currently validates ELF inputs only.
+            build(ir, self.output, target='native', emit='c')
+            subprocess.run([CLANG, '-std=c11', self.output / 'module.c', fixture, *COFF.link_options(),
+                            '-o', program], check=True, capture_output=True, timeout=30)
+        else:
+            obj = self.root / 'bytes.o'
+            subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', fixture, '-o', obj],
+                           check=True, capture_output=True, timeout=30)
+            build(ir, self.output, target='native', foreign_objects=(obj,))
+        result = subprocess.run([program], capture_output=True,
                                 text=True, timeout=15)
         self.assertEqual((result.returncode, result.stdout), (0, '11\n12\n14\n102\n7\n'),
                          result.stderr)

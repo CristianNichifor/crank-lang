@@ -224,6 +224,58 @@ fn main(host: Host) -> i32 { return meet(task.parallel(host)) catch -1 }
                 report = json.loads(wasm_tasks.run(checker(path), workers=8))
                 self.assertEqual((report['result'], report['submissions']), (36, 1))
 
+    def test_caller_and_single_peer_can_each_drain_the_shared_queue(self):
+        # Pin the first task on one participant until the other has run
+        # its own task and both surplus tasks. Reverse roles every round.
+        source = """import "base:atomic"
+
+fn arrive(ready: ref atomic.AtomicCell(u32), hold: bool) -> u32 {
+    if hold {
+        while atomic.load(ready, atomic.MemoryOrder.relaxed) < 3 {}
+    }
+    return atomic.wrapping_add(ready, 1, atomic.MemoryOrder.relaxed)
+}
+
+fn meet(executor: task.Executor, caller: bool) -> task.Error!i32 {
+    let ready = atomic.cell(u32, 0)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let a = try spawn group, arrive(ready, caller)
+        let b = try spawn group, arrive(ready, false)
+        let c = try spawn group, arrive(ready, false)
+        let d = try spawn group, arrive(ready, !caller)
+        let first = try task.join(move a)
+        let second = try task.join(move b)
+        let third = try task.join(move c)
+        let last = try task.join(move d)
+        assert_equal(first + last, 3)
+        assert_equal(second, 1)
+        assert_equal(third, 2)
+        if caller { assert_equal(first, 3) }
+        assert_equal(atomic.load(ready, atomic.MemoryOrder.relaxed), 4)
+    }
+    return 0
+}
+
+fn main(host: Host) -> i32 {
+    for round in 0..64 {
+        let result = meet(task.parallel(host), round % 2 == 0) catch return 4
+        if result != 0 { return result }
+    }
+    return 0
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'shared.crk'
+            path.write_text(source)
+            self.run_group(path, 1, 64, 1)
+            # Round zero holds the caller until the peer increments ready
+            # on its second queued task. A trap there must fail the ticket.
+            path.write_text(source.replace('return atomic.wrapping_add(ready, 1, atomic.MemoryOrder.relaxed)',
+                                           'let old = atomic.wrapping_add(ready, 1, atomic.MemoryOrder.relaxed)\n'
+                                           '    return old / (old ^ 2)'))
+            with self.assertRaisesRegex(ValueError, 'worker trapped in task group 1'):
+                direct_pool.run(path, 1)
+
     def test_reuse_distinct_thunks_and_runtime_sequential_executor(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'mixed.crk'
@@ -284,6 +336,8 @@ fn main(host: Host) -> i32 {
             path.write_text(WIDE.read_text().replace('return part[0]', 'return part[0] / (step ^ 1)'))
             (output / 'wide.wasm').write_bytes(direct_pool.build(WIDE, 8))
             (output / 'owner-trap.wasm').write_bytes(direct_pool.build(path, 8))
+            path.write_text(WIDE.read_text().replace('return part[0]', 'return part[0] / (step ^ 2)'))
+            (output / 'queued-trap.wasm').write_bytes(direct_pool.build(path, 1))
             path.write_text(WIDE.read_text().replace('return part[0]', 'return part[0] / (step ^ 9)'))
             (output / 'peer-trap.wasm').write_bytes(direct_pool.build(path, 8))
             result = subprocess.run([NODE, HERE / 'direct-pool.test.mjs', folder],
@@ -291,11 +345,11 @@ fn main(host: Host) -> i32 {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_generation_exhaustion_runs_remaining_groups_once_on_the_caller(self):
-        source = PROGRAM.split('fn main(')[0] + '''
+        source = MULTI.split('fn check(')[0] + '''
 fn main(host: Host) -> i32 {
     mut total = 0
     for i in 0..65537 {
-        total += compute(task.parallel(host), 1) catch return -1
+        total += weighted(task.parallel(host), 2) catch return -1
     }
     return total
 }
@@ -303,7 +357,7 @@ fn main(host: Host) -> i32 {
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'many.crk'
             path.write_text(source)
-            self.run_group(path, 1, 65535, 1, 65537)
+            self.run_group(path, 1, 65535, 1, 9 * 65537)
 
     def test_timeout_covers_busy_caller(self):
         with tempfile.TemporaryDirectory() as folder:

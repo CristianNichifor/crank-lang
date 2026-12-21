@@ -96,7 +96,7 @@ def _pipe_waiter(fd):
 
 class HeldFilter:
     """The host owns the store, stream handles, deadline and execution budget."""
-    def __init__(self, engine, linker, store, binary, *, wait_output=None):
+    def __init__(self, engine, linker, store, binary, *, wait_output=None, drain_on_cancel=False):
         from wasmtime import component
 
         self.store = store
@@ -104,8 +104,25 @@ class HeldFilter:
         self.reader = linker.instantiate(store, component.Component(engine, binary))
         params = self.reader.get_func(store, 'run').type(store).params
         self.cancellable = any(name == 'cancel' for name, _ in params)
-        writer = encode_borrowed_writer(resume_flush=True, cancel=self.cancellable)
+        drain = self.cancellable and drain_on_cancel
+        writer = encode_borrowed_writer(resume_flush=True, cancel=self.cancellable, flush_each_write=drain)
         self.writer = linker.instantiate(store, component.Component(engine, writer))
+        self.drain = None
+        if drain:
+            confirm = encode_borrowed_writer(resume_flush=True)
+            self.drain = linker.instantiate(store, component.Component(engine, confirm))
+
+    def _confirm_cancelled_prefix(self, destination, deadline):
+        # The file owner will be dropped on return. Wait for its outstanding
+        # flush without repeating the write or borrowing the signalled token.
+        while True:
+            remaining = deadline - monotonic_ns()
+            if remaining <= 0:
+                return 'deadline'
+            check = _call(self.store, self.drain, 'run', remaining, b'', destination)
+            if check.status != 'would-block':
+                return 'cancelled' if check.status == 'complete' else check.status
+            sleep(0.001)
 
     def steps(self, source, destination, limit, timeout_ms, *, frames=1, cancel=None):
         """Yield cumulative progress on backpressure and once on termination.
@@ -181,7 +198,10 @@ class HeldFilter:
                         yield Progress(consumed, accepted, 'would-block')
                         continue
                     if sent.status != 'complete':
-                        yield Progress(consumed, accepted, sent.status)
+                        status = sent.status
+                        if status == 'cancelled' and offset and self.drain is not None:
+                            status = self._confirm_cancelled_prefix(destination, deadline)
+                        yield Progress(consumed, accepted, status)
                         return
                     break
             if eof:
@@ -203,6 +223,8 @@ class HeldFilter:
 
 def run_filter(args, parser):
     """Compile first, then lend streams to a bounded WASI session."""
+    if args.cancel_stdin and args.preopen_files is None:
+        parser.error('--cancel-stdin requires --preopen-files')
     if args.preopen_files is not None:
         if args.allow_stdin or args.allow_stdout:
             parser.error('--preopen-files excludes --allow-stdin and --allow-stdout')
@@ -226,7 +248,7 @@ def run_filter(args, parser):
         raise ValueError('run-wasi-filter requires the Wasmtime Python bindings (python3 -m pip install wasmtime==51.0.0)') from error
     if not hasattr(component.Linker, 'add_wasip2'):
         raise ValueError('run-wasi-filter requires WASI 0.2 support in Wasmtime (tested with wasmtime==51.0.0)')
-    binary = build_filter(args.file, backend=args.wasm_backend, read_some=args.read_some)
+    binary = build_filter(args.file, backend=args.wasm_backend, read_some=args.read_some, cancellable=args.cancel_stdin)
     try:
         progress = _transfer_session(wasmtime, component, binary, args)
     except (wasmtime.WasmtimeError, wasmtime.Trap) as error:

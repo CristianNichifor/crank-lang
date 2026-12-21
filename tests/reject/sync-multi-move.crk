@@ -1,0 +1,12 @@
+// expect: E715
+import "core:sync"
+
+fn release(ch: sync.MultiChannel(i32)) {}
+
+fn main() -> sync.Error!void {
+    mut heap = system_allocator()
+    let ch = try sync.multi_channel(i32, 1, 2, mut heap)
+    let tx = try sync.multi_sender(ch, 1)
+    release(move ch)
+    try sync.send_multi(tx, 1)
+}

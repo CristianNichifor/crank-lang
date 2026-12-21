@@ -483,7 +483,8 @@ fn main(host: Host) {
             self.assertEqual(run(native / "program").stdout, "fan 862\n")
 
     def test_bounded_channel_ends_run_as_one_pool_batch(self):
-        for name in ("sync-channel-tasks.crk", "sync-channel-typed.crk", "sync-channel-blocks.crk"):
+        for name in ("sync-channel-tasks.crk", "sync-channel-typed.crk", "sync-channel-blocks.crk",
+                     "sync-channel-multi.crk"):
             with self.subTest(name):
                 fixture = ROOT / "tests" / "pass" / name
                 self.assertEqual(self.batches(fixture), [2])

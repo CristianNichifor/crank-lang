@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 SIZES = {"small": 10_000, "medium": 50_000, "large": 100_000}
 SEED = 0x5CA1AB1E
 EDIT_SCENARIOS = ("cold", "unchanged", "leaf-body", "public-interface")
@@ -152,7 +153,7 @@ def pins():
 
 def run_artifact(engine, out):
     if engine == 'native':
-        result = command([out / 'program'])
+        result = command([out / PROGRAM])
         return {'status': result['status'], 'stdout': result['stdout'], 'stderr': result['stderr']}
     # Keep the runner adjacent to its imports; verification never reads a clock.
     result = command([shutil.which('node'), out.parent.parent / 'runner/verify.mjs', out / 'module.wasm'])
@@ -218,7 +219,7 @@ def sequence(root, evidence, config, *, timed=False, reference=None):
             write_json(snapshot / 'result.json', entry)
             require_success(build)
             if reference is not None:
-                artifact = 'program' if engine == 'native' else 'module.wasm'
+                artifact = PROGRAM if engine == 'native' else 'module.wasm'
                 if engine_record['artifacts'][artifact] != original['engines'][engine]['artifacts'][artifact]:
                     raise ValueError(f'{scenario}/{engine}: executable differs from verified artifact')
             execution = run_artifact(engine, out)

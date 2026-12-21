@@ -294,7 +294,8 @@ host call returns. Other threads can keep running.
 #### Parallel file I/O
 
 On hosted Linux or macOS, `--parallel-io` lets one group of 2 to 32
-operations read, write or sync independent regular files. The
+operations read, write or sync independent regular files. On hosted Windows
+it supports [groups of cursor reads](#windows-file-reads). The
 [mixed example](../../tests/support/parallel-io.crk) appends to two files
 while reading from two others. Inspect the spawns and build it with
 
@@ -345,7 +346,8 @@ split to run a qualifying prefix.
 **Dispatch and completion.** On each visit, the caller captures the
 arguments once. It checks each required right before inspecting any
 descriptor. The [identity check](../../runtime/c/c_task_file_identity.h)
-requires distinct regular files by device and inode. Hard links, repeated
+on Linux and macOS requires distinct regular files by device and inode.
+Windows checks volume and file IDs. Hard links, repeated
 opens of one file, special files, uncertain identity, a missing right,
 a disabled executor or failure to start any worker keep the whole group on the
 caller in spawn order. Each call retains its ordinary rights checks.
@@ -357,6 +359,34 @@ spawn order. A failed write may leave a prefix. A failed sync does not
 undo a write. No operation is replayed. See the
 [task report](../reference/function-effects.md#parallel-file-io) for
 `io_candidate` and the `guarded_io` build facts.
+
+#### Windows file reads
+
+For Windows, use `--parallel-file-reads` with 2 to 8 direct `fs.read` calls
+or `--parallel-io` with 2 to 32. Both require hosted native compilation
+and at least two threads. This example includes two eligible pairs and
+two groups that stay on the caller.
+
+```sh
+./crank build tests/fixtures/task-file-read-parallel.crk --target native --threads 2 --parallel-io --build-facts -o outputs/read-windows
+```
+
+Open each file through `fs.open_path` and keep exclusive access to stable
+synchronous local disk files in binary mode through the last join. Allow
+access times to change in any order. The caller must guarantee these
+conditions. The caller checks all read rights
+before the [Windows guard](../../runtime/c/c_task_file_windows.h)
+inspects held handles. Each handle must identify
+a disk file with a nonzero volume serial number and a nonzero 128-bit file
+ID. Directories, devices, reparse points, deletion pending, failed queries
+or repeated identities keep the whole group on the caller. No guard opens
+a path or moves a cursor. The same completion and error rules apply as
+for [guarded read pairs](#t3a-guarded-read-pairs).
+
+On Windows `fs.read_at` reopens a handle and needs another CRT descriptor.
+A shortage could change which call fails, so a group containing even one
+positioned read retains ordinary scheduling. Windows has no `core:dir` write
+grant. Writes, syncs and deadline groups stay outside this feature.
 
 #### Guarded writes
 
@@ -396,7 +426,8 @@ The same guard covers pairs and larger groups of up to eight reads.
 mixes cursor and positioned reads, then checks the next byte at each cursor.
 
 **Activation.** Opt in per executable or library build on hosted Linux or
-macOS. For example, from the repository root run
+macOS, or use the [Windows subset](#windows-file-reads).
+For example, from the repository root on Linux or macOS run
 
 ```sh
 ./crank build tests/fixtures/task-file-read-branches.crk --target native --threads 2 --parallel-file-reads --build-facts -o outputs/read-pairs
@@ -439,7 +470,8 @@ iteration, `while`, range-loop latches and enclosing task scopes remain
 outside the supported subset. No spawn can add tasks to an outer scope from a loop.
 
 **Runtime guard.** Check every held capability for read rights before
-querying any file. Reject repeated or negative descriptors. At most one
+querying any file. Reject repeated or negative descriptors. On Linux and
+macOS, at most one
 `fstat` per descriptor must establish a regular file with a nonzero inode.
 Compare each device and inode pair to every earlier one. This rejects
 duplicates, separate opens and hard links to the same object even when the

@@ -1,0 +1,5 @@
+// expect: E237
+type Missing { n: i32 }
+type Row(comptime T: Type) { item: T, bad: Missing }
+impl(comptime T: Type) Equal for Row(T) where T: Equal from fields
+fn main() {}

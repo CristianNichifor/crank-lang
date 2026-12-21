@@ -275,9 +275,12 @@ and division. The option also selects native floating-point `min`, `max`,
 `select_less`, `abs` and, on Clang with `__builtin_elementwise_sqrt`,
 `square_root`.
 Both integer and floating-point vectors support native
-whole-vector equality and inequality and the per-lane comparisons
-`simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`.
-The option preserves the value representation and scalar lane semantics.
+whole-vector equality and inequality, the per-lane comparisons
+`simd_mask.equal`, `simd_mask.less` and `simd_mask.less_equal`, and
+bit-preserving selection with `simd_mask.select`. For four `f32` lanes,
+`simd_float.reduce_add` adds the two adjacent pairs in parallel before
+adding their sums. The option preserves the value representation and
+scalar lane semantics.
 Wasm SIMD emission remains experimental pending target coverage and
 review of instruction costs.
 
@@ -1606,11 +1609,16 @@ its address taken in the function holds none, but a read-only record parameter.
   proof cannot remove the check. Both validators rely on the emitter to
   track fact lifetimes and invalidate facts on writes.
   `i += k` turns `(s, i, j)` into `(s, i, j - k)` while `j - k >= -1`.
-- While-loop invariants (Direct Wasm): a `while` without break or continue
+- While-loop invariants (native C and Direct Wasm): a `while` without break or continue
   whose condition cannot write `i` tests its condition only on entry and
   at the end of its body, so `(s, i, min(a, b))` holds after the loop when
   `(s, i, a)` holds on entry and `(s, i, b)` at the end of the body.
   `while i < s.len { ...; i += 1 }` thus leaves `i <= s.len`.
+  Before accepting this bound, both emitters independently check the
+  proposed inequality against the entry and body-end facts. A lend of
+  the index or its containing record in the condition, a jump to this
+  loop or a deferred call blocks this proof. A separate fact inferred
+  from a false loop test also requires that no break can exit this loop.
 - Floors and descending indexes: `L < i`, `L <= i` (L ≥ 1) or `j + L < i`
   with `j` a usize records `i >= L + 1` (`i >= L`) in the guarded region.
   `mut i = s.len` or `i = s.len` records `(s, i, -1)`. `s[i - c]` with
@@ -1865,6 +1873,13 @@ native builds are **P001**.
   `net.write_all(mut conn, data, mut sent)` reports bytes accepted by the
   host channel, including on `WriteFailed`. An empty slice succeeds
   without performing I/O.
+- `net.read_exact_cancellable` and `net.write_all_cancellable` take the
+  same arguments as their exact counterparts followed by a `task.Cancel`.
+  They return `net.TransferError!void`, including `net.Error` and
+  `task.Error`. They reset the counter on entry, check the token immediately
+  before each nonempty transfer and keep the count of completed bytes on
+  cancellation or deadline expiry. They do not interrupt a host call or
+  check the token after the final transfer.
 - A connection is affine, implements `MustConsume` and cannot be shared
   between tasks. `net.close(move conn) -> net.Error!void` consumes it
   even on `CloseFailed`. `net.discard(move conn)` closes it and ignores
@@ -3071,7 +3086,9 @@ runs byte transforms under Wasmtime with explicit stream grants.
 With `--preopen-files IN_DIR INPUT OUT_DIR OUTPUT`, the host opens a regular
 input file and creates a new output file exclusively. Each name must be a
 single filename in its granted directory. This mode inherits no standard
-streams. The transform receives bytes only. A failure can leave partial
+streams by default. With `--cancel-stdin`, the host subscribes to WASI stdin
+readiness for cancellation through setup, reads, writes and flushes. Data
+or EOF signals cancellation. The transform receives only file bytes. A failure can leave partial
 output in the new file. The host checks the input type before opening it
 and checks the held descriptor again. A concurrent replacement can still
 block the open beyond the deadline.
@@ -3114,15 +3131,18 @@ Reserved C/generated identifiers are rejected. The unsafe author must supply a
 matching C definition and honor its behavioral preconditions.
 
 This feature requires native-only compilation and an explicit input: ordered
-trusted Linux ELF `.o` files or regular `.a` archives (`--foreign-object`),
+trusted native `.o` files or regular `.a` archives (`--foreign-object`),
 preserving CLI link order, or system libraries. `--link-library NAME` (repeatable,
 ordered, native only) links `libNAME.so`, or `libNAME.a` without one, as `-lNAME`
 after all objects; `c` is libc. `module.native.json` records its name, path and
 SHA-256 under `link_libraries`. The file is not copied: the loader reads the
 system's own one. With a `[permissions]` table, `--foreign-object`,
 `--foreign-bitcode` and `--link-library` need `extern` for `project` (E410), called
-or not, because native code can run as it loads. Archive object members must match the native ELF target; thin
-archives, bitcode and malformed archives are rejected. Unsupported engines reject declarations and
+or not, because native code can run as it loads. Each object, including every
+archive object member, must match the native target. Linux accepts ELF
+relocatables. macOS accepts thin arm64 or x86_64 Mach-O relocatables with
+a macOS build version. Thin archives, bitcode and malformed archives are
+rejected as `--foreign-object` inputs. Unsupported engines reject declarations and
 unsafe scopes before execution/emission. Objects are hashed and staged before
 linking, with link evidence in `module.native.json`; their native code is trusted
 for the whole process, including constructors and interposition. Same-runtime
@@ -4320,6 +4340,14 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   Keep all files stable through the group and allow reordered access times.
   Omit the flag if those conditions cannot be met. See the
   [read group rules](docs/design/threads-and-task-io.md#t3a-guarded-read-pairs).
+- On hosted Windows, the same `--parallel-file-reads` and `--parallel-io`
+  rules and bounds apply only to entire groups of direct `fs.read` calls.
+  Use exclusive, stable, synchronous local disk files opened in binary mode
+  and allow reordered access times. Windows compares the volume serial
+  number and full 128-bit file ID of every held file. Missing or uncertain
+  identity keeps the whole group on the caller. A scope containing
+  `fs.read_at` retains ordinary execution. Windows does not support
+  `--parallel-file-writes` or `--file-read-deadlines`.
 - With `crank build --target native --threads N --parallel-file-writes`,
   hosted Linux and macOS builds may run two to eight independent literal
   writes together. Use this option only with exclusive, stable ordinary
@@ -4452,6 +4480,18 @@ An open channel can report `Full` or `Empty`, respectively. Concurrent use
 of the same end can report `Busy`. Avoid spinning until another task makes
 progress, since that task may run later on the same thread.
 See [bounded channels](docs/reference/sync.md) for all outcomes and lifetimes.
+
+`sync.multi_channel(T, capacity, senders, mut allocator)` allocates one shared
+scalar FIFO with one to eight producer slots. `sync.multi_sender(ch, index)`
+and `sync.multi_receiver(ch)` grant a single lease per zero-based producer
+index and one receiver. An invalid count or index reports `InvalidCapacity`.
+A claimed index cannot be reused, even after closure. `sync.send_multi`
+serializes publication using one nonblocking gate and can return `Busy`
+on contention. FIFO order follows publication. Dropping a sender or calling
+`sync.close_multi_sender` closes just its slot. `sync.receive_multi` reports
+`Empty` on an empty open ring while any slot is unclaimed or live. After all
+slots close it drains the ring before reporting `Closed`. Dropping the
+receiver or calling `sync.close_multi_receiver` abandons the queue.
 
 `sync.record_channel(A, B, C, D, capacity, mut allocator)` constructs a
 `sync.RecordChannel(A, B, C, D)`. Each field type independently takes one of
@@ -4746,23 +4786,32 @@ Enums compare variants in declaration order and then the active payload,
 comparing named fields as for records. E226 and E227 apply. Only `Equal`,
 `Hash`, `Ordered` and `format.Describe` support `from fields` (E220 for another trait).
 
-A generic record declared in this module can also derive `Ordered`, as in
+Generic records and enums declared in this module can derive `Equal`.
+For example, `impl(comptime K: Type) Equal for Row(K) where K: Equal from fields`
+compares the active variant and its fields in declaration order. For a type
+parameter or generic application it calls `Equal.equal`. The bounds must
+supply this method even for an unused impl (E223). A local concrete type
+missing `Equal` gives E237. Fixed fields and sequences keep their ordinary
+comparisons. A built-in scalar comparison alone does not supply an `Equal`
+impl. Call `Equal.equal` or a bounded helper to use the generated method.
+As with handwritten impls, `==` and `!=` on generic data remain structural.
+
+A generic record or enum can also derive `Ordered`, as in
 `impl(comptime K: Type) sort.Ordered for Row(K) where K: sort.Ordered from fields`.
 The usual generic impl head and coherence rules apply. Bounds precede
-`from fields` and must establish `Ordered` for every field even when the impl
-is unused (E223). The record must implement the standard `Equal` trait for
-every type argument covered by the ordering. After matching the two impl
-heads, the ordering bounds must imply the equality bounds (E229). Calls
-specialize the generated method like any other generic impl. Deriving
-`Ordered` for generic enums or `Equal` for generic types remains E220.
+`from fields` and must establish `Ordered` for every field and positional
+payload even when the impl is unused (E223). The type must implement the
+standard `Equal` trait for every type argument covered by the ordering.
+After matching the two impl heads, the ordering bounds must imply the
+equality bounds (E229). Calls specialize the generated method like any
+other generic impl.
 
 For a declared or imported trait named `Hash` with
 `fn hash(self: ref Self) -> u64`, `impl Hash for T from fields` generates
-a shared method for a record or non-generic enum declared in this module.
+a shared method for a record or enum declared in this module.
 T must implement `Equal` (E229). Each field and positional payload must
-implement `Hash` (E223). Generic records follow the same bound and
-coherence rules as derived ordering. Generic enums require a handwritten
-implementation (E220).
+implement `Hash` (E223). Generic records and enums follow the same
+bound and coherence rules as derived ordering.
 
 The [derived hash](docs/reference/derived-hash.md) starts at
 `14695981039346656037`. Each word updates the accumulator with
@@ -4820,11 +4869,13 @@ or nonempty plain records. Each field must be public and contain one of
 those scalars or another such record. The caller evaluates each argument
 once in source order. The slot takes its scalar leaves in depth-first
 declaration order, including each occurrence of a repeated record type.
-A method taking records may have at most 998
+A method taking or returning records may have at most 998
 scalar arguments after expansion, excluding the receiver (E228). This
 reserves two Wasm parameters for the receiver and a possible result address.
-The result is one of those scalars or `void`, optionally wrapped
-in one or more typed error results. Each layer retains its declared error
+The result may be a scalar, `void` or a plain scalar-field record as
+admitted for a noncapturing function value. The record is an independent
+copy. It cannot contain a view, owner or nested record. Any of these
+results may be wrapped in one or more typed error results. Each layer retains its declared error
 type. A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method
 (E228). Each slot selects the same implementation as a direct call on the

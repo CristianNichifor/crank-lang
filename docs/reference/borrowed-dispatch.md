@@ -91,10 +91,15 @@ Each record must be a nonempty plain value. Each field must be public and
 hold an integer, float, boolean or another such record. The caller evaluates
 each argument once in source order, then passes its scalar leaves in
 depth-first declaration order. In the [nested example](../../tests/pass/dyn-nested-record.crk),
-the two `Mark` values travel separately on either side of `step`. A method taking records can pass at most 998 scalars
+the two `Mark` values travel separately on either side of `step`. A method taking or returning records can pass at most 998 scalars
 after expansion, leaving room for the receiver and a typed result address.
-The result can be a scalar or void,
-including either wrapped in one or more typed error results. Handle each
+A method may return a scalar, `void` or a nonempty plain record with
+public scalar fields, optionally wrapped in one or more typed errors.
+In the [sensor example](../../tests/pass/dyn-record-result.crk), each reading
+keeps its own values across later calls that change the sensor. Record
+results follow the same restrictions as noncapturing function values,
+so nested records, private fields, views, owners and generic records are
+excluded. Handle each
 layer with the usual `try` or `catch`. In the [fallible store example](../../tests/pass/dyn-fallible.crk),
 `try Inspect.peek(s, offset)` propagates a `Write` error and leaves a
 `Read!i32` for the caller to handle.

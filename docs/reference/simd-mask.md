@@ -43,6 +43,11 @@ test "replace negative lanes with zero" {
   from `b`, preserving NaN payloads and signed zeros. Both vectors are
   evaluated before the call.
 
+On hosted x86-64 and AArch64, [`--native-simd`](simd-int.md#native-integer-simd)
+selects packed comparisons and `select` for integer and floating-point
+vectors. Selection blends the lane bits directly, including the payload
+and sign of a signaling NaN.
+
 The [mask benchmark](../../benchmarks/simd-mask/main.crk) counts newlines
 with a packed mask and hexadecimal digits with combined comparisons.
 Run it on all four backends and collect the scalar Direct Wasm instruction

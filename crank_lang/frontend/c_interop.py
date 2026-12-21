@@ -502,7 +502,7 @@ def foreign_prototype(fn, name, argument_names=()):
 
 
 def import_name(fn):
-    """The name that generated C calls an import by; an asm label ties it to the C symbol.
+    """The private name that generated C calls an import by.
 
     The runtime in the same unit includes libc headers, which declare strlen or
     qsort themselves, perhaps with a compatible type that is spelled in another
@@ -520,7 +520,17 @@ def import_declarations(functions):
     for fn in functions:
         symbol, name = fn.attrs["c_symbol"], import_name(fn)
         label = "" if name == symbol else f' __asm__(UNI_IMPORT_TEXT(__USER_LABEL_PREFIX__) "{symbol}")'
-        declarations[name] = f"extern {foreign_prototype(fn, name)}{label};"
+        declaration = f"extern {foreign_prototype(fn, name)}{label};"
+        if name != symbol and not _c_symbol_problem(symbol):
+            # Darwin asm labels give LLVM a verbatim "_foo" while a normal C
+            # definition is "foo" in IR. ld64.lld can discard the latter as
+            # unused during full LTO. Let Clang mangle both sides alike when
+            # the C spelling is free, keeping private labels for libc imports.
+            declaration = (f"#if defined(__APPLE__) && defined(__MACH__) && !defined({symbol})\n"
+                           f"#define {name} {symbol}\n"
+                           f"extern {foreign_prototype(fn, symbol)};\n"
+                           f"#else\n{declaration}\n#endif")
+        declarations[name] = declaration
     return ("#define UNI_IMPORT_TEXT_OF(prefix) #prefix\n"
             "#define UNI_IMPORT_TEXT(prefix) UNI_IMPORT_TEXT_OF(prefix)\n"
             + "\n".join(declarations.values()) + "\n"
@@ -887,6 +897,8 @@ def c_struct_definitions(c_records, array_names):
     def held(ty, name):
         # A bool is a byte, as in every other place of the backend, so its address fits there.
         if ty.name == "bool": return f"unsigned char {name}"
+        # Match C size_t storage on 64-bit targets and retain 64 bits on wasm32.
+        if ty.name == "usize": return f"{INTEGER_TYPES[ty.name].c_name} {name}"
         return f"{array_names[ty]} {name}" if ty.name == "array" else c_declarator(ty, name, c_records)
     def define(ty):
         if ty.name != "array" or ty in defined: return

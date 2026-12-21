@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+from crank_lang.backends.c.native_build import host_target
 from crank_lang.backends.c.backend import build as clang_build
 from crank_lang.backends.direct_wasm.direct_wasm import build as direct_build
 from crank_lang.frontend.frontend import Fault
@@ -46,7 +47,7 @@ class ResourceProfiles(unittest.TestCase):
                               timeout=180, cwd=ROOT)
 
     def execute(self, backend, out):
-        command = [out / "program"] if backend == "native" else [NODE, ROOT / "runtime/js/wasm-call.mjs", out, "__run"]
+        command = [out / host_target().program_name] if backend == "native" else [NODE, ROOT / "runtime/js/wasm-call.mjs", out, "__run"]
         ran = subprocess.run(command, capture_output=True, text=True, timeout=30)
         return ran.returncode, [line for line in ran.stdout.splitlines() if not line.startswith("[")]
 
@@ -95,7 +96,7 @@ class ResourceProfiles(unittest.TestCase):
         self.assertEqual(evidence["targets"], ["native", "wasm"])
         self.assertIn("outside the bound", evidence["memory_bound"]["covers"]["native"])
         self.assertIn("fixed linear memory", evidence["memory_bound"]["covers"]["wasm"])
-        self.assertTrue({"program", "module.wasm"} <= set(evidence["artifacts"]))
+        self.assertTrue({host_target().program_name, "module.wasm"} <= set(evidence["artifacts"]))
 
     def test_bounded_without_a_byte_limit_is_e810(self):
         out = self.directory / "out"

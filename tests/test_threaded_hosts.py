@@ -1,5 +1,6 @@
 """A C host may call a Crank library from several threads at once."""
 import json
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,10 +9,19 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = sys.platform == "win32"
+HOST_HEADERS = ROOT / "tools/checks/native_team"
+EXE = ".exe" if WINDOWS else ""
+HOST_LIBS = ["-fuse-ld=lld"] if WINDOWS else ["-lm", "-lpthread"]
 THREADS = (2, 8, 32)
 COMPILERS = [name for name in ("gcc", "clang") if shutil.which(name)]
 SANITIZERS = {"plain": ["-O2"], "thread": ["-O1", "-g", "-fsanitize=thread"],
               "address": ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]}
+if WINDOWS:
+    # Use the same MSVC ABI as the Crank DLL. The POSIX builds below also
+    # exercise GCC, TSan and the combined ASan/UBSan runtime.
+    COMPILERS = [name for name in COMPILERS if name == "clang"]
+    SANITIZERS = {"plain": ["-O2"]}
 BUILDS = [(compiler, sanitizer) for compiler in COMPILERS for sanitizer in SANITIZERS]
 
 LIBRARY = '''import "base:mem"
@@ -73,7 +83,7 @@ export extern "C" fn alive() -> u64 { return live_allocations() as u64 }
 '''
 
 HOST = r'''
-#include <pthread.h>
+#include "host_threads.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,9 +116,9 @@ static void *work(void *argument) {
 }
 int main(int count, char **arguments) {
     threads = atoi(arguments[1]); rounds = atoi(arguments[2]); (void)count;
-    pthread_t *thread = malloc(sizeof(pthread_t) * (size_t)threads);
-    for (int i = 0; i < threads; i++) pthread_create(&thread[i], 0, work, (void *)(size_t)i);
-    for (int i = 0; i < threads; i++) pthread_join(thread[i], 0);
+    host_thread *thread = malloc(sizeof(host_thread) * (size_t)threads);
+    for (int i = 0; i < threads; i++) host_start(&thread[i], work, (void *)(size_t)i);
+    for (int i = 0; i < threads; i++) host_join(thread[i]);
     free(thread);
     uint64_t n = (uint64_t)threads * (uint64_t)rounds;
     if (tokens != n * (n + 1) / 2) bad++;
@@ -167,16 +177,16 @@ export extern "C" fn tasks(host: Host) -> i64 { return all(task.parallel(host)) 
 '''
 
 TASK_HOST = r'''
-#include <pthread.h>
+#include "host_threads.h"
 #include <stdio.h>
 #include "module.h"
 static long long sums[32];
 static void *work(void *argument) { *(long long *)argument = tasks(); return 0; }
 int main(void) {
-    pthread_t thread[32];
-    for (int i = 0; i < 32; i++) pthread_create(&thread[i], 0, work, &sums[i]);
+    host_thread thread[32];
+    for (int i = 0; i < 32; i++) host_start(&thread[i], work, &sums[i]);
     int bad = 0;
-    for (int i = 0; i < 32; i++) { pthread_join(thread[i], 0); bad += sums[i] != sums[0] || sums[i] < 0; }
+    for (int i = 0; i < 32; i++) { host_join(thread[i]); bad += sums[i] != sums[0] || sums[i] < 0; }
     printf("%lld %d\n", sums[0], bad);
     return bad;
 }
@@ -201,6 +211,25 @@ int main(int count, char **arguments) {
 }
 '''
 
+WINDOWS_CLOSING_HOST = r'''
+#include <windows.h>
+#include <stdio.h>
+int main(int count, char **arguments) {
+    if (count != 2) return 1;
+    for (int i = 0; i < 3; i++) {
+        HMODULE library = LoadLibraryA(arguments[1]);
+        if (!library) return 2;
+        long long (*tasks)(void) = (long long (*)(void))GetProcAddress(library, "tasks");
+        if (!tasks) return 3;
+        printf("%lld\n", tasks());
+        if (!FreeLibrary(library)) return 4;
+        Sleep(20);
+        if (GetModuleHandleA(arguments[1]) != library) return 5;
+    }
+    return 0;
+}
+'''
+
 PRINTING = '''type Pair { a: i32, b: str }
 export extern "C" fn line(n: i32) {
     let values = [3]i32 { n, n + 1, n + 2 }
@@ -208,16 +237,16 @@ export extern "C" fn line(n: i32) {
 }
 '''
 PRINTING_HOST = r'''
-#include <pthread.h>
+#include "host_threads.h"
 #include "module.h"
 static void *work(void *argument) {
     for (int k = 0; k < 300; k++) line((int)(size_t)argument);
     return 0;
 }
 int main(void) {
-    pthread_t thread[16];
-    for (int i = 0; i < 16; i++) pthread_create(&thread[i], 0, work, (void *)(size_t)i);
-    for (int i = 0; i < 16; i++) pthread_join(thread[i], 0);
+    host_thread thread[16];
+    for (int i = 0; i < 16; i++) host_start(&thread[i], work, (void *)(size_t)i);
+    for (int i = 0; i < 16; i++) host_join(thread[i]);
     return 0;
 }
 '''
@@ -245,14 +274,20 @@ PROVIDER = r'''
 #include <stdlib.h>
 #include "uni_allocator_provider.h"
 static int32_t open_storage(void **state) { *state = malloc(1); return 0; }
+#ifdef _WIN32
+#include <malloc.h>
+static void *take(void *state, size_t bytes, size_t alignment) { (void)state; return _aligned_malloc(bytes, alignment); }
+static void give(void *state, void *base, size_t bytes, size_t alignment) { (void)state; (void)bytes; (void)alignment; _aligned_free(base); }
+#else
 static void *take(void *state, size_t bytes, size_t alignment) { (void)state; return aligned_alloc(alignment, bytes); }
 static void give(void *state, void *base, size_t bytes, size_t alignment) { (void)state; (void)bytes; (void)alignment; free(base); }
+#endif
 static void close_storage(void *state) { free(state); }
 const uni_allocator_provider_v1 storage = {1, sizeof(uni_allocator_provider_v1), open_storage, take, give, close_storage};
 '''
 
 PROVIDED_HOST = r'''
-#include <pthread.h>
+#include "host_threads.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include "module.h"
@@ -263,9 +298,9 @@ static void *work(void *argument) {
     return 0;
 }
 int main(void) {
-    pthread_t thread[8];
-    for (int i = 0; i < 8; i++) pthread_create(&thread[i], 0, work, (void *)(size_t)i);
-    for (int i = 0; i < 8; i++) pthread_join(thread[i], 0);
+    host_thread thread[8];
+    for (int i = 0; i < 8; i++) host_start(&thread[i], work, (void *)(size_t)i);
+    for (int i = 0; i < 8; i++) host_join(thread[i]);
     printf("bad %d live %llu\n", (int)bad, (unsigned long long)alive());
     return bad || alive();
 }
@@ -293,7 +328,7 @@ export extern "C" fn region(base: usize, bytes: usize, n: i32) -> usize {
 '''
 
 FREESTANDING_HOST = r'''
-#include <pthread.h>
+#include "host_threads.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include "module.h"
@@ -307,9 +342,9 @@ static void *work(void *argument) {
     return 0;
 }
 int main(void) {
-    pthread_t thread[32];
-    for (int i = 0; i < 32; i++) pthread_create(&thread[i], 0, work, 0);
-    for (int i = 0; i < 32; i++) pthread_join(thread[i], 0);
+    host_thread thread[32];
+    for (int i = 0; i < 32; i++) host_start(&thread[i], work, 0);
+    for (int i = 0; i < 32; i++) host_join(thread[i]);
     printf("bad %d\n", (int)bad);
     return bad;
 }
@@ -363,7 +398,7 @@ export extern "C" fn NAME_alive() -> u64 { return live_allocations() as u64 }
 '''
 
 MIXED_HOST = r'''
-#include <pthread.h>
+#include "host_threads.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -380,14 +415,14 @@ static int rounds;
         } \
         return unused; \
     }
-#define START(name, large, threads) for (int i = 0; i < threads; i++) pthread_create(&thread[count++], 0, name##_work, 0);
+#define START(name, large, threads) for (int i = 0; i < threads; i++) host_start(&thread[count++], name##_work, 0);
 #define LIVE(name, large, threads) if (name##_alive()) bad++;
 LIBRARIES(WORK)
 int main(int argc, char **argv) {
-    pthread_t thread[32]; int count = 0;
+    host_thread thread[32]; int count = 0;
     rounds = atoi(argv[1]); (void)argc;
     LIBRARIES(START)
-    for (int i = 0; i < count; i++) pthread_join(thread[i], 0);
+    for (int i = 0; i < count; i++) host_join(thread[i]);
     LIBRARIES(LIVE)
     printf("bad %d\n", (int)bad);
     return bad;
@@ -402,6 +437,22 @@ def run(*command, timeout=240):
     if done.returncode:
         raise AssertionError(f"{' '.join(map(str, command))}: {done.returncode}\n{done.stdout}{done.stderr}"[:6000])
     return done.stdout
+
+
+def shared_library(output, folder, symbols):
+    """Link the built library, including several different DLLs in one process."""
+    if not WINDOWS:
+        return output / "module.so"
+    # COFF builds deliberately omit the import library. Give each image a
+    # distinct loader name and generate just the imports this host uses.
+    dll = folder / (output.name + ".dll")
+    shutil.copyfile(output / "module.so", dll)
+    definition = dll.with_suffix(".def")
+    definition.write_text(f"LIBRARY {dll.name}\nEXPORTS\n" + "\n".join(symbols) + "\n")
+    library = dll.with_suffix(".lib")
+    machine = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x64"
+    run("lld-link", "/lib", f"/machine:{machine}", f"/def:{definition}", f"/out:{library}")
+    return library
 
 
 class ThreadedHosts(unittest.TestCase):
@@ -420,10 +471,10 @@ class ThreadedHosts(unittest.TestCase):
 
     def host(self, output, text, compiler, sanitizer, *flags, objects=None):
         """The host program, with the library compiled from module.c so that a sanitizer sees it."""
-        host, program = output / "host.c", output / f"host-{compiler}-{sanitizer}"
+        host, program = output / "host.c", output / f"host-{compiler}-{sanitizer}{EXE}"
         host.write_text(text)
-        run(compiler, "-std=gnu11", *SANITIZERS[sanitizer], *flags, "-I", output, host,
-            *(objects or [output / "module.c"]), "-lm", "-lpthread", "-o", program)
+        run(compiler, "-std=gnu11", *SANITIZERS[sanitizer], *flags, "-I", HOST_HEADERS, "-I", output, host,
+            *([output / "module.c"] if objects is None else objects), *HOST_LIBS, "-o", program)
         return program
 
     def test_calls_from_many_threads_keep_their_results(self):
@@ -439,10 +490,12 @@ class ThreadedHosts(unittest.TestCase):
 
     def test_shared_and_static_library_calls_keep_their_results(self):
         output = self.build("shared", LIBRARY, "--release")
-        self.assertEqual(run(self.host(output, HOST, "clang", "plain", f"-Wl,-rpath,{output}",
-                                       objects=[output / "module.so"]), 32, 2000), "bad 0 live 0\n")
+        library = shared_library(output, output, ["job", "text", "token", "alive", "arenas"])
+        flags = [] if WINDOWS else [f"-Wl,-rpath,{output}"]
+        self.assertEqual(run(self.host(output, HOST, "clang", "plain", *flags,
+                                       objects=[library]), 32, 2000), "bad 0 live 0\n")
         run("clang", "-std=c11", "-O2", "-c", output / "module.c", "-o", output / "module.o")
-        run("ar", "rcs", output / "libmodule.a", output / "module.o")
+        run("llvm-ar" if WINDOWS else "ar", "rcs", output / "libmodule.a", output / "module.o")
         self.assertEqual(run(self.host(output, HOST, "clang", "plain", objects=[output / "libmodule.a"]), 32, 2000),
                          "bad 0 live 0\n")
 
@@ -467,13 +520,14 @@ class ThreadedHosts(unittest.TestCase):
                 objects.append(output / f"{compiler}-{sanitizer}.o")
                 run(compiler, "-std=gnu11", *SANITIZERS[sanitizer], *flags.get(name, []), "-c", output / "module.c", "-o", objects[-1])
                 if name != "alone" and sanitizer == "plain":
-                    shared = [line for line in run("nm", "-g", objects[-1]).splitlines()
+                    shared = [line for line in run("llvm-nm" if WINDOWS else "nm", "-g", objects[-1]).splitlines()
                               if " U " not in line and "uni_" in line]
                     self.assertEqual(shared, [], f"{name} shares runtime symbols with other libraries")
             program = self.host(folder, host(outputs), compiler, sanitizer, objects=objects)
             self.assertEqual(run(program, 2000 if sanitizer == "plain" else 100), "bad 0\n", (compiler, sanitizer))
-        program = self.host(folder, host(MIXED_OPTIONS), "clang", "plain",
-                            objects=[outputs[name] / "module.so" for name in MIXED_OPTIONS])
+        libraries = [shared_library(outputs[name], folder, [f"{name}_{symbol}" for symbol in ("job", "tasks", "take", "alive")])
+                     for name in MIXED_OPTIONS]
+        program = self.host(folder, host(MIXED_OPTIONS), "clang", "plain", objects=libraries)
         self.assertEqual(run(program, 2000), "bad 0\n")
 
     def test_tasks_with_their_own_arenas(self):
@@ -488,15 +542,20 @@ class ThreadedHosts(unittest.TestCase):
         output = self.build("program", source, "--release", "--threads", "4")
         self.assertIn("uni_task_group(u_", (output / "module.c").read_text())
         for sanitizer in SANITIZERS:
-            program = output / ("program-" + sanitizer)
-            run("clang", "-std=gnu11", *SANITIZERS[sanitizer], "-DUNI_THREADS=4", output / "module.c", "-lm", "-lpthread", "-o", program)
+            program = output / ("program-" + sanitizer + EXE)
+            run("clang", "-std=gnu11", *SANITIZERS[sanitizer], "-DUNI_THREADS=4", output / "module.c", *HOST_LIBS, "-o", program)
             self.assertEqual(run(program), "4285000\n")
 
     def test_native_providers_of_several_threads(self):
         provider, header = self.root / "provider.c", ROOT / "runtime/c"
         provider.write_text(PROVIDER)
-        run("clang", "-std=gnu11", "-fPIC", "-I", header, "-c", provider, "-o", self.root / "provider.o")
-        output = self.build("provided", PROVIDED, "--release", "--foreign-object", self.root / "provider.o")
+        if WINDOWS:
+            # --foreign-object requires ELF. Link the same allocator with
+            # emitted C on Windows, where the target uses COFF.
+            output = self.build("provided", PROVIDED, "--release", "--emit", "c")
+        else:
+            run("clang", "-std=gnu11", "-fPIC", "-I", header, "-c", provider, "-o", self.root / "provider.o")
+            output = self.build("provided", PROVIDED, "--release", "--foreign-object", self.root / "provider.o")
         for compiler, sanitizer in BUILDS:
             program = self.host(output, PROVIDED_HOST, compiler, sanitizer, "-I", header,
                                 objects=[output / "module.c", provider])
@@ -524,11 +583,11 @@ class ThreadedHosts(unittest.TestCase):
         implementation.write_text('#define CRANK_TEAM_IMPLEMENTATION\n#include "crank_team.h"\n')
         for cc in COMPILERS:
             with self.subTest(cc=cc):
-                program = output / "host"
+                program = output / ("host" + EXE)
+                flags = HOST_LIBS if WINDOWS else ["-pthread", f"-Wl,-rpath,{output}"]
                 run(cc, "-std=c11", "-O2", "-DNDEBUG", "-Wall", "-Wextra", "-Werror",
-                    "-pthread", "-I", ROOT / "runtime/c", "-I", output,
-                    implementation, probe / "example.c", output / "module.so",
-                    f"-Wl,-rpath,{output}", "-o", program)
+                    *flags, "-I", ROOT / "runtime/c", "-I", output,
+                    implementation, probe / "example.c", shared_library(output, output, ["evaluate"]), "-o", program)
                 self.assertEqual(run(program, timeout=30), "54\n")
 
     def test_scoped_host_team_joins_cancelled_and_outstanding_exports(self):
@@ -542,7 +601,9 @@ class ThreadedHosts(unittest.TestCase):
 
     def test_a_library_with_a_task_pool_can_be_closed(self):
         output = self.build("closed", TASKS, "--release", "--threads", "4")
-        self.assertEqual(run(self.host(output, CLOSING_HOST, "clang", "plain", objects=["-ldl"]), output / "module.so"), "4285000\n" * 3)
+        text = WINDOWS_CLOSING_HOST if WINDOWS else CLOSING_HOST
+        program = self.host(output, text, "clang", "plain", objects=[] if WINDOWS else ["-ldl"])
+        self.assertEqual(run(program, output / "module.so"), "4285000\n" * 3)
 
     def test_one_print_comes_out_whole(self):
         output = self.build("printing", PRINTING, "--release")
@@ -556,7 +617,7 @@ class ThreadedHosts(unittest.TestCase):
         undefined = json.loads((output / "module.freestanding.json").read_text())["undefined_symbols"]
         self.assertFalse([name for name in undefined if "tls" in name], undefined)
         self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "plain", objects=[output / "module.o"])), "bad 0\n")
-        self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "thread")), "bad 0\n")
+        self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "plain" if WINDOWS else "thread")), "bad 0\n")
         self.assertEqual(run(self.host(output, FREESTANDING_HOST, "clang", "plain", objects=[self.worn(output)])), "bad 0\n")
 
 
@@ -581,7 +642,18 @@ class PlainPrograms(unittest.TestCase):
         exported = LIBRARY + "fn main() { print(text(5)) }\n"
         self.assertIn(plain, self.emitted(exported, "--release", "--native-artifact", "exe"))
         self.assertNotIn(plain, self.emitted(exported, "--release"))
-        self.assertNotIn(plain, self.emitted(exported, "--release", "--native-artifact", "exe", "--link-library", "c"))
+        if WINDOWS:
+            # MSVC links its CRT by default. Compile the externally linked
+            # executable from the emitted C and exercise its public exports.
+            linked = self.emitted(exported, "--release", "--emit", "c")
+            self.assertNotIn(plain, linked)
+            with tempfile.TemporaryDirectory() as folder:
+                source, program = Path(folder) / "main.c", Path(folder) / "main.exe"
+                source.write_text(linked)
+                run("clang", "-std=gnu11", "-O2", source, *HOST_LIBS, "-o", program)
+                self.assertEqual(run(program), "0\n")
+        else:
+            self.assertNotIn(plain, self.emitted(exported, "--release", "--native-artifact", "exe", "--link-library", "c"))
 
 
 if __name__ == "__main__":

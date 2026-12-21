@@ -8,7 +8,8 @@ guarantees to C.
 
 ## Build the example
 
-From the repository root on a supported Linux native ELF host, with Clang:
+Run these commands from the repository root with Clang on Linux or on an
+arm64 or x86_64 Mac.
 
 ```sh
 mkdir -p outputs/native-c-interop-inputs
@@ -41,7 +42,7 @@ ar rcs outputs/native-c-buffers-inputs/libbytes.a \
 
 It prints `510` and `258`. The archive is passed as one ordered link input and
 staged whole; its members are not extracted or reordered by the compiler. Every
-nonmetadata member must be a matching native Linux ELF relocatable object.
+nonmetadata member must be a relocatable object for the native target.
 Regular GNU and BSD archives are supported; thin archives are rejected. Every
 member is format-checked, including members the linker may not select. The
 archive is trusted native input; constructors in selected members execute as
@@ -210,9 +211,15 @@ that compiles `module.c`: the runtime claims arena slots atomically, counts with
 atomics and keeps the error of a call per thread. Memory that one call can write must
 not be passed to another call that runs at the same time. An executable built alone
 (`--native-artifact exe`) with no C code linked in keeps the plain runtime, so do not
-take its `module.c` for a library. With `--threads`, `module.so` stays loaded after
-`dlclose`, because its worker threads never end; link a shared library of your own
-from that `module.c` with `-Wl,-z,nodelete`.
+take its `module.c` for a library.
+
+Persistent task workers need their code until process exit. On ELF, a
+`--threads` build keeps `module.so` loaded after `dlclose`. Link a shared
+library of your own from that `module.c` with `-Wl,-z,nodelete`. On Windows,
+the first parallel group that starts the pool pins its module for the rest
+of the process, even after `FreeLibrary` or if worker creation fails. If the
+loader cannot pin the module, the caller runs the tasks. A host that needs
+to unload a DLL should use a build without persistent workers.
 
 A symbol that the C library also has, such as `write` or `index`, is refused
 (E325): the runtime and the host program would call the Crank function instead.
@@ -239,11 +246,15 @@ link time.
 
 ## Pinned LLVM bitcode inputs
 
-`--foreign-bitcode PATH` (Python API: `foreign_bitcode=`) links a trusted raw
+`--foreign-bitcode PATH` (Python API: `foreign_bitcode=`) links a trusted
 LLVM bitcode module (`.bc`, for example `clang -O3 -flto=thin -c kernel.c -o
 kernel.bc`) so the link-time optimiser can inline across the `extern "C"`
 boundary. It satisfies the explicit native opt-in like `--foreign-object`, is
 hashed, staged and verified the same way, and changes no `unsafe` rule.
+Native LTO accepts raw LLVM bitcode. Native macOS also accepts the version-zero
+LLVM wrapper that Clang emits for Darwin. Crank checks the wrapper bounds and
+padding, applies the same compiler pin to the enclosed module, and hashes and
+stages the complete file.
 
 - **E320**: bitcode needs `--target native` and `--native-lto thin|full`.
 - **E321**: the input is not a regular `.bc` file holding a readable module.
@@ -285,13 +296,21 @@ Worked examples, with `qsort`: `tests/test_c_types.py`.
 
 Use one `--foreign-object PATH` per input, in the intended link order. Imports
 require at least one explicit native input or system library. The Python build API takes the same
-ordered inputs through `foreign_objects=`. Paths are object/archive inputs, not
-linker flags. Accepted inputs are regular `.o` files with a matching native Linux
-ELF relocatable (`ET_REL`) header, class, machine and byte order, or regular GNU
-and BSD `.a` archives whose nonmetadata members all satisfy that ELF check. Thin
-archives, shared libraries, LLVM bitcode and cross-architecture objects are
-unsupported. Shared outputs normally require position-independent C objects
-(`-fPIC`).
+ordered inputs through `foreign_objects=`. Supply regular `.o` files or regular
+GNU or BSD `.a` archives. Every object must match the host, including each
+nonmetadata archive member.
+
+- Linux requires an ELF relocatable (`ET_REL`) with matching class, machine
+  and byte order.
+- macOS accepts thin 64-bit little-endian Mach-O relocatables (`MH_OBJECT`)
+  for the host CPU (arm64 or x86_64). Use Clang C objects with a macOS
+  `LC_BUILD_VERSION` command. The compiler checks the load commands and
+  section and table bounds. The linker resolves symbols and relocations.
+  Universal binaries, iOS objects and other CPU subtypes are rejected.
+
+Thin archives, shared libraries, LLVM bitcode and cross-architecture objects
+are unsupported as `--foreign-object` inputs. Use position-independent C
+objects (`-fPIC`) for shared outputs.
 
 The build resolves each input path, hashes its bytes with SHA-256, copies it into
 private staging, verifies the staged hash and links the staged copy. It rechecks
