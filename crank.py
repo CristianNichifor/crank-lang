@@ -668,7 +668,8 @@ def run_command(folders):
                    help="Direct Wasm debug builds: add the crank.lines line table, so a trap without a check names its line")
     s = sub.add_parser("call", help="Call a compiled native export; run this in a separate process", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
-    s = sub.add_parser("doc", help="Inspect checked item documentation without running examples")
+    s = sub.add_parser("doc", help="Inspect checked item documentation without running examples",
+                       formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file")
     s.add_argument("--json", action="store_true", help="Report items, diagnostics and example identities as JSON")
     s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
