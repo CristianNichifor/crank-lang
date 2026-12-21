@@ -613,5 +613,7 @@ inherited connected TCP socket and match its exact numeric peer. Each slot
 names a different socket. The guest uses
 [`net.take_grants` and `net.claim_grant`](../../docs/reference/net.md#independent-native-grants)
 to access its table and manages readiness explicitly. The launcher passes the
-checked sockets directly to the guest. This mode uses the session timeout
-and does not relay stdio or combine with the pipe-based network modes.
+checked sockets directly to the guest. Use `--clock` for interruptible
+readiness waits and `--parallel-io --threads N` for supported native task
+groups. The session timeout covers the guest process. This mode does not
+relay stdio or combine with the pipe-based network modes.

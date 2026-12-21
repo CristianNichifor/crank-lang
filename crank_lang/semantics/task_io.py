@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from crank_lang.frontend.frontend import TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, core_module_path
+from crank_lang.frontend.frontend import TASK_CANCEL, TASK_EXECUTOR, TIME_CLOCK, TIME_DURATION, core_module_path
 from crank_lang.frontend.traits import source_name
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.task_file_candidates import (
@@ -21,6 +21,9 @@ _NETWORK = _NETWORK_HALF_READS | _NETWORK_HALF_WRITES | _NETWORK_SINGLE | {
     "net.read_exact", "net.write_all", "net.read_exact_interruptible", "net.write_all_interruptible",
 }
 _WORKER_NETWORK = _NETWORK | {"net.read_exact_cancellable", "net.write_all_cancellable"}
+NETWORK_GRANT_STEPS = {"net.try_read_grant", "net.try_write_grant"}
+_NETWORK_GRANT_WAIT = "net.wait_grants_interruptible"
+_NETWORK_GRANT_OPERATIONS = NETWORK_GRANT_STEPS | {_NETWORK_GRANT_WAIT}
 _METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
 
@@ -35,7 +38,7 @@ def io_operation(spawn, ir):
     if fn is None: return None
     name = source_name(fn.value)
     module = core_module_path(fn.token)
-    if module == "net" and f"net.{name}" in _NETWORK: return f"net.{name}"
+    if module == "net" and f"net.{name}" in _NETWORK | _NETWORK_GRANT_OPERATIONS: return f"net.{name}"
     if module == "fs" and name in _RIGHTS: return name
     return "compute" if spawn.attrs.get("task_parallel") else None
 
@@ -55,10 +58,10 @@ def _network_spawn(spawn, ir, operation):
         return None
     interruptible = operation.endswith("_interruptible")
     cancellable = operation.endswith("_cancellable")
-    payload_count = 2 if operation in _NETWORK_SINGLE else 3
+    payload_count = 2 if operation in _NETWORK_SINGLE | NETWORK_GRANT_STEPS else 3
     control_count = 2 if interruptible else int(cancellable)
     if len(args) != payload_count + control_count: return None
-    writes = operation.startswith("net.write")
+    writes = operation.startswith("net.write") or operation == "net.try_write_grant"
     payload = args[:payload_count]
     mutable = payload[:1] + payload[2:] if writes else payload
     bindings = [mut_name_binding(arg) for arg in mutable]
@@ -93,6 +96,28 @@ def _network_spawn(spawn, ir, operation):
     if writes and args[1].kind == "name":
         shared.add(args[1].attrs["binding"])
     return metadata[1], exclusive, shared
+
+
+def _network_grant_wait_spawn(spawn, ir):
+    call = spawn.children[0]
+    _, args = ir.call_parts(call)
+    metadata = call.attrs["task_spawn"]
+    if ("task_parallel" in spawn.attrs or len(args) != 5
+            or len(metadata) != 2 or metadata[0] != spawn.value or type(metadata[1]) is not int):
+        return None
+    grants = _capture_roots(args[0], ir, "mut")
+    interests = _capture_roots(args[1], ir)
+    signal = _capture_roots(args[2], ir, "ref")
+    clock = _capture_roots(args[3], ir)
+    span = _capture_roots(args[4], ir)
+    if (None in (grants, interests, signal, clock, span)
+            or args[3].attrs.get("resolved") != TIME_CLOCK or args[4].attrs.get("resolved") != TIME_DURATION):
+        return None
+    held = set(call.attrs.get("task_holds") or ())
+    handle = ir.binding_info.get(spawn.attrs.get("binding"))
+    if handle is None or held != grants | signal or set(handle.get("origins") or ()) != held:
+        return None
+    return metadata[1], grants, interests | signal | clock | span
 
 
 def _captured_executor(node, ir):
@@ -322,9 +347,12 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         directions = set(network_ops)
         if network_count != 2 or not (directions & _NETWORK_HALF_READS and directions & _NETWORK_HALF_WRITES):
             return None
+    grant_ops = [operation for operation in operations if operation in _NETWORK_GRANT_OPERATIONS]
+    if grant_ops and (windows_files or network_count or grant_ops.count(_NETWORK_GRANT_WAIT) > 1):
+        return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
-    if network_count or stream_count:
+    if network_count or stream_count or grant_ops:
         if not scope.attrs.get("task_join_all"): return None
         if not (_parallel_executor(executor, ir) or _captured_executor(executor, ir)): return None
         # A wait before an admitted spawn may mention pending compute tasks
@@ -345,12 +373,14 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     exclusive, shared = set(), set()
     previous = None
     for spawn, operation in zip(group[1:], operations, strict=True):
-        if operation in _WORKER_NETWORK:
+        if operation == _NETWORK_GRANT_WAIT:
+            access = _network_grant_wait_spawn(spawn, ir)
+        elif operation in _WORKER_NETWORK | NETWORK_GRANT_STEPS:
             access = _network_spawn(spawn, ir, operation)
         elif operation in _STREAM_OPERATIONS:
             access = _stream_spawn(spawn, ir, operation)
         elif operation == "compute":
-            if not (network_count or stream_count): return None
+            if not (network_count or stream_count or grant_ops): return None
             access = _compute_spawn(spawn, ir, executor, worker=bool(stream_count))
         elif operation in _METADATA:
             access = _metadata_spawn(spawn, ir)

@@ -910,7 +910,7 @@ def run_session(args, path, transfer, session, stream=None, grant=None):
 
 def run_granted_slots(args, path):
     """Launch a Linux guest with only explicitly validated connected sockets."""
-    typed = program(path, 'native', network=True, clock=args.clock)
+    typed = program(path, 'native', network=True, clock=args.clock, parallel_io=args.parallel_io)
     descriptors = []
     streams = []
     grants = [(args.fd, args.peer)]
@@ -935,7 +935,8 @@ def run_granted_slots(args, path):
         folder = Path(session.enter_context(guest_directory()))
         from crank_lang.backends.c.backend import build
         from crank_lang.backends.c.native_build import host_target
-        build(typed, folder, target='native', _network_grants=tuple(descriptors))
+        build(typed, folder, target='native', _network_grants=tuple(descriptors),
+              parallel_io_threads=args.threads if args.parallel_io else None)
         with subprocess.Popen([folder / host_target().program_name], cwd=folder,
                               stdin=subprocess.DEVNULL, pass_fds=tuple(descriptors)) as child:
             try:
@@ -1211,7 +1212,7 @@ def main():
         if (len(args.grant_fd) > 7 or sys.platform != 'linux' or args.backend != 'native'
                 or not args.network or args.fd is None or args.accept_local is not None
                 or args.request_bytes is not None or args.idle_timeout is not None
-                or args.parallel_io or args.scratch_files or args.next_peer or args.also_peer):
+                or args.scratch_files or args.next_peer or args.also_peer):
             parser.error('--grant-fd requires Linux native --network with distinct inherited TCP sockets')
     if args.parallel_io:
         if args.backend != 'native' or not args.network or sys.platform not in ('linux', 'darwin', 'win32'):

@@ -232,10 +232,21 @@ transfer determines the outcome. A zero timeout probes readiness, and
 timeout or an interrupted wait returns empty masks. Nonempty masks must
 refer to live, claimed slots.
 
-This interface uses caller-managed readiness on Linux. A caller can try all
-ready work before waiting on a set of stalled operations. Ordinary blocking
-transfers, the native thread scheduler, and the Windows IOCP adapter do not
-use this table. The other backends return `NotGranted` when claiming a slot.
+`net.wait_grants_interruptible(mut grants, interests, ref signal, clock, span)`
+uses one monotonic budget and checks the shared cancellation signal between
+host waits of at most 10 ms. It reports `Cancelled` or `DeadlineExceeded`
+without consuming bytes or closing a socket. When both are observed,
+cancellation takes precedence. Obtain `clock` from the host before taking
+the grant table and launch with `--clock`.
+
+On Linux, `--parallel-io --threads 2` also admits adjacent direct spawns
+in supported native `join_all` scopes. A group can combine one interruptible
+readiness wait, nonblocking grant transfers on exclusive connection loans,
+and independent compute tasks. The readiness wait can cover several live
+sockets together while the other execution slot does ready work. The native
+wait holds one execution slot. Ordinary blocking transfers and Windows
+IOCP do not use the grant table. Other backends return `NotGranted` when
+claiming a slot.
 
 ## Temporary files with the stream relay
 

@@ -14,10 +14,10 @@ SOURCE = Path(__file__).parent / 'fixtures' / 'stream-native-grants.crk'
 
 @unittest.skipUnless(sys.platform == 'linux', 'requires Linux native TCP grants')
 class NativeNetworkGrantTests(unittest.TestCase):
-    def launch(self, primary, grants):
+    def launch(self, primary, grants, *, source=SOURCE, options=()):
         stream, _, peer = primary
-        argv = [sys.executable, HOST, SOURCE, '--backend', 'native', '--network',
-                '--fd', str(stream.fileno()), '--peer', peer, '--timeout', '10']
+        argv = [sys.executable, HOST, source, '--backend', 'native', '--network',
+                '--fd', str(stream.fileno()), '--peer', peer, '--timeout', '10', *options]
         for granted, _, allowed in grants:
             argv += ['--grant-fd', f'{granted.fileno()},{allowed}']
         return subprocess.Popen(argv, pass_fds=(stream.fileno(), *(g[0].fileno() for g in grants)),
@@ -46,6 +46,29 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     first[1].sendall(b'a')
                     out, err = host.communicate(timeout=15)
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                finally:
+                    if host.poll() is None:
+                        host.kill()
+
+    def test_two_execution_slots_progress_and_cancel_a_wait_on_two_grants(self):
+        source = SOURCE.with_name('stream-native-grants-cancel.crk')
+        options = ('--clock', '--parallel-io', '--threads', '2')
+        with ExitStack() as stack:
+            first, second, ready = [stack.enter_context(pair()) for _ in range(3)]
+            with self.launch(first, [second, ready], source=source, options=options) as host:
+                try:
+                    first[0].close()
+                    second[0].close()
+                    ready[0].close()
+                    # The peers withhold input until cancellation is confirmed.
+                    # Source-order execution would time out before the second byte.
+                    observed = receive(ready[1], 2)
+                    if observed == b'!c':
+                        second[1].sendall(b'b')
+                        first[1].sendall(b'a')
+                    out, err = host.communicate(timeout=15)
+                    self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    self.assertEqual(observed, b'!c')
                 finally:
                     if host.poll() is None:
                         host.kill()

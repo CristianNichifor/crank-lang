@@ -434,3 +434,27 @@ export fn wait_grants(grants: mut Grants, interests: GrantReady, timeout_ms: i32
     if ready < 0 { fail Error.NotGranted }
     return GrantReady { readable: (ready % 256) as u8, writable: (ready / 256) as u8 }
 }
+
+/// Wait on the same readiness set until an event, cancellation or expiry.
+export fn wait_grants_interruptible(grants: mut Grants, interests: GrantReady, signal: ref CancelSignal, clock: time.Clock, span: time.Duration) -> TransferError!GrantReady {
+    if interests.readable == 0 and interests.writable == 0 { return interests }
+    try check_signal(ref signal)
+    if clock == time.test_clock() { fail TransferError.ReadFailed }
+    let started = time.now(clock)
+    while true {
+        try check_signal(ref signal)
+        let elapsed = time.now(clock) - started
+        if elapsed >= span { fail TransferError.DeadlineExceeded }
+        let remaining = span - elapsed
+        mut wait_ms: i32 = 10
+        if remaining < time.from_millis(10) {
+            wait_ms = ((time.as_nanos(remaining) + 999999) / 1000000) as i32
+        }
+        let ready = try wait_grants(mut grants, interests, wait_ms)
+        try check_signal(ref signal)
+        if ready.readable != 0 or ready.writable != 0 {
+            if time.now(clock) - started >= span { fail TransferError.DeadlineExceeded }
+            return ready
+        }
+    }
+}

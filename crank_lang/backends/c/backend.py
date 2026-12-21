@@ -3400,10 +3400,13 @@ class CBackend(NativeBoundsFacts):
         network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
-            from crank_lang.semantics.task_io import io_operation
+            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, io_operation
             operations = [io_operation(spawn, self.ir) for spawn in spawns]
             network_mask = sum(1 << i for i, operation in enumerate(operations)
-                               if operation.startswith("net."))
+                               if operation.startswith("net.") and operation not in NETWORK_GRANT_STEPS)
+            if not network_mask:
+                first_step = next((i for i, operation in enumerate(operations) if operation in NETWORK_GRANT_STEPS), None)
+                if first_step is not None: network_mask = 1 << first_step
             file_sites = [site for site, operation in zip(file_sites, operations, strict=True)
                           if operation != "compute" and not operation.startswith("net.")]
         files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle")
