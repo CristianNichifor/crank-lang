@@ -2092,7 +2092,8 @@ away while it is open stays open and takes the program along.
   is replaced: a link fails with `SymbolicLink`, a directory with `IsDirectory` and anything else with
   `NotRegularFile`. The new file has the nine permission bits of the old one from the moment it is
   made, but not its owner, access lists or other hard links; where there was none it has the mode of a new file.
-  WASI can neither tell nor set permission bits, so there every result has the mode of a new file.
+  WASI and Windows have no POSIX permission bits, so each result has the permissions of a new file.
+  On Windows the new file inherits its access list from the folder. A read-only target is refused.
 - `create_dir`, `delete_file` and `delete_dir` (an empty one) take a path, and
   `rename(ref DirectoryAccess, from: ref path.Path, to: ref path.Path)` moves a file or directory
   beneath the same one, over an existing file or empty directory. They act on a link
@@ -2597,8 +2598,7 @@ compilation inside a file.
 - `--target windows-msvc` on `check`, `ast`, `ir`, `effects` and `build --emit c` names a
   platform of the native target: the files read are those for native, and the import of
   a `core:` module whose runtime that platform lacks is **E208**, at the import in the program's own source; reached through other
-  `core:` modules, the message names them in order. Today this affects
-  `core:dir`. If the bundled module itself is the entry file, E208 and E209
+  `core:` modules, the message names them in order. If the bundled module itself is the entry file, E208 and E209
   point to its module declaration. Without a platform
   target, `--emit c` leaves platform checks to the C compiler.
 

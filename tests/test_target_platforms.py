@@ -1,5 +1,6 @@
 """Platforms of the native target: a host module is refused at its import (E208)."""
 from pathlib import Path
+from unittest.mock import patch
 import subprocess
 import sys
 import tempfile
@@ -42,11 +43,8 @@ class HostModuleTests(PlatformCase):
             self.assertTrue((ROOT / collection / f"{name}.crk").is_file(), module)
             self.assertTrue(set(supported) <= {"posix", *PLATFORMS}, module)
 
-    def test_core_dir_is_refused_at_its_import_for_windows_msvc(self):
-        with self.assertRaises(Fault) as caught: compile_path(self.source(USES_DIR), platform="windows-msvc")
-        self.assertEqual(caught.exception.diagnostic.code, "E208")
-        self.assertIn("core:dir is not available for target windows-msvc", str(caught.exception))
-        self.assertEqual((caught.exception.diagnostic.token.line, caught.exception.diagnostic.token.text), (1, "import"))
+    def test_core_dir_is_checked_for_windows_msvc(self):
+        self.assertEqual(self.codes(USES_DIR, platform="windows-msvc"), [])
 
     def test_core_dir_is_checked_as_before_without_a_platform(self):
         self.assertEqual(self.codes(USES_DIR), [])
@@ -58,7 +56,8 @@ class HostModuleTests(PlatformCase):
         loader.inline_sources[BUNDLED_CORE / "msvc_inner.crk"] = 'module core.msvc_inner\n\nimport "core:dir"\n'
         loader.inline_sources[BUNDLED_CORE / "msvc_outer.crk"] = 'module core.msvc_outer\n\nimport "core:msvc_inner"\n'
         path = self.source('import "core:text"\nimport "core:msvc_outer"\n\nfn main() {\n}\n')
-        with self.assertRaises(Fault) as caught: loader.load(path)
+        with patch.dict(HOST_MODULE_PLATFORMS, {"core:dir": ("posix",)}):
+            with self.assertRaises(Fault) as caught: loader.load(path)
         diagnostic = caught.exception.diagnostic
         self.assertEqual(diagnostic.code, "E208")
         self.assertEqual((diagnostic.token.file, diagnostic.token.line, diagnostic.token.text), (str(path), 2, "import"))
@@ -75,13 +74,9 @@ class HostModuleTests(PlatformCase):
 
 
 class CommandLineTests(PlatformCase):
-    def test_check_refuses_core_dir_for_windows_msvc_and_accepts_it_otherwise(self):
+    def test_check_accepts_core_dir_for_each_native_target(self):
         path = self.source(USES_DIR)
-        refused = crank("check", path, "--target", "windows-msvc")
-        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
-        self.assertIn("E208", refused.stdout + refused.stderr)
-        self.assertIn("core:dir is not available for target windows-msvc", refused.stdout + refused.stderr)
-        for arguments in ((), ("--target", "native")):
+        for arguments in ((), ("--target", "native"), ("--target", "windows-msvc")):
             accepted = crank("check", path, *arguments)
             self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
 
@@ -130,13 +125,13 @@ fn main(host: Host) -> process.Error!i32 {
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
 
     def test_emitted_c_is_checked_for_windows_msvc(self):
-        refused = crank("build", self.source(USES_DIR), "--emit", "c", "--target", "windows-msvc", "-o", self.root / "refused")
-        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
-        self.assertIn("E208", refused.stdout + refused.stderr)
-        self.assertFalse((self.root / "refused" / "module.c").exists())
-        written = crank("build", self.source(PLAIN), "--emit", "c", "--target", "windows-msvc", "-o", self.root / "written")
+        output = self.root / "written"
+        fixture = ROOT / "tests/fixtures/fs-kind.crk"
+        written = crank("build", fixture, "--emit", "c", "--target", "windows-msvc", "-o", output)
         self.assertEqual(written.returncode, 0, written.stdout + written.stderr)
-        self.assertIn("_MSC_VER", (self.root / "written" / "module.c").read_text())
+        source = (output / "module.c").read_text()
+        self.assertIn("NtCreateFile", source)
+        self.assertIn("FILE_OPEN_REPARSE_POINT", source)
 
     def test_a_build_for_windows_msvc_needs_emit_c(self):
         refused = crank("build", self.source(PLAIN), "--target", "windows-msvc", "-o", self.root / "out")

@@ -4134,7 +4134,10 @@ class CBackend(NativeBoundsFacts):
                     header += "\n" + self.runtime_text("c_task_file_group.h")
                 header += "\n#endif\n"
         if getattr(self, "uses_dirs", False):
-            header += "\n" + self.runtime_text("c_dir_runtime.h")
+            directories = self.runtime_text("c_dir_runtime.h")
+            windows_directories = self.runtime_text("c_process_windows_prelude.h")
+            windows_directories += "\n" + self.runtime_text("c_dir_windows.h")
+            header += "\n" + directories.replace('#include "c_dir_windows.h"', windows_directories)
         # Inspect emitted bodies so cached function emission retains the dependency.
         self.uses_random = any("uni_random_fill(" in body for body in bodies)
         if self.uses_random:

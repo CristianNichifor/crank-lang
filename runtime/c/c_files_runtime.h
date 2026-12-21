@@ -14,7 +14,7 @@
 #define UNI_FILE_INVALID_PATH (-10)
 #define UNI_FILE_NOT_EMPTY (-11)
 #define UNI_FILE_NOT_GRANTED (-12) /* --wasi alone */
-#define UNI_FILE_NO_SYNC (-13) /* --wasi alone: the host syncs no directory */
+#define UNI_FILE_NO_SYNC (-13) /* The host cannot sync a directory. */
 #ifdef __wasm__
 __attribute__((import_module("env"), import_name("path_open")))
 extern int uni_host_path_open(const uni_u8 *, uni_u32, int);
@@ -63,6 +63,29 @@ static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_
 #define UNI_OPEN_DIRECTORY UNI_OPEN_READ
 /* Declare kernel32 calls without introducing windows.h macros. */
 __declspec(dllimport) unsigned long __stdcall GetFileAttributesW(const wchar_t *);
+struct _SECURITY_ATTRIBUTES;
+__declspec(dllimport) void *__stdcall CreateFileW(const wchar_t *,unsigned long,unsigned long,
+    struct _SECURITY_ATTRIBUTES *,unsigned long,unsigned long,void *);
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+static int uni_win_file_failure(unsigned long cause) {
+    switch (cause) {
+    case 2: case 3: return UNI_FILE_NOT_FOUND; /* FILE_NOT_FOUND, PATH_NOT_FOUND */
+    case 5: case 19: case 32: return UNI_FILE_DENIED; /* ACCESS_DENIED, WRITE_PROTECT, SHARING_VIOLATION */
+    case 80: case 183: return UNI_FILE_EXISTS; /* FILE_EXISTS, ALREADY_EXISTS */
+    case 123: case 161: case 206: return UNI_FILE_INVALID_PATH; /* INVALID_NAME, BAD_PATHNAME, FILENAME_EXCED_RANGE */
+    case 145: return UNI_FILE_NOT_EMPTY; /* DIR_NOT_EMPTY */
+    case 267: return UNI_FILE_NOT_DIRECTORY; /* DIRECTORY */
+    case 1920: case 1921: return UNI_FILE_LINK; /* CANT_ACCESS_FILE, CANT_RESOLVE_FILENAME */
+    default: return UNI_FILE_FAILED;
+    }
+}
+static int uni_win_file_descriptor(void *handle, int flags) {
+    int file=_open_osfhandle((intptr_t)handle,flags|_O_BINARY|_O_NOINHERIT);
+    if (file<0) { CloseHandle(handle); return UNI_FILE_FAILED; }
+    return file;
+}
+
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned int,unsigned long,const char *,int,wchar_t *,int);
 static int uni_sys_open(const wchar_t *name, int flags) {
     int handle;
@@ -143,6 +166,25 @@ static int uni_path_open(const uni_u8 *path, uni_u64 length, int directory) {
     if (!count) { free(name); return UNI_FILE_INVALID_PATH; }
     for (int i=0;i<count;++i) if (!name[i]) { free(name); return UNI_FILE_INVALID_PATH; }
     name[count]=0;
+    if (directory) {
+        /* Open an arbitrary host path, following links. FILE_FLAG_BACKUP_SEMANTICS
+           allows directory handles. FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES. */
+        void *opened=CreateFileW(name,0xA1,3,NULL,3,0x02000000,NULL);
+        unsigned long cause=GetLastError();
+        if (opened==(void *)(intptr_t)-1) {
+            unsigned long attributes=GetFileAttributesW(name);
+            free(name);
+            return attributes!=0xffffffffUL && !(attributes&0x10UL)
+                ? UNI_FILE_NOT_DIRECTORY : uni_win_file_failure(cause);
+        }
+        free(name);
+        int descriptor=uni_win_file_descriptor(opened,_O_RDONLY);
+        if (descriptor<0) return descriptor;
+        struct _stat64 info;
+        if (_fstat64(descriptor,&info)) { _close(descriptor); return UNI_FILE_FAILED; }
+        if (!(info.st_mode&_S_IFDIR)) { _close(descriptor); return UNI_FILE_NOT_DIRECTORY; }
+        return descriptor;
+    }
 #else
     char *name=malloc(length+1);
     if (!name) return UNI_FILE_FAILED;
@@ -253,6 +295,11 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
    here because the Windows CRT invokes its invalid-parameter handler on it. */
 static int uni_file_close(uni_i32 file) { return file<0 || uni_sys_close(file)!=0; }
 static int uni_file_sync(uni_i32 file) {
+#ifdef _WIN32
+    if (file<0) return UNI_FILE_FAILED;
+    struct _stat64 info;
+    if (!_fstat64(file,&info) && (info.st_mode&_S_IFMT)==_S_IFDIR) return UNI_FILE_NO_SYNC;
+#endif
     int failed;
     do failed=uni_sys_sync(file); while (failed && errno==EINTR);
     return failed!=0;

@@ -78,6 +78,10 @@ when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
 the type. `file_read`, `file_read_at`, `file_write`, `file_sync`, `file_size`, `file_kind`, `file_truncate` and `file_close` take
 the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
+The Windows native runtime uses handle-relative NT lookups, rejects trailing
+dots and spaces in path components, and classifies reparse points as links.
+Directory sync returns -13. Renaming over an existing directory can fail on
+Windows even when it is empty.
 `file_kind` inspects the open descriptor without looking up its former name. It
 works on read-only and write-only handles, leaves the sequential position and
 contents alone, and fails for invalid or closed handles, including -1. Only a

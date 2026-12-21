@@ -15,7 +15,7 @@ TARGETS = ("native", "wasm")
 PLATFORMS = {"windows-msvc": "native"}
 # The core: modules that need more of the host than every platform's runtime has, each
 # with the platforms that have it. An unlisted module runs on every native platform.
-HOST_MODULE_PLATFORMS = {"core:dir": ("posix",)}
+HOST_MODULE_PLATFORMS = {}
 
 
 def require_platform_module(module_name, platform, token, through=()):
