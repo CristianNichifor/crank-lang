@@ -349,6 +349,44 @@ class NetworkGuestTests(unittest.TestCase):
     def test_duplex_transfer_and_file_write_finish_while_read_is_stalled(self):
         self.check_mixed_stream('parallel-duplex-io.crk', outgoing=b'hello')
 
+    @unittest.skipUnless(os.name == 'posix', 'select on anonymous pipes requires POSIX')
+    def test_duplex_read_yields_to_write_when_pool_startup_fails(self):
+        from contextlib import ExitStack
+        import select
+        from crank_lang.backends.c.backend import CBackend
+
+        runtime_text = CBackend.runtime_text
+
+        def without_workers(backend, name):
+            text = runtime_text(backend, name)
+            if name == 'c_runtime.h':
+                startup = 'if (!uni_pool.started) {'
+                self.assertIn(startup, text)
+                text = text.replace(startup, 'uni_pool.started = -1; ' + startup)
+            return text
+
+        source = run.ROOT / 'tests/support/parallel-duplex-steps.crk'
+        with ExitStack() as stack:
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            pipes = run.NetworkPipes(stack)
+            with patch.object(CBackend, 'runtime_text', without_workers):
+                argv = run.command(source, 'native', folder, pipes.handles, parallel_io_threads=2)
+            with subprocess.Popen(argv, cwd=folder, pass_fds=pipes.handles,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as guest:
+                pipes.reader.close()
+                pipes.writer.close()
+                try:
+                    # No input until the later spawn has sent its marker.
+                    self.assertTrue(select.select([pipes.from_guest], [], [], 5)[0])
+                    self.assertEqual(pipes.from_guest.read(5), b'hello')
+                    pipes.into_guest.write(b'A')
+                    out, err = guest.communicate(timeout=5)
+                    self.assertEqual(guest.returncode, 0, err)
+                    self.assertEqual(out.strip(), b'65')
+                finally:
+                    if guest.poll() is None:
+                        guest.kill()
+
     def check_mixed_stream(self, filename, outgoing=b''):
         source = run.ROOT / 'tests/support' / filename
         with tempfile.TemporaryDirectory() as tmp, listening() as (server, _, target, _):

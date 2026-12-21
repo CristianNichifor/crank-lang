@@ -1,0 +1,28 @@
+import "core:net"
+
+error Error { Network = "network", include task.Error }
+
+fn release(reader: net.Reader, writer: net.Writer) {
+    let whole = net.reunite(move reader, move writer)
+    net.discard(move whole)
+}
+
+fn main(host: Host) -> Error!void {
+    let executor = task.parallel(host)
+    let connection = net.take(move host) catch |why| { fail Error.Network }
+    let halves = net.split(move connection)
+    let net.Duplex { reader: input, writer: output } = move halves
+    mut reader = move input
+    mut writer = move output
+    defer release(move reader, move writer)
+    mut bytes = [1]u8 { 0 }
+    try task_scope tasks = task.scope(executor, task.Policy.join_all) {
+        let read_task = try spawn tasks, net.read_half(mut reader, mut bytes)
+        let write_task = try spawn tasks, net.write_half(mut writer, "hello")
+        let received = task.join(move read_task) catch 0
+        let sent = task.join(move write_task) catch 0
+        assert_equal(received, 1)
+        assert_equal(sent, 5)
+    }
+    print(bytes[0])
+}

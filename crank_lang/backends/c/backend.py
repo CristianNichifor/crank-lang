@@ -3248,7 +3248,11 @@ class CBackend(NativeBoundsFacts):
                 deadline, file_group = file_group, file_group.group
             elif file_group is None:
                 single = single_read(body, self)
-        group_context = (file_group, [], deadline) if file_group is not None else None
+        pipe_steps = ()
+        if file_group is not None and self.parallel_io:
+            from crank_lang.semantics.task_io import io_operation, native_pipe_steps
+            pipe_steps = native_pipe_steps(io_operation(spawn, self.ir) for spawn in file_group[1:])
+        group_context = (file_group, [], deadline, pipe_steps) if file_group is not None else None
         for i, n in enumerate(body):
             key = self.scalar_element_store(n)
             self.repeated_indexes = frozenset({key[2]}) if key is not None and key[:2] == previous_store else frozenset()
@@ -3296,7 +3300,7 @@ class CBackend(NativeBoundsFacts):
         counters = ["uni_live_allocations", *(["uni_native_provider_runtime.live_allocations"] if self.provider_enabled else [])]
         return " + ".join(map(self.counter_value, counters))
 
-    def task_spawn(self, n, file_executor=None, deadline=None):
+    def task_spawn(self, n, file_executor=None, deadline=None, *, pipe_steps=()):
         """A spawn a threaded native build (UNI_THREADS) submits to the pool; elsewhere a direct call.
 
         An ordinary pooled callee makes no observable effect (semantics/drop_calls.why_on_caller): it may
@@ -3338,7 +3342,7 @@ class CBackend(NativeBoundsFacts):
         suspending = False
         if file_executor is not None and self.parallel_io:
             from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, io_operation
-            suspending = io_operation(n, self.ir) in NETWORK_GRANT_SUSPENDING
+            suspending = io_operation(n, self.ir) in (pipe_steps or NETWORK_GRANT_SUSPENDING)
         if suspending:
             fields += " uni_grant_pause pause;"
             invoke = ("uni_grant_pause *previous = uni_grant_active; "
@@ -3429,7 +3433,7 @@ class CBackend(NativeBoundsFacts):
             from crank_lang.backends.c.task_file_single import deadline_group
         return native_file_read_groups(fn.children, self.ir, deadline_group=deadline_group)
 
-    def task_file_wait(self, frames, spawns, deadline=None):
+    def task_file_wait(self, frames, spawns, deadline=None, *, pipe_steps=()):
         """Finish all operations and publish every result before the first implicit join."""
         self.line("#if UNI_TASK_FILE_PAIR_ENABLED")
         count = len(frames)
@@ -3451,8 +3455,9 @@ class CBackend(NativeBoundsFacts):
         if self.parallel_io:
             from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, io_operation
             operations = [io_operation(spawn, self.ir) for spawn in spawns]
-            if any(operation in NETWORK_GRANT_SUSPENDING for operation in operations):
-                grant_pauses = [f"&{frame}.pause" if operation in NETWORK_GRANT_SUSPENDING else "0"
+            resumable = pipe_steps or NETWORK_GRANT_SUSPENDING
+            if any(operation in resumable for operation in operations):
+                grant_pauses = [f"&{frame}.pause" if operation in resumable else "0"
                                 for (frame, _, _), operation in zip(frames, operations, strict=True)]
             network_mask = sum(1 << i for i, operation in enumerate(operations)
                                if operation.startswith("net.") and operation not in NETWORK_GRANT_STEPS)
@@ -3496,7 +3501,10 @@ class CBackend(NativeBoundsFacts):
             descriptors = f"(int[]){{{', '.join(files)}}}" if files else "0"
             if grant_pauses:
                 pauses = ", ".join(grant_pauses)
-                self.line(f"uni_task_grant_group({group}, (uni_grant_pause *[]){{{pauses}}}, {count}, {executor});")
+                if files:
+                    executor = f"({executor} && uni_task_files_distinct({descriptors}, {len(files)}))"
+                wait = "uni_net_pipe_wait" if pipe_steps else "uni_net_grant_wait"
+                self.line(f"uni_task_grant_group({group}, (uni_grant_pause *[]){{{pauses}}}, {count}, {executor}, {wait});")
             elif not network_mask:
                 self.line(f"uni_task_file_group({group}, {descriptors}, {count}, {executor});")
             else:
@@ -3540,11 +3548,12 @@ class CBackend(NativeBoundsFacts):
 
     def emit_statement(self, n, file_group=None, previous=None):
         if file_group is not None:
-            group, frames, deadline = file_group
+            group, frames, deadline, pipe_steps = file_group
             if any(n is spawn for spawn in group[1:]):
-                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value], deadline=deadline))
+                frames.append(self.task_spawn(n, file_executor=self.env[group[0].value], deadline=deadline,
+                                              pipe_steps=pipe_steps))
                 if n is group[-1]:
-                    self.task_file_wait(frames, group[1:], deadline)
+                    self.task_file_wait(frames, group[1:], deadline, pipe_steps=pipe_steps)
                 return
         k = n.kind
         waited = n.attrs.get("task_wait", ())

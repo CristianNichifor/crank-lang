@@ -414,14 +414,22 @@ Pass a literal or a named byte slice for a write. The spawns must precede
 the scope's joins. An explicit join can handle a network error where the
 containing function uses a different error enum.
 
-The caller handles the first stream transfer. Workers pick up file and
-compute work before the other direction of a split connection. A native group
-can contain one whole-connection transfer or one transfer per split direction.
-The group retains every
-loan until all tasks finish and publishes the results in spawn order.
-A disabled executor, failed file guard or unavailable pool selects
-source-order execution on the caller. A protocol used with these guards
-must be able to progress in source order or use bounded waits.
+A native group can contain one whole-connection transfer or one transfer
+per split direction. If all network calls are single reads or writes,
+the runtime attempts each transfer without blocking. When a pipe would
+block, the frame keeps its loans while other tasks run. The coordinator
+polls the private pipe ends on POSIX. On Windows it sleeps for up to
+10 ms before retrying the pipe probes. The caller can run these rounds
+alone if pool startup fails. A short transfer completes its frame, so
+retries never duplicate bytes. See the [duplex example](../../tests/support/parallel-duplex-steps.crk).
+
+In groups containing exact transfers the caller handles the first stream
+transfer and workers pick up file and compute work before a second transfer.
+If pool startup fails those groups run in source order. Every group retains
+its loans until all tasks finish and publishes results in spawn order.
+A disabled executor or failed file guard always selects source-order
+execution on the caller. Protocols must allow that fallback or use bounded
+waits.
 
 Run the [mixed example](../../tests/support/parallel-mixed-io.crk)
 through `crank-stream` with `--backend native --network --parallel-io

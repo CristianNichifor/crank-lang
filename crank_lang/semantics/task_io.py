@@ -415,6 +415,12 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     return group
 
 
+def native_pipe_steps(operations):
+    """The ordinary relay may retry single calls, never an exact transfer's prefix."""
+    network = {op for op in operations if op.startswith("net.")}
+    return network if network <= _NETWORK_SINGLE else set()
+
+
 def native_io_groups(body, ir, *, windows_files=False):
     return placed_file_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files))
 

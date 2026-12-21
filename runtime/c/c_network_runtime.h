@@ -115,6 +115,9 @@ static int uni_net_transfer_until(int fd, uni_u8 *into, const uni_u8 *from,
         if (n >= 0) { result = n; break; }
         if (errno == EINTR) continue;
         if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+#if defined(UNI_NET_SUSPEND) && UNI_THREADS
+        if (uni_grant_active) { result = -2; break; }
+#endif
         remaining = deadline - uni_monotonic_ns();
         if (remaining <= 0) { result = -2; break; }
         uni_i64 ms = (remaining + 999999) / 1000000;
@@ -135,6 +138,44 @@ static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_
     if (cancel < 5 || !(cancel & 1)) return uni_net_write(data, len);
     return uni_net_transfer_until(uni_net_output, 0, data, len, cancel / 2 - 2);
 }
+#endif
+
+#if defined(UNI_NET_SUSPEND) && UNI_THREADS
+/* Only a direct single-transfer frame sets uni_grant_active here. The
+   ordinary entry points below still block outside those frames. A parked
+   return is private to the frame and overwritten before any join. */
+static __attribute__((unused)) int uni_net_step_read(uni_u8 *data, uni_u64 len) {
+    if (!uni_grant_active || !len) return uni_net_read(data, len);
+    if (uni_grant_active->mask == -2) return -1;
+    int n = uni_net_read_cancel(data, len, 0x7fffffffffffffffLL);
+    if (n == -2) *uni_grant_active = (uni_grant_pause){1, 10};
+    return n;
+}
+static __attribute__((unused)) int uni_net_step_write(const uni_u8 *data, uni_u64 len) {
+    if (!uni_grant_active || !len) return uni_net_write(data, len);
+    if (uni_grant_active->mask == -2) return -1;
+    int n = uni_net_write_cancel(data, len, 0x7fffffffffffffffLL);
+    if (n == -2) *uni_grant_active = (uni_grant_pause){2, 10};
+    return n;
+}
+static __attribute__((unused)) int uni_net_pipe_wait(int interests, int timeout_ms) {
+#ifdef _WIN32
+    /* Synchronous pipes cannot join a socket poll set. Retry PeekNamedPipe
+       or PIPE_NOWAIT after one bounded sleep on the coordinator. */
+    (void)interests;
+    uni_sleep_ns((uni_i64)timeout_ms * 1000000);
+    return 0;
+#else
+    struct pollfd waits[2];
+    unsigned count = 0;
+    if (interests & 1) waits[count++] = (struct pollfd){uni_net_input, POLLIN, 0};
+    if (interests & 2) waits[count++] = (struct pollfd){uni_net_output, POLLOUT, 0};
+    int ready = poll(waits, count, timeout_ms);
+    return ready < 0 && errno == EINTR ? 0 : ready;
+#endif
+}
+#define uni_net_read uni_net_step_read
+#define uni_net_write uni_net_step_write
 #endif
 
 static __attribute__((unused)) int uni_net_close(int handle) {

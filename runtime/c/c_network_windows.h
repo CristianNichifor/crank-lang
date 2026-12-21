@@ -11,6 +11,9 @@ __declspec(dllimport) int __stdcall WriteFile(void *, const void *, unsigned lon
 __declspec(dllimport) unsigned long __stdcall GetLastError(void);
 
 static int uni_net_win_wait(uni_i64 deadline) {
+#if defined(UNI_NET_SUSPEND) && UNI_THREADS
+    if (uni_grant_active) return 0; /* The coordinator owns this wait. */
+#endif
     uni_i64 left = deadline - uni_monotonic_ns();
     if (left <= 0) return 0;
     uni_sleep_ns(left < 8000000 ? left : 8000000);
