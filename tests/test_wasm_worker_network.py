@@ -53,6 +53,12 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                             host.kill()
 
     def test_write_half_progresses_while_read_half_waits(self):
+        self.check_duplex_recovery(deadline=True)
+
+    def test_cancelled_worker_reports_prefix_and_resumes(self):
+        self.check_duplex_recovery(deadline=False)
+
+    def check_duplex_recovery(self, *, deadline):
         for backend in BACKENDS:
             with self.subTest(backend=backend), ExitStack() as stack:
                 server, peer = bound(stack)
@@ -64,9 +70,12 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                     try:
                         with server.accept()[0] as client:
                             client.settimeout(15)
-                            client.sendall(b'd')
+                            # In cancellation mode, have the prefix queued
+                            # when the worker enters the interruptible read.
+                            client.sendall(b'd' if deadline else b'cab')
                             self.assertEqual(receive(client, 5), b'ready')
-                            client.sendall(b'ab')
+                            if deadline:
+                                client.sendall(b'ab')
                             self.assertEqual(receive(client, 2), b'ab')
                             client.sendall(b'cd')
                             client.shutdown(socket.SHUT_WR)
