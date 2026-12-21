@@ -40,7 +40,10 @@ Use `./crank check FILE.crk --check-items` or
 `./crank build FILE.crk --check-items` to validate attachment, links and
 constant mentions in the entry file and its selected user imports. These
 checks read current documentation even when a cached result can be reused.
-The flags are opt-in. Plain builds do not run documentation examples.
+When a name has one close, visible spelling, CLI and editor diagnostics
+suggest the same replacement. Machine-readable diagnostics include it as
+`replacement`. The flags are opt-in. Plain builds do not run documentation
+examples.
 
 Use `./crank doc FILE.crk --json` to inspect one file without executing it.
 The report includes the items, resolved mentions, diagnostic spans and

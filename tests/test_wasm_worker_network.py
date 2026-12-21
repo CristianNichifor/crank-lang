@@ -20,9 +20,9 @@ NODE = shutil.which('node')
 BACKENDS = ('wasm', 'direct-wasm') if shutil.which('clang') and shutil.which('wasm-ld') else ('direct-wasm',)
 
 
-def command(backend, peer, *grants, source=SOURCE):
+def command(backend, peer, *grants, source=SOURCE, workers=2):
     return [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
-            '--workers', '2', '--connect', peer, '--peer', peer, '--timeout', '15', *grants]
+            '--workers', str(workers), '--connect', peer, '--peer', peer, '--timeout', '15', *grants]
 
 
 @contextmanager
@@ -71,8 +71,9 @@ class WasmWorkerNetworkTests(unittest.TestCase):
 
     def test_file_read_rendezvous_while_network_read_is_stalled(self):
         for backend in BACKENDS:
-            for parallel in (True, False):
-                with self.subTest(backend=backend, parallel=parallel), ExitStack() as stack:
+            for mode in (b'p', b's', b'c'):
+                parallel = mode != b's'
+                with self.subTest(backend=backend, mode=mode), ExitStack() as stack:
                     folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                     (folder / 'payload').write_bytes(b'f')
                     trace = folder / 'transfers'
@@ -89,7 +90,9 @@ const [prefixEnd, suffixEnd, blocked] = Buffer.from('bdw');
 const pause = new Int32Array(new SharedArrayBuffer(4));
 let announcedWait = false;
 function announceWait() {
-    if (!announcedWait && fs.readFileSync('transfers').includes(prefixEnd)) {
+    if (announcedWait) return;
+    const events = fs.readFileSync('transfers');
+    if (events.includes(prefixEnd) && !events.includes(blocked)) {
         announcedWait = true;
         fs.appendFileSync('transfers', 'w');
     }
@@ -135,12 +138,13 @@ syncBuiltinESMExports();
                     server, peer = bound(stack)
                     server.listen(1)
                     server.settimeout(35)
-                    cmd = command(backend, peer, '--network', '--read-file', 'payload',
-                                  source=SOURCE.with_name('wasm-worker-network-overlap.crk'))
+                    cmd = command(backend, peer, '--network', '--clock', '--read-file', 'payload',
+                                  source=SOURCE.with_name('wasm-worker-network-overlap.crk'),
+                                  workers=1 if mode == b'c' else 2)
                     with worker_host(cmd, cwd=folder, env=env) as host:
                         with server.accept()[0] as client:
                             client.settimeout(15)
-                            client.sendall(b'pab' if parallel else b'sab')
+                            client.sendall(mode + b'ab')
                             # Release the suffix only after the receive has
                             # blocked. In parallel mode also wait for the file.
                             expected = b'bwf' if parallel else b'bw'
@@ -149,8 +153,13 @@ syncBuiltinESMExports();
                                 if host.poll() is not None or time.monotonic() >= end:
                                     self.fail(f'worker transfer rendezvous stalled: {events!r}')
                                 time.sleep(0.01)
+                            if mode == b'c':
+                                # No suffix until the guest has joined the cancelled
+                                # task and reported its exact transferred prefix.
+                                self.assertEqual(receive(client, 2), b'ab')
                             client.sendall(b'cd')
                             self.assertEqual(receive(client, 5), b'abcdf')
+                            self.assertEqual(client.recv(1), b'')
                         out, err = host.communicate(timeout=15)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
                     order = trace.read_bytes()

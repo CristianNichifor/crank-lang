@@ -220,14 +220,17 @@ def report_warnings(checker, source, name):
     for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
 
 def item_doc_message(fault):
-    return "{file}:{line}:{column}: error[{code}]: {message}".format(**fault)
+    from crank_lang.tooling.item_docs import diagnostic_text
+    return diagnostic_text(fault)
 
 
 def project_item_doc_diagnostics(entry, sources, *, target=None, platform=None):
     """Check user modules selected by this compilation, without running examples."""
+    from crank_lang.frontend.modules import ParseCache
     from crank_lang.frontend.target_files import file_target
     from crank_lang.tooling.item_docs import check
 
+    parse_cache = ParseCache()
     entry = Path(entry).resolve()
     target = target or file_target(entry)
     bundled = (ROOT / "base", ROOT / "core")
@@ -238,7 +241,7 @@ def project_item_doc_diagnostics(entry, sources, *, target=None, platform=None):
         if not any(path.is_relative_to(collection) for collection in bundled):
             paths.add(path)
     return [fault for path in sorted(paths)
-            for fault in check(path, target=target, platform=platform, collect_examples=False)[1]]
+            for fault in check(path, target=target, platform=platform, collect_examples=False, parse_cache=parse_cache)[1]]
 
 
 def attach_item_doc_diagnostics(result, faults):
@@ -819,8 +822,8 @@ def run_command(folders):
             from crank_lang.tooling.source_formatter import format_file
             return max(format_file(f, check=args.check, skip_invalid=args.skip_invalid) for f in args.files)
         if args.command == "verify":
-            if args.phase == "docs" and (not args.checked_docs or args.parallel):
-                raise ValueError("--phase docs requires --checked-docs and a serial invocation")
+            if args.phase == "docs" and not args.checked_docs:
+                raise ValueError("--phase docs requires --checked-docs")
             if args.checked_docs and (args.shard_index is not None or args.shard_count is not None):
                 raise ValueError("--checked-docs is collected by the coordinator and cannot be sharded explicitly")
             docs = {"checked_docs": args.checked_docs, "doc_evaluate": evaluate} if args.checked_docs else {}

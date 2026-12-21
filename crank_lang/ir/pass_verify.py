@@ -104,14 +104,20 @@ def structural(ir, stage):
             name = error.node.value or "<module>"
         reason = error.diagnostic.message.removeprefix("Compiler IR invariant: ")
         failure(stage, name, error.node, reason)
+    if enabled() and ir.binding_info:
+        from crank_lang.ir.origin_verify import OriginEvidence
+
+        OriginEvidence(ir, stage, verify_drops=True)
 
 
 class CleanupEvidence:
     """Compare the planned last-use actions with what the pass actually inserts."""
 
     def __init__(self, ir):
+        from crank_lang.ir.origin_verify import OriginEvidence
         from crank_lang.semantics.liveness import live_block
 
+        self.origins = OriginEvidence(ir, "drop insertion origin replay")
         self.before = {}
         self.retained = {}
         self.planned = {}
@@ -152,7 +158,7 @@ class CleanupEvidence:
                 obligation = self.retained.get(id(node))
                 if obligation is None:
                     failure(stage, name, node, "automatic cleanup lacks liveness evidence")
-                live = effective_live(ir, obligation)
+                live = effective_live(ir, obligation) | self.origins.retained(node, obligation)
                 for binding in actions:
                     if binding in live:
                         label = ir.binding_info[binding]["name"]

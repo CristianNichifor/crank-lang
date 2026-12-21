@@ -2758,6 +2758,26 @@ x86-64 and AArch64, so a shell shows 132), and a Wasm module traps with `unreach
 which its host turns into a status. A status of 1 alone therefore does not tell a trap
 from a returned error; the report on stderr does.
 
+### Fixed array indexes after signed guards
+
+A compiled fixed-array access `a[i as usize]` may omit its element bounds
+check when ordinary signed comparisons establish both inclusive endpoints for
+the same plain binding `i`. For example, after
+`if i < 0 or i >= 4 { return }`, the remaining path establishes
+`0 <= i <= 3`. Both endpoints must hold on the path to the access, and the
+whole interval must fit between zero and `a.len - 1`. The conversion of
+every value in that interval to `usize` preserves its value.
+
+Only comparisons against representable integer literals of the original
+signed type supply these endpoints. Negation and short circuiting only
+establish comparisons forced by the path actually evaluated. Assignment and
+any operation that can change the binding invalidate its endpoints.
+A binding whose address may be taken cannot supply this proof, and a guard
+for another binding supplies no endpoint. The access must use the original
+binding through the ordinary `as usize` conversion. Arithmetic, calls and
+other casts do not qualify. Guard and conversion evaluation keep their normal
+order and trap behavior.
+
 ### Trap reports
 
 A hosted build without `--release` names a failed check before it traps, on every

@@ -256,14 +256,28 @@ class NativeBoundsFacts:
 
     def proven_array_index(self, index, size):
         """True when `index` is below a fixed array's `size` (see bounds_facts.array_index_proven)."""
-        return (facts_rules.array_index_proven(self.proven, index, size, getattr(self, "address_taken", ()))
-                or (self.no_trap and proven_no_trap_index(index, size)))
+        address_taken = getattr(self, "address_taken", ())
+        if facts_rules.array_index_proven(self.proven, index, size, address_taken):
+            if self.bounds_audit_function is not None:
+                bounds_audit.array(self.bounds_audit_function, index, size, self.proven, address_taken)
+            return True
+        if self.no_trap and proven_no_trap_index(index, size):
+            if self.bounds_audit_function is not None:
+                bounds_audit.no_trap_index(self.bounds_audit_function, index, size)
+            return True
+        return False
 
     def proven_slice_offset(self, base, index):
         """Keep the original expression for masked and strided slice offsets."""
         view = base.attrs.get("binding") if base.kind == "name" else None
-        return (view in self.stable_views
-                and proven_no_trap_index(index, facts_rules.minimum_view_length(self.proven, view)))
+        if view not in self.stable_views:
+            return False
+        length = facts_rules.minimum_view_length(self.proven, view)
+        if not proven_no_trap_index(index, length):
+            return False
+        if self.bounds_audit_function is not None:
+            bounds_audit.no_trap_index(self.bounds_audit_function, index, length, facts=self.proven, view=view)
+        return True
 
     def element_from_facts(self, view, index):
         proposal = facts_rules.view_index_proven(self.proven, view, index)

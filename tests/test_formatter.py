@@ -35,6 +35,10 @@ def _meaning(source):
 
 
 class FormatterTests(unittest.TestCase):
+    def test_mixed_newlines_keep_code_outside_comments(self):
+        src = "// ordinary\r/// [main]\r\nfn main(){}\n"
+        self.assertEqual(format_source(src), "// ordinary\n/// [main]\nfn main() {}\n")
+
     def test_plan_example(self):
         self.assertEqual(format_source("fn add(a:i32,b:i32)->i32{\n  return a+b   // sum\n}\n\n\n\nfn main() {\nprint(add(1,2))   \n}"),
                          "fn add(a: i32, b: i32) -> i32 {\n    return a + b // sum\n}\n\nfn main() {\n    print(add(1, 2))\n}\n")

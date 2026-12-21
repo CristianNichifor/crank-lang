@@ -101,6 +101,14 @@ def _gap(prev, cur, had_space, binary=frozenset(), prefix=frozenset(), ranges=fr
 
 def format_source(source):
     """Return the formatted text, or None when the source does not lex or parse."""
+    # The lexer otherwise includes the CR in comment tokens, making editor
+    # edits mix CRLF on comment lines with LF on code lines.
+    newline = "\n"
+    if "\r" in source:
+        if source.count("\r") == source.count("\r\n") == source.count("\n"):
+            newline = "\r\n"
+        # Match the module loader's universal newlines, including lone CR.
+        source = source.replace("\r\n", "\n").replace("\r", "\n")
     tokens, diagnostics = lex(source)
     if diagnostics: return None
     if any("\n" in t.text for t in tokens if t.kind != "nl"): return None
@@ -131,7 +139,7 @@ def format_source(source):
             elif t.text in CLOSERS: depth = max(depth - 1, 0)
             prev = t
         out.append("".join(parts))
-    return "\n".join(out) + "\n" if out else ""
+    return newline.join(out) + newline if out else ""
 
 
 def format_file(path, *, check=False, skip_invalid=False):
@@ -144,7 +152,7 @@ def format_file(path, *, check=False, skip_invalid=False):
     from pathlib import Path
     from crank_lang.frontend.frontend import compile_source
     p = Path(path)
-    source = p.read_text(encoding="utf-8")
+    source = p.read_bytes().decode("utf-8")
     formatted = format_source(source)
     if formatted is None:
         if skip_invalid: return 0
@@ -156,7 +164,7 @@ def format_file(path, *, check=False, skip_invalid=False):
     if check:
         print(f"{path}: needs formatting", file=sys.stderr)
         return 1
-    p.write_text(formatted, encoding="utf-8")
+    p.write_bytes(formatted.encode("utf-8"))
     return 0
 
 

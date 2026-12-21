@@ -646,6 +646,8 @@ class Server:
         start = lines.starts[issue["line"] - 1] + issue["column"] - 1
         item = {"range": self._range(lines, start, start + issue["length"]),
                 "severity": 1, "code": issue["code"], "source": "crank", "message": issue["message"]}
+        if issue.get("hint"):
+            item["message"] += f"\nhelp: {issue['hint']}"
         if "replacement" in issue:
             item["data"] = {"replacement": issue["replacement"]}
         return item

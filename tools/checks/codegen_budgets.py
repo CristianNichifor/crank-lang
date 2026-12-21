@@ -8,6 +8,7 @@ import sys
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.direct_wasm.wasm_binary import VALTYPE
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from tools.profiling.wasm_instruction_profile import Reader, _imports, sections
@@ -53,7 +54,11 @@ def parse_budgets(source):
         if key in seen:
             raise BudgetError(f"line {line}: duplicate budget for {backend} {function} {metric}")
         seen.add(key)
-        budgets.append(Budget(line, backend, function, metric, comparison, int(limit)))
+        try:
+            value = int(limit)
+        except ValueError as error:
+            raise BudgetError(f"line {line}: invalid codegen limit") from error
+        budgets.append(Budget(line, backend, function, metric, comparison, value))
     if not budgets:
         raise BudgetError("fixture has no codegen budgets")
     return budgets
@@ -101,19 +106,36 @@ class NativeBounds(CBackend):
 
 def declared_locals(binary):
     """Read final code-section declarations. Parameters live in type entries."""
-    module = dict(sections(binary))
+    module = {}
+    for kind, payload in sections(binary):
+        if kind in (2, 3, 10):
+            if kind in module:
+                raise BudgetError(f"duplicate Direct Wasm section {kind}")
+            module[kind] = payload
     if 10 not in module:
         raise BudgetError("Direct Wasm module lacks a code section")
     imported, _ = _imports(module.get(2, b"\x00"))
+    functions = Reader(module.get(3, b"\x00"))
+    defined = functions.leb()
+    for _ in range(defined):
+        functions.leb()  # type index
     code = Reader(module[10])
+    if functions.position != functions.end or code.leb() != defined:
+        raise BudgetError("Direct Wasm functions and code bodies disagree")
     counts = {}
-    for index in range(code.leb()):
+    for index in range(defined):
         body = Reader(code.take(code.leb()))
         count = 0
         for _ in range(body.leb()):
             count += body.leb()
-            body.byte()
+            local_type = body.take(1)
+            if local_type not in VALTYPE.values() and local_type != b"\x7b":  # v128
+                raise BudgetError("unsupported Direct Wasm local type")
+        if body.position == body.end or body.data[-1] != 0x0b:
+            raise BudgetError("incomplete Direct Wasm function body")
         counts[len(imported) + index] = count
+    if code.position != code.end:
+        raise BudgetError("trailing bytes in Direct Wasm code section")
     return counts
 
 

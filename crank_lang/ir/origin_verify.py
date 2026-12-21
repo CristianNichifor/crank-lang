@@ -1,0 +1,273 @@
+"""A read-only lower bound on local storage origins and outstanding task loans.
+
+The producer handles mutable redirection, aggregate results and disjoint places.
+This replay checks independently derivable roots at lifetime boundaries.
+"""
+from collections import defaultdict, deque
+from copy import deepcopy
+
+from crank_lang.frontend.frontend import borrowed_type, expression_children
+from crank_lang.frontend.task_forms import FLAG
+from crank_lang.ir.pass_verify import failure, nodes
+
+
+def _place(node):
+    while node.kind in {"member", "index", "slice", "enum_borrow", "deref"} or (
+            node.kind == "prefix" and node.value in {"ref", "mut", "move"}):
+        node = node.children[0]
+    return node.attrs.get("binding") if node.kind == "name" else None
+
+
+class OriginEvidence:
+    def __init__(self, ir, stage, *, verify_drops=False):
+        self.ir, self.stage = ir, stage
+        self.backing = {}
+        self.view_origins = {}
+        self.aliases = set()
+        self.loans_after = {}
+        self.returned = {}
+        self.replay_slice_results()
+        for name, function in ir.functions.items():
+            if name in ir.imported:
+                continue
+            self.name = name
+            self.parameters = {param.attrs["binding"]: param for param in function.attrs["params"]}
+            self.handles = set()
+            self.block(function.children, {})
+            if verify_drops:
+                self.check_drops(function)
+
+    def replay_slice_results(self):
+        """Infer immutable slice lenders from concrete bodies, including recursive calls.
+
+        Parameter positions are the only facts propagated between functions.
+        Each new position revisits its callers, independent of declaration order.
+        Never seed the replay from the summary being checked.
+        """
+        callers = defaultdict(set)
+        bodies = {}
+        for name, fn in self.ir.functions.items():
+            if name in self.ir.imported or fn.attrs["return"].name != "slice":
+                continue
+            self.returned[name] = set()
+            bodies[name] = []
+            for node in nodes(fn.children):
+                if node.kind == "call" and not node.attrs.get("indirect"):
+                    callers[self.ir.call_parts(node)[0]].add(name)
+                elif node.kind in {"bind", "return"} and node.children:
+                    bodies[name].append(node)
+
+        work = deque(bodies)
+        queued = set(work)
+        while work:
+            name = work.popleft()
+            self.name = name
+            queued.remove(name)
+            fn = self.ir.functions[name]
+            params = fn.attrs["params"]
+            self.parameters = {param.attrs["binding"]: param for param in params}
+            positions = {param.attrs["binding"]: i for i, param in enumerate(params)
+                         if param.attrs["type"].name == "slice" and not param.attrs.get("mutable")}
+            roots = set()
+            for node in bodies[name]:
+                if node.kind == "return":
+                    roots.update(self.view_roots(node.children[0]))
+                elif (node.attrs["resolved"].name == "slice" and not node.attrs.get("mutable")
+                      and not node.attrs.get("borrow_alias") and not node.attrs.get("alias_mutable")):
+                    self.view_origins[node.attrs["binding"]] = self.view_roots(node.children[0])
+            self.view_origins.clear()
+            added = {positions[root] for root in roots if root in positions} - self.returned[name]
+            if not added:
+                continue
+            if not added.issubset(fn.attrs.get("return_origins", ())):
+                failure(self.stage, name, fn, "slice result omits a backing parameter")
+            self.returned[name].update(added)
+            for caller in sorted(callers[name] - queued):
+                work.append(caller)
+                queued.add(caller)
+
+    def check_drops(self, function):
+        from crank_lang.semantics.liveness import live_block
+
+        original = list(nodes(function.children))
+        if not any(node.kind == "drop" for node in original):
+            return
+        copied = deepcopy(function.children)
+        live_block(copied)
+        for actual, replayed in zip(original, nodes(copied), strict=True):
+            if actual.kind == "drop" and actual.attrs.get("binding") in self.retained(
+                    actual, replayed.attrs.get("live_after", ())):
+                failure(self.stage, self.name, actual, f"cleanup would destroy live backing storage {actual.value!r}")
+
+
+    def verify_roots(self, node, roots, advertised, description):
+        missing = roots - set(advertised)
+        if missing:
+            labels = ", ".join(sorted(repr(self.ir.binding_info[root]["name"]) for root in missing))
+            failure(self.stage, self.name, node, f"{description} omits backing storage {labels}")
+
+    def view_roots(self, expression):
+        kind = expression.kind
+        if kind == "name":
+            identity = expression.attrs.get("binding")
+            if identity is None:
+                return set()
+            if identity in self.view_origins:
+                return self.view_origins[identity]
+            if identity in self.aliases:
+                return set()
+            param = self.parameters.get(identity)
+            # A mutable slice parameter may have been redirected since entry.
+            if param is not None and not param.attrs.get("mutable"):
+                return {identity}
+            ty = expression.attrs.get("resolved")
+            if ty is not None and ty.name in {"array", "buffer"}:
+                return {identity}
+        elif kind == "slice":
+            base = expression.children[0]
+            ty = base.attrs.get("resolved")
+            if ty is not None and ty.name in {"array", "buffer", "slice"}:
+                return self.view_roots(base)
+        elif kind == "prefix" and expression.value in {"ref", "mut", "move", "try"}:
+            return self.view_roots(expression.children[0])
+        elif kind == "call" and not expression.attrs.get("indirect"):
+            callee, args = self.ir.call_parts(expression)
+            if callee in self.returned:
+                roots = set()
+                for index in self.returned[callee]:
+                    if index >= len(args):
+                        failure(self.stage, self.name, expression, "slice result has no backing operand")
+                    roots.update(self.view_roots(args[index]))
+                return roots
+            if callee in {"view", "arena_from_slice", "allocator_of"} and args:
+                ty = args[0].attrs.get("resolved")
+                if callee != "view" or ty is None or ty.name != "str":
+                    return self.view_roots(args[0])
+        return set()
+
+    def bind(self, node, pending):
+        identity = node.attrs["binding"]
+        value = node.children[0]
+        if "task_spawn" in value.attrs:
+            callee, arguments = self.ir.call_parts(value)
+            function = self.ir.functions.get(callee)
+            if function is None:
+                return
+            parameters = function.attrs["params"]
+            if len(parameters) != len(arguments):
+                failure(self.stage, self.name, value, f"task {node.value!r} has the wrong number of operands")
+            held = set()
+            for parameter, argument in zip(parameters, arguments):
+                if parameter.value.startswith(FLAG):
+                    continue
+                ty = parameter.attrs["type"]
+                by_address = (parameter.attrs["mutable"] or parameter.attrs.get("readonly")
+                              or parameter.attrs.get("ref_capture") or borrowed_type(ty))
+                if by_address:
+                    owner = _place(argument)
+                    if owner is not None:
+                        held.add(owner)
+                if ty.name == "slice" or by_address:
+                    held.update(self.view_roots(argument))
+            self.verify_roots(value, held, value.attrs.get("task_holds", ()), f"task {node.value!r} loan")
+            self.verify_roots(node, held, self.ir.binding_info[identity].get("origins", ()),
+                              f"task handle {node.value!r} origin")
+            self.handles.add(identity)
+            pending[identity] = self.closure(held)
+            return
+        ty = node.attrs["resolved"]
+        alias = node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable")
+        if alias:
+            self.aliases.add(identity)
+            # This is a loan of the place itself, regardless of what a field
+            # stored there might also borrow.
+            owner = _place(value)
+            roots = {owner} if owner is not None else set()
+        elif ty.name in {"slice", "Arena", "Allocator"} or borrowed_type(ty):
+            roots = self.view_roots(value)
+        else:
+            return
+        if roots:
+            self.verify_roots(node, roots, self.ir.binding_info[identity].get("origins", ()),
+                              f"binding {node.value!r} origin")
+            # Mutable descriptors may change their backing after this bind.
+            if alias or not node.attrs.get("mutable"):
+                self.backing[identity] = roots
+            if not alias and not node.attrs.get("mutable") and (ty.name == "slice" or borrowed_type(ty)):
+                self.view_origins[identity] = roots
+
+    def expression(self, node, pending):
+        if node.kind == "binary" and node.value in {"and", "or", "catch"}:
+            left, right = node.children
+            self.expression(left, pending)
+            # The right operand may run, but cannot end an obligation on
+            # the path that skips it.
+            self.expression(right, pending.copy())
+            return
+        for child in expression_children(node):
+            self.expression(child, pending)
+        if node.kind == "prefix" and node.value == "move" and node.children[0].kind == "name":
+            operand = node.children[0]
+            identity = operand.attrs.get("binding")
+            if identity in self.handles:
+                pending.pop(identity, None)
+            elif any(identity in roots for roots in pending.values()):
+                failure(self.stage, self.name, node, f"move would invalidate outstanding loan of {operand.value!r}")
+
+    def block(self, body, incoming):
+        pending = incoming.copy()
+        launched = set()
+        for node in body:
+            if node.kind != "defer":
+                for child in expression_children(node):
+                    self.expression(child, pending)
+            if node.kind == "bind":
+                self.bind(node, pending)
+                identity = node.attrs["binding"]
+                if identity in pending:
+                    launched.add(identity)
+            elif node.kind == "drop":
+                target = node.attrs.get("binding")
+                if any(target in roots for roots in pending.values()):
+                    failure(self.stage, self.name, node, f"cleanup would invalidate outstanding loan of {node.value!r}")
+            elif node.kind == "if":
+                yes = self.block(node.attrs["body"], pending)
+                condition = node.children[0]
+                if condition.kind == "literal" and condition.value is True:
+                    pending = yes
+                else:
+                    no = self.block(node.attrs["else"], pending)
+                    pending = None if yes is None and no is None else {**(yes or {}), **(no or {})}
+            elif node.kind in {"with", "unsafe"}:
+                pending = self.block(node.attrs["body"], pending)
+            elif node.kind in {"for", "while"}:
+                self.block(node.attrs["body"], pending)
+            if pending is None:
+                return None
+            if node.kind in {"return", "break", "continue"}:
+                leaving = pending.keys() if node.kind == "return" else launched & pending.keys()
+                self.check_exit(node, leaving)
+                return None
+            if pending:
+                self.loans_after[id(node)] = set().union(*pending.values())
+        if launched:
+            self.check_exit(body[-1], launched & pending.keys())
+        return pending
+
+    def check_exit(self, node, outstanding):
+        if outstanding:
+            handles = ", ".join(sorted(repr(self.ir.binding_info[handle]["name"]) for handle in outstanding))
+            failure(self.stage, self.name, node, f"scope exits before concrete join of {handles}")
+
+    def retained(self, node, live):
+        """Close independently observed live bindings over their backing."""
+        return self.closure(set(live) | self.loans_after.get(id(node), set()))
+
+    def closure(self, roots):
+        found = set(roots)
+        pending = list(found)
+        while pending:
+            fresh = self.backing.get(pending.pop(), set()) - found
+            found.update(fresh)
+            pending.extend(fresh)
+        return found

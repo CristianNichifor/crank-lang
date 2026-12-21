@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from crank_lang.frontend.frontend import Fault
 from crank_lang.ir.ir import lower
-from crank_lang.frontend.modules import ParseCache, compile_path
+from crank_lang.frontend.modules import ModuleLoader, ParseCache, compile_path
 
 
 class ParseCacheTests(unittest.TestCase):
@@ -55,6 +55,44 @@ class ParseCacheTests(unittest.TestCase):
         lib.write_text('export fn value()->bool{return true}')
         _, _, diagnostics, _ = compile_path(main, parse_cache=self.cache)
         self.assertTrue(diagnostics)
+
+    def test_documented_parse_hits_keep_metadata_private_and_dependencies_current(self):
+        cache = ParseCache(collect_identities=True)
+        dependency = self.write('lib.crk', 'pub const LIMIT: i32 = 7\n')
+        path = self.write('main.crk', 'import lib.{LIMIT}\n/// {LIMIT}\nfn main() {}\n')
+
+        def loaded():
+            loader = ModuleLoader(parse_cache=cache, stable_identities=True, item_docs=True)
+            _, _, diagnostics, _ = loader.load(path)
+            self.assertEqual(diagnostics, [])
+            self.assertIn(str(path.resolve()), loader.module_identities)
+            return loader.item_docs
+
+        # A normal cached parse has no comment metadata. A checked-doc load
+        # enriches the entry once, including declaration identities.
+        _, _, diagnostics, _ = compile_path(path, parse_cache=cache)
+        self.assertEqual(diagnostics, [])
+        first = loaded()
+        self.assertEqual(first["constants"]["LIMIT"][0], 7)
+        self.assertEqual(first["comments"][0].text, "/// {LIMIT}")
+        first["comments"][0].text = "corrupted"
+        first["declarations"].clear()
+        first["constants"]["LIMIT"] = (99, None)
+        hits, misses = cache.hits, cache.misses
+        unchanged = loaded()
+        self.assertEqual((cache.hits - hits, cache.misses - misses), (2, 0))
+        self.assertEqual(unchanged["comments"][0].text, "/// {LIMIT}")
+        self.assertTrue(unchanged["declarations"])
+        self.assertEqual(unchanged["constants"]["LIMIT"][0], 7)
+
+        stamp = dependency.stat()
+        dependency.write_text('pub const LIMIT: i32 = 8\n')
+        os.utime(dependency, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        hits, misses = cache.hits, cache.misses
+        updated = loaded()
+        self.assertEqual((cache.hits - hits, cache.misses - misses), (1, 1))
+        self.assertEqual(updated["constants"]["LIMIT"][0], 8)
+        self.assertEqual(updated["comments"][0].text, "/// {LIMIT}")
 
     def test_module_identity_and_privacy_are_resolved_again(self):
         self.write('a.crk', 'export fn a()->i32{return 1}')

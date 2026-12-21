@@ -263,6 +263,45 @@ class DocTests(unittest.TestCase):
         self.assertEqual((link["symbol"], constant["rendered"]), ("LIMIT", "7"))
         self.assertEqual((link["column"], link["byte_offset"]), (10, raw.index(b'[LIMIT]')))
 
+    def test_editor_and_file_formatter_preserve_checked_spans_and_line_endings(self):
+        from crank_lang.tooling import item_docs
+        from crank_lang.tooling.source_formatter import format_file, format_source
+
+        path = self.folder / "endings.crk"
+        for eol in ("\n", "\r\n"):
+            with self.subTest(eol=eol):
+                source = eol.join([
+                    "const LIMIT:i32=7 // [ignored]",
+                    "// ordinary {ignored}",
+                    "  /// 🐝 [LIMIT] {LIMIT}",
+                    "  /// stale [Missing]",
+                    "fn item()->i32{return LIMIT}",
+                    "",
+                ])
+                path.write_bytes(source.encode())
+                edited = format_source(source)
+                self.assertEqual(edited.count(eol), 5)
+                self.assertNotIn("\r", edited.replace(eol, ""))
+                self.assertEqual(format_source(edited), edited)
+                for formatted in (False, True):
+                    if formatted:
+                        self.assertEqual(format_file(path), 0)
+                        self.assertEqual(format_file(path, check=True), 0)
+                        self.assertEqual(path.read_bytes(), edited.encode())
+                    raw = path.read_bytes()
+                    items, faults, _ = item_docs.check(path)
+                    link, constant = items[0]["mentions"]
+                    fault, = faults
+                    self.assertEqual(fault["code"], "E821")
+                    indent = 0 if formatted else 2
+                    for site, token, line, column in (
+                        (link, b"[LIMIT]", 3, 7),
+                        (constant, b"{LIMIT}", 3, 15),
+                        (fault, b"[Missing]", 4, 11),
+                    ):
+                        self.assertEqual((site["line"], site["column"]), (line, column + indent))
+                        self.assertEqual((site["byte_offset"], site["byte_length"]), (raw.index(token), len(token)))
+
     def test_lsp_symbol_rename_invalidates_a_checked_link(self):
         from io import BytesIO
 

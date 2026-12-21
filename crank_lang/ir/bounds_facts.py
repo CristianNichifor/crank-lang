@@ -4,7 +4,8 @@ A fact (view, index, k) says `index + k < view.len` holds at the current
 point of emission (k = -1 for `index <= view.len`); (("limit", L), index, 0)
 says `index < L`, which proves reads of fixed arrays of at least L elements,
 and (("lower", L), index, 0) says `index >= L`, which rules out the wrap of
-`index - c` for c <= L. Two facts relate lengths only: (("covers", long), short, 0) says
+`index - c` for c <= L. Inclusive signed endpoints on a plain name use
+(("signed-lower", L), index, 0) and (("signed-upper", H), index, 0). Two facts relate lengths only: (("covers", long), short, 0) says
 `short.len <= long.len`, so an index below the short length is below the long
 one, and (("atleast", L), view, 0) says `view.len >= L`. (("atmost", j), i, 0) says
 `i <= j` for two usize names, which with `j <= s.len` proves `s[i..j]`. A stable view keeps
@@ -32,6 +33,7 @@ in its own state and asks these functions what holds.
 """
 
 from crank_lang.ir import guard_validation, normalized_guards
+from crank_lang.ir.guard_validation import SIGNED_ENDPOINTS
 from crank_lang.semantics.liveness import expression_children
 
 EXITS = frozenset({"return", "break", "continue"})
@@ -92,7 +94,7 @@ class _EveryView:
 
 
 EVERY_VIEW = _EveryView()
-SPECIAL_FACTS = frozenset({"limit", "lower", "covers", "atleast", "atmost"})
+SPECIAL_FACTS = frozenset({"limit", "lower", "covers", "atleast", "atmost"}) | SIGNED_ENDPOINTS
 
 
 def view_key(base):
@@ -168,10 +170,15 @@ def _writes(node, key, is_write):
         pending.extend((child, item, parent) for child in item.attrs.get("else", ()))
     return False
 
-def _comparisons(root, holds):
+def _comparison_candidates(root, holds):
     for candidate in normalized_guards.comparisons(root, holds):
-        if (isinstance(candidate, tuple) and len(candidate) == 5
-                and guard_validation.valid_comparison(root, holds, *candidate)):
+        if isinstance(candidate, tuple) and len(candidate) == 5:
+            yield candidate
+
+
+def _comparisons(root, holds):
+    for candidate in _comparison_candidates(root, holds):
+        if guard_validation.valid_comparison(root, holds, *candidate):
             yield candidate
 
 
@@ -188,8 +195,8 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
     `node` is taken as true, or as false when `holds` is off. Facts
     follow from comparisons between stable lengths, usize indexes,
     literal offsets and remaining spans. A stable length may be read
-    directly or from an immutable snapshot in `aliases`. Every operand
-    is a checked usize, so a successful comparison uses exact values.
+    directly or from an immutable snapshot in `aliases`. Signed comparisons
+    with literals can also establish endpoints on a plain name.
     A later operand that may write an index invalidates facts about it.
     """
     aliases = aliases or {}
@@ -262,7 +269,13 @@ def bound_facts(node, slice_fields, aliases=None, holds=True):
         return found
 
     facts = set()
-    for item, truth, left, relation, right in _comparisons(node, holds):
+    for candidate in _comparison_candidates(node, holds):
+        if not guard_validation.valid_comparison(node, holds, *candidate):
+            endpoint = guard_validation.signed_endpoint(node, holds, *candidate)
+            if endpoint is not None:
+                facts.add(endpoint)
+            continue
+        item, truth, left, relation, right = candidate
         if truth and "index_floor" in item.attrs and index_key(left) is not None:
             # for i in L..b: i starts at L and only the loop's step changes it, upwards.
             facts.add((("lower", item.attrs["index_floor"]), index_key(left), 0))
@@ -541,6 +554,9 @@ def fact_survives(fact, node, may_write_index, address_taken):
 
     Each key must stay unwritten, or, for an upper bound, only be lowered
     (see only_lowers). For `i <= j`, `i` may only be lowered and `j` only raised."""
+    if isinstance(fact[0], tuple) and fact[0][0] in SIGNED_ENDPOINTS:
+        return not fact_written(fact, node, may_write_index)
+
     def keeps(key):
         if not may_write_index(node, key):
             return True
@@ -768,7 +784,7 @@ def _range_candidate(proven, view, start, end):
 
 
 def array_index_proven(proven, index, size, address_taken):
-    return (_array_candidate(proven, index, size, address_taken)
+    return ((index.kind == "cast" or _array_candidate(proven, index, size, address_taken))
             and guard_validation.valid_array_index(index, size, proven, address_taken))
 
 

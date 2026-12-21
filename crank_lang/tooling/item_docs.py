@@ -151,11 +151,15 @@ class _Symbols:
                 return True
         return False
 
-    def constant(self, name):
+    def _scalar(self, name):
         if not _NAME.fullmatch(name) or self.names[name] > 1:
             return None
         value, _ = self.index["constants"].get(name, (None, None))
-        return json.dumps(value, ensure_ascii=False) if type(value) in (str, bool, int) else None
+        return value if type(value) in (str, bool, int) else None
+
+    def constant(self, name):
+        value = self._scalar(name)
+        return json.dumps(value, ensure_ascii=False) if value is not None else None
 
     def replacement(self, name, opening):
         """One close visible spelling, including the original delimiters."""
@@ -171,7 +175,7 @@ class _Symbols:
             visible = self.link
             closing = "]"
         else:
-            visible = lambda candidate: self.constant(candidate) is not None
+            visible = lambda candidate: self._scalar(candidate) is not None
             closing = "}"
         matches = get_close_matches(name, [word for word in sorted(candidates) if visible(word)],
                                     n=2, cutoff=0.75)
@@ -214,14 +218,21 @@ class _Source:
                 "byte_offset": byte, "length": end_character - character, "byte_length": end_byte - byte}
 
 
-def check(path, *, target=None, platform=None, collect_examples=True):
+def diagnostic_text(fault):
+    """Render the checked documentation location and any available suggestion."""
+    text = "{file}:{line}:{column}: error[{code}]: {message}".format(**fault)
+    return text + f"\n  help: {fault['hint']}" if fault.get("hint") else text
+
+
+def check(path, *, target=None, platform=None, collect_examples=True, parse_cache=None):
     """Check item blocks and return their attached examples without running them."""
     path = Path(path).resolve()
     source = _Source(path)
     if "///" not in source.text:
         return [], [], []
 
-    loader = ModuleLoader(item_docs=True, target=target, platform=platform)
+    options = {} if parse_cache is None else {"parse_cache": parse_cache}
+    loader = ModuleLoader(item_docs=True, target=target, platform=platform, **options)
     try:
         program, checker, diagnostics, _ = loader.load(path)
     except Fault as fault:
@@ -240,7 +251,10 @@ def check(path, *, target=None, platform=None, collect_examples=True):
         original = sources[token.file]
         site = (original.place(token.line, token.col, len(token.text)) if original is not None else
                 {"file": token.file, "line": token.line, "column": token.col})
-        faults.append({**site, "code": diagnostic.code, "message": diagnostic.message})
+        fault = {**site, "code": diagnostic.code, "message": diagnostic.message}
+        if diagnostic.hint:
+            fault["hint"] = diagnostic.hint
+        faults.append(fault)
     if faults:
         return [], faults, []
 
@@ -273,14 +287,17 @@ def _check_items(source, index, program, checker, traits, *, editor=False, colle
                            "message": "Item documentation must immediately precede a top-level declaration"})
             continue
         declaration, kind, name, occurrence = document
-        contents = [token.text[3:].removeprefix(" ") for token in group]
+        # Disk parsing normalizes CRLF, while LSP overlays retain the CR in
+        # comment tokens. Strip only that line ending, keeping raw spans.
+        comments = [token.text.removesuffix("\r") for token in group]
+        contents = [text[3:].removeprefix(" ") for text in comments]
         breaks = [0]
         for content in contents:
             breaks.append(breaks[-1] + len(content) + 1)
 
         def content_position(row, column):
             comment = group[row]
-            prefix = len(comment.text) - len(contents[row])
+            prefix = len(comments[row]) - len(contents[row])
             return comment.line, comment.col + prefix + column
 
         mentions = []
@@ -305,8 +322,8 @@ def _check_items(source, index, program, checker, traits, *, editor=False, colle
                 code = "E822"
                 message = f"Documentation substitution {target!r} must name a visible scalar or string constant"
             fault = {**site, "code": code, "message": message}
-            if editor and (replacement := symbols.replacement(target, opening)):
-                fault["replacement"] = replacement
+            if replacement := symbols.replacement(target, opening):
+                fault.update(replacement=replacement, hint=f"Did you mean {replacement}?")
             faults.append(fault)
         if editor:
             continue
@@ -322,7 +339,7 @@ def _check_items(source, index, program, checker, traits, *, editor=False, colle
             start = content_position(open_row, len(opening) - len(opening.lstrip()))
             end = content_position(close_row, len(contents[close_row].rstrip()))
             attached.append((example, {"id": identity, "span": source.place(*start, end=end)}))
-        documentation_span = source.place(first.line, first.col, end=(last.line, last.col + len(last.text)))
+        documentation_span = source.place(first.line, first.col, end=(last.line, last.col + len(comments[-1])))
         items.append({**source.place(declaration.line, declaration.col, len(declaration.text)),
                       "kind": kind, "name": name, "mentions": mentions, "example_ids": ids,
                       "documentation_span": documentation_span})

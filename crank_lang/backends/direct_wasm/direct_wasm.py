@@ -102,9 +102,11 @@ def _rewritten(code, local_count, function_arity, debug_frames=(), *, verify=Non
         verify("promote_frame_cells", code, len(cells))
     for rewrite in (merge_frames, forward_loads, flatten_or, mask_tests, drop_masked_range_checks,
                     tee_pairs, reuse_checked_byte_loads, thread_width_chains):
+        before = code
         code = rewrite(code)
         if verify:
-            verify(rewrite.__name__, code, len(cells))
+            verify(rewrite.__name__, code, len(cells),
+                   masked_before=before if rewrite is drop_masked_range_checks else None)
     return code, cells
 
 
@@ -796,7 +798,10 @@ class DirectWasmBackend:
             verify = None
             if self.audit_ir:
                 name = names[index]
-                def verify(stage, body, added):
+                def verify(stage, body, added, *, masked_before=None):
+                    if masked_before is not None:
+                        from crank_lang.ir import bounds_audit
+                        bounds_audit.wasm_mask_rewrite(name, self.ir.functions[name], masked_before, body)
                     pass_verify.wasm_body(f"Wasm {stage}", name, self.ir.functions[name], body,
                                           local_count + added, self.module)
             code, cells = _rewritten(function.code, local_count, self.module.function_arity, retained, verify=verify)
