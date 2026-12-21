@@ -959,6 +959,32 @@ static __attribute__((unused)) int uni_error_output(const uni_u8 *data, uni_u32 
     return 0;
 }
 #endif
+/* Checked by the guest before dispatch. Worker imports can also end a host wait. */
+#ifdef UNI_WASM_TASKS
+__attribute__((import_module("env"), import_name("file_read_cancel")))
+extern int uni_file_read_cancel(uni_i32, uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("file_read_at_cancel")))
+extern int uni_file_read_at_cancel(uni_i32, uni_u8 *, uni_u32, uni_u64, uni_i64);
+__attribute__((import_module("env"), import_name("file_write_cancel")))
+extern int uni_file_write_cancel(uni_i32, const uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("read_cancel")))
+extern int uni_stdin_read_cancel(uni_u8 *, uni_u32, uni_i64);
+__attribute__((import_module("env"), import_name("stream_write_cancel")))
+extern int uni_stream_write_cancel(uni_i32, const uni_u8 *, uni_u32, uni_i64);
+#else
+#define uni_file_read_cancel(fd,p,n,cancel) uni_file_read_some(fd,p,n)
+#define uni_file_read_at_cancel(fd,p,n,at,cancel) uni_file_read_at(fd,p,n,at)
+#define uni_file_write_cancel(fd,p,n,cancel) uni_file_output(fd,p,n)
+#define uni_stdin_read_cancel(p,n,cancel) uni_input(p,n)
+static __attribute__((unused)) int uni_stream_write_cancel(
+    uni_i32 fd, const uni_u8 *data, uni_u32 count, uni_i64 cancel
+) {
+    (void)cancel;
+    if (fd == 1) return uni_output(data, count);
+    if (fd == 2) return uni_error_output(data, count);
+    return -1;
+}
+#endif
 /* time.now of a monotonic clock: nanoseconds from an unspecified origin. */
 #ifdef __wasm__
 __attribute__((import_module("env"), import_name("monotonic_ns")))

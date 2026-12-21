@@ -233,3 +233,22 @@ frame lifetime, ticket ownership and failure tests.
 
 This command is for trusted inputs. It provides no sandbox and does not
 expose a browser or WASI worker interface.
+
+## Cancellable file and stream operations
+
+Pass a `task.Cancel` to `fs.read_cancellable`, `fs.read_at_cancellable`,
+`fs.write_cancellable`, `io.read_cancellable`, or
+`io.write_stream_cancellable`. The usual file and stream rights still
+apply. The functions return `fs.TransferError` or `io.TransferError`
+respectively, which include `task.Error`.
+
+Each call checks the captured token before starting I/O. Both Node worker
+backends also honor a live monotonic deadline while waiting for a granted
+nonblocking stream on Linux. The wait returns `DeadlineExceeded` to the guest
+and the invocation can continue. For regular files, the host checks the token before
+starting a transfer and between write attempts. A synchronous host call that
+is already in progress may finish. An accepted write prefix remains written.
+
+A token captured before scope cancellation keeps its captured state. A live
+monotonic deadline advances independently. Outside the Node worker command,
+these functions check the token before dispatching ordinary host I/O.

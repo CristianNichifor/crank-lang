@@ -16,7 +16,7 @@ import threading
 from tempfile import TemporaryDirectory
 from crank_lang.frontend.error_handlers import BUILTIN_FAILURES, diverges, failure_code, shown_name
 from crank_lang.frontend.frontend import (Fault, Ty, VOID, BOOL, NUMBERS, RAW_POINTER_TYPES, WRITTEN_OUT_LIMIT, NUMERIC_INTRINSICS, INT_COUNT_INTRINSICS, static_tables, entry_result,
-                      error_messages, HOST_FILE_INTRINSICS)
+                      error_messages, HOST_CANCELLABLE_IO, HOST_FILE_INTRINSICS)
 from crank_lang.integer_types import INTEGER_RANGES, INTEGER_TYPES, LANGUAGE_INTEGERS
 from crank_lang.ir.ir import lower, _lower_owned_fresh
 from crank_lang.semantics.ownership import owns
@@ -2387,6 +2387,28 @@ class CBackend(NativeBoundsFacts):
             value = self.expr(data)
             cancel = f",{self.expr(args[1])}" if len(args) == 2 else ""
             return self.temporary(ty, f"uni_{name[5:]}({value}.data,{self.length(value, self.ty(data))}{cancel})")
+        if name in HOST_CANCELLABLE_IO:
+            if name == "host_stdin_read_cancel":
+                data = args[0].children[0]
+                value = self.expr(data)
+                length = self.length(value, self.ty(data))
+                params = f"{value}.data,(uni_u32)({length}>(1ULL<<30) ? (1ULL<<30) : {length})"
+            else:
+                handle = self.expr(args[0])
+                reading = name in {"host_file_read_cancel", "host_file_read_at_cancel"}
+                data = args[1].children[0] if reading else args[1]
+                value = self.expr(data)
+                length = self.length(value, self.ty(data))
+                if name == "host_stream_write_cancel":
+                    length = f"(uni_u32){length}"
+                else:
+                    self.uses_files = True
+                params = f"{handle},{value}.data,{length}"
+                if name == "host_file_read_at_cancel":
+                    self.reads_at = True
+                    params += f",{self.expr(args[2])}"
+            token = self.expr(args[-1])
+            return self.temporary(ty, f"uni_{name[5:]}({params},{token})")
         if name in HOST_FILE_INTRINSICS:
             if name != "host_stdin_read": self.uses_files = True
             if name.startswith("host_dir_"): self.uses_dirs = True
