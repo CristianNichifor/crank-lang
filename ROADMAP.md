@@ -21,14 +21,15 @@ WASI preconnected TCP, Windows ARM64 validation and additional proof checks.
 WASI guest TCP requests and slice proof validation.
 [#265](https://github.com/CristianNichifor/crank-lang/pull/265) merged the
 experimental Direct Wasm compute runner and further native platform work.
-The open #266 promotion and staged P0 changes have separate tests.
-The four [self-hosting prerequisites F22–F25](docs/status/completeness.md)
-remain partial. A passing example demonstrates the supported case on its
-target. It leaves the rest of that prerequisite open.
+[#266](https://github.com/CristianNichifor/crank-lang/pull/266) and
+[#267](https://github.com/CristianNichifor/crank-lang/pull/267) merged mixed
+native scheduling, worker I/O and hosted SIMD defaults. The
+[original checklist](docs/status/completeness.md) records the distinction
+between four-engine behavior, worker execution and platform coverage.
 
 | Next phase | What still needs to work |
 | --- | --- |
-| A2 · SIMD | Review Wasm instruction prices and validate packed lowering across targets before changing defaults. |
+| A2 · SIMD | Measure packed and scalar paths on each target. Hosted defaults and simd-v2 landed in #267. |
 | B · Language | Extend task I/O and cancellation across hosts, validate Direct Wasm workers and extend checked borrowing for dynamic dispatch. |
 | C · Libraries | Verify TCP requests on each target host, test cancellation during blocked transfers and close filesystem differences. |
 | D · Tooling | Extend WASI 0.2 integration and track debugger locations across reassignments. |
@@ -41,7 +42,7 @@ See [Phases ahead](#phases-ahead) for scope and sequencing.
 ## Nightly capabilities and limits
 
 The [readiness checks](docs/status/production-readiness.md) distinguish
-features merged through #265, the open #266 promotion and staged P0 work.
+features merged through #267 from the #268 candidate.
 
 - [Native SIMD](docs/reference/simd-int.md) is enabled for hosted x86-64
   and AArch64 builds. Hosted core Direct Wasm uses SIMD128 for supported
@@ -70,11 +71,10 @@ features merged through #265, the open #266 promotion and staged P0 work.
   records to borrow from multiple disjoint mutable slice parameters.
 - [Wasm workers](docs/reference/wasm-workers.md) run eligible groups with
   up to eight Node workers alongside the caller. Clang remains the default.
-  #265 merged the experimental Direct Wasm compute runner. The open #266
-  promotion adds guarded Clang regular-file reads. Staged P0 adds checked
-  file and stream groups to both runners, including directory-derived file
-  metadata. Both accept scalar floats and flat records. Shared atomic
-  cells remain integer-only, and regular-file grants require Linux or macOS.
+  Both accept granted file and stream groups, scalar floats and flat records.
+  Shared atomic cells remain integer-only. #268 adds Windows regular-file
+  reads to the Linux and macOS support in #267. Directory grants require
+  Linux or macOS.
 - Hosted Linux, macOS and Windows builds can opt into [parallel reads](docs/reference/function-effects.md)
   for eligible groups of two to eight distinct stable regular files. A separate
   [deadline option](docs/design/threads-and-task-io.md) bounds waits for
@@ -84,7 +84,7 @@ features merged through #265, the open #266 promotion and staged P0 work.
   [guarded write option](docs/design/threads-and-task-io.md#guarded-writes)
   requires stable files and independent storage budgets.
   `--parallel-io` schedules 2–32 independent reads, positioned reads,
-  writes and syncs together. In staged P0, native `--parallel-io` also
+  writes and syncs together. Since #267, native `--parallel-io` also
   schedules split TCP receive and send with independent files and compute.
   The compiler reports eligible spawns in `crank effects`. Arbitrary
   blocking calls still occupy a thread.
