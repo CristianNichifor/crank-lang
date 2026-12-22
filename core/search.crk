@@ -1,0 +1,34 @@
+module core.search
+import "core:sort"
+
+/// Half-open run of equivalent keys. Both indices coincide on a miss.
+pub type Range { start: usize, end: usize }
+
+/// First element strictly after key in a slice sorted by sort.Ordered.
+pub fn upper_bound(comptime T: Type, items: []T, key: ref T) -> usize where T: sort.Ordered {
+    mut lo: usize = 0
+    mut hi = items.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if sort.Ordered.less(key, items[mid]) { hi = mid } else { lo = mid + 1 }
+    }
+    return lo
+}
+
+/// All equivalent keys in a sorted slice, or their insertion point.
+pub fn equal_range(comptime T: Type, items: []T, key: ref T) -> Range where T: sort.Ordered {
+    let start = sort.lower_bound(items, key)
+    let end = start + upper_bound(items[start..items.len], key)
+    return Range { start, end }
+}
+
+/// Length of the true prefix. All remaining elements must test false.
+pub fn partition_point(comptime T: Type, items: []T, before: ref fn(ref T) -> bool) -> usize {
+    mut lo: usize = 0
+    mut hi = items.len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if before(ref items[mid]) { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
