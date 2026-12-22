@@ -84,8 +84,8 @@ def concrete_calls(ir, stage, source_functions=()):
                 continue
             callee, args = ir.call_parts(node)
             if states is None and args and args[0].kind == "function_ref":
-                from crank_lang.ir.origin_verify import descriptor_states
-                states = descriptor_states(fn)
+                from crank_lang.ir.origin_verify import DescriptorDefinitions
+                states = DescriptorDefinitions(fn)
             indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)), bindings, states)
             target = ir.functions.get(callee)
             if target is None:

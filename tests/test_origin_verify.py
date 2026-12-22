@@ -9,7 +9,8 @@ from crank_lang.frontend.frontend import Node
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
 from crank_lang.ir.ir_verify import IRInvariantError
-from crank_lang.ir.origin_verify import descriptor_states
+from crank_lang.ir.origin_verify import DescriptorDefinitions
+from crank_lang.ir.indirect_verify import _receiver_roots
 from crank_lang.ir.pass_verify import nodes, structural, verification
 from crank_lang.semantics import origins
 
@@ -255,14 +256,14 @@ class OriginReplayTests(unittest.TestCase):
         with verification("native"):
             ir = lower(self.checker)
         fn = ir.functions["redirects"]
-        states = descriptor_states(fn)
+        states = DescriptorDefinitions(fn)
         a, b, c, *_ = [p.attrs["binding"] for p in fn.attrs["params"]]
         condition = next(n for n in nodes(fn.children) if n.kind == "call" and n.children[0].value == "count")
-        self.assertEqual(states[id(condition)][a], {b, c})
+        self.assertEqual(_receiver_roots(ir, condition.children[1], {}, states), {b, c})
         for name, roots in (("original", {a}), ("branch", {a, b}), ("joined", {a, b, c}), ("final", {c})):
             with self.subTest(name=name):
                 node = let(fn, name)
-                self.assertEqual(states[id(node)][a], roots)
+                self.assertEqual(_receiver_roots(ir, node.children[0], {}, states), roots)
                 self.assertEqual(ir.binding_info[node.attrs["binding"]]["origins"], roots)
 
                 def corrupt(ir):

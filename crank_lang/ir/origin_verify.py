@@ -137,52 +137,68 @@ def _descriptor_flow(body, mutable, visit, after=None):
     walk(body, {identity: frozenset({identity}) for identity in mutable})
 
 
-def descriptor_states(fn, *, whole_only=False):
-    """Map statement and operand IDs to independently replayed slice lenders.
+def returned_slice(ir, call):
+    """Match one transparent return without trusting result-origin metadata."""
+    if call.attrs.get("indirect"):
+        return None, None
+    callee, args = ir.call_parts(call)
+    if callee == "view" and len(args) == 1:
+        return args[0], None
+    fn = ir.functions.get(callee)
+    if fn is None or len(fn.children) != 1:
+        return None, None
+    stmt = fn.children[0]
+    if stmt.kind != "return" or not stmt.children:
+        return None, None
+    result = stmt.children[0]
+    crop = result if result.kind == "slice" else None
+    source = crop.children[0] if crop else result
+    if source.kind == "name" and "binding" in source.attrs:
+        for param, arg in zip(fn.attrs["params"], args):
+            if param.attrs.get("binding") == source.attrs["binding"] and param.attrs["type"].name == "slice":
+                return arg, crop
+    return None, None
 
-    Only direct descriptor copies and named array/buffer storage are known
-    here. Offset-sensitive users can restrict replay to whole copies.
-    More complex expressions need the function summaries in OriginEvidence.
+
+class DescriptorDefinitions:
+    """Reachable RHS expressions, snapshot before each assignment.
+
+    Use finite definition identities rather than growing offset expressions
+    around a back edge. Entry parameters have no defining expression.
     """
-    mutable = {p.attrs["binding"] for p in fn.attrs["params"] if p.attrs.get("mutable")
-               and p.attrs["type"].name == "slice" and "binding" in p.attrs}
-    parameters = {p.attrs["binding"] for p in fn.attrs["params"]
-                  if p.attrs["type"].name == "slice" and "binding" in p.attrs}
-    states, aliases = {}, {}
-    if not mutable:
-        return states
+    def __init__(self, fn):
+        self.before, self.values = {}, {}
+        order = {}
+        keys = {p.attrs["binding"] for p in fn.attrs["params"]
+                if p.attrs.get("mutable") and p.attrs["type"].name == "slice" and "binding" in p.attrs}
+        for n in nodes(fn.children):
+            if n.kind == "bind" and n.children and n.attrs.get("mutable") and "binding" in n.attrs:
+                if n.children[0].kind == "record" or n.attrs["resolved"].name == "slice":
+                    keys.add(n.attrs["binding"])
 
-    def visit(node, state):
-        states[id(node)] = state
-        for child in nodes(expression_children(node)):
-            states[id(child)] = state
-        if node.kind == "bind" and (node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable")):
-            if whole_only and node.children[0].kind != "name":
+        def visit(node, state):
+            for child in nodes(expression_children(node)):
+                if child.kind == "name" and child.attrs.get("binding") in keys:
+                    self.before[id(child)] = state[child.attrs["binding"]]
+            if node.kind == "bind" and node.children:
+                key = node.attrs.get("binding")
+            elif node.kind == "assign" and node.children[0].kind == "name":
+                key = node.children[0].attrs.get("binding")
+            else:
                 return
-            source = _place(node.children[0])
-            direct = {source} if source is not None else set()
-            aliases[node.attrs["binding"]] = state.get(source, aliases.get(source, direct))
-        if node.kind == "assign" and node.children[0].kind == "name":
-            target = node.children[0].attrs["binding"]
-            if target in mutable:
-                rhs = node.children[1]
-                while not whole_only and rhs.kind == "slice":
-                    rhs = rhs.children[0]
-                if (rhs.kind == "call" and not rhs.attrs.get("indirect")
-                        and rhs.children[0].value == "view" and len(rhs.children) == 2):
-                    rhs = rhs.children[1]
-                source = rhs.attrs.get("binding")
-                if rhs.kind == "name" and source in aliases:
-                    return target, aliases[source]
-                if rhs.kind == "name" and source in mutable:
-                    return target, state[source]
-                if (rhs.kind == "name" and source is not None
-                        and (source in parameters or rhs.attrs["resolved"].name in {"array", "buffer"})):
-                    return target, {source}
-                return target, set()
+            if key in keys:
+                token = ("definition", order.setdefault(id(node), len(order)))
+                self.values[token] = node.children[-1]
+                return key, {token}
 
-    _descriptor_flow(fn.children, mutable, visit)
-    return states
+        if keys:
+            _descriptor_flow(fn.children, keys, visit)
+
+    def reaching(self, name):
+        # Keep replay order independent of object addresses and hash seeds.
+        tokens = self.before.get(id(name), ())
+        ordered = sorted(tokens, key=lambda token: token[1] if token in self.values else -1)
+        return tuple(self.values.get(token) for token in ordered)
 
 
 class OriginEvidence:

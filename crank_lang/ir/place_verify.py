@@ -8,7 +8,7 @@ from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.ir.origin_verify import descriptor_states
+from crank_lang.ir.origin_verify import DescriptorDefinitions, returned_slice
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -163,26 +163,58 @@ def _check_arguments(ir, stage, name, call):
         seen.append((root, fields, mutable, part))
 
 
-def _spans(value, descriptors, stable, states):
-    """Express a reborrow in its original storage coordinates, including its own .len."""
-    sliced = value.kind == "slice"
-    base = _place(value.children[0] if sliced else value)
+def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
+    """Track offsets through assignments, snapshots and direct slice results."""
+    ir, definitions = states
+    # Branches can reconverge repeatedly. Bound total traversal as well
+    # as recursion depth and stop on loop-carried definition cycles.
+    if budget is None:
+        budget = iter(range(1024))
+    if id(value) in seen or len(seen) >= 128 or next(budget, None) is None:
+        return ()
+    seen = seen | {id(value)}
+    if value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
+        return _spans(value.children[0], descriptors, stable, states, seen, budget)
+    if value.kind == "call":
+        argument, crop = returned_slice(ir, value)
+        if argument is None:
+            return ()
+        spans = _spans(argument, descriptors, stable, states, seen, budget)
+        if crop is None:
+            return spans
+        # The callee's scalar bindings are unrelated to the caller's.
+        return tuple(_subspan(crop, {}, _place(crop.children[0]), *span) for span in spans)
+    if value.kind == "slice":
+        base = _place(value.children[0])
+        spans = _spans(value.children[0], descriptors, stable, states, seen, budget)
+        return tuple(_subspan(value, stable, base, *span) for span in spans)
+    base = _place(value)
     if base is None:
         return ()
+    name = value
+    while name.kind in {"index", "member"}:
+        name = name.children[0]
+    sources = definitions.reaching(name)
+    if sources and _INDEX not in base[1]:
+        spans = []
+        for source in sources:
+            if source is None:
+                spans.append((base, {}, {"len": 1}))
+                continue
+            for field in base[1]:
+                source = source.attrs.get("fields", {}).get(field)
+                if source is None:
+                    break
+            if source is not None:
+                spans.extend(_spans(source, descriptors, stable, states, seen, budget))
+        return tuple(spans)
     # Wildcard indices may denote different elements. Never equate the
     # lengths of descriptors stored in those elements.
     length = {"len": 1}
     if _INDEX in base[1]:
-        ty = (value.children[0] if sliced else value).attrs["resolved"]
+        ty = value.attrs["resolved"]
         length = {None: ty.size} if ty.name == "array" and type(ty.size) is int else None
-    origins = states.get(id(value), {}).get(base[0])
-    if origins is None:
-        spans = descriptors.get(base, ((base, {}, length),))
-    else:
-        spans = tuple(((root, base[1]), {}, length) for root in origins)
-    if not sliced:
-        return spans
-    return tuple(_subspan(value, stable, base, *span) for span in spans)
+    return descriptors.get(base, ((base, {}, length),))
 
 
 def _subspan(value, stable, base, root, start, end):
@@ -213,13 +245,13 @@ def _remember_descriptors(node, descriptors, stable, redirected, states):
 
 def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, states):
     """Different descriptors may carry overlapping parts of one allocation."""
-    if len(loans) < 2 or not (descriptors or states):
+    if len(loans) < 2:
         return
     edges = None
     spans = []
     for value, mutable in loans:
         for root, lo, hi in _spans(value, descriptors, stable, states):
-            base = _place(value.children[0] if value.kind == "slice" else value)
+            base = _place(value.children[0] if value.kind == "slice" else value) or id(value)
             for previous, other, start, end, exclusive in spans:
                 if base == previous or root != other or not (mutable or exclusive):
                     continue
@@ -232,14 +264,13 @@ def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, 
 
 def verify_places(ir, stage):
     for name, fn in ir.functions.items():
-        # Whole redirects keep the offset. Snapshot alternatives at each
-        # definition so subsequent assignments cannot change earlier views.
+        # Keep immutable snapshots separate from reaching assignments.
         redirected = {
             path[0] for stmt in nodes(fn.children)
             if stmt.kind == "assign" and stmt.children[0].kind in ("name", "member")
             and (path := _place(stmt.children[0])) is not None
         }
-        states = descriptor_states(fn, whole_only=True) if redirected else {}
+        states = ir, DescriptorDefinitions(fn)
         descriptors = {}
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
 

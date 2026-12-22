@@ -2,6 +2,7 @@
 from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
+from crank_lang.ir.origin_verify import returned_slice
 from crank_lang.ir.pass_verify import failure, nodes
 from crank_lang.semantics.ownership import affine
 
@@ -103,50 +104,54 @@ def indirect(ir, stage, fn, node, declared):
 
 
 def _receiver_roots(ir, place, bindings, states):
-    """Follow storage projections and immutable descriptors, ignoring advertised origins."""
-    seen, fields = set(), []
-    while True:
+    """Follow each reachable descriptor expression at its point of evaluation."""
+    pending = [(place, ())]
+    roots, visited = set(), set()
+    while pending:
+        place, fields = pending.pop()
+        key = id(place), fields
+        if key in visited:
+            continue
+        visited.add(key)
         if place.kind in {"member", "index", "enum_borrow", "slice", "deref"}:
             if place.kind == "member" and (fields or place.attrs.get("resolved", VOID).name in {"ref", "slice"}):
                 # Plain fields live in the enclosing record. Descriptor fields
                 # instead forward the storage of the selected initializer.
-                fields.append(place.value)
-            place = place.children[0]
+                fields += (place.value,)
+            pending.append((place.children[0], fields))
         elif place.kind == "record" and fields:
-            place = place.attrs["fields"].get(fields.pop())
-            if place is None:
-                return set()
+            init = place.attrs["fields"].get(fields[-1])
+            if init is not None:
+                pending.append((init, fields[:-1]))
         elif place.kind == "prefix" and place.value in {"ref", "mut", "move"}:
-            place = place.children[0]
+            pending.append((place.children[0], fields))
         elif place.kind == "call":
-            callee, args = ir.call_parts(place)
-            if callee != "view" or len(args) != 1:
-                return set()
-            place = args[0]
+            source, _ = returned_slice(ir, place)
+            if source is not None:
+                pending.append((source, fields))
         elif place.kind == "name":
             root = place.attrs.get("binding")
-            state = states.get(id(place), {})
-            if root in state:
-                return state[root]
             decl = bindings.get(root)
-            if decl is None:
+            if decl is not None and not fields and decl.attrs["resolved"].name not in {"ref", "slice"}:
+                if not decl.attrs.get("borrow_alias") and not decl.attrs.get("alias_mutable"):
+                    roots.add(root)
+                    continue
+            sources = states.reaching(place)
+            if sources:
+                for source in sources:
+                    if source is None:
+                        roots.add(root)
+                    else:
+                        pending.append((source, fields))
+            elif decl is None:
                 info = ir.binding_info.get(root, {})
                 if info.get("kind") == "parameter" and not info.get("mutable"):
-                    return {root}
+                    roots.add(root)
                 if info.get("kind") == "local" and not info.get("origins"):
-                    return {root}
-                return set()
-            if root in seen:
-                return set()
-            if (not fields and decl.attrs["resolved"].name not in {"ref", "slice"}
-                    and not decl.attrs.get("borrow_alias") and not decl.attrs.get("alias_mutable")):
-                return {root}
-            if decl.attrs.get("mutable"):
-                return set()  # The descriptor may have been redirected.
-            seen.add(root)
-            place = decl.children[0]
-        else:
-            return set()
+                    roots.add(root)
+            elif not decl.attrs.get("mutable"):
+                pending.append((decl.children[0], fields))
+    return roots
 
 
 def receiver(ir, stage, name, call, args, binding, bindings, states):

@@ -91,6 +91,7 @@ trait Read { fn current(self: ref Self) -> ref i32 }
 impl Read for Counter {
     fn current(self: ref Self) -> ref i32 { return ref self.value }
 }
+fn crop(items: []Counter) -> []Counter { return items[0..1] }
 fn inspect(flag: bool, cursor: mut []Counter) {
     let a = [1]Counter { Counter { value: 1 } }
     let b = [1]Counter { Counter { value: 2 } }
@@ -99,6 +100,11 @@ fn inspect(flag: bool, cursor: mut []Counter) {
     let field = Read.current(shelf.items[0])
     let another = Read.current(shelf.more[0])
     print(field, another)
+    let cropped = crop(b_view)
+    mut window = Shelf { items: a[0..], more: cropped }
+    window = Shelf { items: cropped, more: a[0..] }
+    let rebound = Read.current(window.items[0])
+    print(rebound)
     let incoming = Read.current(cursor[0])
     print(incoming)
     cursor = a[0..]
@@ -127,6 +133,7 @@ fn main() {}
         bindings = {n.value: n.attrs["binding"] for n in nodes(fn.children) if n.kind == "bind"}
         bindings["cursor"] = fn.attrs["params"][1].attrs["binding"]
         for label, missing in (("incoming", "cursor"), ("field", "a"), ("another", "b"),
+                               ("rebound", "b"),
                                ("before", "a"), ("retained", "a"), ("after", "b"),
                                ("merged", "a"), ("merged", "b")):
             with self.subTest(binding=label, missing=missing):

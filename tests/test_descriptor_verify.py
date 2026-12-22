@@ -38,6 +38,22 @@ fn redirect(data: mut []u8, other: mut []u8, spare: mut []u8, flag: bool) {
     let snapshot = data[1..3]
     use_parts(mut spare[0..1], snapshot)
 }
+type View { items: []u8 }
+fn crop(data: []u8) -> []u8 { return data[1..3] }
+fn shifted(data: mut []u8, other: mut []u8, spare: mut []u8, flag: bool) {
+    if flag { data = other[1..4] }
+    let snapshot = data[1..3]
+    use_parts(mut spare[0..2], snapshot)
+}
+fn replaced(other: mut []u8, spare: mut []u8) {
+    mut box = View { items: other }
+    box = View { items: other[1..3] }
+    use_parts(mut spare[0..1], box.items)
+}
+fn returned(other: mut []u8, spare: mut []u8) {
+    let portion = crop(other)
+    use_parts(mut spare[0..1], portion)
+}
 fn main() {}
 """
 
@@ -95,6 +111,19 @@ class DescriptorVerificationTests(unittest.TestCase):
         self.verify("redirect", False)
         left.children[2].value = 2
         self.verify("redirect", True)
+
+    def test_reconstruct_offset_at_assignment_and_return(self):
+        for name in ("shifted", "replaced", "returned"):
+            with self.subTest(name=name):
+                fn = self.ir.functions[name]
+                call = next(n for n in nodes(fn.children) if n.kind == "call" and n.children[0].value == "use_parts")
+                left = call.children[1].children[0]
+                original = left.children[0]
+                left.children[0] = deepcopy(next(n for n in nodes(fn.children) if n.kind == "name" and n.value == "other"))
+                self.verify(name, False)
+                left.children[2].value += 1
+                self.verify(name, True)
+                left.children[0] = original
 
     def test_stored_view_fields_share_descriptor_coordinates(self):
         fn = self.ir.functions["build"]
