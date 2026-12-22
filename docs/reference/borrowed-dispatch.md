@@ -37,31 +37,41 @@ test "one function, two receivers" {
 
 [Runtime selection](../../tests/pass/dyn-view.crk) also works when input
 determines which record reaches the same function body. A view can be
-forwarded to another parameter of the same type. The receiver must be a
-named plain record. Bind other argument expressions first so each sibling
-of a shared `dyn(...)` argument is a literal or name. A callback literal
+forwarded to another parameter of the same type. A shared view can
+also satisfy a [supertrait parameter](../../tests/pass/dyn-upcast.crk).
+Use a named record or a stable field of a plain record as a receiver.
+A [projected receiver](../../tests/pass/dyn-projection.crk) retains the
+loan of its enclosing record. A call may borrow
+[several independent receivers](../../tests/pass/dyn-multiple.crk).
+Bind other shared argument expressions first. A callback literal
 for a `ref fn` parameter may use `copy` and `ref` captures. The same rules
 apply when forwarding the callback through another function. An exclusive
 view permits scalars and named plain records by value beside it.
 
 Use an immutable local with an explicit `ref dyn` type to reuse a shared
-view. Initialize it directly from the named record. The record stays
-read-only through the last use of the view, including any deferred call.
-In the test above, moving the increment before the second call through
-`item` would fail with E172.
+view. A [typed copy](../../tests/pass/dyn-rebind.crk) may refer to a shared
+local, parameter or a named record's shared field. Each copy keeps the
+original storage read-only through its last use, including deferred calls.
+
+A shared view may borrow a [named resource owner](../../tests/pass/dyn-owner.crk)
+that meets the storable record rules and carries no views or capabilities.
+The owner retains its buffer and cleanup obligations. Finish every read,
+including deferred reads, before moving the owner. Borrow the record itself
+when it owns storage. A projection through that owner is rejected.
 
 ## Returning a shared view
 
-A function may lend its sole shared parameter to the caller. For example,
+A function can lend a shared parameter to the caller. For example,
 `fn lend(c: ref Counter) -> ref dyn Read { return dyn(Read, ref c) }`
 borrows the caller's counter. Bind it with
 `let item: ref dyn Read = lend(c)`. A matching shared parameter may also
 be returned directly, as in
 `fn forward(v: ref dyn Read) -> ref dyn Read { return v }`.
-The [runnable example](../../tests/pass/dyn-return.crk) forwards the shared
-loan and writes to the original counter after the final read. A temporary
-argument has no named lender (E171). Returning a view of a local copy
-would outlive that copy (E713).
+The [forwarding example](../../tests/pass/dyn-return.crk) writes to the
+counter after the final read. A [branch](../../tests/pass/dyn-choice.crk)
+may choose between different concrete record types. All candidate lenders
+remain borrowed until the final use. A temporary lacks a stable lender
+(E171). Returning a view of a local copy would outlive that copy (E713).
 
 ## Multiple methods and supertraits
 
@@ -99,7 +109,8 @@ first, followed by local methods in declaration order. Calling through the
 view needs no allocation or type test.
 
 Every method must be object-safe and require no capability. After the receiver,
-pass scalars or [records](../../tests/pass/dyn-record.crk) by value.
+pass scalars, [read-only slices of scalars](../../tests/pass/dyn-slice.crk)
+or [records](../../tests/pass/dyn-record.crk) by value.
 Each record must be a nonempty plain value. Each field must be public and
 hold an integer, float, boolean or another such record. The caller evaluates
 each argument once in source order, then passes its scalar leaves in
@@ -111,8 +122,9 @@ public scalar leaves, optionally wrapped in one or more typed errors.
 In the [sensor example](../../tests/pass/dyn-record-result.crk), each reading
 keeps its own values across later calls that change the sensor. A
 [nested result](../../tests/pass/dyn-nested-result.crk) may contain repeated
-records. Every level must be nonempty and concrete. Private fields, views,
-owners and generic records are excluded. Handle each
+records. Every level must be nonempty and concrete. [Specialized generic records](../../tests/fixtures/dyn-generic-abi.crk)
+use the same layout rules. Private fields, embedded views and owners
+are excluded from by-value record payloads. Handle each
 layer with the usual `try` or `catch`. In the [fallible store example](../../tests/pass/dyn-fallible.crk),
 `try Inspect.peek(s, offset)` propagates a `Write` error and leaves a
 `Read!i32` for the caller to handle.
@@ -120,13 +132,14 @@ layer with the usual `try` or `catch`. In the [fallible store example](../../tes
 A slot selects the same implementation as a direct call on the concrete
 record. A matching override takes precedence over a default body, including
 for inherited methods. A generic implementation is specialized for the
-concrete receiver. The function receiving the view must be ordinary and
-non-generic.
-Local views cannot be copied into another binding, captured or sent to a task.
+concrete receiver. [Generic functions](../../tests/fixtures/dyn-generic-views.crk)
+can accept trait views alongside their other type parameters. The
+trait itself must be known when the function is declared. A view cannot
+be captured or sent to a task.
 
 ## Shared record fields
 
-A non-generic record can hold a shared trait view alongside other fields.
+A record can hold a shared trait view alongside other fields.
 Initialize the field from a named plain record. In the
 [field example](../../tests/pass/dyn-field.crk), `make` returns a record
 that borrows its caller's counter. Use `Read.get(slot.item)` to call a
@@ -134,8 +147,8 @@ method or pass `slot.item` to a matching shared parameter.
 
 The [stored-view rules](stored-views.md) keep the counter read-only until
 the last use of the record and its copies. Deferred calls count as uses.
-A record borrowing a local counter cannot leave its function. The field
-cannot be extracted as a standalone descriptor or declared `mut dyn`.
+A record borrowing a local counter cannot leave its function. Use `let v: ref dyn Read = slot.item` for a typed
+shared copy. Untyped extraction is rejected. The copy extends the same loan.
 
 ## Exclusive receivers
 
@@ -191,6 +204,39 @@ Scalar names and literals can be combined with unary negation and the
 arithmetic operators `+`, `-`, `*`, `/` and `%`. Bind calls and field reads
 before the loan starts. Even in arithmetic, reading through a live alias
 of the borrowed record is an error.
+
+### Returning and storing exclusive views
+
+A returned exclusive view must have one mutable lender. Scalar parameters
+may appear on either side of it. A [nested reborrow](../../tests/fixtures/dyn-mut-return.crk)
+temporarily suspends the parent's access. The parent becomes usable again
+after the last child call, including calls scheduled by `defer`.
+
+```crk test
+trait Adjust { fn add(self: mut Self, n: i32) }
+type Count { value: i32 }
+impl Adjust for Count {
+    fn add(self: mut Self, n: i32) { self.value += n }
+}
+fn lend(x: mut Count) -> mut dyn Adjust { return dyn(Adjust, mut x) }
+fn forward(x: mut dyn Adjust) -> mut dyn Adjust { return x }
+
+test "finish the child loan before using its parent" {
+    mut n = Count { value: 1 }
+    let parent: mut dyn Adjust = lend(mut n)
+    let child: mut dyn Adjust = forward(mut parent)
+    Adjust.add(mut child, 2)
+    Adjust.add(mut parent, 4)
+    assert_equal(n.value, 7)
+}
+```
+
+A [local record](../../tests/pass/dyn-exclusive-field.crk) or
+[generic record](../../tests/fixtures/dyn-exclusive-generic.crk) may store
+an exclusive field. Initialize the record directly with `let` and forward
+the field as `mut slot.item`. The record stays local and cannot be copied,
+captured or returned. Its receiver stays exclusively borrowed through the
+last use of the record.
 
 ## Selecting ordinary trait calls at build time
 
