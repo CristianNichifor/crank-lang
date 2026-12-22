@@ -91,7 +91,7 @@ class TaskIOTests(unittest.TestCase):
         for outer in ('if offset == 1', 'for pos in 0..offset', 'while offset == 1'):
             with self.subTest(outer=outer):
                 ir, body = program(READ, WRITE, outer=outer)
-                self.assertEqual(bool(native_io_groups(body, ir)), not outer.startswith('while'))
+                self.assertTrue(native_io_groups(body, ir))
 
     def test_reject_unsafe_capture_and_noncanonical_scopes(self):
         for calls, options in [
