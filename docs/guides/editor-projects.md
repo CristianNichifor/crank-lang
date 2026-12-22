@@ -23,3 +23,14 @@ The consumer reports E802. Revert the edit or close the buffer without
 saving to check the original file again. To adopt a change, save and review
 the source, then explicitly update the consumer's pin. Another member
 using the same source keeps its own pin. The editor never writes the lock.
+
+Save a Crank source file to run ownership checks on it and its open
+importers. For a loan conflict, follow the related locations to the storage,
+borrower and last explicit use when available. Clients without related
+location support show these notes in the diagnostic text. Editing refreshes
+the diagnostics. Save again to repeat the full ownership check.
+
+Hover over the opening bracket of an indexed access to see why the native
+backend retains a bounds check. The server uses the current buffers and
+computes the report on demand. A missing hover can also mean the program
+could not be lowered.

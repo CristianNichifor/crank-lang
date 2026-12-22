@@ -385,6 +385,54 @@ class InProcessTests(unittest.TestCase):
         server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "text": text}}})
         return server, uri, output
 
+    def test_save_shows_loan_locations_and_edit_clears_them(self):
+        source = (ROOT / "tests/reject/view-loop-live.crk").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            path = (Path(directory) / "main.crk").resolve()
+            uri = uri_from_path(path)
+            document = {"textDocument": {"uri": uri}}
+            server = Server(io.BytesIO())
+            server.initialize({"capabilities": {"textDocument": {"publishDiagnostics": {"relatedInformation": True}}}})
+            server.handle({"method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "text": source}}})
+            path.write_text(source)
+            server.handle({"method": "textDocument/didSave", "params": document})
+            issue, = server.published[str(path)][str(path)]
+            self.assertEqual(issue["code"], "E172")
+            notes = issue["relatedInformation"]
+            self.assertEqual([n["location"]["uri"] for n in notes], [uri] * 3)
+            self.assertEqual([n["location"]["range"]["start"]["line"] for n in notes], [2, 3, 6])
+            self.assertIn("Last explicit use of borrowed", notes[-1]["message"])
+            server.handle({"method": "textDocument/didChange", "params": {
+                **document, "contentChanges": [{"text": source.replace("data[0] = 9", "")}]}})
+            self.assertEqual(server.published[str(path)][str(path)], [])
+
+    def test_loan_notes_without_related_information_support(self):
+        source = (ROOT / "tests/reject/view-loop-live.crk").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            server.handle({"method": "textDocument/didSave", "params": {"textDocument": {"uri": uri}}})
+            issue, = server.published[path_from_uri(uri)][path_from_uri(uri)]
+            self.assertNotIn("relatedInformation", issue)
+            self.assertIn("Last explicit use of borrowed", issue["message"])
+
+    def test_retained_check_hover_uses_current_bracket_and_overlay(self):
+        source = (ROOT / "tests/pass/normalized-guards.crk").read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            server, uri, _ = self.serve_text(directory, source)
+            document = {"textDocument": {"uri": uri}}
+            position = {"line": 16, "character": 45}
+            query = {**document, "position": position}
+            hover = server.hover(query)
+            self.assertEqual(hover["range"]["start"], position)
+            self.assertIn("view_guard", hover["contents"]["value"])
+            self.assertIn("i + 3 < data.len", hover["contents"]["value"])
+            edited = source.replace("<= data.len { return data[i + 3]", "<  data.len { return data[i + 3]")
+            server.handle({"method": "textDocument/didChange", "params": {
+                **document, "contentChanges": [{"text": edited}]}})
+            hover = server.hover(query)
+            self.assertNotIn("retained", str(hover))
+            self.assertIn("view_guard", str(server.hover({**document, "position": {"line": 21, "character": 37}})))
+
     def test_quick_fix_replaces_a_misspelled_name(self):
         import json
         with tempfile.TemporaryDirectory() as directory:
