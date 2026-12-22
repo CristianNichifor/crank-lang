@@ -16,6 +16,7 @@ by revision. Use the reference for the checkout you build.
 | Process JSON Lines in chunks | [Sensor input](../examples/json-lines-stream.crk) | [Reader limits](reference/json-children.md#reading-json-lines-in-bounded-space) |
 | Report a bad decimal field | [Port validator](../examples/error-context.crk) | [Error details](reference/error-context.md) |
 | Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Clang and Direct Wasm workers](reference/wasm-workers.md) |
+| Count CSV records by key | [CSV counts](../applications/csv_counts/README.md) | [Streaming CSV](reference/csv.md) |
 | Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
 | Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |
 | Compare vector lanes | [Float operations](../tests/pass/simd-float.crk) | [Float vectors](reference/simd-float.md), [integer vectors](reference/simd-int.md) and [masks](reference/simd-mask.md) |
@@ -26,6 +27,11 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 
 - [Explicit allocator authority](reference/allocator-authority.md)
 - [Quick reference for coding agents](reference/agent-quick-reference.md)
+- [Double-ended queues](reference/deque.md)
+- [Priority queues](reference/priority-queue.md)
+- [Fixed-capacity bitsets](reference/bitset.md)
+- [Streaming CSV](reference/csv.md)
+- [Binary integer fields](reference/binary.md)
 - [Arena collections](reference/arena-collections.md)
 - [Hosted arenas](reference/arenas.md)
 - [Scoped borrowed access](reference/borrowed-access-contract.md)

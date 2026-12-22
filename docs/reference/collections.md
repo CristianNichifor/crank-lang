@@ -16,7 +16,7 @@ implemented apart from the items listed under [Slices](#slices). The unit of che
   Further roots are named by the project (`--collection name=dir`). There is no
   registry and no network resolution.
 - **Module.** One `.crk` file. A folder is only a namespace segment in an import
-  path (`import "core:collections/map"`); a folder is never a compilation unit
+  path (`import "core:map"`); a folder is never a compilation unit
   and has no flat shared scope.
 - **No implicit context.** Allocators and capabilities stay explicit arguments.
 
@@ -24,7 +24,7 @@ implemented apart from the items listed under [Slices](#slices). The unit of che
 
 ```
 import "core:text"              // binds namespace text
-import "core:collections/map"   // binds namespace map (last path segment)
+import "core:map"               // binds namespace map
 import "core:byte_builder" as bytes  // binds namespace bytes
 ```
 
