@@ -1,0 +1,42 @@
+module core.http_stream
+
+pub error Error {
+    HeadLimit = "HTTP head reached its byte limit before the terminator",
+    Truncated = "input ended before the HTTP head terminator",
+}
+
+pub type Reader { private limit: usize, private used: usize, private matched: usize }
+pub type Progress { consumed: usize, complete: bool }
+
+export fn new(limit: usize) -> Reader {
+    return Reader { limit, used: 0, matched: 0 }
+}
+
+export fn length(reader: ref Reader) -> usize { return reader.used }
+
+/// Scan only new bytes. The unconsumed suffix belongs to the caller.
+export fn feed(reader: mut Reader, chunk: []u8) -> Error!Progress {
+    let marker = view("\r\n\r\n")
+    mut consumed: usize = 0
+    while reader.matched < 4 {
+        if reader.used == reader.limit { fail Error.HeadLimit }
+        if consumed == chunk.len { return Progress { consumed, complete: false } }
+        let byte = chunk[consumed]
+        if byte == marker[reader.matched] {
+            reader.matched += 1
+        } else if byte == 13 {
+            reader.matched = 1
+        } else {
+            reader.matched = 0
+        }
+        reader.used += 1
+        consumed += 1
+    }
+    return Progress { consumed, complete: true }
+}
+
+export fn finish(reader: ref Reader) -> Error!usize {
+    if reader.matched == 4 { return reader.used }
+    if reader.used == reader.limit { fail Error.HeadLimit }
+    fail Error.Truncated
+}

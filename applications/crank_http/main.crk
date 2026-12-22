@@ -1,6 +1,7 @@
 import "core:format"
 import "core:host"
 import "core:http"
+import "core:http_stream"
 import "core:json"
 import "core:net"
 import "core:parse"
@@ -105,14 +106,15 @@ fn serve(conn: mut net.Connection) -> Service!void {
     mut data = [8192]u8 { repeat 0 }
     mut used: usize = 0
     while true {
-        mut end: usize = 4
+        mut reader = http_stream.new(4096)
+        mut end: usize = 0
         while true {
-            while end <= used and end <= 4096 and data[end - 4..end] != view("\r\n\r\n") { end += 1 }
-            if end > 4096 {
+            let progress = http_stream.feed(mut reader, data[end..used]) catch |why| {
                 try reject(mut conn)
                 return
             }
-            if end <= used { break }
+            end += progress.consumed
+            if progress.complete { break }
             let n = try net.read(mut conn, mut data[used..])
             if n == 0 {
                 if used != 0 { try reject(mut conn) }

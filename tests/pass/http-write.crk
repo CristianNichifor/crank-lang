@@ -1,0 +1,78 @@
+import "core:http"
+import "core:http_write"
+
+fn main() -> http_write.Error!void {
+    mut head = [128]u8 { repeat 0 }
+    let n = try http_write.request_head("POST", "/upper", "crank.local", 12, false, mut head)
+    assert(head[0..n] == view("POST /upper HTTP/1.1\r\nHost: crank.local\r\nContent-Length: 12\r\n\r\n"))
+    let m = try http_write.response_head(200, "OK", 12, false, mut head)
+    assert(head[0..m] == view("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n"))
+}
+
+test "request maximal length fits and parses" {
+    mut head = [144]u8 { repeat 77 }
+    let want = view("PUT /a?k=7 HTTP/1.1\r\nHost: x-y.test:65535\r\nContent-Length: 18446744073709551615\r\nConnection: close\r\n\r\n")
+    let max: usize = int.max_value(usize)
+    let n = try http_write.request_head("PUT", "/a?k=7", "x-y.test:65535", max, true, mut head[0..want.len])
+    assert(head[0..n] == want)
+    assert_equal(head[n], 77)
+    let parsed = try http.request_head(head[0..n], n, max)
+    assert(parsed.has_length and parsed.close and parsed.length == max)
+}
+
+fn request(method: []u8, target: []u8, host: []u8, size: usize, why: http_write.Error) -> bool {
+    mut buf = [128]u8 { repeat 65 }
+    let n = http_write.request_head(method, target, host, 0, false, mut buf[0..size]) catch |err| {
+        for b in buf { assert_equal(b, 65) }
+        return err == why
+    }
+    return false
+}
+
+fn response(code: u16, text: []u8, length: usize, size: usize, why: http_write.Error) -> bool {
+    mut buf = [128]u8 { repeat 65 }
+    let n = http_write.response_head(code, text, length, true, mut buf[0..size]) catch |err| {
+        for b in buf { assert_equal(b, 65) }
+        return err == why
+    }
+    return false
+}
+
+test "capacity checks precede any write" {
+    let a = view("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
+    let b = view("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n")
+    assert(request("GET", "/", "x", 0, http_write.Error.NoRoom))
+    assert(request("GET", "/", "x", a.len - 1, http_write.Error.NoRoom))
+    assert(response(200, "OK", 100, b.len - 1, http_write.Error.NoRoom))
+    mut buf = [128]u8 { repeat 0 }
+    let n = try http_write.response_head(200, "OK", 100, true, mut buf[0..b.len])
+    assert(buf[0..n] == b)
+}
+
+test "reject separators and invalid authorities without touching output" {
+    let bad = http_write.Error.Invalid
+    assert(request("G ET", "/", "x", 128, bad))
+    assert(request("GET", "/#a", "x", 128, bad))
+    assert(request("GET", "/a\rb", "x", 128, bad))
+    assert(request("GET", "/", "", 128, bad))
+    assert(request("GET", "/", "a..b", 128, bad))
+    assert(request("GET", "/", "a-:1", 128, bad))
+    assert(request("GET", "/", "a:65536", 128, bad))
+    assert(request("GET", "/", "a:0", 128, bad))
+    assert(request("GET", "/", "x\r\nY: z", 128, bad))
+    assert(response(200, "OK\r\nX: y", 0, 128, bad))
+}
+
+test "bodyless responses distinguish absent and zero lengths" {
+    let bad = http_write.Error.Invalid
+    assert(response(99, "", 0, 128, bad))
+    assert(response(101, "", 0, 128, bad))
+    assert(response(204, "", 1, 128, bad))
+    assert(response(205, "", 1, 128, bad))
+    assert(response(600, "", 0, 128, bad))
+    mut buf = [128]u8 { repeat 0 }
+    let a = try http_write.response_head(204, "No Content", 0, false, mut buf)
+    assert(buf[0..a] == view("HTTP/1.1 204 No Content\r\n\r\n"))
+    let b = try http_write.response_head(205, "Reset Content", 0, false, mut buf)
+    assert(buf[0..b] == view("HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n"))
+}

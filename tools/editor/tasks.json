@@ -1,0 +1,22 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Crank test current file",
+      "type": "process",
+      "command": "crank",
+      "args": ["test", "${file}", "--backend", "all"],
+      "options": {"cwd": "${fileDirname}"},
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Crank benchmark current program",
+      "type": "process",
+      "command": "crank",
+      "args": ["bench", "${file}", "--repeat", "5", "--json"],
+      "options": {"cwd": "${fileDirname}"},
+      "problemMatcher": []
+    }
+  ]
+}
