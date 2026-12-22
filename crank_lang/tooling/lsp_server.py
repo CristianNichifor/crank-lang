@@ -885,12 +885,16 @@ class Server:
     def code_actions(self, params):
         """Quick fixes and selection-based refactorings for the document."""
         from .lsp_extract import extract_actions
+        from .lsp_extract_function import function_actions
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
         from .lsp_trait import trait_actions
 
         only = (params.get("context") or {}).get("only")
-        actions = extract_actions(self, params) if not only or {"refactor", "refactor.extract"}.intersection(only) else []
+        actions = []
+        if not only or {"refactor", "refactor.extract"}.intersection(only):
+            actions.extend(extract_actions(self, params))
+            actions.extend(function_actions(self, params))
         if only and "quickfix" not in only:
             return actions
         uri = params["textDocument"]["uri"]
