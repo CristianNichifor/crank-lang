@@ -293,6 +293,10 @@ def lock_command(path, *, check=False, out=print):
             for line in differences: out(line)
             out(f"{lock}: stale; run crank lock")
         return 1
+    for name, pin in (old or {}).items():
+        if (pin["origin"] or "").startswith("git+") and name in roots and read_lock_text(new_text).get(name) != pin:
+            out(f"{lock}: refusing to refresh changed Git sources for {name}, use crank add --git")
+            return 2
     # Stage on the same volume, with a private name for each writer.
     from tempfile import TemporaryDirectory
     try:

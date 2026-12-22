@@ -61,7 +61,7 @@ def _publish(config, before, after, lock, previous, pins):
                 raise
 
 
-def add_command(name, path, *, update=False):
+def add_command(name, path, *, update=False, origin=None):
     entry = Path.cwd() / "main.crk"
     project, lock, config = lockfile.lock_place(entry)
     if config is None:
@@ -94,6 +94,8 @@ def add_command(name, path, *, update=False):
     if name in old and after != before:
         raise ValueError(f"unexpected existing pin for {name}, review crank.lock")
     origins = {key: item["origin"] for key, item in old.items()}
+    if origin is not None:
+        origins[name] = origin
     text = lockfile.lock_text(project, roots, origins)
     pins = lockfile.read_lock_text(text)
     for key in sorted(set(old) | set(pins)):
@@ -102,7 +104,7 @@ def add_command(name, path, *, update=False):
     if name in old and old[name] != pins[name]:
         if not update:
             raise ValueError(f"{name} changed, review its sources and pass --update")
-        if origins[name]:
+        if origins[name] and origin is None:
             raise ValueError(f"{name} has a recorded origin, cannot update as a local path")
     if not pins[name]["files"]:
         raise ValueError(f"no Crank sources in {root}")

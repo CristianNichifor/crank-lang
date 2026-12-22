@@ -747,9 +747,12 @@ def run_command(folders):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
-    s = sub.add_parser("add", help="Pin a local collection in this project", formatter_class=DeferredColorHelpFormatter)
+    s = sub.add_parser("add", help="Pin a local or Git collection in this project", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("name", metavar="NAME")
-    s.add_argument("--path", required=True, metavar="DIR", help="Local directory relative to the current directory")
+    source = s.add_mutually_exclusive_group(required=True)
+    source.add_argument("--git", metavar="URL", help="Fetch a pinned HTTPS repository or read a local Git directory")
+    s.add_argument("--rev", metavar="COMMIT", help="Full 40-hex commit ID for --git")
+    source.add_argument("--path", metavar="DIR", help="Local directory relative to the current directory")
     s.add_argument("--update", action="store_true", help="Refresh this collection's existing pin at the same path")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
@@ -994,6 +997,11 @@ def run_command(folders):
         if args.command == "add":
             from crank_lang.tooling.add_collection import add_command
             try:
+                if args.git is not None:
+                    from crank_lang.tooling.git_collection import add_git
+                    return add_git(args.name, args.git, args.rev, update=args.update)
+                if args.rev is not None:
+                    raise ValueError("--rev requires --git")
                 return add_command(args.name, args.path, update=args.update)
             except Fault as error:
                 return refused(f"error[{error.diagnostic.code}]: {error}")
