@@ -83,7 +83,8 @@ def _declare_view(checker, p):
         payload = method.attrs["return"]
         while payload.name == "error":
             payload = payload.elem
-        loan = (not exclusive and dyn_loan_result(method.attrs["return"])
+        loan = (not receiver.attrs["mutable"] and (not exclusive or method.attrs["return"].name != "error")
+                and dyn_loan_result(method.attrs["return"])
                 and not any(dyn_slice_argument(a.attrs["type"]) for a in params))
         widths = [_view_width(checker, a.attrs["type"]) for a in params]
         if (method.attrs["using"] or method.attrs.get("mut_return")

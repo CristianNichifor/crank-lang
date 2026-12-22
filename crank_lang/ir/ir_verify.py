@@ -255,7 +255,7 @@ def verify_ir(ir):
             if mentions_ref(ty):
                 from crank_lang.frontend.frontend import dyn_loan_result
                 owner = ir.records.get(record.value.removesuffix("$table"))
-                if not (owner and owner.attrs.get("dyn_methods") and record.value.startswith("dyn$")
+                if not (owner and owner.attrs.get("dyn_methods") and record.value.startswith(("dyn$", "mutdyn$"))
                         and field.value.startswith("code") and ty.name == "fn" and ty.size is None
                         and ty.args[:1] == (Ty(ENV_POINTER),) and dyn_loan_result(ty.elem)):
                     fail('stored borrowed-result field', field)

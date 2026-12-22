@@ -214,8 +214,8 @@ class BuiltinFailureTests(unittest.TestCase):
                 found = {backend: messages(backend, builtin) for backend in DISPATCH}
                 self.assertEqual(set().union(*found.values()), set(variants), found)
                 for backend, texts in found.items():
-                    # Direct Wasm has no arena at a raw address; only C has the native allocator.
-                    if (backend, builtin) not in {("direct", "arena_from_address"), ("direct", "native_allocator"),
+                    # Only C has the native allocator.
+                    if (backend, builtin) not in {("direct", "native_allocator"),
                                                   ("interpreter", "native_allocator")}:
                         self.assertTrue(texts, f"{backend} names no message: the walk lost the builtin")
 

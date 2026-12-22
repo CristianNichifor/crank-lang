@@ -100,8 +100,18 @@ def concrete_calls(ir, stage, source_functions=()):
                 identity = node.attrs.get("binding")
                 if identity is not None:
                     bindings[identity] = node
-                if node.children[0].kind == "call":
-                    bound_calls[id(node.children[0])] = identity
+                value = node.children[0]
+                if value.kind == "call":
+                    bound_calls[id(value)] = identity
+                elif ((value.kind == "prefix" and value.value == "try")
+                      or (value.kind == "binary" and value.value == "catch")):
+                    # A successful unwrapping still borrows the erased receiver.
+                    # Both arms of a catch can contribute a lender.
+                    for arm in value.children:
+                        if arm.kind == "call":
+                            target = ir.functions.get(arm.attrs.get("callee"))
+                            if target and target.attrs.get("dyn_loan") == "caller":
+                                bound_calls[id(arm)] = identity
             if node.kind == "return" and fn.attrs.get("dyn_return"):
                 dyn_return_verify.returned(ir, stage, fn, node)
             if node.kind == "function_ref":

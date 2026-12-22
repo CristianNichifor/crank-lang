@@ -251,6 +251,12 @@ def _returned(value, fields, descriptors, stable, states, seen, budget):
         else:
             spans = _spans(source, descriptors, stable, states, seen, budget)
         for crop in crops:
+            if isinstance(crop, tuple):
+                lo, hi = crop
+                spans = tuple((root, start, end) if isinstance(root, _LoopRoot) else
+                              (root, _add(start, {None: lo}), end if hi is None else _add(start, {None: hi}))
+                              for root, start, end in spans)
+                continue
             base = _place(crop.children[0])
             spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
         for root, start, end in spans:

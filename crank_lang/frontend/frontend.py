@@ -770,7 +770,9 @@ def fallible_view(ty):
 
 
 def dyn_loan_result(ty):
-    """Only direct scalar loans have a single unambiguous result origin."""
+    """Scalar loans may cross one typed failure boundary without changing lender."""
+    if isinstance(ty, Ty) and ty.name == "error" and ty.size:
+        ty = ty.elem
     return (isinstance(ty, Ty) and ty.name in {"ref", "slice"} and isinstance(ty.elem, Ty) and ty.elem.name in _PLAIN_SCALARS
             and ty == Ty(ty.name, Ty(ty.elem.name)))
 

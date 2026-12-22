@@ -1,0 +1,33 @@
+import "base:mem"
+
+fn operand(state: mut i32, expected: i32, value: usize) -> usize {
+    assert_equal(state, expected)
+    state += 1
+    return value
+}
+
+fn attempt(state: mut i32, base: usize, bytes: usize) -> mem.ArenaError!usize {
+    unsafe {
+        mut region = try arena_from_address(operand(mut state, 0, base), operand(mut state, 1, bytes))
+        return arena_remaining(mut region)
+    }
+}
+
+fn check(base: usize, bytes: usize) {
+    mut state = 0
+    let left = attempt(mut state, base, bytes) catch |why| {
+        assert(why == mem.ArenaError.OutOfMemory)
+        assert_equal(state, 2)
+        return
+    }
+    assert(false)
+}
+
+fn main() {
+    check(4096, 64)
+    check(0, 0)
+}
+test "a hosted address never grants storage" {
+    check(4096, 64)
+    check(0, 0)
+}

@@ -1,0 +1,40 @@
+type Line { data: [3]i32, bias: i32 }
+trait Read {
+    fn bump(self: mut Self)
+    fn tail(self: ref Self) -> []i32
+    fn current(self: ref Self) -> ref i32
+}
+impl Read for Line {
+    fn bump(self: mut Self) { self.bias += 1 }
+    fn tail(self: ref Self) -> []i32 { return self.data[1..3] }
+    fn current(self: ref Self) -> ref i32 { return ref self.bias }
+}
+fn run() -> i32 {
+    mut line = Line { data: [3]i32 { 4, 8, 15 }, bias: 3 }
+    let item: mut dyn Read = dyn(Read, mut line)
+    let before = Read.tail(item)
+    let n = Read.current(item)
+    let total = before[1] + n
+    Read.bump(mut item)
+    return total + line.bias
+}
+fn main() { print(run()) }
+test "loan from erased receiver" {
+    assert_equal(run(), 22)
+}
+
+fn forward(x: mut dyn Read) -> mut dyn Read { return x }
+
+fn relay(parent: mut dyn Read) -> i32 {
+    let child: mut dyn Read = forward(mut parent)
+    let n = Read.tail(child)
+    let total = n[0] + Read.current(child)
+    Read.bump(mut parent)
+    return total
+}
+
+test "parent is writable after the child result's last read" {
+    mut line = Line { data: [3]i32 { 4, 8, 15 }, bias: 3 }
+    assert_equal(relay(dyn(Read, mut line)), 11)
+    assert_equal(line.bias, 4)
+}

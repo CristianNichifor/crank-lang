@@ -1,7 +1,8 @@
 """Check the evidence behind unchecked variant reads at the match lowering boundary."""
 from collections import Counter
 
-from crank_lang.frontend.frontend import BOOL
+from crank_lang.frontend.frontend import BOOL, VOID
+from crank_lang.frontend.error_handlers import CAUGHT
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -34,27 +35,70 @@ def _receiver(name, node, binding):
 
 
 def _order(body):
-    """Lowering replaces nested matches but preserves their selector identities."""
-    return tuple(id(n.children[0]) if n.kind == "match" else id(n)
-                 for n in body if "catch_follow" not in n.attrs)
+    """Retain statement identity through match and typed handler expansion."""
+    order = []
+    hidden = {}
+    for node in body:
+        child = node.children[0] if node.children else None
+        if "catch_follow" in node.attrs:
+            # There is no payload to read after a handled void call.
+            if (node.kind == "expr" and child and child.kind == "enum_take"
+                    and child.attrs.get("tag") == "value" and child.attrs.get("resolved") == VOID):
+                continue
+            if node.kind == "bind" and node.value.startswith(CAUGHT):
+                hidden[node.value] = (child.children[0].value, [])
+        handler = None
+        if node.attrs.get("catch_handler"):
+            handler = (node.attrs["catch_handler"], _order(node.attrs["body"]))
+        held = child if node.attrs.get("catch_held") else None
+        order.append((node.children[0] if node.kind == "match" else node, handler, held))
+    if hidden:
+        for use in nodes(body):
+            if use.kind == "name" and use.value in hidden:
+                hidden[use.value][1].append(use)
+    return order, hidden
 
 
-def _check_order(name, binding, body, order, rest):
+def _check_order(name, binding, body, plan, rest):
+    order, hidden = plan
     if rest and not order and len(body) == 1:
         empty = body[0]
         if (empty.kind == "if" and len(empty.children) == 1 and empty.children[0].kind == "literal"
                 and empty.children[0].value is True and not empty.attrs.get("body") and not empty.attrs.get("else")):
             return
-    actual = []
-    for node in body:
-        if "catch_follow" in node.attrs:
+    position = 0
+    if hidden:
+        live = {id(item) for item in nodes(body)}
+    for original, handler, held in order:
+        node = body[position] if position < len(body) else None
+        if original.kind == "bind" and original.value in hidden and node is not original:
+            # A hidden error binding can disappear only when each use has
+            # become a direct error read from the same held result.
+            source, uses = hidden[original.value]
+            for use in uses:
+                if (id(use) not in live or use.kind != "enum_take" or use.attrs.get("tag") != "error"
+                        or len(use.children) != 1 or use.children[0].kind != "name"
+                        or use.children[0].value != source):
+                    _fail(name, use, "catch fallback lost its error binding")
             continue
-        block = node.attrs.get("body")
-        if block and block[0].attrs.get("match_scrutinee") and block[0].children:
-            actual.append(id(block[0].children[0]))
-        else:
-            actual.append(id(node))
-    if tuple(actual) != order:
+        block = node and node.attrs.get("body")
+        selector = (block[0].children[0] if block and block[0].attrs.get("match_scrutinee")
+                    and block[0].children else node)
+        if selector is not original:
+            _fail(name, binding, "changed arm statements or exit order")
+        if held is not None and (len(node.children) != 1 or node.children[0] is not held):
+            _fail(name, node, "changed held catch expression")
+        if handler is not None:
+            source, statements = handler
+            if node.kind != "if" or node.attrs.get("else") or len(node.children) != 1:
+                _fail(name, node, "invalid catch handler")
+            test = node.children[0]
+            if (test.kind != "enum_is" or test.attrs.get("tag") != "error" or len(test.children) != 1
+                    or test.children[0].kind != "name" or test.children[0].value != source):
+                _fail(name, node, "catch handler tests a different result")
+            _check_order(name, binding, block or (), statements, False)
+        position += 1
+    if position != len(body):
         _fail(name, binding, "changed arm statements or exit order")
 
 
