@@ -103,3 +103,49 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("allow-unsafe", self.add(fail=True))
         self.assertFalse(self.cached.exists())
         self.assertFalse(self.lock.exists())
+
+    def test_offline_reuse_requires_a_complete_license_pin(self):
+        self.publish()
+        self.add()
+        original = self.lock.read_bytes()
+        shutil.rmtree(self.repo)
+        for replacement in (b"", b"#", b"#MIT#extra", b"#two licenses"):
+            with self.subTest(replacement=replacement):
+                damaged = original.replace(b"#MIT", replacement)
+                self.lock.write_bytes(damaged)
+                self.assertIn("license", self.add(fail=True))
+                self.assertEqual(self.lock.read_bytes(), damaged)
+                self.assertEqual(self.cached.read_bytes(), self.source.read_bytes())
+        self.lock.write_bytes(original)
+        self.add()
+
+    def test_restore_refuses_relabelled_release_and_can_retry(self):
+        self.publish()
+        self.add()
+        original = self.lock.read_bytes()
+        shutil.rmtree(self.cached.parent)
+        metadata = self.repo / "math/1.0.0/package.json"
+        record = metadata.read_bytes()
+        metadata.write_bytes(record.replace(b"MIT", b"Apache-2.0"))
+        self.assertIn("metadata", self.add(fail=True))
+        self.assertFalse(self.cached.parent.exists())
+        self.assertEqual(self.lock.read_bytes(), original)
+        metadata.write_bytes(record)
+        self.add()
+        self.assertEqual(self.cached.read_bytes(), self.source.read_bytes())
+        self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_staging_debris_and_malformed_release_record(self):
+        self.publish()
+        (self.repo / "math/.stage-interrupted/release/sources").mkdir(parents=True)
+        record = self.repo / "math/1.0.0/package.json"
+        original = record.read_bytes()
+        for damaged in (b"[" * 2000, b"{}", original.replace(b"MIT", b"MIT OR Other")):
+            with self.subTest(prefix=damaged[:20]):
+                record.write_bytes(damaged)
+                self.add(fail=True)
+                self.assertFalse(self.lock.exists())
+                self.assertFalse(self.cached.exists())
+        record.write_bytes(original)
+        self.add()
+        self.cli(self.app, "lock", "--check")
