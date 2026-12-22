@@ -339,14 +339,26 @@ def receiver_call(checker, call, value, tag):
 def _declare_exclusive_result(checker, fn):
     trait = fn.attrs["dyn_return"]
     _declare_view(checker, Node("result", fn.token, attrs={"dyn_trait": trait, "dyn_mut": True}))
-    params = fn.attrs["params"]
-    if len(params) != 1 or not (params[0].attrs["mutable"] or
-                                params[0].attrs.get("dyn_trait") == trait and params[0].attrs.get("dyn_mut")):
+    _exclusive_parameter(checker, fn)
+
+
+def _exclusive_parameter(checker, fn):
+    trait = fn.attrs["dyn_return"]
+    lender = None
+    for i, param in enumerate(fn.attrs["params"]):
+        if param.attrs["mutable"] or (param.attrs.get("dyn_mut") and param.attrs.get("dyn_trait") == trait):
+            if lender is not None:
+                checker.fail("E171", "An exclusive trait result requires a unique mutable lender", param)
+            lender = i, param
+        elif param.attrs.get("readonly") or param.attrs["type"].name not in _PLAIN_SCALARS:
+            checker.fail("E171", "Pass only scalar values beside an exclusive result lender", param)
+    if lender is None:
         checker.fail("E171", "An exclusive trait result requires one mutable parameter", fn)
+    return lender
 
 
 def _return_exclusive(checker, fn, value):
-    param, = fn.attrs["params"]
+    _, param = _exclusive_parameter(checker, fn)
     if param.attrs.get("dyn_mut"):
         place = value
         place.attrs["dyn_argument"] = True
@@ -363,7 +375,14 @@ def _return_exclusive(checker, fn, value):
 
 
 def _exclusive_result_call(checker, target, init):
-    arg = init.children[1] if len(init.children) == 2 else None
+    index, param = _exclusive_parameter(checker, target)
+    args = init.children[1:]
+    if len(args) != len(target.attrs["params"]):
+        checker.fail("E171", "Supply every argument of the returning function", init)
+    for i, sibling in enumerate(args):
+        if i != index and not _scalar_argument(sibling):
+            checker.fail("E171", "Bind scalar arguments before borrowing a trait result", sibling)
+    arg = args[index]
     if arg and arg.kind == "prefix" and arg.value == "mut":
         place = arg.children[0]
     elif arg and arg.attrs.get("dyn_forwarded"):
@@ -371,5 +390,5 @@ def _exclusive_result_call(checker, target, init):
         place = arg
     else:
         checker.fail("E171", "Pass a named mutable lender with mut", init)
-    if _receiver_place(checker, place)[1] != target.attrs["params"][0].attrs["type"]:
+    if _receiver_place(checker, place)[1] != param.attrs["type"]:
         checker.fail("E171", "An exclusive trait result requires a named lender of the exact parameter type", place)

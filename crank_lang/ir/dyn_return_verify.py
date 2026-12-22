@@ -21,9 +21,7 @@ def returned(ir, stage, fn, statement):
         failure(stage, fn.value, statement, "trait result has no lender")
     value, = statement.children
     if fn.attrs["return"].name.startswith("mutdyn$"):
-        if len(fn.attrs["params"]) != 1:
-            failure(stage, fn.value, value, "trait result has no unique lender")
-        param, = fn.attrs["params"]
+        param = _exclusive_parameter(stage, fn, value)
         value = _exclusive_lender(ir, stage, fn, param, value)
         if (value.kind != "name" or value.value != param.value
                 or ir.binding_info and value.attrs.get("binding") != param.attrs.get("binding")):
@@ -47,15 +45,17 @@ def bound(ir, stage, name, call, args, identity):
     if not ir.binding_info:  # Specialization precedes binding allocation.
         return
     exclusive = call.attrs["resolved"].name.startswith("mutdyn$")
-    if exclusive:
-        args = _exclusive_args(ir, stage, name, call, args, identity)
     target = ir.functions[ir.call_parts(call)[0]]
     params = target.attrs["params"]
     if identity not in ir.binding_info or not call.attrs.get("dyn_local") or len(args) != len(params):
         failure(stage, name, call, "returned trait view lacks a bound lender")
+    source = _exclusive_parameter(stage, target, call) if exclusive else None
     found = False
     for param, arg in zip(params, args):
-        if not exclusive and not param.attrs.get("readonly") and param.attrs["type"] != target.attrs["return"]:
+        if exclusive:
+            if param is not source: continue
+            arg = _exclusive_argument(stage, name, call, param, arg)
+        elif not param.attrs.get("readonly") and param.attrs["type"] != target.attrs["return"]:
             continue
         found = True
         arg = _lender_root(ir, stage, name, arg)
@@ -84,12 +84,24 @@ def _exclusive_lender(ir, stage, fn, param, value):
     return _lender_root(ir, stage, fn.value, loan.children[0])
 
 
-def _exclusive_args(ir, stage, name, call, args, identity):
-    if len(args) != 1 or identity not in ir.binding_info:
-        failure(stage, name, call, "exclusive trait result lacks a unique lender")
-    arg, = args
-    if arg.kind == "prefix" and arg.value == "mut" and len(arg.children) == 1:
-        return arg.children
+def _exclusive_parameter(stage, fn, value):
+    from crank_lang.frontend.frontend import _PLAIN_SCALARS
+    lenders = []
+    for param in fn.attrs["params"]:
+        if param.attrs.get("mutable") or param.attrs.get("dyn_mut"):
+            lenders.append(param)
+        elif param.attrs.get("readonly") or param.attrs["type"].name not in _PLAIN_SCALARS:
+            failure(stage, fn.value, value, "exclusive lender has a non-scalar sibling")
+    if len(lenders) != 1:
+        failure(stage, fn.value, value, "exclusive trait result lacks a unique lender")
+    return lenders[0]
+
+
+def _exclusive_argument(stage, name, call, param, arg):
+    if param.attrs.get("mutable"):
+        if arg.kind != "prefix" or arg.value != "mut" or len(arg.children) != 1:
+            failure(stage, name, call, "exclusive trait result lacks a mutable lender")
+        return arg.children[0]
     if not arg.attrs.get("dyn_forwarded") or arg.attrs.get("resolved") != call.attrs["resolved"]:
         failure(stage, name, call, "exclusive trait result lacks a forwarded lender")
-    return args
+    return arg

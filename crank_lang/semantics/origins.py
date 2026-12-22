@@ -841,10 +841,8 @@ class Origins:
         # A branch may select any shared input. Keep all possible lenders
         # through the last use of the result, excluding by-value selectors.
         if node.attrs.get("dyn_local") and function and function.attrs.get("dyn_return"):
-            if function.attrs["return"].name.startswith("mutdyn$"):
-                return actual_origins[0]
             return set().union(*(roots for param, roots in zip(function.attrs["params"], actual_origins)
-                                 if param.attrs.get("readonly") or param.attrs.get("dyn_trait")))
+                                 if param.attrs.get("readonly") or param.attrs["mutable"] or param.attrs.get("dyn_trait")))
         # A local trait view borrows the maker’s sole, named receiver.
         if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local") or node.attrs.get("dyn_made"):
             return actual_origins[0]
@@ -1140,11 +1138,11 @@ class Origins:
                         # live until the last use, including deferred method calls.
                         self.locks[node.attrs["binding"]] = roots
                         source = node.children[0]
-                        if source.kind == "call" and len(source.children) == 2:
-                            lender = source.children[1]
-                            if lender.attrs.get("dyn_forwarded"):
-                                parent = lender.attrs["binding"]
-                                self.dyn_lenders[node.attrs["binding"]] = self.dyn_lenders.get(parent, set()) | {parent}
+                        if source.kind == "call":
+                            for lender in source.children[1:]:
+                                if lender.attrs.get("dyn_forwarded"):
+                                    parent = lender.attrs["binding"]
+                                    self.dyn_lenders[node.attrs["binding"]] = self.dyn_lenders.get(parent, set()) | {parent}
                     # A mut result pins its argument as a view record with a mut view field does.
                     if node.attrs.get("mut_result"):
                         self.view_records.add(node.attrs["binding"])

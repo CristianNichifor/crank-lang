@@ -80,3 +80,25 @@ class ExclusiveReturnTests(unittest.TestCase):
                         ir.binding_info[binding.attrs['binding']]['origins'].clear()
                 with self.assertRaisesRegex(IRInvariantError, 'lender'):
                     concrete_calls(ir, 'replay')
+
+    def test_selectors_cannot_hide_or_replace_the_mutable_lender(self):
+        for other in ('ref Count', 'mut Count', 'ref i32', 'Count', 'mut dyn Counter'):
+            with self.subTest(other=other):
+                self.reject(f'fn bad(k: i32, x: mut Count, y: {other}) -> mut dyn Counter '
+                            '{ return dyn(Counter, mut x) } fn main() {}', 'E171')
+        helper = 'fn get(k: i32, x: mut Count) -> mut dyn Counter { return dyn(Counter, mut x) } '
+        self.reject(helper + 'fn main() { mut n = Count { value: 1 } '
+                    'let a: mut dyn Counter = get(1, mut n) n.value = 6 Counter.add(mut a, 1) }', 'E172')
+
+    def test_replay_rejects_scalar_in_place_of_lender(self):
+        with TemporaryDirectory() as work, verification('native'):
+            path = Path(work) / 'main.crk'
+            path.write_text(API + 'fn get(k: i32, x: mut Count) -> mut dyn Counter { return dyn(Counter, mut x) } '
+                            'fn main() { mut n = Count { value: 1 } let k = 3 '
+                            'let a: mut dyn Counter = get(k, mut n) Counter.add(mut a, 1) }')
+            ir = lower(compile_path(path)[1])
+            binds = {n.value: n.attrs['binding'] for n in ir.functions['main'].children if n.kind == 'bind'}
+            self.assertEqual(ir.binding_info[binds['a']]['origins'], {binds['n']})
+            ir.binding_info[binds['a']]['origins'] = {binds['k']}
+            with self.assertRaisesRegex(IRInvariantError, 'lender'):
+                concrete_calls(ir, 'replay')
