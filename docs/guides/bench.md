@@ -32,3 +32,19 @@ identify the raw output, including line endings. Guest bytes never enter
 the report. Compilation and execution failures return status 1 with
 `ok` false and a `diagnostics` array of messages. Invalid command syntax
 uses the normal CLI usage error.
+
+## From an editor
+
+The [task template](../../tools/editor/tasks.json) contains two VS Code
+process tasks. Copy the tasks into a trusted project's `.vscode/tasks.json`
+and make sure the installed `crank` launcher is on the editor's search path.
+On Windows use a Python command and prepend the path of the installed
+`crank` script to each argument list. Save the current Crank source before
+running either task. Both commands use the file's directory as their working
+directory.
+
+- **Crank test current file** runs the embedded tests across four engines.
+- **Crank benchmark current program** prints five samples as JSON.
+
+Both tasks execute code only when invoked. Use [snapshots](snapshots.md)
+to check output against a reviewed baseline across revisions.
