@@ -6,15 +6,15 @@ from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _
 
 def declare(checker):
     checker.dyn_layouts = _Layouts(checker)
-    for record in list(checker.records.values()):
+    for record in [*checker.records.values(), *checker.data.templates.values()]:
         if record.attrs.get("dyn_fields"):
             for field in record.children:
                 if field.attrs.get("dyn_trait"):
                     _declare_view(checker, field)
     for fn in list(checker.functions.values()):
         if not fn.attrs.get("dyn_params"): continue
-        if fn.attrs.get("trait_impl") or any(p.attrs["comptime"] for p in fn.attrs["params"]):
-            checker.fail("E228", "Borrowed trait views require a non-generic ordinary function", fn)
+        if fn.attrs.get("trait_impl"):
+            checker.fail("E228", "Borrowed trait views require an ordinary function", fn)
         for p in fn.attrs["params"]:
             trait = p.attrs.get("dyn_trait")
             if not trait: continue
@@ -98,8 +98,6 @@ def _declare_view(checker, p):
 
 def local(checker, binding):
     """A scoped trait loan starts at a constructor or a checked shared-result call."""
-    if any(p.attrs["comptime"] for p in checker.current.attrs.get("params", ())):
-        checker.fail("E228", "Local trait views require a non-generic function", binding)
     if not hasattr(checker, "dyn_layouts"):
         checker.dyn_layouts = _Layouts(checker)
     _declare_view(checker, binding)
@@ -179,6 +177,19 @@ def arguments(checker, fn, args):
     disallowed operator a folded literal. Specialization removes callbacks.
     """
     params = fn.attrs["params"]
+    generic = {p.value for p in params if p.attrs["comptime"]}
+    if generic:
+        if len(args) == len(params):
+            args = [a for p, a in zip(params, args) if not p.attrs["comptime"]]
+        params = [p for p in params if not p.attrs["comptime"]]
+        # An inferred parameter may still be symbolic. For the sibling
+        # loan check, use a named actual's concrete type. Ordinary argument
+        # checking below still infers and validates the whole substitution.
+        if len(args) == len(params) and any(p.attrs.get("dyn_mut") for p in params):
+            from dataclasses import replace
+            params = [replace(p, attrs={**p.attrs, "type": checker.lookup(a.value, a).ty})
+                      if p.attrs["type"].name in generic and a.kind == "name" else p
+                      for p, a in zip(params, args)]
     if len(args) != len(params): return  # ordinary arity diagnostic
     # Recognize the same source name before erasure. Origin analysis also
     # compares the backing loans of distinct names after lowering.
@@ -287,7 +298,7 @@ def _field_type(checker, value):
         return None
     base = value.children[0].value
     binding = next((scope[base] for scope in reversed(checker.scopes) if base in scope), None)
-    record = binding and checker.records.get(binding.ty.name)
+    record = binding and checker.value_declaration(binding.ty)
     if record and record.attrs.get("dyn_fields"):
         return next((f.attrs["type"] for f in record.children if f.value == value.value and f.attrs.get("dyn_trait")), None)
 

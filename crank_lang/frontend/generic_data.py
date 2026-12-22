@@ -215,6 +215,7 @@ class GenericData(ViewTypes):
                     self.fail("E104", f"Duplicate field or variant {field.value}", field)
                 names.add(field.value)
                 ty = field.attrs["type"]
+                if field.attrs.get("dyn_trait"): continue  # Checked with the declared trait slots.
                 if declaration.kind != "enum" or ty != VOID:
                     self.check_field_type(ty, parameters, field, view_ok=True)
 
@@ -461,6 +462,7 @@ class GenericData(ViewTypes):
                                             fields, {"display_name": display,
                                                      "type_arguments": arguments,
                                                      "module_id": declaration.attrs.get("module_id", 0),
+                                                     **({"dyn_fields": True} if declaration.attrs.get("dyn_fields") else {}),
                                                      **_atomic_mark(declaration), **_variant_mark(declaration, display)})
         return instance
 

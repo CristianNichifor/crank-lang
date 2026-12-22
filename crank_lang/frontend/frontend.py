@@ -1843,7 +1843,7 @@ class Parser:
                 exclusive = mutable and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id"
                 if exclusive or self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn":
                     from crank_lang.frontend.traits import trait_path
-                    if mutable != exclusive or t.text != "type" or attrs.get("type_params"):
+                    if mutable != exclusive or t.text != "type" or exclusive and attrs.get("type_params"):
                         raise Fault("E171", "Trait fields require an ordinary record", f)
                     if not exclusive: self.take()
                     self.take()
@@ -3520,7 +3520,8 @@ class Checker(ViewTypes):
         from crank_lang.frontend.traits import index
         index(self)
         if (any(fn.attrs.get("dyn_params") for fn in self.functions.values())
-                or any(r.attrs.get("dyn_fields") for r in self.records.values())):
+                or any(r.attrs.get("dyn_fields") for r in self.records.values())
+                or any(r.attrs.get("dyn_fields") for r in self.data.templates.values())):
             from crank_lang.frontend.dyn_views import declare
             try: declare(self)
             except Fault as error:

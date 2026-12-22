@@ -1,0 +1,43 @@
+trait Read { fn get(self: ref Self) -> i32 }
+trait Add { fn add(self: mut Self, n: i32) }
+
+type Counter { value: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+impl Add for Counter { fn add(self: mut Self, n: i32) { self.value += n } }
+
+type Slot(comptime T: Type) { item: ref dyn Read, tag: T }
+
+fn make(comptime T: Type, c: ref Counter, tag: T) -> Slot(T) {
+    return Slot(T) { item: dyn(Read, ref c), tag: tag }
+}
+
+fn read(comptime T: Type, item: ref dyn Read, tag: T) -> i32 { return Read.get(item) }
+fn via(comptime T: Type, slot: Slot(T)) -> i32 { return Read.get(slot.item) }
+
+fn local(comptime T: Type, c: ref Counter, tag: T) -> i32 {
+    let v: ref dyn Read = dyn(Read, ref c)
+    return read(T, v, tag)
+}
+
+fn apply(comptime T: Type, c: mut dyn Add, n: i32, tag: T) -> T {
+    Add.add(mut c, n)
+    return tag
+}
+
+fn main() {}
+
+test "two specialized records hold independent lenders" {
+    mut first = Counter { value: 4 }
+    let second = Counter { value: 11 }
+    let marker: i32 = 3
+    let a = make(i32, ref first, marker)
+    let b = make(bool, ref second, true)
+    assert_equal(via(i32, a), 4)
+    assert_equal(read(bool, b.item, false), 11)
+    assert_equal(read(dyn(Read, ref second), marker), 11)
+    assert_equal(local(i32, ref first, marker), 4)
+    assert_equal(a.tag, 3)
+    let tag = apply(i32, dyn(Add, mut first), 7, marker)
+    assert_equal(first.value + tag, 14)
+    assert_equal(via(bool, b), 11)
+}
