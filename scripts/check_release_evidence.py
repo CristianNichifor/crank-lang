@@ -24,6 +24,9 @@ from scripts import ci_platform_corpus
 from scripts.ci_windows_focus import ADDON_PROBES, EXPORT_PROBES, WORKER_PROBES
 
 
+ARM_JOB = ("Windows ARM64 native teams", "Scoped worker runtime (windows-11-arm)")
+ARM_CASE = "test_scoped_jobs_drain_cancel_and_retire_partial_startup"
+
 PR_REQUIRED = {
     ("format", "crank fmt --check"),
     ("compiler correctness", "detect docs-only change"),
@@ -34,7 +37,7 @@ PR_REQUIRED = {
     ("benchmark cachegrind", "tools (x64) / tool versions"),
     ("benchmark cachegrind", "reuse tested inputs"),
     ("platforms Windows", "focused (windows-latest)"),
-    ("Windows ARM64 native teams", "Scoped worker runtime (windows-11-arm)"),
+    ARM_JOB,
     ("benchmark changes", "compiler throughput (x64)"),
     ("benchmark changes", "benchmark changed paths (x64)"),
     ("benchmark cachegrind", "cachegrind and paired timing (x64)"),
@@ -235,14 +238,51 @@ def junit(data, cases, skipped, required):
     return len(tests)
 
 
+def job_log(directory, job_id):
+    # Use raw Actions job logs, without the prefixes added by gh run view.
+    raw = (directory / f"{job_id}.log").read_text(encoding="utf-8-sig")
+    return re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z ", "", raw, flags=re.MULTILINE)
+
+
+def check_arm_probe(report, directory, pr, checkouts):
+    # This job runs one verbose unittest and uploads no ZIP.
+    try:
+        job_row, = [row for row in pr["statusCheckRollup"]
+                    if (row.get("workflowName"), row.get("name")) == ARM_JOB]
+        url = job_row["detailsUrl"]
+        match = JOB_URL.fullmatch(url)
+        if not match or status(job_row) != "success":
+            raise ValueError("expected successful probe job with Actions URL")
+        commit = checkouts[match[1]]
+        job = url.rsplit("/", 1)[1]
+        log = re.sub(r"\x1b\[[0-9;]*m", "", job_log(directory, job))
+        if commit not in log.splitlines():
+            raise ValueError("checkout commit absent from log")
+        case = f"test_windows_native_team.WindowsNativeTeam.{ARM_CASE}"
+        result = one(rf"^{ARM_CASE} \({re.escape(case)}\) \.\.\. (.*)$", log, "SDK probe result")
+        if result != "ok":
+            raise ValueError(f"{case}: {result}")
+        report["windows_arm64"] = {"job": job, "commit": commit, "test": case}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        report["issues"].append(f"Windows ARM64: {error}")
+    report["ok"] = not report["issues"]
+
+
+def check_checkout(report, root):
+    # Discovery runs from the scripts' tree, even when --repo points elsewhere.
+    if git_oid(root, "HEAD^{tree}") != report["revisions"]["nightly"]["tree"]:
+        report["issues"].append("local verifier checkout differs from nightly tree")
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=root):
+        report["issues"].append("local verifier checkout is dirty")
+    report["ok"] = not report["issues"]
+
+
 def platform_report(directory, platform, run, job, cases, engines):
     name = job["name"]
     job_id, run_id = job["databaseId"], run["databaseId"]
     if any(type(n) is not int or n <= 0 for n in (job_id, run_id)):
         raise ValueError("invalid job or run ID")
-    # Use raw Actions job logs, without the prefixes added by gh run view.
-    raw = (directory / f"{job_id}.log").read_text(encoding="utf-8-sig")
-    log = re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z ", "", raw, flags=re.MULTILINE)
+    log = job_log(directory, job_id)
     if run["headSha"] not in log.splitlines():
         raise ValueError("checkout commit absent from log")
     shard = name.split("/")[0].split()[-1]
@@ -349,8 +389,7 @@ def linux_job(directory, target, row, checkouts, prefix, stems, machine, cases):
     run_id = match[1]
     job = row["detailsUrl"].rsplit("/", 1)[1]
     commit = checkouts[run_id]
-    raw = (directory / f"{job}.log").read_text(encoding="utf-8-sig")
-    log = re.sub(r"^\d{4}-\d\d-\d\dT[0-9:.]+Z ", "", raw, flags=re.MULTILINE)
+    log = job_log(directory, job)
     if commit not in log.splitlines():
         raise ValueError("checkout commit absent from log")
     attempt, artifact = one(
@@ -497,6 +536,8 @@ def main(argv=None):
         if args.reports:
             check_reports(report, args.reports, platforms)
             if "nightly" in report["revisions"]:
+                check_checkout(report, ci_platform_corpus.ROOT)
+                check_arm_probe(report, args.reports, pr, checkouts)
                 check_linux(report, args.reports, pr, checkouts)
                 check_costs(report, args.team_costs, args.repo)
                 check_skip_review(report, read_object(args.skip_review) if args.skip_review else None)

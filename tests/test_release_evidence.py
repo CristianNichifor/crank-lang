@@ -78,6 +78,42 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.assertEqual({record["commit"] for record in report["revisions"].values()},
                          {self.nightly, self.promotion})
 
+    def test_discovery_checkout_must_be_clean_and_match_the_candidate(self):
+        report = self.check()
+        evidence.check_checkout(report, self.repo)
+        self.assertIn("local verifier checkout differs from nightly tree", report["issues"])
+        report = self.check()
+        report["revisions"]["nightly"]["tree"] = evidence.git_oid(self.repo, "HEAD^{tree}")
+        evidence.check_checkout(report, self.repo)
+        self.assertTrue(report["ok"], report)
+        with tempfile.NamedTemporaryFile(dir=self.repo):
+            evidence.check_checkout(report, self.repo)
+        self.assertIn("local verifier checkout is dirty", report["issues"])
+
+    def test_windows_arm_probe_needs_the_checked_out_commit_and_one_live_pass(self):
+        row = next(r for r in self.pr["statusCheckRollup"] if r["workflowName"] == "Windows ARM64 native teams")
+        job = row["detailsUrl"].rsplit("/", 1)[1]
+        name = "test_scoped_jobs_drain_cancel_and_retire_partial_startup"
+        case = f"test_windows_native_team.WindowsNativeTeam.{name}"
+        line = f"2026-01-01T00:00:00Z {name} ({case}) ... ok\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+
+            def audit():
+                report = self.check()
+                evidence.check_arm_probe(report, directory, self.pr, self.checkouts)
+                return report
+
+            self.assertFalse(audit()["ok"])
+            log = directory / f"{job}.log"
+            for commit, output in ((self.promotion, line), (self.nightly, line * 2),
+                                   (self.nightly, line.replace("... ok", "... skipped 'no SDK'")),
+                                   (self.nightly, "OK\n")):
+                log.write_text(commit + "\n" + output)
+                self.assertFalse(audit()["ok"])
+            log.write_text(self.nightly + "\n" + line)
+            self.assertEqual(audit()["windows_arm64"], {"job": job, "commit": self.nightly, "test": case})
+
     def test_failed_cancelled_pending_and_skipped_checks_are_distinct(self):
         self.pr["statusCheckRollup"][0]["conclusion"] = "failure"
         self.platforms["Windows"]["status"] = "queued"
