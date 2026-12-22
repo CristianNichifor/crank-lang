@@ -135,6 +135,13 @@ def _receiver_roots(ir, place, bindings, states):
                 if not decl.attrs.get("borrow_alias") and not decl.attrs.get("alias_mutable"):
                     roots.add(root)
                     continue
+            if fields:
+                for source, remaining in states.projected(place, tuple(reversed(fields))):
+                    if remaining:
+                        roots.add(source.attrs["binding"])
+                    else:
+                        pending.append((source, ()))
+                continue
             sources = states.reaching(place)
             if sources:
                 for source in sources:

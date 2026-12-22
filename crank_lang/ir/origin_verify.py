@@ -127,6 +127,9 @@ def _descriptor_flow(body, mutable, visit, after=None):
                 return None
             elif kind in {"return", "fail"}:
                 return None
+            elif isinstance(replacement, dict):
+                # A record write also replaces all tracked descendant fields.
+                state = {**state, **replacement}
             elif replacement is not None:
                 key, value = replacement
                 state = {**state, key: frozenset(value)}
@@ -203,39 +206,102 @@ class DescriptorDefinitions:
     Use finite definition identities rather than growing offset expressions
     around a back edge. Entry parameters have no defining expression.
     """
-    def __init__(self, fn):
-        self.before, self.values = {}, {}
-        order = {}
-        keys = {p.attrs["binding"] for p in fn.attrs["params"]
-                if p.attrs.get("mutable") and p.attrs["type"].name == "slice" and "binding" in p.attrs}
+    def __init__(self, fn, ir=None):
+        self.before, self.values, self.fixed = {}, {}, {}
+        # A legal field path cannot revisit an inline record type. Also
+        # bound malformed cycles that keep prepending the same member.
+        self.max_fields = len(ir.records) if ir is not None else 0
+        order, known = {}, {}
+        paths = defaultdict(set)
+        for param in fn.attrs["params"]:
+            if param.attrs.get("mutable") and param.attrs["type"].name == "slice" and "binding" in param.attrs:
+                paths[param.attrs["binding"]].add(())
+
+        def tracked(ty):
+            return ty.name == "slice" or (ir is not None and _carries_view(ir, ty, known))
+
+        def target(node):
+            fields = []
+            while node.kind == "member":
+                fields.append(node.value)
+                node = node.children[0]
+            return node.attrs.get("binding") if node.kind == "name" else None, tuple(reversed(fields))
+
         for n in nodes(fn.children):
-            if n.kind == "bind" and n.children and n.attrs.get("mutable") and "binding" in n.attrs:
-                if n.children[0].kind == "record" or n.attrs["resolved"].name == "slice":
-                    keys.add(n.attrs["binding"])
+            if n.kind == "bind" and n.children and "binding" in n.attrs:
+                key = n.attrs["binding"]
+                if not n.attrs.get("mutable"):
+                    self.fixed[key] = n.children[0]
+                elif tracked(n.attrs["resolved"]):
+                    paths[key].add(())
+            elif n.kind == "assign" and n.children[0].kind == "member" and tracked(n.children[0].attrs["resolved"]):
+                key, fields = target(n.children[0])
+                if key is not None:
+                    paths[key].add(fields)
 
         def visit(node, state):
             for child in nodes(expression_children(node)):
-                if child.kind == "name" and child.attrs.get("binding") in keys:
-                    self.before[id(child)] = state[child.attrs["binding"]]
+                if child.kind == "name" and child.attrs.get("binding") in paths:
+                    self.before[id(child)] = state
             if node.kind == "bind" and node.children:
-                key = node.attrs.get("binding")
-            elif node.kind == "assign" and node.children[0].kind == "name":
-                key = node.children[0].attrs.get("binding")
+                key, fields = node.attrs.get("binding"), ()
+            elif node.kind == "assign":
+                key, fields = target(node.children[0])
             else:
                 return
-            if key in keys:
-                token = ("definition", order.setdefault(id(node), len(order)))
-                self.values[token] = node.children[-1]
-                return key, {token}
+            if key in paths and (not fields or fields in paths[key]):
+                token = order.setdefault(id(node), len(order))
+                self.values[token] = node.children[-1], len(fields)
+                return {(key, path): frozenset({token}) for path in paths[key] if path[:len(fields)] == fields}
 
-        if keys:
-            _descriptor_flow(fn.children, keys, visit)
+        if paths:
+            _descriptor_flow(fn.children, {(key, path) for key in paths for path in paths[key]}, visit)
+
+    def _sources(self, name, fields):
+        state = self.before.get(id(name), {})
+        key = name.attrs.get("binding")
+        # Use the deepest written prefix. Parent writes reset its definition
+        # and a sibling write leaves it alone, including across branch joins.
+        for depth in range(len(fields), -1, -1):
+            tokens = state.get((key, fields[:depth]))
+            if tokens:
+                for token in sorted(tokens, key=lambda x: x if isinstance(x, int) else -1):
+                    source, skip = self.values.get(token, (None, 0))
+                    yield source, fields[skip:]
+                return
 
     def reaching(self, name):
-        # Keep replay order independent of object addresses and hash seeds.
-        tokens = self.before.get(id(name), ())
-        ordered = sorted(tokens, key=lambda token: token[1] if token in self.values else -1)
-        return tuple(self.values.get(token) for token in ordered)
+        return tuple(source for source, _ in self._sources(name, ()))
+
+    def projected(self, name, fields):
+        """Follow copied records at their definition sites to the selected descriptor."""
+        pending, seen = [(name, fields)], set()
+        while pending:
+            value, path = pending.pop()
+            key = id(value), path
+            if key in seen or len(path) > self.max_fields:
+                continue
+            seen.add(key)
+            if not path:
+                yield value, ()
+            elif value.kind == "record":
+                init = value.attrs["fields"].get(path[0])
+                if init is not None:
+                    pending.append((init, path[1:]))
+            elif value.kind == "member":
+                pending.append((value.children[0], (value.value,) + path))
+            elif value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
+                pending.append((value.children[0], path))
+            elif value.kind == "name":
+                sources = tuple(self._sources(value, path))
+                if not sources:
+                    sources = ((self.fixed.get(value.attrs.get("binding")), path),)
+                for source, suffix in sources:
+                    if source is None:
+                        if "binding" in value.attrs:
+                            yield value, path
+                    else:
+                        pending.append((source, suffix))
 
 
 class OriginEvidence:

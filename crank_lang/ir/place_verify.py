@@ -225,18 +225,21 @@ def _replay(value, descriptors, stable, states, seen, budget):
     name = value
     while name.kind in {"index", "member"}:
         name = name.children[0]
-    sources = definitions.reaching(name)
-    if sources and _INDEX not in base[1]:
+    if base[1] and _INDEX not in base[1] and value.attrs["resolved"].name == "slice":
+        spans = []
+        for source, fields in definitions.projected(name, base[1]):
+            if fields:
+                spans.append(((source.attrs["binding"], fields), {}, {"len": 1}))
+            else:
+                spans.extend(_spans(source, descriptors, stable, states, seen, budget))
+        return tuple(spans)
+    sources = definitions.reaching(name) if not base[1] else ()
+    if sources:
         spans = []
         for source in sources:
             if source is None:
                 spans.append((base, {}, {"len": 1}))
-                continue
-            for field in base[1]:
-                source = source.attrs.get("fields", {}).get(field)
-                if source is None:
-                    break
-            if source is not None:
+            else:
                 spans.extend(_spans(source, descriptors, stable, states, seen, budget))
         return tuple(spans)
     # Wildcard indices may denote different elements. Never equate the
@@ -273,10 +276,6 @@ def _remember_descriptors(node, descriptors, stable, redirected, states):
     value = node.children[0]
     if node.attrs.get("borrow_alias") or node.attrs["resolved"].name == "slice":
         descriptors[key, ()] = _spans(value, descriptors, stable, states)
-    elif value.kind == "record":
-        for field, init in value.attrs.get("fields", {}).items():
-            if init.attrs["resolved"].name == "slice":
-                descriptors[key, (field,)] = _spans(init, descriptors, stable, states)
 
 
 def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, states):
@@ -308,7 +307,7 @@ def verify_places(ir, stage):
             if stmt.kind == "assign" and stmt.children[0].kind in ("name", "member")
             and (path := _place(stmt.children[0])) is not None
         }
-        states = ir, DescriptorDefinitions(fn)
+        states = ir, DescriptorDefinitions(fn, ir)
         descriptors = {}
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
 
