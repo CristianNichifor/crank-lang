@@ -21,6 +21,23 @@ def crank(*args, data=b''):
     return subprocess.run([sys.executable, bench.ROOT / 'crank', *args], input=data, capture_output=True, timeout=300)
 
 
+class ConfigInterpreterCliTests(unittest.TestCase):
+    def test_arguments_and_config_errors_have_distinct_statuses(self):
+        for flag, status in (('--help', 0), ('--bad', 2), ('--json', 1)):
+            with self.subTest(flag=flag):
+                proc = crank('run', APPLICATION / 'main.crk', '--', flag, data=b'?')
+                self.assertEqual(proc.returncode, status, proc.stderr)
+                if flag == '--help':
+                    self.assertTrue(proc.stdout.startswith(b'usage: config_check'))
+                elif flag == '--bad':
+                    self.assertEqual(proc.stdout, b'')
+                    self.assertIn(b'usage: config_check', proc.stderr)
+                else:
+                    self.assertEqual(json.loads(proc.stdout), {
+                        'level': 'error', 'message': 'unexpected character',
+                        'fields': {'line': '1', 'column': '1'}})
+
+
 class ConfigPermissionsTests(unittest.TestCase):
     def test_named_file_requires_explicit_path_authority(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,5 +1,6 @@
 """Reproduce the two-package shipping example outside a checkout."""
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import shutil
@@ -42,6 +43,11 @@ class PackageClientTests(unittest.TestCase):
             shutil.copytree(SAMPLE / 'rates', workspace / 'rates')
             yield workspace, app, cli
 
+    def assert_native_quote(self, app, cli, expected):
+        cli(app, 'build', '--target', 'native', '--native-artifact', 'exe', '-o', 'bin')
+        exe = app / 'bin' / ('program.exe' if os.name == 'nt' else 'program')
+        self.assertEqual(subprocess.check_output([exe], cwd=app, timeout=30).strip(), expected)
+
     def test_registry_update_survives_relocation_without_the_registry(self):
         with self.installed_client() as (workspace, app, cli):
             package = workspace / 'rates'
@@ -67,7 +73,11 @@ class PackageClientTests(unittest.TestCase):
             shutil.rmtree(package)
             shutil.rmtree(registry)
             cli(offline, 'lock', '--check')
+            report = json.loads(cli(offline, 'effects', 'main.crk'))
+            self.assertEqual(report['libraries'], {'project': {'output': ['main', 'print']}, 'rates': {}})
+            self.assertEqual(report['refused'], {'project': {}, 'rates': {}})
             self.assertEqual(cli(offline, 'run'), '650')
+            self.assert_native_quote(offline, cli, b'650')
             self.assertFalse(registry.exists())
 
     def test_local_rebuild_and_review(self):
@@ -87,9 +97,7 @@ class PackageClientTests(unittest.TestCase):
             lock = app / 'crank.lock'
             cli(app, 'lock', '--check')
             self.assertEqual(cli(app, 'run'), '625')
-            cli(app, 'build', '--target', 'native', '--native-artifact', 'exe', '-o', 'bin')
-            exe = app / 'bin' / ('program.exe' if os.name == 'nt' else 'program')
-            self.assertEqual(subprocess.check_output([exe], cwd=app, timeout=30).strip(), b'625')
+            self.assert_native_quote(app, cli, b'625')
 
             shipping = copy / 'rates' / 'shipping.crk'
             revised = shipping.read_text().replace('* 125', '* 150')
