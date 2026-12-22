@@ -1,0 +1,55 @@
+import "core:dns"
+import "core:net_address"
+
+fn main() {}
+
+test "resolver addresses have no ports" {
+    mut reply = [130]u8 { repeat 0 }
+    reply[1] = 2
+    reply[2] = 127
+    reply[5] = 1
+    reply[21] = 2
+    let answers = try dns.decode(view(reply), 4)
+    assert_equal(answers.count, 2)
+    assert(answers.addresses[0] == try net_address.parse_address("127.0.0.1"))
+    assert(answers.addresses[1] == try net_address.parse_address("0.0.0.2"))
+    reply[1] = 1
+    reply[2] = 0
+    reply[5] = 0
+    reply[17] = 1
+    let v6 = try dns.decode(view(reply), 6)
+    assert(v6.addresses[0] == try net_address.parse_address("::1"))
+}
+
+fn rejects(reply: []u8, expected: dns.Error) {
+    let unused = dns.decode(reply, 4) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "resolver errors and malformed replies" {
+    mut reply = [130]u8 { repeat 0 }
+    rejects(view(reply), dns.Error.InvalidReply)
+    reply[1] = 9
+    rejects(view(reply), dns.Error.InvalidReply)
+    reply[1] = 8
+    let full = try dns.decode(view(reply), 4)
+    assert_equal(full.count, 8)
+    rejects(view(reply)[0..129], dns.Error.InvalidReply)
+    reply[129] = 1
+    rejects(view(reply), dns.Error.InvalidReply)
+    reply[0] = 1
+    rejects(view(reply), dns.Error.NotGranted)
+    reply[0] = 2
+    rejects(view(reply), dns.Error.LookupFailed)
+    reply[0] = 3
+    rejects(view(reply), dns.Error.NoAddress)
+    reply[0] = 4
+    rejects(view(reply), dns.Error.TooMany)
+    reply[0] = 5
+    rejects(view(reply), dns.Error.TimedOut)
+    reply[0] = 6
+    rejects(view(reply), dns.Error.InvalidReply)
+}

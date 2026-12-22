@@ -14,7 +14,7 @@ function write(fd, bytes) {
 function networkPipes(mode, reader, writer, clock, windowsNowait) {
   const valid = fd => Number.isSafeInteger(fd) && fd >= 3 && fd <= 0x7fffffff;
   const privateStdio = process.platform === 'win32' && reader === 0 && writer === 1;
-  if (![0, 1, 2].includes(mode) ||
+  if (![0, 1, 2, 3].includes(mode) ||
       (!privateStdio && (!valid(reader) || !valid(writer) || reader === writer))) {
     throw new Error('invalid network pipe grant');
   }

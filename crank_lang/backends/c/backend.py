@@ -4353,7 +4353,7 @@ void crank_run_guarded(void (*test)(void)) {
                 source, sink = self._network_pipes
                 header += f"\n#define UNI_NET_INPUT {source}\n#define UNI_NET_OUTPUT {sink}\n"
                 if self._network_request:
-                    header += f"#define UNI_NET_REQUEST {2 if self._network_request == 2 else 1}\n"
+                    header += f"#define UNI_NET_REQUEST {int(self._network_request)}\n"
             if getattr(self, "_network_grants", None) is not None:
                 descriptors = ", ".join(map(str, self._network_grants))
                 header += f"\n#define UNI_NET_GRANTS {descriptors}\n"

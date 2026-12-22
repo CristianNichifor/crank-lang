@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools.connected_stream import run
 
@@ -66,6 +66,24 @@ def answer(server, value):
 
 
 class BatchOwnershipTests(unittest.TestCase):
+    def test_client_requires_cleanup_and_keeps_its_peer_private(self):
+        from crank_lang.frontend.frontend import Fault
+        from tools.checks.conformance import checked
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'main.crk'
+            for body, code in [
+                ('', 'E331'),
+                ('let q = client.peer', 'E206'),
+                ('tcp.discard(move client) try tcp.close(move client)', 'E160'),
+            ]:
+                source.write_text('import "core:tcp"\nimport "core:net"\nimport "core:net_address"\n'
+                                  'fn main(system: Host) -> net.Error!void {\n'
+                                  '    let peer = net_address.parse_endpoint("127.0.0.1:8001") catch return\n'
+                                  '    let client = try tcp.connect(move system, peer)\n' + body + '\n}\n')
+                with self.subTest(body=body), self.assertRaises(Fault) as caught:
+                    checked(source)
+                self.assertEqual(caught.exception.diagnostic.code, code)
+
     def test_batch_is_opaque_and_affine(self):
         from crank_lang.frontend.frontend import Fault
         from tools.checks.conformance import checked
@@ -102,6 +120,59 @@ class BatchTests(unittest.TestCase):
 
     def launch(self, argv):
         return subprocess.run([sys.executable, *argv], timeout=45, capture_output=True)
+
+    def test_reconnect_after_refused_setup_and_partial_eof(self):
+        source = (run.ROOT / 'tests/fixtures/tcp-reconnect.crk').read_text()
+        connect = socket.socket.connect
+        for backend in ('native', 'interpreter', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend), ExitStack() as stack:
+                listener, peer = bind(stack)
+                listener.listen(2)
+                self.path.write_text(source.replace('127.0.0.1:8001', peer))
+                attempts = []
+
+                def refuse_once(stream, address):
+                    attempts.append(address)
+                    if len(attempts) == 1:
+                        raise ConnectionRefusedError()
+                    connect(stream, address)
+
+                def serve():
+                    replies = []
+                    for data in (b'ab', b'c'):
+                        with listener.accept()[0] as client:
+                            client.settimeout(10)
+                            client.sendall(data)
+                            client.shutdown(socket.SHUT_WR)
+                            with client.makefile('rb') as reader:
+                                replies.append(reader.read())
+                    return replies
+
+                argv = self.args(backend, [peer, peer]) + ['--dial-retries', '1']
+                with ThreadPoolExecutor(1) as pool, patch.object(socket.socket, 'connect', refuse_once), \
+                        patch.object(sys, 'argv', argv), patch.object(run.signal, 'signal'):
+                    reply = pool.submit(serve)
+                    self.assertEqual(run.main(), 0)
+                    self.assertEqual(reply.result(), [b'ab', b'c'])
+                self.assertEqual(attempts, [listener.getsockname()] * 3)
+
+    def test_retry_limit_and_shared_deadline(self):
+        peer = '127.0.0.1:8001'
+        for retries, failure, count in [(0, ConnectionRefusedError, 1),
+                                        (2, ConnectionRefusedError, 3),
+                                        (2, PermissionError, 1), (2, TimeoutError, 1)]:
+            batch = run.EndpointBatch([peer, peer], None, retries)
+            with patch.object(run, 'outbound_stream', side_effect=failure) as opening, \
+                    patch.object(run.time, 'sleep') as sleep, self.assertRaises(failure):
+                batch._dial(batch.grants[0], self.resources, lambda: 5)
+            self.assertEqual(opening.call_count, count)
+            self.assertEqual(sleep.call_count, count - 1)
+        batch = run.EndpointBatch([peer, peer], None, 7)
+        with patch.object(run, 'outbound_stream', side_effect=ConnectionRefusedError) as opening, \
+                patch.object(run.time, 'sleep') as sleep, self.assertRaises(TimeoutError):
+            batch._dial(batch.grants[0], self.resources, Mock(side_effect=[1, 0.001, TimeoutError]))
+        sleep.assert_called_once_with(0.001)
+        self.assertEqual(opening.call_count, 1)
 
     def test_one_guest_retains_bytes_across_different_outbound_streams(self):
         for backend in ('native', 'interpreter'):
@@ -156,7 +227,7 @@ class BatchTests(unittest.TestCase):
                 self.path.write_text(program([first, first]))
                 with ThreadPoolExecutor(1) as pool:
                     reply = pool.submit(answer, a, 42)
-                    result = self.launch(self.args(backend, [first, second]))
+                    result = self.launch(self.args(backend, [first, second]) + ['--dial-retries', '2'])
                     self.assertEqual(reply.result(), b'*')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(b'differs from next grant', result.stderr)

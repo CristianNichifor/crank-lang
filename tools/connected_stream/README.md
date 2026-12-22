@@ -22,6 +22,7 @@ Choose one mode and replace the example source with your Crank entry file.
 | [Request one connection](guest-endpoints.md) | `--network --guest-dial --peer PEER` or `--network --guest-listen LOCAL --peer PEER` |
 | [Ordered guest batch](#several-connections-in-one-guest) | `--network --guest-dial --peer FIRST --also-peer SECOND` or `--guest-listen LOCAL` in place of `--guest-dial` |
 | Connect once | `--connect DESTINATION --peer GRANT` |
+| [Connect with TLS (POSIX)](tls.md) | Add `--tls-ca FILE --tls-server-name NAME` to either outbound connect mode |
 | [Connect by pinned name](names.md) | `--connect-name NAME:PORT --name-record NAME=ENDPOINT --peer GRANT` |
 | Use an existing connection (POSIX) | `--fd FD --peer GRANT` |
 | Accept once (POSIX) | `--fd FD --accept-local LOCAL --peer GRANT` |

@@ -13,6 +13,13 @@ import sys
 import tempfile
 import time
 
+try:
+    import ssl
+except ImportError:
+    ssl = None
+
+TLS_RETRY = (ssl.SSLWantReadError, ssl.SSLWantWriteError) if ssl else ()
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,10 +32,10 @@ from crank_lang.semantics.host_uses import HostUses
 
 if __package__:
     from ._readiness import schedule
-    from ._names import endpoint, named_target
+    from ._names import _name, endpoint, named_target
 else:  # crank-stream imports run from this directory, independent of any installed tools package.
     from _readiness import schedule
-    from _names import endpoint, named_target
+    from _names import _name, endpoint, named_target
 
 CHUNK = 65536
 
@@ -255,11 +262,25 @@ def _expire_batch(child, deadline, cancelled):
 class EndpointBatch:
     """One bounded guest session, one live TCP stream, a fixed grant order."""
 
-    def __init__(self, peers, local):
+    def __init__(self, peers, local, dial_retries=0):
+        if not 0 <= dial_retries <= 7 or (dial_retries and local is not None):
+            raise ValueError("expected zero to seven retries for a dial batch only")
+        self.dial_retries = dial_retries
         self.grants = tuple(EndpointGrant(peer, local) for peer in peers)
         if not 2 <= len(self.grants) <= 8:
             raise ValueError('expected two to eight batch grants')
         self.used = False
+
+    def _dial(self, grant, active, remaining):
+        # Retry only a refused setup. Never catch errors from a transfer.
+        for attempt in range(self.dial_retries + 1):
+            try:
+                return active.enter_context(outbound_stream(
+                    grant.peer, _NetworkPolicy(outbound=[grant.peer]), remaining()))
+            except ConnectionRefusedError:
+                if attempt == self.dial_retries:
+                    raise
+                time.sleep(min(0.01 * (2 ** attempt), remaining()))
 
     def serve(self, child, timeout):
         if self.used:
@@ -357,8 +378,7 @@ class EndpointBatch:
                         if index == len(self.grants):
                             server.close()
                     else:
-                        stream = active.enter_context(outbound_stream(
-                            grant.peer, _NetworkPolicy(outbound=[grant.peer]), remaining()))
+                        stream = self._dial(grant, active, remaining)
                     reply(b'\0')
                     continue
                 if opcode == b'\5':
@@ -565,7 +585,7 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
     if read_files and workers is None:
         raise ValueError('--read-file requires --workers')
     if backend == 'interpreter':
-        mode = ['--batch'] if request == 2 else ['--request'] if request else []
+        mode = [{1: '--request', 2: '--batch', 3: '--udp'}[request]] if request else []
         if scratch:
             mode.append('--scratch-files')
         if clock:
@@ -713,6 +733,11 @@ def relay(stream, child, timeout, idle_timeout=None, request_bytes=None, *, star
             ready = poll.poll(min(1000, math.ceil(budget * 1000)))
 
 
+def tls_interest(error):
+    # A TLS read can require a write, and a write can require a read.
+    return select.POLLIN if isinstance(error, ssl.SSLWantReadError) else select.POLLOUT
+
+
 def relay_steps(stream, child, timeout, idle_timeout, request_bytes, start, cancelled, *, multiplex=False):
     start = time.monotonic() if start is None else start
     end = start + timeout
@@ -737,6 +762,8 @@ def relay_steps(stream, child, timeout, idle_timeout, request_bytes, start, canc
     os.set_blocking(sink, False)
     remaining()
     request = RequestBody(stream, request_bytes)
+    tls = ssl is not None and isinstance(stream, ssl.SSLSocket)
+    read_event, write_event = select.POLLIN, select.POLLOUT
     incoming = outgoing = b''
     while True:
         budget = remaining()
@@ -750,24 +777,33 @@ def relay_steps(stream, child, timeout, idle_timeout, request_bytes, start, canc
                 yield [], min(end, idle_end, time.monotonic() + 0.01)
                 continue
             try:
-                return child.wait(timeout=budget if cancelled is None else min(budget, 0.25))
+                status = child.wait(timeout=budget if cancelled is None else min(budget, 0.25))
+                if tls and status == 0:
+                    stream.settimeout(remaining())
+                    stream.unwrap().close()
+                return status
             except subprocess.TimeoutExpired:
                 if cancelled is not None:
                     continue  # check cancellation and the absolute deadline again
                 raise timeout_error() from None
         interests = []
         events = 0
-        if not child.stdin.closed and not incoming:
-            events |= select.POLLIN
+        reading = not child.stdin.closed and not incoming
+        if reading:
+            events |= read_event
         if outgoing:
-            events |= select.POLLOUT
+            events |= write_event
         if events:
             interests.append((stream.fileno(), events))
         if not child.stdout.closed and not outgoing:
             interests.append((source, select.POLLIN))
         if incoming:
             interests.append((sink, select.POLLOUT))
-        ready = yield interests, min(end, idle_end)
+        # OpenSSL can have decrypted bytes without any kernel readiness.
+        if tls and reading and stream.pending():
+            ready = [(stream.fileno(), read_event)]
+        else:
+            ready = yield interests, min(end, idle_end)
         for fd, flags in ready:
             # A ready descriptor can outlive the session's time budget.
             remaining()
@@ -784,16 +820,26 @@ def relay_steps(stream, child, timeout, idle_timeout, request_bytes, start, canc
                         child.stdin.close()
                         incoming = b''
                 else:
-                    if outgoing and flags & (select.POLLOUT | select.POLLERR | select.POLLHUP):
-                        sent = stream.send(outgoing, socket.MSG_DONTWAIT)
+                    if outgoing and flags & (write_event | select.POLLERR | select.POLLHUP):
+                        try:
+                            sent = stream.send(outgoing, 0 if tls else socket.MSG_DONTWAIT)
+                        except TLS_RETRY as exc:
+                            write_event = tls_interest(exc)
+                            continue
+                        write_event = select.POLLOUT
                         if not sent:
                             raise ConnectionError('no progress writing to peer')
                         remaining(progress=True)
                         request.sent(sent)
                         outgoing = outgoing[sent:]
-                    if events & select.POLLIN and flags & (select.POLLIN | select.POLLERR | select.POLLHUP):
+                    if reading and flags & (read_event | select.POLLERR | select.POLLHUP):
                         remaining()
-                        incoming = stream.recv(CHUNK, socket.MSG_DONTWAIT)
+                        try:
+                            incoming = stream.recv(CHUNK, 0 if tls else socket.MSG_DONTWAIT)
+                        except TLS_RETRY as exc:
+                            read_event = tls_interest(exc)
+                            continue
+                        read_event = select.POLLIN
                         if not incoming:
                             child.stdin.close()
                         else:
@@ -911,15 +957,38 @@ def stop(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def tls_client(ca):
+    if ssl is None:
+        raise ValueError('TLS requires the Python ssl module')
+    # No system roots, SSLKEYLOGFILE, or common-name fallback.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.hostname_checks_common_name = False
+    context.load_verify_locations(cafile=ca)
+    return context
+
+
 def run_session(args, path, transfer, session, stream=None, grant=None):
     """Use fresh pipes, build directory and guest process for one launch."""
     if args.connect is not None:
         policy = peer_grant(args.peer)
         destination = policy.connect(endpoint(args.connect))
+        context = tls_client(args.tls_ca) if getattr(args, 'tls_ca', None) is not None else None
     request = 2 if isinstance(grant, EndpointBatch) else grant is not None
     prepared = prepare_session(args, path, session, request)
     if args.connect is not None:
+        deadline = time.monotonic() + args.timeout
         stream = session.enter_context(outbound_stream(destination, policy, args.timeout))
+        if context is not None:
+            stream = session.enter_context(context.wrap_socket(
+                stream, server_hostname=args.tls_server_name,
+                do_handshake_on_connect=False, suppress_ragged_eofs=False))
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise TimeoutError('TLS setup timed out')
+            stream.settimeout(budget)
+            stream.do_handshake()
+            stream.setblocking(False)
     return exchange(args, transfer, session, prepared, stream, grant)
 
 
@@ -1291,6 +1360,9 @@ def serve_peers(args, path, transfer):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('source', type=Path)
+    parser.add_argument('--tls-ca', metavar='FILE', help='trust only this PEM bundle for outbound TLS (POSIX)')
+    parser.add_argument('--tls-server-name', metavar='NAME', type=_name,
+                        help='require this DNS identity with --tls-ca')
     parser.add_argument('--name-record', action='append', metavar='NAME=ENDPOINT',
                         help='pin a service to a numeric endpoint (repeatable, no DNS)')
     transport = parser.add_mutually_exclusive_group(required=True)
@@ -1308,6 +1380,8 @@ def main():
                         help='grant another independently connected socket (Linux or macOS native or Wasm workers, up to 7)')
     parser.add_argument('--grant-shared', action='append', metavar='PEER',
                         help='grant another socket in a framed Windows socket.share handoff (up to 7)')
+    parser.add_argument('--dial-retries', type=int, default=0, choices=range(8),
+                        help='extra attempts per refused guest dial in an ordered batch')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
@@ -1369,6 +1443,13 @@ def main():
             parser.error(str(exc))
     elif args.name_record:
         parser.error('--name-record requires --connect-name')
+    if args.tls_ca is not None or args.tls_server_name is not None:
+        if not args.tls_ca or not args.tls_server_name:
+            parser.error('TLS requires both --tls-ca and --tls-server-name')
+        if os.name != 'posix' or args.connect is None or args.request_bytes is not None:
+            parser.error('TLS requires POSIX --connect or --connect-name without --request-bytes')
+        if args.connect_name and args.connect_name.split(':')[0].lower() != args.tls_server_name:
+            parser.error('--tls-server-name must match --connect-name')
     if args.clock and not args.network:
         parser.error('--clock requires --network')
     if args.scratch_files:
@@ -1423,6 +1504,8 @@ def main():
         parser.error('use an fd between 3 and 2147483647')
     if args.request_bytes is not None and not 0 <= args.request_bytes < 1 << 64:
         parser.error('use a request size between 0 and 18446744073709551615 bytes')
+    if args.dial_retries and not (args.guest_dial and args.also_peer):
+        parser.error('--dial-retries requires --guest-dial and --also-peer')
     if args.also_peer:
         if not request:
             parser.error('--also-peer requires --guest-dial or --guest-listen')
@@ -1445,7 +1528,7 @@ def main():
         with ExitStack() as session:
             stream = grant = None
             if args.also_peer:
-                grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen)
+                grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen, args.dial_retries)
             elif request:
                 grant = EndpointGrant(args.peer, args.guest_listen)
             elif args.connect is None:

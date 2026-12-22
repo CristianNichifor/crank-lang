@@ -1,0 +1,54 @@
+module core.dns
+
+import "core:host"
+import "core:net"
+import "core:net_address"
+
+pub error Error {
+    include net.Error,
+    InvalidQuery = "invalid name length or address family",
+    LookupFailed = "resolver failed",
+    NoAddress = "no address for this family",
+    TooMany = "more than eight addresses",
+    InvalidReply = "invalid resolver response",
+}
+
+/// Resolve once through a dedicated host grant. Only the first count
+/// entries are answers. No address carries permission to connect.
+pub type Answers { count: usize, addresses: [8]net_address.Address }
+
+pub fn resolve(system: host.Host, name: []u8, family: u8) -> Error!Answers {
+    if name.len == 0 or name.len > 253 or (family != 4 and family != 6) { fail Error.InvalidQuery }
+    let reply = try net.resolve_request(move system, name, family)
+    return decode(view(reply), family)
+}
+
+/// Decode the fixed hosted reply. Slots are zero padded to sixteen bytes.
+pub fn decode(reply: []u8, family: u8) -> Error!Answers {
+    if reply.len != 130 or (family != 4 and family != 6) { fail Error.InvalidReply }
+    if reply[0] == 1 { fail Error.NotGranted }
+    if reply[0] == 2 { fail Error.LookupFailed }
+    if reply[0] == 3 { fail Error.NoAddress }
+    if reply[0] == 4 { fail Error.TooMany }
+    if reply[0] == 5 { fail Error.TimedOut }
+    let count = reply[1] as usize
+    if reply[0] != 0 or count == 0 or count > 8 { fail Error.InvalidReply }
+    let zero = net_address.Address.IPv4(net_address.IPv4Address { octets: [4]u8 { repeat 0 } })
+    mut addresses = [8]net_address.Address { repeat zero }
+    for i in 0..count {
+        let start = 2 + i * 16
+        if family == 4 {
+            mut octets = [4]u8 { repeat 0 }
+            for j in 0..4 { octets[j] = reply[start + j] }
+            for j in 4..16 {
+                if reply[start + j] != 0 { fail Error.InvalidReply }
+            }
+            addresses[i] = net_address.Address.IPv4(net_address.IPv4Address { octets })
+        } else {
+            mut octets = [16]u8 { repeat 0 }
+            for j in 0..16 { octets[j] = reply[start + j] }
+            addresses[i] = net_address.Address.IPv6(net_address.IPv6Address { octets })
+        }
+    }
+    return Answers { count, addresses }
+}

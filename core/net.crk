@@ -58,6 +58,11 @@ export fn take(system: host.Host) -> Error!Connection {
     return claim(move system, host_net_take(), 0)
 }
 
+// The UDP adapter owns the framed control channel exclusively.
+pub(package) fn datagram_channel(system: host.Host) -> Error!Connection {
+    return claim(move system, host_net_take(), 3)
+}
+
 // Never write a setup request on a preconnected stream, or let a plain
 // take expose the control channel. A mismatched claim consumes the grant.
 fn claim(system: host.Host, kind: i32, expected: i32) -> Error!Connection {
@@ -536,4 +541,22 @@ export fn write_grant_suspending(connection: mut GrantedConnection, data: []u8, 
         if count != -2 { fail TransferError.WriteFailed }
         if !try grant_wait_step(ref connection, true, clock, deadline) { return 0 }
     }
+}
+
+/// Send one resolver request on the setup channel. Operation 3 cannot
+/// match a dial or accept grant. Never expose a raw connection to the caller.
+export fn resolve_request(system: host.Host, name: []u8, family: u8) -> Error![130]u8 {
+    mut connection = try claim(move system, host_net_take(), 1)
+    defer discard(move connection)
+    if name.len == 0 or name.len > 253 { fail Error.NotGranted }
+    mut frame = [256]u8 { repeat 0 }
+    frame[0] = 3
+    frame[1] = family
+    frame[2] = name.len as u8
+    for i in 0..name.len { frame[3 + i] = name[i] }
+    mut count: usize = 0
+    try write_all(mut connection, frame, mut count)
+    mut answer = [130]u8 { repeat 0 }
+    try read_exact(mut connection, mut answer, mut count)
+    return answer
 }

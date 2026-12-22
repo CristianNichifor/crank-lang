@@ -1,0 +1,19 @@
+import "core:http_exchange"
+import "core:net"
+
+fn run(conn: mut net.Connection) -> http_exchange.Error!void {
+    mut head = [128]u8 { repeat 0 }
+    mut body = [4]u8 { repeat 0 }
+    let first = try http_exchange.request(mut conn, "HEAD", "/echo", "localhost", "", false, mut head, mut body)
+    if first.status != 200 or first.close or first.length != 4 or first.body_length != 0 { fail http_exchange.Error.Invalid }
+    let data = [4]u8 { 0, 255, 13, 10 }
+    let last = try http_exchange.request(mut conn, "POST", "/echo", "localhost", view(data), true, mut head, mut body)
+    if last.status != 200 or !last.close or body[0..last.body_length] != view(data) { fail http_exchange.Error.Invalid }
+}
+
+fn main(system: Host) -> i32 {
+    mut conn = net.take(move system) catch |why| { return 77 }
+    defer net.discard(move conn)
+    run(mut conn) catch |why| { return 1 }
+    return 0
+}

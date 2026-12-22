@@ -1,0 +1,90 @@
+import "core:host"
+import "core:http"
+import "core:http_stream"
+import "core:net"
+
+fn route(head: []u8, supervisor: bool) -> i32 {
+    let req = http.request_head(head, 4096, 0) catch return 400
+    let method = head[0..req.method_end]
+    let target = head[req.method_end + 1..req.target_end]
+    if method == view("GET") and target == view("/health") { return 200 }
+    if method == view("POST") and target == view("/stop") {
+        if !supervisor { return 403 }
+        if !req.has_length { return 400 }
+        return 202
+    }
+    return 404
+}
+
+test "shutdown requires the supervisor slot and explicit empty body" {
+    let stop = view("POST /stop HTTP/1.1\r\nHost: local\r\nContent-Length: 0\r\n\r\n")
+    assert_equal(route(stop, true), 202)
+    assert_equal(route(stop, false), 403)
+    assert_equal(route("POST /stop HTTP/1.1\r\nHost: local\r\n\r\n", true), 400)
+    assert_equal(route("POST /stop HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n", true), 400)
+    assert_equal(route("GET /health HTTP/1.1\r\nHost: local\r\n\r\n", false), 200)
+}
+
+fn request(conn: mut net.GrantedConnection, supervisor: bool, stop: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant) -> net.TransferError!i32 {
+    mut data = [4096]u8 { repeat 0 }
+    mut reader = http_stream.new(data.len)
+    mut used: usize = 0
+    while used < data.len {
+        let n = try net.read_grant_suspending(mut conn, mut data[used..], ref stop, clock, deadline)
+        if n == 0 { return 400 }
+        let progress = http_stream.feed(mut reader, data[used..used + n]) catch return 400
+        used += progress.consumed
+        if progress.complete { return route(data[0..used], supervisor) }
+    }
+    return 400
+}
+
+fn reply(conn: mut net.GrantedConnection, data: []u8, clock: time.Clock, deadline: time.Instant) -> net.TransferError!void {
+    // Drain an accepted response even if shutdown interrupts the other reader.
+    let drain = net.cancel_signal()
+    mut sent: usize = 0
+    try net.write_all_grant_suspending(mut conn, data, mut sent, ref drain, clock, deadline)
+}
+
+fn serve(conn: mut net.GrantedConnection, supervisor: bool, stop: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant) -> net.TransferError!void {
+    let status = request(mut conn, supervisor, ref stop, clock, deadline) catch |why| {
+        if why == net.TransferError.Cancelled { return }
+        fail why
+    }
+    if status == 202 {
+        net.request_cancel(ref stop)
+        try reply(mut conn, "HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", clock, deadline)
+    } else if status == 200 {
+        try reply(mut conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok", clock, deadline)
+    } else if status == 403 {
+        try reply(mut conn, "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", clock, deadline)
+    } else if status == 404 {
+        try reply(mut conn, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", clock, deadline)
+    } else {
+        try reply(mut conn, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", clock, deadline)
+    }
+}
+
+fn run(executor: task.Executor, clock: time.Clock, client: mut net.GrantedConnection, supervisor: mut net.GrantedConnection) -> net.TransferError!void {
+    let stop = net.cancel_signal()
+    let deadline = time.now(clock) + time.from_seconds(2)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let first = try spawn group, serve(mut client, false, ref stop, clock, deadline)
+        let second = try spawn group, serve(mut supervisor, true, ref stop, clock, deadline)
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    mut client = net.claim_grant(mut grants, 0) catch return 77
+    defer net.discard_grant(move client)
+    mut supervisor = net.claim_grant(mut grants, 1) catch return 77
+    defer net.discard_grant(move supervisor)
+    run(executor, clock, mut client, mut supervisor) catch |why| {
+        if why == net.TransferError.DeadlineExceeded { return 124 }
+        return 2
+    }
+    return 0
+}

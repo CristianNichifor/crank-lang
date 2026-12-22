@@ -1,0 +1,17 @@
+import "core:dns"
+import "core:io"
+import "core:net_address"
+
+error Error { include dns.Error, include io.Error, include net_address.Error }
+
+fn main(system: Host) -> Error!void {
+    with IO = stdio(system) {
+        let answers = try dns.resolve(move system, "Echo.test", 4)
+        for i in 0..answers.count {
+            mut buf = [45]u8 { repeat 0 }
+            let size = try net_address.write_address(answers.addresses[i], mut buf)
+            try io.write_all(view(buf)[0..size])
+            try io.write_all(view("\n"))
+        }
+    }
+}
