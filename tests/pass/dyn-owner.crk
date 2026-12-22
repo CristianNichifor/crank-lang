@@ -1,0 +1,44 @@
+import "base:cleanup"
+import "base:mem"
+
+trait Read { fn get(self: ref Self) -> i32 }
+type Packet { data: Buffer(u8), tag: i32 }
+impl cleanup.MustConsume for Packet {}
+impl Read for Packet {
+    fn get(self: ref Self) -> i32 { return self.tag + (self.data[0] as i32) }
+}
+type Ticket { id: i32 }
+impl cleanup.Cleanup for Ticket {
+    fn cleanup(self: mut Self) { print(self.id) }
+}
+impl Read for Ticket {
+    fn get(self: ref Self) -> i32 { return self.id }
+}
+
+fn read(viewer: ref dyn Read) -> i32 { return Read.get(viewer) }
+fn show(viewer: ref dyn Read) { print(Read.get(viewer) + 1) }
+fn lend(p: ref Packet) -> ref dyn Read { return dyn(Read, ref p) }
+fn take(p: Packet) -> i32 {
+    let Packet { data: data, tag: tag } = move p
+    return tag
+}
+
+fn run() -> mem.Error!i32 {
+    mut heap = system_allocator()
+    let bytes = try buffer.fill(mut heap, 5, 3 as u8)
+    let p = Packet { data: move bytes, tag: 4 }
+    let item: ref dyn Read = lend(p)
+    let t = Ticket { id: 8 }
+    let ticket: ref dyn Read = dyn(Read, ref t)
+    defer show(ticket)
+    let result = read(item) + read(ticket)
+    return result + take(move p)
+}
+
+fn main() { print(run() catch -1) }
+
+test "shared dispatch leaves cleanup and ownership with the lender" {
+    let before = live_allocations()
+    assert_equal(run() catch -1, 19)
+    assert_equal(live_allocations(), before)
+}

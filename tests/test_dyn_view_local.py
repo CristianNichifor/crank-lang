@@ -93,7 +93,7 @@ fn main() {
                      "mut item: mut dyn Read = dyn(Read, mut first)",
                      "let item: ref dyn Read = dyn(Read, mut first)",
                      "let item: ref dyn Read = dyn(Read, ref first.value)",
-                     BIND + "let another: ref dyn Read = item"):
+                     BIND + "let another: ref dyn Read = first"):
             with self.subTest(body=body):
                 self.rejected(body, "E171")
 

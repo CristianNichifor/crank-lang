@@ -24,7 +24,7 @@ for the scope of each criterion.
 | [Channels](../reference/sync.md) | Integer and boolean messages | Four-field `sync.Record` messages | One sender and one receiver. Each field must be an integer or boolean. |
 | [TCP](../reference/net.md) | A preconnected stream and exact transfers with progress counters | POSIX guest requests for one dial or accept | Exact launcher grants also cover ordered guest requests on both Node worker runners. No DNS or reusable listener. |
 | [Process capture](../reference/process.md) | Per-stream retention limits | Direct-child wait budget with `run_timeout` | Descendants may survive. The wait budget excludes setup and cleanup. Temporary files can grow without bound in #259. |
-| [Traits](../reference/borrowed-dispatch.md) | Shared and exclusive borrowed dispatch, scalar argument expressions | [Field-derived ordering](../../tests/pass/traits-derived-order.crk) for concrete records and enums | `Ordered` requires `Equal`. Exclusive trait views can span calls in a local binding and cannot escape. |
+| [Traits](../reference/borrowed-dispatch.md) | Shared and exclusive borrowed dispatch, scalar argument expressions | [Field-derived ordering](../../tests/pass/traits-derived-order.crk) for concrete records and enums | `Ordered` requires `Equal`. Exclusive results require one caller-owned lender. Records holding exclusive fields stay local. |
 | [Borrowing](../reference/stored-views.md) | Checked disjoint subslices | More disjoint ranges using checked arithmetic on immutable bounds | Every conflicting pair needs a proof. Runtime arithmetic and slice checks remain. |
 | [Wasm workers](../reference/wasm-workers.md) | Up to eight Clang Wasm workers plus the caller, shared atomics and plain record messages | [Direct Wasm pool](../../tools/checks/wasm_thread_probe/direct-pool.md) (private in #259) for eligible compute groups | Ordinary Direct Wasm builds remain sequential. Both runners accept explicitly granted I/O groups. |
 | [Direct Wasm DWARF](../../HOST-ABI.md#debug-data) | Scalar parameters and fields of shared flat records | Nested record layouts, frame records and selected stable aliases | Local views and aliases into resizable buffers can be omitted. |
@@ -205,7 +205,9 @@ run reports for the tested subsets.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
   defaults, nested typed error results and nested record arguments with public
   scalar leaves. Methods can return nested plain records independent of the receiver.
-  Exclusive views remain call-scoped. The
+  Shared views can return a [reference or slice](../../tests/pass/dyn-loan.crk)
+  of scalar elements borrowed from the receiver. An exclusive view may
+  return from a function borrowing one mutable caller parameter. The
   `--borrowed-dispatch` build option also supports nested record arguments,
   plain record results, and checked shared reference results.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
@@ -419,11 +421,12 @@ that forwarding preserves the loan and that capture or task transfer fails.
 Multi-method views keep a two-word layout and share one table per trait
 and concrete record. Exclusive views must reject live aliases and preserve
 receiver mutations after return. An immutable local `ref dyn` view must
-prevent writes to its receiver through its last use. Exclusive views are
-call-scoped.
+prevent writes to its receiver through its last use. Returned exclusive views suspend their parent through the last child use.
+The [IR checks](../../crank_lang/ir/dyn_dispatch_verify.py) replay receiver,
+slot and method identities.
 
 ```sh
-python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py tests/test_dyn_view*.py
+python3 -m pytest -rs tests/test_borrowed_dispatch*.py tests/test_traits.py tests/test_dyn*.py
 ./crank test tests/pass/traits-method-bounds.crk --backend all
 ./crank test tests/pass/dyn-methods.crk --backend all
 ./crank test tests/pass/dyn-mutable.crk --backend all

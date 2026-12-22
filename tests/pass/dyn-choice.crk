@@ -1,0 +1,35 @@
+trait Read { fn get(self: ref Self) -> i32 }
+type Counter { value: i32 }
+type Pair { left: i32, right: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+impl Read for Pair { fn get(self: ref Self) -> i32 { return self.left + self.right } }
+
+fn choose(use_pair: bool, a: ref Counter, b: ref Pair) -> ref dyn Read {
+    if use_pair { return dyn(Read, ref b) }
+    return dyn(Read, ref a)
+}
+
+fn relay(a: ref dyn Read, b: ref dyn Read, index: i32) -> ref dyn Read {
+    if index == 1 { return b }
+    return a
+}
+
+fn run() -> i32 {
+    mut a = Counter { value: 7 }
+    mut b = Pair { left: 3, right: 6 }
+    mut flag = false
+    let x: ref dyn Read = choose(flag, a, b)
+    flag = true
+    let y: ref dyn Read = choose(flag, a, b)
+    let z: ref dyn Read = relay(x, y, 1)
+    let result = Read.get(x) + Read.get(z)
+    a.value += 1
+    b.left += 1
+    return result
+}
+
+fn main() { print(run()) }
+
+test "branch selection keeps both caller loans" {
+    assert_equal(run(), 16)
+}

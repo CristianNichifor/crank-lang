@@ -4,7 +4,7 @@ Returned records with writable fields can borrow mut slice parameters. Local vie
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
-from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
@@ -285,7 +285,10 @@ class Origins:
         for identity, backing in self.locks.items():
             if (identity != holder and identity in self.live and identity in self.active
                     and roots & backing):
-                if self.info[identity]["type"].name.startswith("mutdyn$"):
+                ty = self.info[identity]["type"]
+                if ty.name.startswith("mutdyn$") or (ty.name in self.ir.records and self.ir.records[ty.name].attrs.get("exclusive_fields")):
+                    # An exclusive result temporarily exercises its ancestor's loan.
+                    if identity in self.dyn_lenders.get(holder, ()): continue
                     self.fail("E172", "Access overlaps a live exclusive trait view", node)
                 self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
 
@@ -683,9 +686,14 @@ class Origins:
             roots, written, viewed, apart = set(), {}, {}, node.attrs.get("apart_fields", ())
             fields = {field.value: field.attrs for field in self.ir.records[node.attrs["resolved"].name].children}
             for name, value in node.attrs["fields"].items():
+                # Once an exclusive descriptor exists even reading its backing
+                # through a later field initializer would bypass the grant.
                 found = self.expression(value, borrowed | roots, exclusive)
                 mutable = fields[name]["type"].name == "slice" and fields[name]["mutable"]
                 if mutable: self.require_writable_redirect(value)
+                if fields[name].get("dyn_mut"):
+                    exclusive = exclusive | found
+                    mutable = True
                 if fields[name].get("dyn_trait") or fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
                     others = {**written, **viewed} if mutable else written
                     self.check_fields(found, set().union(*(held for other, held in others.items() if (name, other) not in apart)), value)
@@ -786,6 +794,17 @@ class Origins:
             roots = self.expression(actual, seen_held, seen_writes)
             self.settled = outer_settled
             actual_origins.append(roots)
+            if parameter and (parameter.attrs.get("dyn_trait") or
+                              index == 0 and function.attrs.get("dyn_loan") == "caller"):
+                # The erased descriptor travels by value, but its lender
+                # stays borrowed until every argument has been consumed.
+                if parameter.attrs.get("dyn_mut"):
+                    if self.enforce and roots & (held | writes):
+                        self.fail("E172", "Exclusive trait arguments overlap another live loan", argument)
+                    writes.update(roots)
+                else:
+                    self.check_read(roots, writes, argument)
+                    held.update(roots)
             if mutable:
                 self.require_writable_redirect(actual)
                 outer_calling, self.calling = self.calling, node
@@ -818,10 +837,22 @@ class Origins:
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
+        # A generated shared adapter restores its receiver from the first
+        # parameter. Its paired caller invokes the slot on that same address.
+        # Neither can select a by-value sibling as the source of a loan.
+        role = self.function.attrs.get("dyn_loan")
+        if ((role == "caller" and node.attrs.get("indirect")) or
+                (role == "adapter" and name == "closure_env_read")):
+            return actual_origins[0]
         if name == "view" and arguments[0].attrs["resolved"].name == "str":
             return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
+        # A branch may select any shared input. Keep all possible lenders
+        # through the last use of the result, excluding by-value selectors.
+        if node.attrs.get("dyn_local") and function and function.attrs.get("dyn_return"):
+            return set().union(*(roots for param, roots in zip(function.attrs["params"], actual_origins)
+                                 if param.attrs.get("readonly") or param.attrs["mutable"] or param.attrs.get("dyn_trait")))
         # A local trait view borrows the maker’s sole, named receiver.
-        if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local"):
+        if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local") or node.attrs.get("dyn_made"):
             return actual_origins[0]
         if name in self.summaries:
             result = set() if self.enforce or self.summaries[name] else {UNKNOWN}
@@ -856,6 +887,14 @@ class Origins:
         return place(node)
 
     def returned_parameter(self, root, info):
+        # A shared trait parameter copies the descriptor, but a scalar
+        # loan returned by its methods still points into caller storage.
+        if info["kind"] == "parameter" and dyn_loan_result(self.function.attrs["return"]):
+            view = self.ir.records.get(info["type"].name)
+            if view and view.attrs.get("dyn_methods") and not view.attrs.get("dyn_mut"):
+                return True
+        if self.function.attrs.get("dyn_loan"):
+            return root == self.function.attrs["params"][0].attrs["binding"]
         if self.function.attrs.get("mut_result"):
             # E!mut V projects from the one mut parameter; the caller pins its argument.
             return info['kind'] == 'parameter' and info['mutable']
@@ -1114,6 +1153,14 @@ class Origins:
                         # The maker has checked the initial exclusive lend. Keep it
                         # live until the last use, including deferred method calls.
                         self.locks[node.attrs["binding"]] = roots
+                        source = node.children[0]
+                        if source.kind == "call":
+                            for lender in source.children[1:]:
+                                if lender.attrs.get("dyn_forwarded"):
+                                    parent = self.place_identity(lender)
+                                    if parent is None:
+                                        self.fail("E171", "An exclusive trait result needs a stable lender", lender)
+                                    self.dyn_lenders[node.attrs["binding"]] = self.dyn_lenders.get(parent, set()) | {parent}
                     # A mut result pins its argument as a view record with a mut view field does.
                     if node.attrs.get("mut_result"):
                         self.view_records.add(node.attrs["binding"])
@@ -1125,6 +1172,8 @@ class Origins:
                     if taken: self.taken[node.attrs["binding"]] = taken
                     else: self.taken.pop(node.attrs["binding"], None)
                     self.writes[node.attrs["binding"]] = self.written(node.children[0], roots)
+                    if node.children[0].attrs.get("exclusive_slot"):
+                        self.locks[node.attrs["binding"]] = self.writes[node.attrs["binding"]]
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Allocator" and node.children[0].kind == "call":
                     # allocator_of: the owner stays where it is, and alive, while its allocator is used.
@@ -1296,6 +1345,7 @@ class Origins:
         self.path_views = set()
         self.parents = {}
         self.locks = {}
+        self.dyn_lenders = {}
         self.lent_by = {}  # a binding -> (lending_places, apart)
         self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
         # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).

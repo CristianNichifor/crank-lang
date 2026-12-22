@@ -67,7 +67,10 @@ the [#271 baseline](https://github.com/CristianNichifor/crank-lang/pull/271) fro
   their last use. Nightly supports inherited defaults,
   [typed errors](tests/pass/dyn-fallible.crk) and [nested records](tests/pass/dyn-nested-record.crk)
   with public scalar leaves as method arguments. Methods can also return
-  independent plain records. The
+  independent plain records. Shared methods can [lend scalar references
+  and slices](tests/pass/dyn-loan.crk). Views support [shared upcasts](tests/pass/dyn-upcast.crk),
+  [multiple receivers](tests/pass/dyn-multiple.crk) and
+  [exclusive reborrows](tests/fixtures/dyn-mut-return.crk). The
   `--borrowed-dispatch` build option also supports nested record arguments,
   plain record results, and checked shared reference results.
 - Concrete records and enums can [derive ordering](tests/pass/traits-derived-order.crk).

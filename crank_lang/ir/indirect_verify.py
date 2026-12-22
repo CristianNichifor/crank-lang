@@ -1,5 +1,5 @@
 """Read-only replay of function-value signatures and erased receiver loans."""
-from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, is_function_type
+from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, dyn_slice_argument, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
 from crank_lang.ir.origin_verify import returned_slices
@@ -10,6 +10,13 @@ from crank_lang.semantics.ownership import affine
 def _signature(ir, stage, name, node, signature):
     if not isinstance(signature, Ty) or not is_function_type(signature) or not isinstance(signature.elem, Ty):
         failure(stage, name, node, "indirect callee has no concrete function type")
+    if signature.elem == Ty(ENV_POINTER) and signature.args == (Ty(ENV_POINTER),):
+        # The private supertrait table getter preserves the receiver. Its
+        # only output is the address of a compiler-generated static table.
+        if (node.kind == "function_ref" and isinstance(node.value, str) and node.value.startswith("dyn$") and "$static$" in node.value
+                or node.kind == "call" and name.startswith("dyn$") and "$up$dyn$" in name
+                and node.children and node.children[0].value == "$get"):
+            return signature
     erased = signature.args[:1] == (Ty(ENV_POINTER),)
     result = signature.elem
     if erased:
@@ -23,6 +30,8 @@ def _signature(ir, stage, name, node, signature):
             continue
         if affine(part, ir.records):
             failure(stage, name, node, "indirect call would copy an owner")
+        if erased and not output and dyn_slice_argument(part) and not _borrowed_result(result):
+            continue
         if _borrowed_result(part):
             failure(stage, name, node, "indirect signature would transfer a loan")
         if erased and index == 0:
@@ -93,6 +102,18 @@ def indirect(ir, stage, fn, node, declared):
         if arg.attrs.get("resolved") != expected:
             failure(stage, name, arg, "indirect argument disagrees with signature")
     if _borrowed_result(signature.elem):
+        if fn.attrs.get("dyn_loan") == "caller":
+            # dyn_dispatch_verify checks the paired slot and table. Also
+            # require this exact indirect call to use the first view's env.
+            params = fn.attrs["params"]
+            if (not name.startswith("dyn$") or not params or not args
+                    or params[0].attrs["type"].name + "$call" != name.rstrip("0123456789")
+                    or len(fn.children) != 2 or fn.children[1].children[0] is not node
+                    or args[0].kind != "member" or args[0].value != "env"
+                    or len(args[0].children) != 1
+                    or args[0].children[0].attrs.get("binding") != params[0].attrs.get("binding")):
+                failure(stage, name, node, "indirect result lost its dynamic receiver")
+            return
         # Only the generated borrowed-dispatch route returns a loan through
         # an erased call. Its first two parameters carry code and receiver.
         params = fn.attrs["params"]

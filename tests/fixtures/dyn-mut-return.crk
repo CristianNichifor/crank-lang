@@ -1,0 +1,61 @@
+trait Counter {
+    fn add(self: mut Self, n: i32)
+    fn get(self: ref Self) -> i32
+}
+type Count { value: i32 }
+impl Counter for Count {
+    fn add(self: mut Self, n: i32) { self.value += n }
+    fn get(self: ref Self) -> i32 { return self.value }
+}
+fn lend(x: mut Count) -> mut dyn Counter { return dyn(Counter, mut x) }
+fn forward(x: mut dyn Counter) -> mut dyn Counter { return x }
+
+fn run() -> i32 {
+    mut n = Count { value: 1 }
+    let a: mut dyn Counter = lend(mut n)
+    Counter.add(mut a, 2)
+    let b: mut dyn Counter = forward(mut a)
+    Counter.add(mut b, 4)
+    return n.value
+}
+
+fn main() { print(run()) }
+test "forwarded exclusive loan writes original" { assert_equal(run(), 7) }
+
+fn check(owner: mut Count) {
+    let a: mut dyn Counter = lend(mut owner)
+    defer Counter.add(mut a, 3)
+    let b: mut dyn Counter = forward(mut a)
+    let c: mut dyn Counter = forward(mut b)
+    Counter.add(mut c, 5)
+    Counter.add(mut b, 7)
+}
+
+test "nested child loans end before deferred parent access" {
+    mut n = Count { value: 1 }
+    check(mut n)
+    assert_equal(n.value, 16)
+}
+
+type Boxed { count: Count }
+
+fn adjust(before: i32, x: mut Boxed, after: i32) -> mut dyn Counter {
+    x.count.value += before + after
+    return dyn(Counter, mut x.count)
+}
+
+fn relay(delta: i32, item: mut dyn Counter) -> mut dyn Counter {
+    Counter.add(mut item, delta)
+    return item
+}
+
+test "only the mutable lender survives scalar arguments" {
+    mut box = Boxed { count: Count { value: 1 } }
+    mut delta: i32 = 3
+    let a: mut dyn Counter = adjust(delta, mut box, 2)
+    let b: mut dyn Counter = relay(1 + delta, mut a)
+    delta = 9
+    Counter.add(mut b, delta)
+    assert_equal(Counter.get(a), 19)
+    assert_equal(box.count.value, 19)
+}

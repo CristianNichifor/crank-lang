@@ -769,6 +769,18 @@ def fallible_view(ty):
     return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
 
 
+def dyn_loan_result(ty):
+    """Only direct scalar loans have a single unambiguous result origin."""
+    return (isinstance(ty, Ty) and ty.name in {"ref", "slice"} and isinstance(ty.elem, Ty) and ty.elem.name in _PLAIN_SCALARS
+            and ty == Ty(ty.name, Ty(ty.elem.name)))
+
+
+def dyn_slice_argument(ty):
+    """Only plain scalar slices may cross a generated slot as a typed descriptor."""
+    return (ty.name == "slice" and isinstance(ty.elem, Ty) and ty.elem.name in _PLAIN_SCALARS
+            and ty == Ty("slice", Ty(ty.elem.name)))
+
+
 def borrowed_type(ty):
     """The two ephemeral borrowed descriptor forms admitted by this slice."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
@@ -1834,18 +1846,21 @@ class Parser:
                     alignment = parse_field_alignment(self, t.text)
                 f = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
-                if mutable and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id":
-                    raise Fault("E171", "An exclusive trait view cannot be stored in a record", f)
-                if self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn":
+                exclusive = mutable and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id"
+                if exclusive or self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn":
                     from crank_lang.frontend.traits import trait_path
-                    if mutable or t.text != "type" or attrs.get("type_params"):
-                        raise Fault("E171", "Shared trait fields require an ordinary record", f)
-                    self.take()
+                    if mutable != exclusive or t.text != "type":
+                        raise Fault("E171", "Trait fields require an ordinary record", f)
+                    if not exclusive: self.take()
                     self.take()
                     trait = trait_path(self)
-                    fields.append(Node("field", f, f.text, attrs={"type": Ty("dyn$" + trait), "mutable": False,
+                    ty = Ty(("mutdyn$" if exclusive else "dyn$") + trait)
+                    fields.append(Node("field", f, f.text, attrs={"type": ty, "mutable": False,
                                                                   "private": private is not None, "dyn_trait": trait}))
                     attrs["dyn_fields"] = True
+                    if exclusive:
+                        fields[-1].attrs["dyn_mut"] = True
+                        attrs["exclusive_fields"] = True
                 else:
                     fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable,
                                                                   "private": private is not None}))
@@ -1900,16 +1915,18 @@ class Parser:
             mut_return = arrow and bool(self.accept("mut"))
             self.result_position, self.mut_result_parsed = arrow and not mut_return, False
             dyn_return = None
-            if (self.result_position and self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn"
+            exclusive_dyn = mut_return and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id"
+            if exclusive_dyn or (self.result_position and self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn"
                     and self.tokens[self.pos + 2].kind == "id"):
                 from crank_lang.frontend.traits import trait_path
                 if foreign or getattr(self, "in_trait", False):
                     raise Fault("E228", "Borrowed trait returns require an ordinary function", self.t)
-                self.take()
+                if not exclusive_dyn: self.take()
                 self.take()
                 dyn_return = trait_path(self)
                 dyn_params = True
-                ret = Ty("dyn$" + dyn_return)
+                ret = Ty(("mutdyn$" if exclusive_dyn else "dyn$") + dyn_return)
+                mut_return = False  # The descriptor travels by value.
             else:
                 ret = self.typ() if arrow else VOID
             self.result_position = False
@@ -2524,6 +2541,7 @@ class Binding:
     raw_span: object = field(default=None, compare=False, repr=False)
     # Shared only by exact let copies of an immutable integer.
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
+    exclusive_slot: bool = False
 
 # The hint of E316, the string error of !T and fail "text".
 NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
@@ -2732,6 +2750,9 @@ class Checker(ViewTypes):
         return found
     def value_declaration(self, ty):
         return self.data.templates.get(ty.name) if ty.args else self.records.get(ty.name)
+    def exclusive_record(self, ty):
+        decl = self.value_declaration(ty)
+        return bool(decl and decl.attrs.get("exclusive_fields"))
     def value_fields(self, ty):
         if ty.args: return self.data.applied_fields(ty)
         return [(field, field.attrs["type"]) for field in self.records[ty.name].children]
@@ -2954,10 +2975,15 @@ class Checker(ViewTypes):
             if part in seen:
                 continue
             seen.add(part)
-            if (part.elem is not None or part.args or part.name in self.generics
-                    or part.name in self.data.applications or part.name.startswith("@")):
+            if part.elem is not None or part.args or part.name in self.generics:
                 return False
             record = self.records.get(part.name)
+            # Generated slots return specialized records through a typed
+            # result address. IR rechecking retains their type arguments
+            # on the declaration but no longer has the application index.
+            if part.name.startswith("@") or part.name in self.data.applications:
+                if not (nested and record and record.attrs.get("type_arguments")):
+                    return False
             if (not record or record.kind != "type" or not record.children
                     or any(record.attrs.get(key) for key in
                            ("distinct", "variant_record", "c_layout", "capability", "intrinsic", "base_atomic"))):
@@ -2973,7 +2999,9 @@ class Checker(ViewTypes):
         return self.plain_value(ty)
     def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if ty.name == "error" and ty.size: self.error_enum(ty, node)
-        if mentions_ref(ty):
+        slot_loan = (is_function_type(ty) and ty.args[:1] == (Ty(ENV_POINTER),) and dyn_loan_result(ty.elem)
+                     and not any(dyn_slice_argument(arg) for arg in ty.args))
+        if mentions_ref(ty) and not slot_loan:
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
             target = ty.elem if ty.name == 'ref' else ty.elem.elem
@@ -3002,8 +3030,9 @@ class Checker(ViewTypes):
                 # Source function values cannot name the erased environment type.
                 while result.name == "error":
                     result = result.elem
-            if (any(not self.function_value_part(p, scalar_only=generated) for p in ty.args)
-                    or not (result == VOID or self.function_value_part(result, nested=generated))):
+            if (any(not (generated and dyn_slice_argument(p))
+                    and not self.function_value_part(p, scalar_only=generated) for p in ty.args)
+                    or not (slot_loan or result == VOID or self.function_value_part(result, nested=generated))):
                 self.fail("E711", f"Function type {ty} requires scalars or plain scalar-field records", node,
                           "Pass numbers, bool, or a copyable record with public fields of those types.")
             # A record takes one address in the Wasm ABI, including a leading
@@ -3502,7 +3531,8 @@ class Checker(ViewTypes):
         from crank_lang.frontend.traits import index
         index(self)
         if (any(fn.attrs.get("dyn_params") for fn in self.functions.values())
-                or any(r.attrs.get("dyn_fields") for r in self.records.values())):
+                or any(r.attrs.get("dyn_fields") for r in self.records.values())
+                or any(r.attrs.get("dyn_fields") for r in self.data.templates.values())):
             from crank_lang.frontend.dyn_views import declare
             try: declare(self)
             except Fault as error:
@@ -4152,6 +4182,11 @@ class Checker(ViewTypes):
                 return
             if init.kind == "call" and init.children[0].value == "allocator_of": self.bound_allocator = init
             self.expect_data(declared, init)
+            if init.kind == "record" and not n.attrs["mutable"] and self.dyn_views:
+                # The expected type may just have closed an open constructor.
+                decl = self.records.get(init.value) or self.data.templates.get(init.value)
+                if decl and decl.attrs.get("exclusive_fields"):
+                    init.attrs["exclusive_slot"] = True
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
@@ -4165,7 +4200,8 @@ class Checker(ViewTypes):
             # Resolve the source before introducing a potentially shadowing name.
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
-            bound = Binding(want, n.attrs["mutable"], view_sources=sources)
+            bound = Binding(want, n.attrs["mutable"], view_sources=sources,
+                            exclusive_slot=bool(init.attrs.get("exclusive_slot")))
             if not bound.mutable and want.name in RAW_POINTER_TYPES:
                 from crank_lang.frontend.unsafe_advice import address
                 bound.raw_span = address(self, init)
@@ -4545,6 +4581,9 @@ class Checker(ViewTypes):
             if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
                 return self.function_value(n)
             binding = self.lookup(n.value, n)
+            if (self.dyn_views and self.exclusive_record(binding.ty)
+                    and not (binding.exclusive_slot and n.attrs.get("slot_base"))):
+                self.fail("E171", "An exclusive trait record may only be accessed through its fields", n)
             if self.dyn_views and binding.ty.name in self.dyn_views and not n.attrs.get("dyn_argument"):
                 self.fail("E171", "A borrowed trait view can only be forwarded or used as a trait receiver", n)
             if self.index_sink is not None:
@@ -4591,6 +4630,8 @@ class Checker(ViewTypes):
             if decl.attrs.get("distinct"):
                 self.fail("E400", f"{self.display(decl)} is a distinct type, not a record", n,
                           f"Write {self.display(decl)}.wrap(value).")
+            if decl.attrs.get("exclusive_fields") and not n.attrs.get("exclusive_slot"):
+                self.fail("E171", "Bind an exclusive trait record directly to an immutable local", n)
             self.check_private_construction(decl, n)
             if self.index_sink is not None:
                 self.index_sink.reference(n.token, n.value, decl, None)
@@ -4603,7 +4644,8 @@ class Checker(ViewTypes):
                     init = fields[f.value]
                     if not init.attrs.get("dyn_made") and (init.kind != "call" or init.children[0].kind != "name"
                                                          or init.children[0].value != "dyn"):
-                        self.fail("E171", "Initialize a shared trait field with dyn(Trait, ref value)", init)
+                        mode = "mut" if f.attrs.get("dyn_mut") else "ref"
+                        self.fail("E171", f"Initialize a trait field with dyn(Trait, {mode} value)", init)
                     argument(self, f, init, [init], [f])
                     init.attrs["dyn_local"] = True
                 self.expect_data(f.attrs["type"], fields[f.value])
@@ -4615,7 +4657,8 @@ class Checker(ViewTypes):
                 if decl.kind != "type": continue
                 value = fields[f.value]
                 if f.attrs.get("dyn_trait"):
-                    sources.add(value.children[1].value)
+                    loan = value.children[1]
+                    sources.add(loan.children[0].value if f.attrs.get("dyn_mut") else loan.value)
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
@@ -4642,6 +4685,10 @@ class Checker(ViewTypes):
         if k == "member":
             source = n.children[0]
             self.mark_disjoint_iteration_access(n)
+            if self.dyn_views and source.kind == "name":
+                binding = next((scope[source.value] for scope in reversed(self.scopes) if source.value in scope), None)
+                if binding and binding.exclusive_slot:
+                    source.attrs["slot_base"] = True
             base = self.read_through(source, self.expr(source, projection_base=True), owning=True)
             if source.attrs.get("owning_element_projection"):
                 n.attrs["owning_element_projection"] = True

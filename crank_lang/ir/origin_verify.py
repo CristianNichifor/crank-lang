@@ -6,7 +6,7 @@ The separate place verifier checks simultaneous subslice loans.
 from collections import defaultdict, deque
 from copy import deepcopy
 
-from crank_lang.frontend.frontend import borrowed_type, expression_children, holds_view
+from crank_lang.frontend.frontend import borrowed_type, dyn_loan_result, expression_children, holds_view
 from crank_lang.frontend.task_forms import FLAG
 from crank_lang.ir.pass_verify import failure, nodes
 
@@ -69,6 +69,9 @@ def imported_origins(ir, stage, *, lowered=False):
                 if ty.name != "slice" or not writable:
                     failure(stage, name, param, "imported result cannot borrow this mutable operand")
             elif not (param.attrs.get("readonly") or borrowed_type(ty) or ty.name in {"slice", "str"}
+                      or (dyn_loan_result(result) and param.attrs.get("dyn_trait")
+                          and ty.name in ir.records and ir.records[ty.name].attrs.get("dyn_methods")
+                          and not ir.records[ty.name].attrs.get("dyn_mut"))
                       or (not borrowed_type(result) and _carries_view(ir, ty, known))):
                 failure(stage, name, param, "imported result borrows a by-value operand")
         if origins != tuple(sorted(set(origins))):
