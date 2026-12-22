@@ -274,6 +274,7 @@ class SymbolIndex:
         self.shorthand = set()       # spans of record fields written "name" for "name: name"
         self.closures = {}           # span of the fn of a closure literal -> its whole signature
         self.functions = {}          # concrete function declaration site -> checked name
+        self.incomplete_matches = {}  # (file, match offset) -> anchor, enum and uncovered variants
         self._resolved = {}
         self._after_colon = {}       # resolved path -> _colon_values
 
@@ -284,6 +285,16 @@ class SymbolIndex:
         if file is None:
             file = self._resolved[token.file] = str(Path(token.file).resolve())
         return file
+
+    def missing_arms(self, node, declaration, missing):
+        """Keep checked patterns in declaration order. Inner matches can be synthetic."""
+        from crank_lang.frontend.frontend import VOID
+        if node.token.text != "match" or node.attrs.get("pattern_path"):
+            return
+        arms = node.attrs["arms"]
+        anchor = arms[0].token.start if arms else None
+        variants = [(v.value, v.attrs["type"] != VOID) for v in declaration.children if v.value in missing]
+        self.incomplete_matches[self._file(node.token), node.token.start] = anchor, short_name(declaration.value), variants
 
     def site(self, token, name):
         file = self._file(token)
@@ -532,7 +543,7 @@ class Server:
         self.output.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
         self.output.flush()
 
-    def analyse(self, path, *, remember=True):
+    def analyse(self, path, *, remember=True, check_ownership=False):
         loader = OverlayLoader(self.documents, self.parse_cache, item_docs=remember and self.check_item_docs)
         sources = {}
         index = SymbolIndex(sources)
@@ -542,12 +553,14 @@ class Server:
             program = loader.discover(path)
             sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
             checker, found = loader.check(program, index_sink=index)
-            if loader.permissions is not None and not found:
+            if (check_ownership or loader.permissions is not None) and not found:
                 from crank_lang.ir.ir import lower
-                ir = lower(checker)  # The permission check runs on the lowered program.
+                ir = lower(checker)  # Ownership and permissions run on the lowered program.
         except Fault as fault:
             found = [fault.diagnostic]
         except RecursionError:
+            if check_ownership:
+                program = None  # Decline edits when the check could not finish.
             checker = None
             found = []
         sources.update({str(Path(p).resolve()): text for p, text in loader.sources.items()})
@@ -847,7 +860,7 @@ class Server:
             renamed[file] = text
         for entry, other in entries:
             before = sum(len(items) for items in other.grouped.values())
-            after = self.analyse_overlay(entry, renamed)
+            after = self.analyse_overlay(entry, renamed, check_ownership=False)
             if after is None or sum(len(items) for items in after.grouped.values()) > before:
                 raise ValueError(f"renaming to {new_name!r} introduces checker errors")
             seen = {span: edit for span, edit in edits.items() if span[0] in after.sources}
@@ -860,17 +873,23 @@ class Server:
                 {"range": self._range(lines, start, end), "newText": edits[(file, start, end)][0]})
         return {"changes": changes}
 
-    def analyse_overlay(self, path, overlay):
+    def analyse_overlay(self, path, overlay, *, check_ownership=True):
         """Analyse path against a hypothetical overlay without touching the open state."""
         saved, self.documents = self.documents, overlay
         try:
-            analysis = self.analyse(path, remember=False)
+            analysis = self.analyse(path, remember=False, check_ownership=check_ownership)
         finally:
             self.documents = saved
         return None if analysis.program is None else analysis
 
     def code_actions(self, params):
-        """Quick fixes for diagnostics whose hint names a replacement spelling."""
+        """Quick fixes for diagnostics in the requested document."""
+        from .lsp_imports import auto_import_actions
+        from .lsp_match import match_actions
+
+        only = (params.get("context") or {}).get("only")
+        if only and "quickfix" not in only:
+            return []
         uri = params["textDocument"]["uri"]
         actions = []
         for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
@@ -880,6 +899,8 @@ class Server:
             actions.append({"title": f"Replace with {replacement}", "kind": "quickfix",
                             "diagnostics": [diagnostic], "isPreferred": True,
                             "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
+        actions.extend(auto_import_actions(self, params))
+        actions.extend(match_actions(self, params))
         return actions
 
     def signature_help(self, params):

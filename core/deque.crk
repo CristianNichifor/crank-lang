@@ -1,0 +1,85 @@
+module core.deque
+
+import "base:mem"
+
+pub error Error {
+    Full = "deque full",
+    Empty = "deque empty",
+    IndexOutOfRange = "deque index out of range",
+}
+
+pub type Deque(comptime T: Type) {
+    private storage: Buffer(T),
+    private head: usize,
+    private count: usize
+}
+
+// Seed initializes storage only. No slot is logically present yet.
+export fn new(comptime T: Type, allocator: mut Allocator, limit: usize, seed: T) -> mem.Error!Deque(T) {
+    let storage = try buffer.fill(mut allocator, limit, seed)
+    return Deque(T) { storage: move storage, head: 0, count: 0 }
+}
+
+export fn len(comptime T: Type, items: ref Deque(T)) -> usize {
+    return items.count
+}
+
+export fn capacity(comptime T: Type, items: ref Deque(T)) -> usize {
+    return items.storage.len
+}
+
+// Call only for offset < capacity. Split before adding to avoid overflow.
+fn slot(comptime T: Type, items: ref Deque(T), offset: usize) -> usize {
+    let tail = items.storage.len - items.head
+    if offset >= tail { return offset - tail }
+    return items.head + offset
+}
+
+export fn push_back(comptime T: Type, items: mut Deque(T), value: T) -> Error!void {
+    if items.count == items.storage.len { fail Error.Full }
+    let index = slot(ref items, items.count)
+    items.storage[index] = value
+    items.count += 1
+}
+
+export fn push_front(comptime T: Type, items: mut Deque(T), value: T) -> Error!void {
+    if items.count == items.storage.len { fail Error.Full }
+    if items.head == 0 { items.head = items.storage.len }
+    items.head -= 1
+    items.storage[items.head] = value
+    items.count += 1
+}
+
+export fn get(comptime T: Type, items: ref Deque(T), index: usize) -> Error!T {
+    if index >= items.count { fail Error.IndexOutOfRange }
+    return items.storage[slot(ref items, index)]
+}
+
+export fn front(comptime T: Type, items: ref Deque(T)) -> Error!T {
+    if items.count == 0 { fail Error.Empty }
+    return items.storage[items.head]
+}
+
+export fn back(comptime T: Type, items: ref Deque(T)) -> Error!T {
+    if items.count == 0 { fail Error.Empty }
+    return items.storage[slot(ref items, items.count - 1)]
+}
+
+export fn pop_front(comptime T: Type, items: mut Deque(T)) -> Error!T {
+    let value = try front(ref items)
+    items.head += 1
+    if items.head == items.storage.len { items.head = 0 }
+    items.count -= 1
+    return value
+}
+
+export fn pop_back(comptime T: Type, items: mut Deque(T)) -> Error!T {
+    let value = try back(ref items)
+    items.count -= 1
+    return value
+}
+
+export fn clear(comptime T: Type, items: mut Deque(T)) {
+    items.head = 0
+    items.count = 0
+}

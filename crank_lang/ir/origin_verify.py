@@ -63,7 +63,7 @@ def imported_origins(ir, stage, *, lowered=False):
                 if not param.attrs["mutable"]:
                     failure(stage, name, param, "mutable imported result requires a mutable lender")
             elif param.attrs["mutable"]:
-                record = ir.records.get(result.name)
+                record = ir.records.get(result.elem.name if result.name == "error" else result.name)
                 writable = record and record.kind == "type" and any(
                     f.attrs["type"].name == "slice" and f.attrs.get("mutable") for f in record.children)
                 if ty.name != "slice" or not writable:

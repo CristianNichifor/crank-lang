@@ -1,0 +1,13 @@
+import "rates:shipping"
+
+fn main() {
+    let order = [3]u32 { 250, 500, 300 }
+    print(shipping.cents(view(order)))
+}
+
+test "empty order and whole kilogram boundary" {
+    let order = [3]u32 { 750, 250, 1 }
+    assert_equal(shipping.cents(order[0..0]), 0)
+    assert_equal(shipping.cents(order[0..2]), 500)
+    assert_equal(shipping.cents(view(order)), 625)
+}

@@ -29,7 +29,8 @@ between four-engine behavior, worker execution and platform coverage.
 
 ## Finish the language before optimization
 
-The [delivery plan](docs/design/full-language.md) defines the release scope.
+The [general-purpose plan](docs/design/general-purpose.md) extends the
+[language release plan](docs/design/full-language.md) through G0–G5.
 See the [principles review](docs/design/full-language-spec.md#fit-with-the-language-principles) for syntax decisions.
 The [original checklist](docs/status/completeness.md) stays separate. Of its
 25 entries, 24 are recorded as met. F23 tracks the release evidence for
@@ -42,8 +43,9 @@ The [original checklist](docs/status/completeness.md) stays separate. Of its
 | 2 | Host libraries (C) | Exercise cancellation, progress and grant isolation under backpressure. Close the named Windows and Wasm gaps in the plan. |
 | 3 | Compiler and developer tools (D) | Verified documentation, checked contracts, IR diagnostics and reproducible code generation budgets. |
 | 4 | Cross-platform release checks (E) | A single candidate passes the release matrix, all required examples and regression budgets. Record exclusions and close F23 with evidence. |
-| 5 | Dedicated optimization (A) | Compare every pinned workload with C on retired instructions and elapsed time. Publish Wasm and competitor results separately. |
-| 6 | Incremental self-hosting (F) | Begin only after the release and performance gates pass. Keep Python as the comparison oracle during migration. |
+| 5 | General-purpose development (G1–G5) | Complete the four [integrated batches](docs/design/general-purpose.md#delivery-order) and repeat G0 qualification on the final tree. |
+| 6 | Dedicated optimization (A) | Compare every pinned workload with C on retired instructions and elapsed time. Publish Wasm and competitor results separately. |
+| 7 | Incremental self-hosting (F) | Begin only after the release and performance gates pass. Keep Python as the comparison oracle during migration. |
 
 A2 supplied vector types and four-engine tests. Further packed lowering is
 performance work unless it fixes incorrect behavior. Ongoing count checks
@@ -332,7 +334,7 @@ phases 3 to 5 became C, B and D, and phase 6 became F.
 | A. Performance | 1.0x C on every workload, instructions and wall time (native instructions today: kv 1.068x, word-count 1.042x, log-summary 1.019x, group-by 0.94x, json 0.98x); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
 | F. Self-hosting | starts after phase A and only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
 
-Owner-approved order (revised 2026-12-18): A2, B, C, D, E, A, F.
+Owner-approved order (revised 2026-12-22): A2, B, C, D, E, G0–G5, A, F.
 Dedicated optimization waits until the language features, libraries, tooling and
 portability are complete, so phase A can optimize the full language before
 self-hosting. The standing performance and correctness gates apply throughout.

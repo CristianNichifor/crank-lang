@@ -1,0 +1,73 @@
+import "core:binary"
+
+test "unaligned mixed endian fields preserve surrounding bytes" {
+    let le = binary.Endian.Little
+    let be = binary.Endian.Big
+    mut buf = [17]u8 { repeat 42 }
+    let a = try binary.write_u8(mut buf[0..], 1, 255)
+    let b = try binary.write_u16(mut buf[0..], a, 0x1234, be)
+    let c = try binary.write_u32(mut buf[0..], b, 0x89abcdef, le)
+    let d = try binary.write_u64(mut buf[0..], c, 0xff02030405060708, be)
+    assert_equal(d, 16)
+    let wire = [17]u8 { 42, 255, 18, 52, 239, 205, 171, 137, 255, 2, 3, 4, 5, 6, 7, 8, 42 }
+    assert(view(buf) == view(wire))
+    assert_equal(try binary.read_u8(view(buf), 1), 255)
+    assert_equal(try binary.read_u16(view(buf), a, le), 0x3412)
+    assert_equal(try binary.read_u32(view(buf), b, be), 0xefcdab89)
+    assert_equal(try binary.read_u64(view(buf), c, le), 0x08070605040302ff)
+    assert_equal(try binary.read_u64(view(buf), c, be), 0xff02030405060708)
+}
+
+test "signed fields use exactly their low bits" {
+    let le = binary.Endian.Little
+    let be = binary.Endian.Big
+    mut buf = [15]u8 { repeat 0 }
+    let a = try binary.write_i8(mut buf[0..], 0, -1)
+    let b = try binary.write_i16(mut buf[0..], a, int.min_value(i16), le)
+    let c = try binary.write_i32(mut buf[0..], b, -2, be)
+    assert_equal(try binary.write_i64(mut buf[0..], c, int.min_value(i64), le), 15)
+    let wire = [15]u8 { 255, 0, 128, 255, 255, 255, 254, 0, 0, 0, 0, 0, 0, 0, 128 }
+    assert(view(buf) == view(wire))
+    assert_equal(try binary.read_i8(view(buf), 0), -1)
+    assert_equal(try binary.read_i16(view(buf), a, le), int.min_value(i16))
+    assert_equal(try binary.read_i32(view(buf), b, be), -2)
+    assert_equal(try binary.read_i64(view(buf), c, le), int.min_value(i64))
+}
+
+test "usize uses eight bytes on every engine" {
+    mut buf = [8]u8 { repeat 0 }
+    assert_equal(try binary.write_usize(mut buf[0..], 0, int.max_value(usize), binary.Endian.Big), 8)
+    assert_equal(try binary.read_usize(view(buf), 0, binary.Endian.Big), int.max_value(usize))
+    assert_equal(try binary.read_u64(view(buf), 0, binary.Endian.Little), int.max_value(u64))
+}
+
+fn short_read(data: []u8, offset: usize) {
+    let unused = binary.read_i64(data, offset, binary.Endian.Big) catch |why| {
+        assert(why == binary.Error.Truncated)
+        return
+    }
+    assert(false)
+}
+
+fn short_write(out: mut []u8, offset: usize) {
+    let unused = binary.write_u64(mut out, offset, 0, binary.Endian.Little) catch |why| {
+        assert(why == binary.Error.NoRoom)
+        return
+    }
+    assert(false)
+}
+
+test "every short prefix and extreme offsets fail without partial writes" {
+    let original = [9]u8 { repeat 42 }
+    mut buf = original
+    for end in 0..9 {
+        short_read(buf[0..end], 1)
+        short_write(mut buf[0..end], 1)
+        assert(view(buf) == view(original))
+    }
+    short_read(view(buf), int.max_value(usize))
+    short_write(mut buf[0..], int.max_value(usize))
+    assert(view(buf) == view(original))
+    assert_equal(try binary.write_u64(mut buf[0..], 1, 0, binary.Endian.Little), 9)
+    assert_equal(try binary.read_i64(view(buf), 1, binary.Endian.Big), 0)
+}

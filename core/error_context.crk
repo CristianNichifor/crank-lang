@@ -1,5 +1,7 @@
 module core.error_context
 
+import "core:option"
+
 pub type Frame { operation: str, location: str, cause: str }
 
 pub type Trace {
@@ -41,4 +43,15 @@ export fn at(trace: mut Trace, index: usize) -> Frame {
 export fn reset(trace: mut Trace) {
     trace.used = 0
     trace.full = false
+}
+
+/// Record an operation without embedding its source location.
+export fn note(trace: mut Trace, operation: str, cause: str) {
+    record(mut trace, operation, "", cause)
+}
+
+/// Keep the underlying cause in a caller slot and return the replacement.
+pub fn translate(comptime E: Type, comptime F: Type, saved: mut option.Option(E), cause: E, replacement: F) -> F {
+    saved = option.Option.Some(move cause)
+    return move replacement
 }

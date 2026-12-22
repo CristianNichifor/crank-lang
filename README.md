@@ -38,6 +38,28 @@ view to a supertrait parameter. [Ownership and cleanup](docs/reference/operation
 covers moves and loans. A recoverable error runs cleanup. A trap terminates
 execution without unwinding owners or defers.
 
+## Start a project
+
+After [installing a local toolchain](docs/guides/local-install.md), run these
+commands in a writable directory with the launcher on your path.
+
+```sh
+crank new hello
+cd hello
+crank check
+crank run
+crank test --backend all
+```
+
+The program prints `42`. Use [`crank init`](docs/reference/project-creation.md)
+for an existing directory. Commands find [the nearest project entry](docs/reference/project-entry.md)
+when you omit a filename. Explicit files still work. Try the
+[shipping quote client](applications/package_client/README.md) to add a
+[local dependency](docs/guides/local-dependencies.md), verify the lockfile
+and rebuild offline. For a [Git collection](docs/guides/git-dependencies.md),
+select a full commit ID explicitly. Builds never fetch dependencies.
+For multiple projects, [workspace commands](docs/reference/workspace.md) run each member with its own grants and lockfile.
+
 ## Which checkout has what?
 
 This is a development snapshot. The [versioning policy](docs/guides/versioning.md)
@@ -73,6 +95,9 @@ passed on each of #263 and #264. Nightly changes have separate tests.
 | --- | --- | --- |
 | Understand a diagnostic | [`./crank --explain E172`](docs/reference/diagnostic-explanations.md) | Add `--json` for editor integration. Some codes have several meanings. |
 | Find a retained bounds check | `./crank --explain-checks FILE --json` | Reports native element accesses. The [source-shape inventory](tools/checks/rule_inventory/README.md) compares equivalent programs across spellings. |
+| Queue work with fixed storage | [Deque](docs/reference/deque.md) · [Priority queue](docs/reference/priority-queue.md) | The deque stores copyable values. The priority queue accepts owners and pops the smallest item first. |
+| Track membership by index | [Bitset](docs/reference/bitset.md) | Choose an exclusive upper bound at creation. Iterate in ascending order. |
+| Decode a byte stream | [CSV counts](applications/csv_counts/README.md) · [Binary integers](docs/reference/binary.md) | CSV fields can span chunks. Binary reads and writes take byte offsets and check space before access. |
 | Divide a runtime-sized range | [Bounded worker batches](docs/reference/work.md) | Each worker claims chunks until the range ends or the caller cancels. Join the tasks before using their results. |
 | Share data between tasks | [Typed channel](docs/reference/sync.md) · [Task example](tests/pass/sync-channel-typed.crk) | One to eight senders and one receiver exchange scalars, four-field records or fixed-width blocks. Capacity is fixed. |
 | Run I/O inside loops and helper functions | [Concurrent I/O](docs/design/threads-and-task-io.md#user-defined-io-tasks) | Native network tasks can suspend inside a helper. Both Node Wasm emitters support dedicated lanes for these tasks. |

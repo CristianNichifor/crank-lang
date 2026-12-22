@@ -1,6 +1,6 @@
 """crank.lock: the SHA-256 of every source file a build may read from a named root.
 
-Section 3 of docs/design/tooling-design.md. "crank lock" is the only writer. A
+Section 3 of docs/design/tooling-design.md. "crank lock" and "crank add" write pins. A
 build checks each file it read from a named root against the lock (E802) and
 refuses unsafe or extern in a root that [package] allow-unsafe does not list
 (E805). project: is not pinned: version control tracks it. base: and core: ship
@@ -293,6 +293,10 @@ def lock_command(path, *, check=False, out=print):
             for line in differences: out(line)
             out(f"{lock}: stale; run crank lock")
         return 1
+    for name, pin in (old or {}).items():
+        if (pin["origin"] or "").startswith("git+") and name in roots and read_lock_text(new_text).get(name) != pin:
+            out(f"{lock}: refusing to refresh changed Git sources for {name}, use crank add --git")
+            return 2
     # Stage on the same volume, with a private name for each writer.
     from tempfile import TemporaryDirectory
     try:

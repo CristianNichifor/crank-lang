@@ -167,6 +167,35 @@ class GenericInferenceTests(unittest.TestCase):
         self.assertGreater(stripped, 20)
         self.assertGreaterEqual(programs, 5)
 
+    def test_callback_inference_has_same_ir_as_explicit_call(self):
+        source = ('fn apply(comptime T: Type, f: ref fn(usize) -> T) -> T { return f(4) }\n'
+                  'fn main(){ let a%s = apply(%sfn (n) { return n+1 }) print(a) }')
+        for annotation in ('', ': usize'):
+            _, explicit = lowered(source % (annotation, 'usize, '))
+            checker, inferred = lowered(source % (annotation, ''))
+            self.assertEqual(without_positions(inferred), without_positions(explicit))
+            self.assertEqual([text for _, text in checker.inferred_calls], ['apply(usize, ...)'])
+
+    def test_inference_from_results(self):
+        apply = 'fn apply(comptime T: Type, f: ref fn(usize) -> T) -> T { return f(4) }\n'
+        for source, expected in [
+            (KEEP + 'fn f()->u8 { return keep(7) }', None),
+            (ITER + 'fn make(comptime T:Type, x:T)->T where T: iter.Iterable { return x }\n'
+             'fn f(){ let x:u8=make(2) }', 'E223'),
+            (KEEP + 'fn f(){ mut a:u8=0 a=keep(7) }', None),
+            (KEEP + 'fn f(){ let a:i64=1 let x:u8=keep(a) }', 'E103'),
+            (KEEP + 'fn f(){ let x:u8=keep(i32, 7) }', 'E103'),
+            (KEEP + 'fn f(){ let x:u8=keep(256) }', 'E103'),
+            (apply + 'fn f(){ let x=apply(fn (n) { return 7 }) }', 'E360'),
+            (apply + 'fn f(){ let x=apply(fn (n) { if n==0 {return false} return n }) }', 'E361'),
+            (apply + 'fn f(){ let x=apply(fn (n) { if n==0 {return n} }) }', 'E105'),
+            (apply + 'fn f(){ let x:u8=apply(fn (n){return n}) }', 'E103'),
+            (apply + 'fn f(){ let x=apply(fn (n) { return n+1 }) }', None),
+            (apply + 'fn f(){ let x=apply(fn (n) { return apply(fn (i) { return i+1 }) }) }', None),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(code(source), expected)
+
     def test_rules(self):
         box = 'type Box(comptime U:Type) { value:U }\n'
         for source, want in [

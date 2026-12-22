@@ -1,0 +1,18 @@
+// expect: E715
+
+error Error { Short }
+type Writer { out: mut []u8 }
+
+fn writer(out: mut []u8) -> Error!Writer {
+    if out.len == 0 { fail Error.Short }
+    return Writer { out }
+}
+
+fn invalid(out: mut []u8) -> Error!void {
+    mut w = try writer(mut out)
+    mut other = try writer(mut out)
+    w.out[0] = 6
+    other.out[0] = 5
+}
+
+fn main() {}

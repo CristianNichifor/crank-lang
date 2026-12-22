@@ -1,0 +1,76 @@
+error Error { Short }
+type Writer { out: mut []u8 }
+
+fn writer(out: mut []u8) -> Error!Writer {
+    if out.len == 0 { fail Error.Short }
+    return Writer { out }
+}
+
+fn forwarded(out: mut []u8) -> Error!Writer {
+    return writer(mut out)
+}
+
+test "forwarded writable result pins a buffer until last use" {
+    mut heap = system_allocator()
+    mut a = try buffer.fill(mut heap, 3, 0 as u8)
+    let pending = forwarded(mut a[1..])
+    mut w = try pending
+    w.out[0] = 4
+    assert_equal(a[1], 4)
+    a[1] += 1
+    assert_equal(a[1], 5)
+    assert_equal(live_allocations(), 0)
+}
+
+fn choose(a: mut []u8, b: mut []u8) -> Error!Writer {
+    return writer(mut a) catch Writer { out: b }
+}
+
+test "success and fallback lend their original storage" {
+    mut a = [1]u8 { 1 }
+    mut b = [1]u8 { 2 }
+    mut first = try choose(mut a[0..], mut b[0..])
+    first.out[0] = 3
+    mut second = try choose(mut a[0..0], mut b[0..])
+    second.out[0] = 4
+    assert_equal(a[0], 3)
+    assert_equal(b[0], 4)
+}
+
+type Split(comptime T: Type) { left: mut []T, right: mut []T }
+
+fn split(comptime T: Type, items: mut []T, at: usize) -> Error!Split(T) {
+    if at > items.len { fail Error.Short }
+    return Split(T) { left: items[0..at], right: items[at..] }
+}
+
+test "disjoint writable fields share one lender" {
+    mut values = [2]i32 { 4, 7 }
+    mut pair = try split(i32, mut values[0..], 1)
+    pair.left[0] += 1
+    pair.right[0] += pair.left[0]
+    assert_equal(values[0], 5)
+    assert_equal(values[1], 12)
+}
+
+fn prepare(out: mut []u8, scratch: mut []u8) -> Error!Writer {
+    scratch[0] = 8
+    return forwarded(mut out)
+}
+
+test "scratch is reusable before taking the success value" {
+    mut a = [1]u8 { 1 }
+    mut b = [1]u8 { 2 }
+    let pending = prepare(mut a[0..], mut b[0..])
+    b[0] += 1
+    mut w = try pending
+    w.out[0] = b[0]
+    assert_equal(a[0], 9)
+}
+
+fn main() {
+    mut output = [1]u8 { 0 }
+    mut w = forwarded(mut output[0..]) catch return
+    w.out[0] = 7
+    print(output[0])
+}

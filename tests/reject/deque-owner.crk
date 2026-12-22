@@ -1,0 +1,9 @@
+// expect: E122
+import "base:mem"
+import "core:deque"
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let owner = try buffer(u8, mut heap, 5)
+    let items = try deque.new(Buffer(u8), mut heap, 3, move owner)
+}

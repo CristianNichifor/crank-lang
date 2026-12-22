@@ -1,0 +1,210 @@
+module core.ordered_map
+
+import "base:iter"
+import "base:mem"
+import "core:sort"
+
+pub error Error {
+    include mem.Error,
+    Full = "ordered map full",
+    KeyNotFound = "key not found",
+}
+
+pub type Entry(comptime K: Type, comptime V: Type) { key: K, value: V }
+
+// Parallel dense buffers. Links are one-based so zero means an empty subtree.
+type Node { parent: usize, left: usize, right: usize, height: usize }
+type Tree { nodes: Buffer(Node), root: usize }
+
+pub type Map(comptime K: Type, comptime V: Type) {
+    private entries: Buffer(Entry(K, V)),
+    private tree: Tree
+}
+
+export fn new(comptime K: Type, comptime V: Type, allocator: mut Allocator, limit: usize) -> mem.Error!Map(K, V) {
+    let nodes = try buffer.reserve(Node, mut allocator, limit)
+    let entries = try buffer.reserve(Entry(K, V), mut allocator, limit)
+    return Map(K, V) { entries: move entries, tree: Tree { nodes: move nodes, root: 0 } }
+}
+
+export fn len(comptime K: Type, comptime V: Type, map: ref Map(K, V)) -> usize {
+    return map.entries.len
+}
+
+export fn capacity(comptime K: Type, comptime V: Type, map: ref Map(K, V)) -> usize {
+    return buffer.capacity(map.entries)
+}
+
+fn height(tree: ref Tree, index: usize) -> usize {
+    if index == 0 { return 0 }
+    return tree.nodes[index - 1].height
+}
+
+fn refresh(tree: mut Tree, index: usize) {
+    let node = tree.nodes[index - 1]
+    let left = height(tree, node.left)
+    let right = height(tree, node.right)
+    if left > right {
+        tree.nodes[index - 1].height = left + 1
+    } else {
+        tree.nodes[index - 1].height = right + 1
+    }
+}
+
+fn attach(tree: mut Tree, parent: usize, left: bool, child: usize) {
+    if parent == 0 {
+        tree.root = child
+    } else if left {
+        tree.nodes[parent - 1].left = child
+    } else {
+        tree.nodes[parent - 1].right = child
+    }
+    if child != 0 { tree.nodes[child - 1].parent = parent }
+}
+
+fn replace_child(tree: mut Tree, parent: usize, old: usize, child: usize) {
+    let left = parent != 0 and tree.nodes[parent - 1].left == old
+    attach(mut tree, parent, left, child)
+}
+
+// Promote the chosen child and transfer its inner subtree to the old root.
+fn rotate(tree: mut Tree, root: usize, promote_left: bool) -> usize {
+    let node = tree.nodes[root - 1]
+    mut child = node.right
+    if promote_left { child = node.left }
+    mut inner = tree.nodes[child - 1].left
+    if promote_left { inner = tree.nodes[child - 1].right }
+    replace_child(mut tree, node.parent, root, child)
+    attach(mut tree, root, promote_left, inner)
+    attach(mut tree, child, !promote_left, root)
+    refresh(mut tree, root)
+    refresh(mut tree, child)
+    return child
+}
+
+fn rebalance(tree: mut Tree, start: usize) {
+    mut index = start
+    while index != 0 {
+        let node = tree.nodes[index - 1]
+        let left = height(tree, node.left)
+        let right = height(tree, node.right)
+        if left > right + 1 {
+            let child = tree.nodes[node.left - 1]
+            if height(tree, child.right) > height(tree, child.left) {
+                rotate(mut tree, node.left, false)
+            }
+            rotate(mut tree, index, true)
+        } else if right > left + 1 {
+            let child = tree.nodes[node.right - 1]
+            if height(tree, child.left) > height(tree, child.right) {
+                rotate(mut tree, node.right, true)
+            }
+            rotate(mut tree, index, false)
+        } else {
+            refresh(mut tree, index)
+        }
+        index = node.parent
+    }
+}
+
+type Position { index: usize, parent: usize, left: bool }
+
+fn find(comptime K: Type, comptime V: Type, map: ref Map(K, V), key: ref K) -> Position where K: sort.Ordered {
+    mut index = map.tree.root
+    mut parent: usize = 0
+    mut left = false
+    while index != 0 {
+        parent = index
+        left = sort.Ordered.less(key, map.entries[index - 1].key)
+        if left {
+            index = map.tree.nodes[index - 1].left
+        } else if sort.Ordered.less(map.entries[index - 1].key, key) {
+            index = map.tree.nodes[index - 1].right
+        } else {
+            break
+        }
+    }
+    return Position { index, parent, left }
+}
+
+export fn get(comptime K: Type, comptime V: Type, map: ref Map(K, V), key: ref K) -> Error!ref V where K: sort.Ordered {
+    let pos = find(map, key)
+    if pos.index == 0 { fail Error.KeyNotFound }
+    return ref map.entries[pos.index - 1].value
+}
+
+fn replace_value(comptime K: Type, comptime V: Type, entry: mut Entry(K, V), value: V) {
+    entry.value = move value
+}
+
+export fn set(comptime K: Type, comptime V: Type, map: mut Map(K, V), key: K, value: V) -> Error!void where K: sort.Ordered {
+    let pos = find(map, key)
+    if pos.index != 0 {
+        replace_value(mut map.entries[pos.index - 1], move value)
+        return
+    } else {
+        if map.entries.len == capacity(map) { fail Error.Full }
+        // Both buffers have reserved space, so neither push needs to grow.
+        try buffer.push(mut map.tree.nodes, Node { parent: pos.parent, left: 0, right: 0, height: 1 })
+        try buffer.push(mut map.entries, Entry(K, V) { key: move key, value: move value })
+        let index = map.entries.len
+        attach(mut map.tree, pos.parent, pos.left, index)
+        rebalance(mut map.tree, pos.parent)
+    }
+}
+
+fn first(tree: ref Tree, start: usize) -> usize {
+    mut index = start
+    while index != 0 and tree.nodes[index - 1].left != 0 {
+        index = tree.nodes[index - 1].left
+    }
+    return index
+}
+
+fn unlink(tree: mut Tree, index: usize) {
+    let node = tree.nodes[index - 1]
+    mut child = node.left
+    if child == 0 { child = node.right }
+    replace_child(mut tree, node.parent, index, child)
+    rebalance(mut tree, node.parent)
+    // Repair incoming links to the last node after compacting both buffers.
+    let last = tree.nodes.len
+    buffer.swap_remove(mut tree.nodes, index - 1)
+    if index != last {
+        let moved = tree.nodes[index - 1]
+        replace_child(mut tree, moved.parent, last, index)
+        if moved.left != 0 { tree.nodes[moved.left - 1].parent = index }
+        if moved.right != 0 { tree.nodes[moved.right - 1].parent = index }
+    }
+}
+
+export fn remove(comptime K: Type, comptime V: Type, map: mut Map(K, V), key: ref K) -> bool where K: sort.Ordered {
+    mut index = find(map, key).index
+    if index == 0 { return false }
+    let node = map.tree.nodes[index - 1]
+    if node.left != 0 and node.right != 0 {
+        let successor = first(map.tree, node.right)
+        buffer.swap(mut map.entries, index - 1, successor - 1)
+        index = successor
+    }
+    buffer.swap_remove(mut map.entries, index - 1)
+    unlink(mut map.tree, index)
+    return true
+}
+
+impl(comptime K: Type, comptime V: Type) iter.Iterable for Map(K, V) {
+    fn start(self: ref Map(K, V)) -> usize { return first(self.tree, self.tree.root) }
+    fn has_item(self: ref Map(K, V), cursor: usize) -> bool { return cursor != 0 }
+    fn item(self: ref Map(K, V), cursor: usize) -> ref Entry(K, V) { return ref self.entries[cursor - 1] }
+    fn advance(self: ref Map(K, V), cursor: usize) -> usize {
+        let node = self.tree.nodes[cursor - 1]
+        if node.right != 0 { return first(self.tree, node.right) }
+        mut index = cursor
+        mut parent = node.parent
+        while parent != 0 and self.tree.nodes[parent - 1].right == index {
+            index = parent
+            parent = self.tree.nodes[parent - 1].parent
+        }
+        return parent
+    }
+}

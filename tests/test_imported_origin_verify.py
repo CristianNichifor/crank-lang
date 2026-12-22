@@ -19,6 +19,12 @@ class ImportedOriginTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
         (root / "lib.crk").write_text("""
+pub error Error { Short }
+pub type Writer { out: mut []u8 }
+pub fn writer(out: mut []u8) -> Error!Writer {
+    if out.len == 0 { fail Error.Short }
+    return Writer { out }
+}
 pub fn pick(a: []u8, b: []u8, first: bool) -> []u8 {
     if first { return a }
     return b
@@ -28,7 +34,7 @@ pub fn size(a: []u8) -> usize { return a.len }
 """, encoding="utf-8")
         source = root / "main.crk"
         source.write_text("""
-import lib.{pick, fixed, size}
+import lib.{pick, fixed, size, writer}
 
 fn relay(a: []u8, b: []u8) -> []u8 { return pick(a, b, true) }
 fn main() {
@@ -36,6 +42,9 @@ fn main() {
     let y = [1]u8 { 2 }
     let hold = pick(view(x), view(y), false)
     print(hold[0], size(fixed()))
+    mut data = [1]u8 { 0 }
+    mut w = writer(mut data[0..]) catch return
+    w.out[0] = 4
 }
 """, encoding="utf-8")
 
@@ -54,6 +63,14 @@ fn main() {
         fixed = next(name for name in self.ir.imported if name.endswith("__fixed"))
         self.assertEqual(replay.returned[fixed], set())
         self.assertEqual(replay.returned["relay"], {0, 1})
+
+    def test_fallible_writer_requires_a_writable_success_field(self):
+        name = next(name for name in self.ir.imported if name.endswith("__writer"))
+        self.assertEqual(OriginEvidence(self.ir, "import test").returned[name], {0})
+        record = self.ir.functions[name].attrs["return"].elem
+        self.ir.records[record.name].children[0].attrs["mutable"] = False
+        with self.assertRaisesRegex(IRInvariantError, "cannot borrow this mutable operand"):
+            concrete_calls(self.ir, "import test")
 
     def test_bad_interface_indices_rejected_before_origin_analysis(self):
         facts = self.ir.imported[self.pick]
