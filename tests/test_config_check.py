@@ -1,4 +1,5 @@
 """The config checker agrees with its oracle on every backend."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -98,6 +99,54 @@ class ConfigCheckTests(unittest.TestCase):
                     self.assertIn(b'usage: config_check', proc.stderr)
             for proc in (run('--', '--help'), run('-', data=good)):
                 self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b'', b''))
+
+    def test_json_diagnostics_are_bounded_and_keep_exit_status(self):
+        literal = self.folder / '--json'
+        literal.write_bytes(b'\n  ?')
+        many = b'{' + b','.join(b'"unknown%d":0' % i for i in range(120)) + b'}'
+        for key in ('unified-debug', 'unified-release'):
+            program = bench.artifact(self.folder, key)
+
+            def run(*args, data=b''):
+                return subprocess.run([program, '--json', *args], input=data, cwd=self.folder,
+                                      capture_output=True, timeout=60)
+
+            with self.subTest(engine=key):
+                good = run('-', data=self.cases['good'].data)
+                self.assertEqual((good.returncode, good.stdout, good.stderr), (0, b'', b''))
+                bad = run('--', '--json')
+                self.assertEqual((bad.returncode, bad.stderr), (1, b''))
+                self.assertEqual(bad.stdout, b'{"level":"error","message":"unexpected character",'
+                                             b'"fields":{"line":"2","column":"3"}}\n')
+                for args in [('--json',), ('--help',), ('a', 'b'), ('--',), ('missing.json',)]:
+                    invalid = run(*args)
+                    self.assertEqual((invalid.returncode, invalid.stdout), (2, b''))
+                    self.assertTrue(invalid.stderr.startswith(b'config_check: '))
+                for name in ('escapes', 'bad-utf8-string', 'duplicates', 'wrong-types', 'columns'):
+                    case = self.cases[name]
+                    result = run(data=case.data)
+                    self.assertEqual((result.returncode, result.stderr), (case.status, b''))
+                    expected = []
+                    for row in case.stdout.decode().splitlines():
+                        line, column, message = row.split(':', 2)
+                        expected.append(dict(level='error', message=message.lstrip(),
+                                             fields=dict(line=line, column=column)))
+                    self.assertEqual([json.loads(r) for r in result.stdout.splitlines()], expected)
+                capped = run(data=many)
+                self.assertEqual((capped.returncode, capped.stderr), (1, b''))
+                records = capped.stdout.splitlines(keepends=True)
+                self.assertEqual(len(records), 101)
+                self.assertTrue(all(len(r) <= 2048 for r in records))
+                self.assertEqual(json.loads(records[-1])['message'], 'too many problems, giving up')
+
+    @unittest.skipUnless(Path('/dev/full').exists(), 'requires a failing output device')
+    def test_json_write_failure_takes_precedence_over_invalid_config(self):
+        for key in ('unified-debug', 'unified-release'):
+            with self.subTest(engine=key), open('/dev/full', 'wb') as full:
+                run = subprocess.run([bench.artifact(self.folder, key), '--json'], input=b'?',
+                                     stdout=full, stderr=subprocess.PIPE, timeout=60)
+                self.assertEqual(run.returncode, 2)
+                self.assertIn(b'output write failed', run.stderr)
 
     def test_unit_tests_pass_on_every_backend(self):
         run = crank('test', '--backend', 'all', APPLICATION / 'main.crk')
