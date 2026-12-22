@@ -4067,6 +4067,9 @@ class CBackend(NativeBoundsFacts):
                     from crank_lang.ir import accumulator_audit
                     accumulator_audit.verify(self.ir, (fn,), self.accumulator_operations)
                 self.monotone_differences = monotone_offsets(fn)
+                if self.audit_ir and self.monotone_differences:
+                    from crank_lang.ir import loop_verify
+                    loop_verify.offsets((fn,), self.monotone_differences)
                 self.internal_result = (fn.value in self.typed_void_results
                                         or fn.value in self.typed_word_results)
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]

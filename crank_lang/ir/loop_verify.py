@@ -101,3 +101,54 @@ def increment(name, node, facts):
                     if 0 <= (1 << 63) - 2 - slack <= ceiling:
                         return
     pass_verify.failure("loop step", name, node, "unchecked increment lacks a live upper bound")
+
+
+def offsets(functions, decisions):
+    """Validate each unsigned difference against the counter's whole write history."""
+    pending = set(decisions)
+    for fn in functions:
+        if not pending:
+            return
+        body = tuple(pass_verify.nodes(fn.children))
+        selected = [node for node in body if id(node) in pending]
+        if not selected:
+            continue
+        declarations = {}
+        invalid = set()
+
+        def name(node):
+            return node.attrs.get("binding") if node.kind == "name" else None
+
+        for node in body:
+            if node.kind == "bind" and node.children:
+                if node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable"):
+                    invalid.add(name(node.children[0]))
+                else:
+                    declarations[node.attrs.get("binding")] = node
+            elif node.kind == "assign" and node.value != "+=":
+                invalid.add(name(node.children[0]))
+            elif node.kind == "prefix" and node.value in ("mut", "move", "ref"):
+                invalid.add(name(node.children[0]))
+
+        def reject(expr):
+            pass_verify.failure("monotone offset", fn.value, expr, "unchecked difference may underflow")
+
+        for expr in selected:
+            if expr.kind != "binary" or expr.value != "-" or len(expr.children) != 2:
+                reject(expr)
+            ty = expr.attrs.get("resolved")
+            integer = INTEGER_TYPES.get(ty.name) if ty else None
+            counter, snapshot = map(name, expr.children)
+            start, base = declarations.get(counter), declarations.get(snapshot)
+            if (not integer or integer.low != 0 or start is None or base is None
+                    or not start.attrs.get("mutable") or base.attrs.get("mutable")
+                    or counter in invalid or snapshot in invalid
+                    or any(n.attrs.get("resolved") != ty for n in (start, base, *expr.children))):
+                reject(expr)
+            # Either the counter began at the snapshot or the snapshot was
+            # read from the counter. Subsequent checked unsigned adds only grow.
+            if name(start.children[0]) != snapshot and name(base.children[0]) != counter:
+                reject(expr)
+            pending.discard(id(expr))
+    if pending:
+        pass_verify.failure("monotone offset", "<module>", None, "unknown difference")

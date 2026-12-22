@@ -391,9 +391,22 @@ immutable copies and ordered comparisons.
 | --- | --- | --- |
 | [Borrowed receivers](../../tests/test_indirect_verify.py) | For directly bound reference results, follow fields, indexed storage, immutable descriptors and stable parameters to the backing binding. Check typed successes too. | A stored descriptor or redirected mutable descriptor may require a different root. |
 | [Reborrows](../../tests/test_origin_verify.py) | Track both the immediate alias and original storage across field loans, shared references and derived slices. Check that cleanup preserves live lenders. | A mutable descriptor with unknown current backing supplies no new evidence. |
-| [Disjoint subslices](../../tests/test_place_verify.py) | Reconstruct affine endpoints from binding identities, immutable copies, lengths and branch conditions for call arguments and record fields sharing the same base and field path. | Different descriptors, dynamically indexed bases and arbitrary non-slice places need separate reasoning. |
-| [Integer arithmetic](../../tests/test_arithmetic_audit.py) | Check no-trap operator, shift and divisor decisions in C and Direct Wasm. Direct Wasm also replays exact addition, subtraction and multiplication from immutable bindings and guards. | Accumulator rewrites and call-count proofs are separate optimizations. |
+| [Disjoint subslices](../../tests/test_place_verify.py) | Check exclusive arguments for overlapping record paths, including a whole record and its field. Reconstruct subslice endpoints from binding identities, immutable copies, lengths and branch conditions on the same path. | Different descriptors, dynamically indexed bases and indirect calls need separate reasoning. |
+| [Integer arithmetic](../../tests/test_arithmetic_audit.py) | Check no-trap operator, shift and divisor decisions in C and Direct Wasm. Direct Wasm also replays exact addition, subtraction and multiplication from immutable bindings and guards. | This checks selected integer omissions, not arbitrary numerical transformations. |
 | [Loop induction](../../tests/test_loop_verify.py) | Check a lowered range's initializer, strict limit, index identity, writes and final unit step. At emission, recheck unchecked increments against live bounds. | These checks rely on the provenance of the live bounds. They do not reconstruct every loop rewrite. |
+
+Two additional checks cover sums and differences. The
+[call-count audit](../../tests/test_call_count_audit.py) flattens each
+return expression, allowing completed recursive calls and at most one
+additional unit per invocation. It excludes additions inside call arguments.
+The [offset audit](../../tests/test_monotone_offsets.py) checks that the
+unsigned counter and immutable snapshot share a starting value and that
+the counter can only increase through checked additions.
+
+For [bounded accumulators](../../tests/test_accumulator_audit.py), the
+verifier recovers the counter's starting value and exit test, checks
+intervening writes and replays operand ranges at each permitted update.
+It accepts only the supported guarded loops within its 256-step budget.
 
 The [artifact regression](../../tests/test_ir_verify.py) compares both fresh
 and previously lowered programs with ordinary generation. In each case
