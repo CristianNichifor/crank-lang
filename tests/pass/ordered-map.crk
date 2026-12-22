@@ -1,0 +1,110 @@
+import "core:ordered_map"
+import "base:mem"
+
+fn main() -> ordered_map.Error!void {
+    mut heap = system_allocator()
+    mut map = try ordered_map.new(i32, i32, mut heap, 3)
+    try ordered_map.set(mut map, 5, 25)
+    try ordered_map.set(mut map, 1, 1)
+    try ordered_map.set(mut map, 3, 9)
+    for entry in map { print(entry.key, entry.value) }
+}
+
+test "two children" {
+    mut heap = system_allocator()
+    mut map = try ordered_map.new(i32, i32, mut heap, 3)
+    try ordered_map.set(mut map, 5, 25)
+    try ordered_map.set(mut map, 1, 1)
+    try ordered_map.set(mut map, 3, 9)
+    let three = 3
+    assert_equal(try ordered_map.get(map, three), 9)
+    assert(ordered_map.remove(mut map, three))
+    assert(!ordered_map.remove(mut map, three))
+    assert_equal(ordered_map.len(map), 2)
+}
+
+fn full() -> ordered_map.Error!void { fail ordered_map.Error.Full }
+fn missing() -> ordered_map.Error!i32 { fail ordered_map.Error.KeyNotFound }
+
+fn lookup(map: ref ordered_map.Map(i32, i32), key: i32) -> ordered_map.Error!i32 {
+    return try ordered_map.get(map, key)
+}
+
+test "empty, missing, zero capacity and replacement when full" {
+    mut heap = system_allocator()
+    mut empty = try ordered_map.new(i32, i32, mut heap, 0)
+    assert(ordered_map.set(mut empty, 1, 2) == full())
+    assert(lookup(empty, 1) == missing())
+    for entry in empty { assert(false) }
+    mut map = try ordered_map.new(i32, i32, mut heap, 1)
+    try ordered_map.set(mut map, 1, 42)
+    assert(ordered_map.set(mut map, 2, 4) == full())
+    try ordered_map.set(mut map, 1, 7)
+    assert_equal(ordered_map.len(map), 1)
+    assert_equal(try lookup(map, 1), 7)
+    assert(lookup(map, 2) == missing())
+}
+
+test "sorted insertion, permutation removal and dense slot reuse" {
+    mut heap = system_allocator()
+    mut map = try ordered_map.new(i32, i32, mut heap, 17)
+    assert_equal(ordered_map.capacity(map), 17)
+    let before = live_allocations()
+    for round in 0..3 {
+        for i in 0 as i32..17 {
+            mut key: i32 = i
+            if round == 1 { key = 16 - i }
+            if round == 2 { key = (i * 13) % 17 }
+            try ordered_map.set(mut map, key, key * key)
+        }
+        for i in 0 as i32..17 {
+            mut prior: i32 = -1
+            mut count: usize = 0
+            for entry in map {
+                assert(entry.key > prior)
+                prior = entry.key
+                assert_equal(entry.value, entry.key * entry.key)
+                count += 1
+            }
+            assert_equal(count, 17 - (i as usize))
+            let key = (i * 7) % 17
+            assert_equal(try lookup(map, key), key * key)
+            assert(ordered_map.remove(mut map, key))
+            assert(lookup(map, key) == missing())
+        }
+        assert_equal(ordered_map.len(map), 0)
+        assert_equal(live_allocations(), before)
+    }
+}
+
+fn refused(space: mut Allocator, n: usize) -> bool {
+    let map = ordered_map.new(i32, u64, mut space, n) catch |why| {
+        return why == mem.Error.OutOfMemory
+    }
+    return false
+}
+
+test "reservation overflow and exhaustion" {
+    mut heap = system_allocator()
+    mut small = try arena(mut heap, 128)
+    assert(refused(mut small, 128))
+    assert(refused(mut heap, 4294967295))
+}
+
+test "owned values released on rejection, update and removal" {
+    mut heap = system_allocator()
+    mut map = try ordered_map.new(i32, Buffer(u8), mut heap, 3)
+    let before = live_allocations()
+    for i in 1 as i32..4 {
+        try ordered_map.set(mut map, i, try buffer(u8, mut heap, i as usize))
+    }
+    let two = 2
+    assert(ordered_map.set(mut map, 4, try buffer(u8, mut heap, 4)) == full())
+    try ordered_map.set(mut map, 2, try buffer(u8, mut heap, 7))
+    let changed = try ordered_map.get(map, two)
+    assert_equal(changed.len, 7)
+    assert_equal(live_allocations(), before + 3)
+    assert(ordered_map.remove(mut map, two))
+    assert_equal(live_allocations(), before + 2)
+    assert_equal(ordered_map.len(map), 2)
+}

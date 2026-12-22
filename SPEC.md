@@ -100,7 +100,7 @@ match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"
 literal-range = match-literal [".." "=" match-literal] ;
 match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
 byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | "\x" hex-digit hex-digit) "'" ;
-variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
+variant-pattern = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
 array-value  = "[" affine-integer "]" type "{" ("repeat" expression [","] | [expression {"," expression} [","]]) "}" ;
@@ -381,22 +381,26 @@ never ends:
   its argument stays in the range, so it is E181 or E182 at the definition.
 
 A call passes every comptime argument or none. With none, the checker infers the
-whole comptime block from the types of that call's runtime arguments and rewrites
-the call to the explicit form before specialization, so keys, budgets and every
+whole comptime block locally and rewrites the call to the explicit form
+before specialization, so keys, budgets and every
 backend see the program as if the arguments had been written. Matching is exact
 and structural, left to right: a `Type` parameter binds where the declared type
 names it (`T`, `[]T`, `Box(T)`), a `usize` parameter only where it is a bare
 array length (`[N]T`, not `[N + 1]T`). Nothing is widened, viewed or borrowed to
-make a match, and nothing flows from the expected result type. A numeric literal
-binds nothing and is typed after the other arguments. E360 reports a parameter the
-arguments do not determine, or an inferred type with no spelling as a comptime
-argument; E361 reports two arguments that determine different values. Passing only
+make a match. Runtime argument types bind first. A known expected result
+(for example a local annotation, return type or concrete parameter type)
+can fill remaining slots by the same structural match. Thus
+`let x: u8 = keep(7)` can select `keep(u8, 7)` for `keep(comptime T: Type, x: T) -> T`.
+A numeric literal binds nothing and is typed after these facts. E360 reports
+an undetermined parameter or an inferred type with no spelling as a comptime
+argument. E361 reports conflicting bindings. Passing only
 part of the block stays E108. An inferred `Type` argument gets the same bound
 checks as a written one (E223), and once bound it fixes its associated types, so
 a later `fallback: T.Item` argument is checked against them. A function with a
 `for mut` over a comptime type takes its comptime arguments explicitly (E360).
 `crank check --explain-generics` prints each rewritten call. Data constructors
-and type positions are never inferred.
+can take their arguments from an expected type. Type positions still require
+explicit arguments.
 
 `let` prevents mutation through that binding, including its fields/elements. A
 mutable parameter requires `mut` at the call site. Overlapping argument roots are
@@ -1159,10 +1163,21 @@ list several of them, as in `'a'..='f', 'A'..='F' { ... }`. Literals and ranges 
 scrutinee type, be non-empty, lie inside its range and not overlap, also within
 one arm (E701), and must cover the type unless `_` is present (E702); `_` after
 arms that cover the type is E700. Other scrutinee types,
-including `str`, are rejected (E704). A payload pattern may itself be one
-variant pattern (`Token.Operator(Op.Neg)`); arms sharing an outer variant form
-one inner match, exhaustive over the inner enum unless `_` is present, whose
-body then also runs for the inner variants left out. Deeper nesting is E703.
+including `str`, are rejected (E704).
+
+A payload pattern may itself be a variant pattern, recursively. For example,
+`Page.Entry(Row.Data(Cell.Number(n)))` binds a payload and
+`Page.Entry(Row.Data(Cell.Text { bytes, id: n }))` binds named fields.
+Each common variant prefix shares one tag test, even across nonadjacent arms.
+Each level must cover its variants. E192 identifies the path and the missing
+inner variants. A final `_` covers omitted variants at any depth and is
+unreachable only when all paths are covered. A whole-payload arm and a
+nested arm for the same variant overlap (E191). Within a named field pattern,
+each field still binds a name or is ignored (E703 for a nested test there).
+
+A consuming match transfers each selected payload once to the next tag test.
+A borrowed match keeps the entire path borrowed. The final bindings have the
+same ownership, cleanup and duplicate-name rules as a separate inner match.
 There are no guards or match expressions. An exhaustive match whose every arm provably
 returns satisfies the enclosing function's return requirement.
 
@@ -1330,10 +1345,14 @@ records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic b
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, a field, an
 enum payload and the value of an error union; it is stored in no array, buffer or view (E713).
 
-A function returning a record with a writable slice field must have at least
-one `mut` parameter and every `mut` parameter must be a slice (E713). Such
-a record cannot be the success value of an error union. Read-only fields
-may still borrow read-only slice parameters. The caller must prove exclusive
+A function returning a record with a writable slice field, directly or as
+the success value of `E!Record`, must have at least one `mut` parameter and
+every `mut` parameter must be a slice (E713). A pending result may be bound
+with `let` and pins all possible lenders. Taking the success value with
+`try` or `catch` preserves these loans and a fallback contributes its own
+possible lenders. The extracted record can be bound with `mut` to write
+through its writable fields. Read-only fields may still borrow read-only
+slice parameters. The caller must prove exclusive
 access for every mutable argument (E112), even one used only for scratch.
 Disjoint subslices of one root can satisfy this check. At construction, each
 writable field must be disjoint from every other view field (E172), taking
@@ -3628,9 +3647,13 @@ type: a borrowed callable that the callee may call or pass on to another
   records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
-  come from its plain arguments, then from the literal's parameter types, in
-  any argument order. A literal without types gives none, so a type that no
-  other argument gives is E360, which names the parameter.
+  come from its plain arguments, expected result and callback signatures.
+  Once a literal's inputs are known, typed returns in its body can determine
+  missing result arguments. Bare numbers and open constructors need context.
+  For example, `option.map(at, fn (i) { return i + 1 })` maps an
+  `option.Option(usize)` to another even without a result annotation.
+  The lifted body must still check against the resulting signature on every
+  path. A cycle with no known input stays E360.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.

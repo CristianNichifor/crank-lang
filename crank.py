@@ -95,7 +95,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         if not live_stdio: output.append(data.decode("utf-8", errors="replace"))
         publish(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
-              "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "issues": [d.issue() for d in diagnostics],
               "warnings": render_warnings(checker, source, name),
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
@@ -499,9 +499,15 @@ def run_command(folders):
     # An explicit prog skips formatting the parent usage (it has no positionals).
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
+    project_commands = {"check", "run", "test", "build", "doc"}
+    entry_help = "Source file (default main.crk beside the nearest crank.toml)"
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
-        s.add_argument("file", help="A source file; with run, -- and the arguments of the program may follow the options")
+        if command in project_commands:
+            suffix = ". Pass program arguments after --" if command == "run" else ""
+            s.add_argument("file", nargs="?", help=entry_help + suffix)
+        else:
+            s.add_argument("file", help="A source file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         if command in {"check", "run", "test"}:
             s.add_argument("--strict-unsafe", action="store_true", help=strict_help)
@@ -586,7 +592,8 @@ def run_command(folders):
     s.add_argument("--stderr", "--allow-stderr", action="store_true", help="Grant output to inherited stderr")
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
+    s.add_argument("file", nargs="?", help=entry_help)
+    s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--check-items", action="store_true",
                    help="Validate item documentation in the built source modules without running examples")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
@@ -686,7 +693,7 @@ def run_command(folders):
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("doc", help="Inspect checked item documentation without running examples",
                        formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file")
+    s.add_argument("file", nargs="?", help=entry_help)
     s.add_argument("--json", action="store_true", help="Report items, diagnostics and example identities as JSON")
     s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
                    help="Select target-specific module files")
@@ -734,6 +741,29 @@ def run_command(folders):
     s.add_argument("--list", action="store_true", help="Print the rules and exit")
     s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
     s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
+    s = sub.add_parser("workspace", help="Check, test or build declared workspace members",
+                       formatter_class=DeferredColorHelpFormatter)
+    actions = s.add_subparsers(dest="action", required=True, prog="crank workspace")
+    actions.add_parser("check", formatter_class=DeferredColorHelpFormatter)
+    tests = actions.add_parser("test", formatter_class=DeferredColorHelpFormatter)
+    tests.add_argument("--backend", choices=["interpreter", "native", "wasm", "direct-wasm", "all"],
+                       default="interpreter")
+    builds = actions.add_parser("build", formatter_class=DeferredColorHelpFormatter)
+    builds.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    builds.add_argument("-o", "--output", help="Destination directory (default outputs/workspace at the workspace root)")
+    for command, summary in (("new", "Create a project in a new directory"),
+                             ("init", "Initialize an existing directory without replacing files")):
+        s = sub.add_parser(command, help=summary, description=summary, formatter_class=DeferredColorHelpFormatter)
+        s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
+                       help="Project directory" + (" (default: current directory)" if command == "init" else ""))
+        s.add_argument("--name", help="Package name (default: directory name)")
+    s = sub.add_parser("add", help="Pin a local or Git collection in this project", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("name", metavar="NAME")
+    source = s.add_mutually_exclusive_group(required=True)
+    source.add_argument("--git", metavar="URL", help="Fetch a pinned HTTPS repository or read a local Git directory")
+    s.add_argument("--rev", metavar="COMMIT", help="Full 40-hex commit ID for --git")
+    source.add_argument("--path", metavar="DIR", help="Local directory relative to the current directory")
+    s.add_argument("--update", action="store_true", help="Refresh this collection's existing pin at the same path")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
     s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
@@ -825,6 +855,31 @@ def run_command(folders):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "workspace":
+            from crank_lang.tooling.workspace import workspace_command
+            try:
+                return workspace_command(args)
+            except Fault as error:
+                return refused(f"error[{error.diagnostic.code}]: {error}")
+        if args.command in ("new", "init"):
+            from crank_lang.tooling.project_init import create_project
+            create_project(args.path, args.name, new=args.command == "new")
+            print(f"Created crank.toml and main.crk in {args.path}")
+            return 0
+        if args.command in project_commands and args.file is None:
+            from crank_lang.tooling.project_entry import project_entry
+            try:
+                args.file = str(project_entry(Path.cwd()))
+            except (ValueError, OSError) as error:
+                if not getattr(args, "json", False):
+                    raise
+                result = dict(ok=False, diagnostics=[str(error)])
+                if args.command == "doc":
+                    result.update(items=[], examples=[])
+                else:
+                    result.update(output=[], issues=[], warnings=[])
+                print(json.dumps(result))
+                return 1
         if args.command == "run-wasi-filter":
             from crank_lang.tooling.wasm_held_streams import run_filter
             return run_filter(args, filter_parser)
@@ -955,6 +1010,17 @@ def run_command(folders):
                 args.line_table = True
             if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
                 raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
+        if args.command == "add":
+            from crank_lang.tooling.add_collection import add_command
+            try:
+                if args.git is not None:
+                    from crank_lang.tooling.git_collection import add_git
+                    return add_git(args.name, args.git, args.rev, update=args.update)
+                if args.rev is not None:
+                    raise ValueError("--rev requires --git")
+                return add_command(args.name, args.path, update=args.update)
+            except Fault as error:
+                return refused(f"error[{error.diagnostic.code}]: {error}")
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)

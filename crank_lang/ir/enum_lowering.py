@@ -47,15 +47,19 @@ def lower_matches(ir, checker=None):
     drop_impls = "cleanup" in getattr(checker, "trait_methods", {})
     drops_marked = checker is None
 
+    def mark_drops():
+        nonlocal drops_marked
+        if not drops_marked:
+            # A record that owns only through its Cleanup impl is moved too.
+            from crank_lang.semantics.ownership import drop_predicate
+            drop_predicate(checker, ir.records)
+            drops_marked = True
+
     def block(body):
-        nonlocal counter, drops_marked
+        nonlocal counter
         if any("catch_follow" in node.attrs for node in body):
             from crank_lang.frontend.error_handlers import lower_catches
-            if not drops_marked:
-                # A record that owns only through its Cleanup impl is moved too.
-                from crank_lang.semantics.ownership import drop_predicate
-                drop_predicate(checker, ir.records)
-                drops_marked = True
+            mark_drops()
             body = lower_catches(body, ir.records)
         result = []
         for node in body:
@@ -64,6 +68,10 @@ def lower_matches(ir, checker=None):
                 name = f"@match_{counter}"
                 value = node.children[0]; ty = value.attrs["resolved"]
                 borrowed = node.attrs.get("borrowed", False)
+                if node.attrs.get("pattern_path") and not borrowed:
+                    mark_drops()
+                    if affine(ty, ir.records):
+                        value = Node("prefix", node.token, "move", [value], {"resolved": ty})
                 def reference(): return Node("name",node.token,name,attrs={"resolved":ty})
                 binding = Node("bind",node.token,name,[value],
                                {"resolved":ty,"type":ty,"mutable":False,"match_scrutinee":True})

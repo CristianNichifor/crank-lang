@@ -61,8 +61,27 @@ class Origins:
         self.place_nodes = {}  # a name -> the whole place it starts, for task_loans.py
         self.iteration_paths = {}
 
-    def fail(self, code, message, node, hint=""):
-        raise Fault(code, message, node.token, hint)
+    def fail(self, code, message, node, hint="", *, notes=()):
+        raise Fault(code, message, node.token, hint, notes=notes)
+
+    def storage_notes(self, roots):
+        return tuple((f"Storage {self.info[root]['name']} declared here", self.info[root]["token"])
+                     for root in sorted(roots) if root >= 0)
+
+    def loan_notes(self, roots, holder):
+        """Show source order, not a purported execution order through loops or defers."""
+        info = self.info[holder]
+        name, token = info["name"], info["token"]
+        notes = self.storage_notes(roots - {holder})
+        if "@" in name: return notes
+        notes += ((f"Borrower {name} declared here", token),)
+        uses = (item.token for item in every_node(self.function.children)
+                if item.kind == "name" and item.attrs.get("binding") == holder
+                and item.token.file == token.file and item.token.text == name)
+        last = max(uses, key=lambda use: use.start, default=None)
+        if last is not None and last.start > token.start:
+            notes += ((f"Last explicit use of {name} in source order", last),)
+        return notes
 
     def view_record(self, ty):
         """A record that holds a []T at any depth (docs/reference/stored-views.md): its origins are its views'."""
@@ -137,6 +156,9 @@ class Origins:
     def mut_view_record(self, ty):
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
                                             for f in self.ir.records[ty.name].children)
+
+    def returns_mut_view_record(self, ty):
+        return self.mut_view_record(ty.elem if ty.name == "error" else ty)
 
     def writes_through(self, ty):
         """Whether a value of type ty can change what its views borrow."""
@@ -239,7 +261,7 @@ class Origins:
         name, arguments = self.ir.call_parts(value)
         function = self.ir.functions.get(name)
         if function is None or identity in self.rebound_bindings(): return None
-        returned = self.summaries.get(name) if self.mut_view_record(function.attrs["return"]) else None
+        returned = self.summaries.get(name) if self.returns_mut_view_record(function.attrs["return"]) else None
         places = set()
         for index, (argument, parameter) in enumerate(zip(arguments, function.attrs["params"])):
             ty = parameter.attrs["type"]
@@ -334,7 +356,7 @@ class Origins:
         if self.enforce and (identity in self.redirects and not self.redirects[identity][1] or self.readonly_view(node)):
             self.fail("E172", "Cannot write through a slice redirected to read-only backing", node)
 
-    def loans(self, node):
+    def loans(self, node, holders=None):
         """What a write through node may not touch: the storage behind the live views."""
         result, through = set(self.forced_loans), self.place_identity(node)
         for identity in self.live & self.active:
@@ -345,6 +367,7 @@ class Origins:
             if (identity in self.views and (identity in self.view_records or not self.info[identity]["mutable"]) and identity not in self.parents
                     and identity not in self.path_views and not (self.taken and identity in self.view_records and self.beside(identity, node))):
                 result.update(self.views[identity])
+                if holders is not None: holders[identity] = self.views[identity]
             if identity in self.redirects and not self.redirects[identity][1]: result.update(self.redirects[identity][0])
         return result
 
@@ -413,7 +436,7 @@ class Origins:
             fields = {field.value: field.attrs for field in self.ir.records[value.attrs["resolved"].name].children}
             return {name: self.lending_place(held) for name, held in value.attrs["fields"].items()
                     if fields[name]["type"].name == "slice" and fields[name]["mutable"]}
-        if value.kind == "call" and self.mut_view_record(value.attrs["resolved"]):
+        if value.kind == "call" and self.returns_mut_view_record(value.attrs["resolved"]):
             name, arguments = self.ir.call_parts(value)
             if name in self.summaries:
                 # The call checked these arguments pairwise exclusive. A write through
@@ -522,16 +545,19 @@ class Origins:
         pins = [r for r in sorted(self.live & self.active & self.view_records)
                 if r != through and roots & self.views[r] and not (self.taken and self.beside(r, node))] if self.enforce else []
         if pins:
+            notes = self.loan_notes(roots & self.views[pins[0]], pins[0])
             if pins[0] in self.mut_results:
                 self.fail("E715", f"Cannot mutate or lend storage while the mut result {self.info[pins[0]]['name']} refers to it", node,
-                          "Reading it is allowed; change it after the last use of the result.")
-            self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node)
+                          "Reading it is allowed; change it after the last use of the result.", notes=notes)
+            self.fail("E715", "Cannot mutate storage borrowed by a live view-carrying record", node,
+                      "Finish using the record before changing its backing storage.", notes=notes)
         if not self.enforce: return
         for identity in sorted(self.live & self.active & self.allocator_owners.keys() - {through}):
             held = sorted(root for root in roots & self.allocator_owners[identity] if root >= 0)
             if held and not self.allocated_before(identity):
                 self.fail("E172", f"Cannot change or move {self.info[held[0]]['name']} while {self.info[identity]['name']}, the allocator of its storage, is live", node,
-                          "Finish the calls that allocate through it first, or make it again after this change.")
+                          "Finish the calls that allocate through it first, or make it again after this change.",
+                          notes=self.loan_notes(set(held), identity))
         names = lambda: ', '.join(self.info[r]["name"] for r in sorted(roots) if r >= 0) or 'storage'
         holder = self.redirect_holder(roots, node) if self.redirects else None
         if holder is not None:
@@ -542,7 +568,12 @@ class Origins:
                       f"after the last one; until then lend {own} to one call at a time, as in fill(mut {own}{lent}).")
         if roots & (self.loans(node) | self.kept_temporaries | self.waiting | (borrowed - self.excused(roots & borrowed, node, self.held_partial))
                     | (exclusive - self.excused(roots & exclusive, node))):
-            self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node)
+            holders = {}
+            self.loans(node, holders)
+            holder = min((key for key, sources in holders.items() if roots & sources), default=None)
+            notes = self.storage_notes(roots) if holder is None else self.loan_notes(roots & holders[holder], holder)
+            self.fail("E172", f"Cannot mutate or move {names()} while a read-only view or argument is live", node,
+                      "Finish using the view or argument before changing or moving its storage.", notes=notes)
 
     def expression(self, node, borrowed=frozenset(), exclusive=frozenset()):
         roots = self.origins_of(node, borrowed, exclusive)
@@ -911,7 +942,7 @@ class Origins:
         if info['kind'] == 'parameter' and info['mutable'] and info['type'].name == 'slice':
             # Only records with writable view fields may return mutable slice
             # origins. The caller pins the union across all return paths.
-            return self.mut_view_record(self.function.attrs["return"])
+            return self.returns_mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
                 and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
                      or info['type'].name in self.ir.records and self.only_views(info['type'])
@@ -929,7 +960,9 @@ class Origins:
                     self.fail("E371", "A slice from c.slice_from cannot be returned: it borrows from its unsafe block", node)
                 info = self.info[root]
                 if not self.returned_parameter(root, info):
-                    self.fail("E171", "Returned views may originate only from read-only slice or ref parameters; this path refers to local, owned, or mutable storage", node)
+                    self.fail("E171", "Returned views may originate only from read-only slice or ref parameters; this path refers to local, owned, or mutable storage", node,
+                              "Borrow from a read-only slice or ref parameter, or return an owned value.",
+                              notes=self.storage_notes({root}))
 
     def bind_origins(self, node, roots):
         if roots or node.attrs["resolved"].name != "error": self.validate_view(roots, node)
@@ -1240,7 +1273,11 @@ class Origins:
                     self.assigned, self.rebinding = None, False
                     if viewed and right.kind == "member" and self.view_value(right.attrs["resolved"]): found = found - self.holders(right)  # a copy
                     if self.enforce and (viewed or left.kind == "name" and self.view_value(left.attrs["resolved"])) and not found <= roots - self.holders(left) | {STATIC}:
-                        self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
+                        new_roots = found - (roots - self.holders(left) | {STATIC})
+                        notes = (self.loan_notes(new_roots, owner) if owner is not None
+                                 else self.storage_notes(new_roots))
+                        self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right,
+                                  "Bind a new view within the lifetime of the new storage.", notes=notes)
                     if owner in self.writes and self.view_value(left.attrs["resolved"]):
                         if left.kind == "name": self.writes[owner] = self.writes[owner] | self.written(right, found)
                         elif self.mut_view_record(self.info[owner]["type"]): self.check_fields(found, self.writes[owner], right)
@@ -1257,7 +1294,8 @@ class Origins:
                 if (self.view_record(result) or self.view_result(result) and self.view_record(result.elem)) and self.enforce and any(
                         root < 0 or not self.returned_parameter(root, self.info[root]) for root in roots - {STATIC}):
                     self.fail("E713", "A returned record contains a view that cannot leave this function", node,
-                              "Borrow from read-only parameters or static storage. A record with mut view fields may also borrow mut []T parameters.")
+                              "Borrow from read-only parameters or static storage. A record with mut view fields may also borrow mut []T parameters.",
+                              notes=self.storage_notes({root for root in roots if root >= 0 and not self.returned_parameter(root, self.info[root])}))
                 returns_view = result.name == "slice" or borrowed_type(result) or self.view_result(result) or self.view_value(result)
                 if returns_view:
                     if roots or result.name != "error": self.validate_view(roots, node, returned=True)

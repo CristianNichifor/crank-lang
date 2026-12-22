@@ -750,7 +750,9 @@ Imports resolve relative to the importing file. `core.*` additionally resolves t
 the bundled core directory. Only exported functions/types/contexts may be imported.
 Private declarations get distinct module identities; cycles, missing exports, and
 conflicting imports are rejected. Local bindings cannot shadow module symbols.
-There is no package registry or dependency manager.
+Use `crank add` for [local directories](local-dependencies.md) and
+[Git commits](git-dependencies.md). Only explicit Git operations can fetch
+sources. Builds check pinned sources offline. There is no package registry.
 
 `core.bytes` provides byte analysis; `core.io` provides explicit-capability I/O
 wrappers. Fundamental numeric types and allocation intrinsics remain compiler

@@ -1,3 +1,3 @@
 // expect: E360
 fn apply(comptime T: Type, count: usize, f: ref fn(usize) -> T) -> T { return f(count) }
-fn main() { print(apply(3, fn [](n: usize) -> u64 { return n as u64 })) }
+fn main() { print(apply(3, fn (n) { return 7 })) }

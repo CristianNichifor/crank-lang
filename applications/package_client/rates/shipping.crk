@@ -1,0 +1,11 @@
+pub fn cents(weights: []u32) -> u64 {
+    mut grams: u64 = 0
+    for weight in weights { grams += weight as u64 }
+    if grams == 0 { return 0 }
+    return 500 + ((grams - 1) / 1000) * 125
+}
+
+test "free empty parcel" {
+    let weights = [1]u32 { 0 }
+    assert_equal(cents(view(weights)), 0)
+}

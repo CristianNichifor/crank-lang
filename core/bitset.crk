@@ -1,0 +1,98 @@
+module core.bitset
+
+import "base:mem"
+import "core:option"
+
+pub error Error {
+    IndexOutOfRange = "bit index out of range",
+    DifferentCapacity = "bitset capacities differ"
+}
+
+// Every unused bit of the final word stays zero, including after complement.
+pub type BitSet {
+    private words: Buffer(u64),
+    private bits: usize
+}
+
+export fn create(allocator: mut Allocator, bits: usize) -> mem.Error!BitSet {
+    // Round up without overflowing even for the largest usize.
+    mut length = bits / 64
+    if bits % 64 != 0 { length += 1 }
+    let words = try buffer.fill(mut allocator, length, 0 as u64)
+    return BitSet { words: move words, bits: bits }
+}
+
+export fn capacity(s: ref BitSet) -> usize { return s.bits }
+
+fn mask(index: usize) -> u64 { return 1 as u64 << ((index % 64) as u64) }
+
+export fn contains(s: ref BitSet, index: usize) -> bool {
+    if index >= s.bits { return false }
+    return (s.words[index / 64] & mask(index)) != 0
+}
+
+// Report whether membership changed.
+export fn set(s: mut BitSet, index: usize) -> Error!bool {
+    if index >= s.bits { fail Error.IndexOutOfRange }
+    let i = index / 64
+    let bit = mask(index)
+    let old = s.words[i]
+    s.words[i] = old | bit
+    return (old & bit) == 0
+}
+
+export fn clear(s: mut BitSet, index: usize) -> Error!bool {
+    if index >= s.bits { fail Error.IndexOutOfRange }
+    let i = index / 64
+    let bit = mask(index)
+    let old = s.words[i]
+    s.words[i] = old & ~bit
+    return (old & bit) != 0
+}
+
+export fn count(s: ref BitSet) -> usize {
+    mut n: usize = 0
+    for i in 0..s.words.len { n += int.count_ones(s.words[i]) as usize }
+    return n
+}
+
+// Inclusive lower bound. Skip entire empty words.
+export fn next_present(s: ref BitSet, start: usize) -> option.Option(usize) {
+    if start >= s.bits { return option.Option(usize).None }
+    mut i = start / 64
+    mut word = s.words[i] & ~(mask(start) - 1)
+    while word == 0 {
+        i += 1
+        if i >= s.words.len { return option.Option(usize).None }
+        word = s.words[i]
+    }
+    return option.Option(usize).Some(i * 64 + (int.trailing_zeros(word) as usize))
+}
+
+export fn complement(s: mut BitSet) {
+    for i in 0..s.words.len { s.words[i] = ~s.words[i] }
+    if s.bits % 64 != 0 {
+        let last = s.bits / 64
+        s.words[last] = s.words[last] & (mask(s.bits) - 1)
+    }
+}
+
+export fn union_into(dst: mut BitSet, src: ref BitSet) -> Error!void {
+    if dst.bits != src.bits { fail Error.DifferentCapacity }
+    for i in 0..dst.words.len { dst.words[i] = dst.words[i] | src.words[i] }
+}
+
+export fn intersect_into(dst: mut BitSet, src: ref BitSet) -> Error!void {
+    if dst.bits != src.bits { fail Error.DifferentCapacity }
+    for i in 0..dst.words.len { dst.words[i] = dst.words[i] & src.words[i] }
+}
+
+export fn difference_into(dst: mut BitSet, src: ref BitSet) -> Error!void {
+    if dst.bits != src.bits { fail Error.DifferentCapacity }
+    for i in 0..dst.words.len { dst.words[i] = dst.words[i] & ~src.words[i] }
+}
+
+export fn symmetric_difference_into(dst: mut BitSet, src: ref BitSet) -> Error!void {
+    if dst.bits != src.bits { fail Error.DifferentCapacity }
+    for i in 0..dst.words.len { dst.words[i] = dst.words[i] ^ src.words[i] }
+}

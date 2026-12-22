@@ -5,16 +5,22 @@ A task may run beside the code after its spawn, so storage it can reach is froze
 task.join(move handle), or at the end of its scope. Origins calls these functions
 at each read and write, with the roots and the field path it has found.
 """
-from collections import namedtuple
+from dataclasses import dataclass, field
 
 from crank_lang.frontend.c_interop import is_c_function, is_c_pointer
-from crank_lang.frontend.frontend import Fault, Ty, borrowed_type, core_module_path, expression_children
+from crank_lang.frontend.frontend import Fault, Token, Ty, borrowed_type, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
 
 CONTEXT, UNSAFE_BLOCK, STATIC = -2, -4, -5  # origins.py
 
 # place: the binding and field path lent, or None for all of root. task: (name of the handle, spawn number).
-Loan = namedtuple("Loan", "root place exclusive task")
+@dataclass(frozen=True)
+class Loan:
+    root: int
+    place: tuple | None
+    exclusive: bool
+    task: tuple
+    origin: Token = field(compare=False)  # diagnostic only, never changes loan identity
 
 
 def spelled(ty):
@@ -233,9 +239,9 @@ def lend(origins, node, function, arguments, roots):
                 place[0] in origins.iterations and root in {place[0], *origins.views.get(place[0], ())}
                 or place[0] == root and root not in origins.views or root in origins.reached_roots(place)
                 or view_field(origins, place))
-            loans.append(Loan(root, place if known else None, exclusive, task))
+            loans.append(Loan(root, place if known else None, exclusive, task, argument.token))
         # An allocator_of local: its owner stays as it is, but others may read it.
-        loans += [Loan(root, None, False, task) for root in origins.allocator_owners.get(owner, ()) if root >= 0]
+        loans += [Loan(root, None, False, task, argument.token) for root in origins.allocator_owners.get(owner, ()) if root >= 0]
     origins.task_loans = (*origins.task_loans, *loans)
     origins.ir.task_functions.add(origins.function.value)
     node.attrs["task_holds"] = sorted({loan.root for loan in loans})  # arena_provenance.py and the life of the handle
@@ -271,4 +277,5 @@ def check(origins, roots, node, write):
                    + f"{spelled(token)}, which has a position")
         raise Fault("E172", f"Cannot {'use' if loan.exclusive else 'change or move'} {name} while task {task} "
                     f"{'has it' if loan.exclusive else 'reads it'}{why}", node.token,
-                    shared or f"Join the task first with task.join(move {task}), or use {name} after the task_scope block.")
+                    shared or f"Join the task first with task.join(move {task}), or use {name} after the task_scope block.",
+                    notes=((f"{name} lent to task {task} here", loan.origin),))

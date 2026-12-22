@@ -1,0 +1,108 @@
+module applications.simulation.main
+
+import "base:mem"
+import "core:bitset"
+import "core:deque"
+import "core:io"
+
+error Failure {
+    include mem.Error,
+    include io.Error,
+    include deque.Error,
+    InvalidJob = "expected A through Z or a dot",
+    Busy = "job already active",
+    Invariant = "inconsistent scheduler state"
+}
+
+type Job { id: u8, remaining: u8 }
+type Scheduler { ready: deque.Deque(Job), active: bitset.BitSet }
+
+fn create(space: mut Allocator, limit: usize) -> Failure!Scheduler {
+    let seed = Job { id: 0, remaining: 0 }
+    let ready = try deque.new(mut space, limit, seed)
+    let active = try bitset.create(mut space, 26)
+    return Scheduler { ready: move ready, active: move active }
+}
+
+fn index(id: u8) -> usize { return (id - 'A') as usize }
+
+// One arrival before each quantum. Invalid or refused arrivals take no time.
+fn tick(cpu: mut Scheduler, arrival: u8) -> Failure!u8 {
+    if arrival != '.' {
+        if arrival < 'A' or arrival > 'Z' { fail Failure.InvalidJob }
+        let slot = index(arrival)
+        if bitset.contains(ref cpu.active, slot) { fail Failure.Busy }
+        let job = Job { id: arrival, remaining: 2 }
+        try deque.push_back(mut cpu.ready, job)
+        if !(bitset.set(mut cpu.active, slot) catch false) { fail Failure.Invariant }
+    }
+    if deque.len(ref cpu.ready) == 0 { return '.' }
+    mut job = try deque.pop_front(mut cpu.ready)
+    job.remaining -= 1
+    if job.remaining == 0 {
+        if !(bitset.clear(mut cpu.active, index(job.id)) catch false) { fail Failure.Invariant }
+    } else {
+        try deque.push_back(mut cpu.ready, job)
+    }
+    return job.id
+}
+
+fn reset(cpu: mut Scheduler) -> Failure!void {
+    while deque.len(ref cpu.ready) > 0 {
+        let job = try deque.pop_front(mut cpu.ready)
+        if !(bitset.clear(mut cpu.active, index(job.id)) catch false) { fail Failure.Invariant }
+    }
+}
+
+fn replay(cpu: mut Scheduler, arrivals: []u8, trace: mut []u8) -> Failure!void {
+    if trace.len != arrivals.len { fail Failure.Invariant }
+    try reset(mut cpu)
+    for i in 0..arrivals.len {
+        trace[i] = try tick(mut cpu, arrivals[i])
+    }
+}
+
+fn main(host: Host) -> Failure!void {
+    mut heap = system_allocator()
+    mut cpu = try create(mut heap, 3)
+    mut trace = [10]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+    try replay(mut cpu, view("ABC..A...."), mut trace)
+    with IO = stdio(host) {
+        try io.write_all(view(trace))
+        try io.write_all(view("\n"))
+    }
+}
+
+test "repeat the exact schedule even after interrupting a run" {
+    mut heap = system_allocator()
+    mut cpu = try create(mut heap, 3)
+    let allocations = live_allocations()
+    mut trace = [10]u8 { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+    let expected = view("AABCBCAA..")
+    for run in 0..8 {
+        assert_equal(try tick(mut cpu, 'Z'), 'Z')
+        try replay(mut cpu, view("ABC..A...."), mut trace)
+        for i in 0..trace.len { assert_equal(trace[i], expected[i]) }
+        assert_equal(bitset.count(ref cpu.active), 0)
+        assert_equal(deque.len(ref cpu.ready), 0)
+        assert_equal(live_allocations(), allocations)
+    }
+}
+
+fn full() -> Failure!u8 { fail Failure.Full }
+fn busy() -> Failure!u8 { fail Failure.Busy }
+fn invalid() -> Failure!u8 { fail Failure.InvalidJob }
+
+test "rejected arrivals preserve the quantum and the capacity for reuse" {
+    mut heap = system_allocator()
+    mut cpu = try create(mut heap, 1)
+    assert_equal(try tick(mut cpu, 'A'), 'A')
+    assert(tick(mut cpu, 'B') == full())
+    assert(tick(mut cpu, 'A') == busy())
+    assert(tick(mut cpu, 'a') == invalid())
+    assert_equal(bitset.count(ref cpu.active), 1)
+    assert_equal(try tick(mut cpu, '.'), 'A')
+    assert_equal(try tick(mut cpu, 'B'), 'B')
+    assert_equal(try tick(mut cpu, '.'), 'B')
+    assert_equal(try tick(mut cpu, '.'), '.')
+}

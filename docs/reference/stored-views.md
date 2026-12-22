@@ -141,11 +141,14 @@ A function that can fail returns the same views as one that cannot:
 `catch value`, `catch |e|` and the short catch forms) passes them on, and a
 fallback adds its own. Nothing else changes about how long a view may live.**
 
-- `V` is `[]T` or a record whose view fields are all read-only. A record with
-  a `mut []T` field in an error union is E713: return the record itself.
-- The return rule is that of `V`: every success path and every fallback
-  borrows from read-only slice or `ref` parameters, else E171 for a slice and
-  E713 for a record. An error path borrows nothing.
+- `V` can be a slice, a view-carrying record or a view-carrying enum.
+  Every success path and fallback follows the return rule for `V`. An error
+  path borrows nothing.
+- When `V` has writable slice fields, at least one parameter must be mutable
+  and all mutable parameters must be slices. For example, after
+  `let pending = writer(mut bytes[0..])`, `mut w = try pending` retains
+  the loan of `bytes` through the last use of `w`. The caller can then
+  reuse `bytes`. A helper may forward the pending result directly.
 - `E!V` is a result or a `let` (the hidden binding of a `catch |e|` is one).
   While it is live it pins its origins like `V` does: E172 for a slice, E715
   for a record. It is not a `mut` local (E170), a parameter, a field, an
@@ -252,10 +255,28 @@ E714 view field or payload not borrowed from a named slice or array binding, E71
 storage written while a live view-carrying record borrows it. `docs/status/language-gaps.md`
 pencilled E713-E714 for run-time traps; that design must renumber.
 
+## Composition matrix
+
+Examples are in [tests/pass](../../tests/pass) and the paired diagnostics
+are in [tests/reject](../../tests/reject). The names below omit `.crk`.
+
+| Composition | Accepted | Rejected |
+| --- | --- | --- |
+| Writable record | Disjoint slice lenders in `stored-view-multiple-inputs` | Mutation of pinned storage in `stored-view-return-mut-pinned` |
+| Nested record | Read-only record fields in `nested-views` | Writable inner field in `nested-view-mut-field` |
+| Enum | Read-only payloads in `view-payloads` | Writable record payload in `view-payload-mut-field` |
+| Option | Slices and read-only records in `option-views` | Writing the original storage after extraction in `view-option-record-write` |
+| Typed result | Read-only views in `view-results` and writable records in `fallible-writers` | Pending loan, owner move, second loan and local escape in `view-result-mut-stale`, `view-result-mut-move`, `view-result-mut-reborrow` and `view-result-mut-local` |
+| Collections | Borrowing a buffer range in `fallible-writers` and static rows in `constant-table-views` | Storing borrowed descriptors in ordinary arrays or buffers in `generic-view-in-array` and `generic-view-in-buffer` |
+
+A pending result cannot itself be a field or mutable binding. A successful
+write through one result does not permit a second overlapping argument
+(`view-result-mut-alias`). The compiler pins even a fallback lender that
+only some paths reach (`view-result-mut-fallback`).
+
 ## Later slices
 
-Views of views. A `mut []T` field in an error
-union or an enum, a `mut` local whose origins grow (`mut found = None`, then
+Views of views. A `mut []T` field in an enum, a `mut` local whose origins grow (`mut found = None`, then
 `Some(view)`), an enum with both views and owners, view-carrying elements of
 arrays and buffers, and a view from a joined task
 (docs/design/views-in-values-design.md).

@@ -1,0 +1,132 @@
+module core.csv
+
+pub error Error {
+    UnexpectedQuote = "quote inside an unquoted CSV field",
+    AfterQuote = "unexpected byte after a closing CSV quote",
+    MissingQuote = "unterminated quoted CSV field",
+    MissingLF = "expected LF after CSV record CR",
+    FieldTooLong = "CSV field exceeds scratch space",
+    OutputTooSmall = "encoded CSV field exceeds output space",
+    Inactive = "CSV reader already finished or failed",
+}
+
+enum Phase { Start, Empty, Plain, Quoted, Closed, CR, Inactive }
+impl Equal for Phase from fields
+
+pub type Reader { private phase: Phase, private used: usize }
+
+/// A ready event reports the decoded field size. Last marks a record boundary.
+pub type Event { ready: bool, last: bool, size: usize }
+
+export fn new() -> Reader {
+    return Reader { phase: Phase.Start, used: 0 }
+}
+
+fn pending() -> Event {
+    return Event { ready: false, last: false, size: 0 }
+}
+
+fn emit(reader: mut Reader, next: Phase) -> Event {
+    let size = reader.used
+    reader.used = 0
+    reader.phase = next
+    return Event { ready: true, last: next != Phase.Empty, size: size }
+}
+
+/// Feed one byte, preserving scratch until a field is ready. Consume its
+/// decoded prefix before feeding the next byte. Discard a failed reader.
+export fn feed(reader: mut Reader, byte: u8, scratch: mut []u8) -> Error!Event {
+    let phase = reader.phase
+    reader.phase = Phase.Inactive
+    if phase == Phase.Inactive { fail Error.Inactive }
+    if reader.used > scratch.len { fail Error.FieldTooLong }
+    if phase == Phase.CR {
+        if byte != 10 { fail Error.MissingLF }
+        return emit(mut reader, Phase.Start)
+    }
+
+    mut next = Phase.Quoted
+    if phase == Phase.Quoted {
+        if byte == 34 {
+            reader.phase = Phase.Closed
+            return pending()
+        }
+    } else if byte == 34 {
+        if phase == Phase.Plain { fail Error.UnexpectedQuote }
+        if phase != Phase.Closed {
+            reader.phase = Phase.Quoted
+            return pending()
+        }
+        // A second quote encodes one literal quote inside the field.
+    } else {
+        if byte == ',' { return emit(mut reader, Phase.Empty) }
+        if byte == 10 { return emit(mut reader, Phase.Start) }
+        if byte == 13 {
+            reader.phase = Phase.CR
+            return pending()
+        }
+        if phase == Phase.Closed { fail Error.AfterQuote }
+        next = Phase.Plain
+    }
+
+    if reader.used == scratch.len { fail Error.FieldTooLong }
+    scratch[reader.used] = byte
+    reader.used += 1
+    reader.phase = next
+    return pending()
+}
+
+/// Complete a final record without a newline. A trailing comma contributes
+/// an empty field. Empty input and a final newline add no extra record.
+export fn finish(reader: mut Reader) -> Error!Event {
+    let phase = reader.phase
+    reader.phase = Phase.Inactive
+    if phase == Phase.Inactive { fail Error.Inactive }
+    if phase == Phase.Quoted { fail Error.MissingQuote }
+    if phase == Phase.CR { fail Error.MissingLF }
+    if phase == Phase.Start { return pending() }
+    return emit(mut reader, Phase.Inactive)
+}
+
+/// Write one field and its comma or final CRLF. On failure leave output intact.
+export fn write_field(output: mut []u8, field: []u8, last: bool) -> Error!usize {
+    // Count against remaining capacity so expansion cannot overflow usize.
+    if field.len >= output.len { fail Error.OutputTooSmall }
+    mut room = output.len - field.len - 1
+    if last {
+        if room == 0 { fail Error.OutputTooSmall }
+        room -= 1
+    }
+    mut quoted = false
+    for byte in field {
+        if byte == 34 {
+            if room == 0 { fail Error.OutputTooSmall }
+            room -= 1
+            quoted = true
+        } else if byte == ',' or byte == 10 or byte == 13 { quoted = true }
+    }
+    mut at: usize = 0
+    if quoted {
+        if room < 2 { fail Error.OutputTooSmall }
+        output[at] = 34
+        at += 1
+    }
+    for byte in field {
+        if byte == 34 {
+            output[at] = 34
+            at += 1
+        }
+        output[at] = byte
+        at += 1
+    }
+    if quoted {
+        output[at] = 34
+        at += 1
+    }
+    if last {
+        output[at] = 13
+        at += 1
+        output[at] = 10
+    } else { output[at] = ',' }
+    return at + 1
+}

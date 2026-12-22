@@ -279,6 +279,11 @@ class StoredViewTests(unittest.TestCase):
         for name, origins in [('writer', [0]), ('choose', [0, 1]), ('pair', [0, 1, 2])]:
             self.assertEqual(ir.functions[name].attrs['return_origins'], origins)
 
+    def test_fallible_writable_origins(self):
+        ir = checked(REJECTS.parent / 'pass' / 'fallible-writers.crk')
+        for name, origins in [('writer', [0]), ('forwarded', [0]), ('choose', [0, 1]), ('prepare', [0])]:
+            self.assertEqual(ir.functions[name].attrs['return_origins'], origins)
+
     def test_reaching_redirects_invalidate_lenders(self):
         write = ' both.left[0] = 9 print(b[0])'
         for path in (

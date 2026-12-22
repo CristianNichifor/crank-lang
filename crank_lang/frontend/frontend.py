@@ -172,17 +172,34 @@ class Diagnostic:
     message: str
     token: Token
     hint: str = ""
-    def render(self, source, filename):
-        if self.token.file:
+    notes: tuple[tuple[str, Token], ...] = ()
+
+    def issue(self):
+        def location(token):
+            return {"line": token.line, "column": token.col, "start": token.start, "end": token.end}
+        result = {"code": self.code, "message": self.message, **location(self.token), "hint": self.hint}
+        if self.notes:
+            result["notes"] = [{"message": message, "file": token.file, **location(token)}
+                               for message, token in self.notes]
+        return result
+
+    @staticmethod
+    def excerpt(token, source, filename, label):
+        if token.file:
             from pathlib import Path
-            filename = self.token.file
+            filename = token.file
             source = Path(filename).read_text()
         lines = source.splitlines()
-        line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
-        caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
+        line = lines[token.line - 1] if token.line <= len(lines) else ""
+        caret = " " * (token.col - 1) + "^" * max(1, min(len(token.text), 30))
+        return f"{filename}:{token.line}:{token.col}: {label}\n  {line}\n  {caret}"
+
+    def render(self, source, filename):
         severity = "warning" if self.code.startswith("W") else "error"
-        return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
-                f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
+        lines = [self.excerpt(self.token, source, filename, f"{severity}[{self.code}]: {self.message}")]
+        lines.extend(self.excerpt(token, source, filename, f"note: {message}") for message, token in self.notes)
+        if self.hint: lines.append(f"  help: {self.hint}")
+        return "\n".join(lines)
 
 def in_source_order(diagnostics):
     """Each diagnostic once, by its place. The copies of a generic function repeat what is at one place."""
@@ -190,9 +207,9 @@ def in_source_order(diagnostics):
     return [placed[place] for place in sorted(placed)]
 
 class Fault(Exception):
-    def __init__(self, code, message, token, hint=""):
+    def __init__(self, code, message, token, hint="", *, notes=()):
         message = message.replace("@c.", "c.")  # the symbol that the c namespace binds
-        self.diagnostic = Diagnostic(code, message, token, hint)
+        self.diagnostic = Diagnostic(code, message, token, hint, notes)
         super().__init__(message)
 
 @dataclass
@@ -2125,7 +2142,7 @@ class Parser:
                 binding = None; nested = None; pattern = None
                 if self.field_pattern_follows(): pattern = self.field_pattern(True)
                 elif self.accept("("):
-                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text in {".", "("}:
                         nested = self.nested_pattern()
                     else: binding = self.ident().text
                     self.expect(")")
@@ -2307,19 +2324,22 @@ class Parser:
             alternatives.append(Node("variant", variant, variant.text))
         return alternatives
     def nested_pattern(self):
-        """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
+        """Parse a payload variant. Only the terminal variant can introduce names."""
         inner_type = self.typ(qualified=self.arm_enum_is_qualified())
         self.expect("."); variant = self.ident(); binding = None
         pattern = self.field_pattern(True) if self.t.text == "{" else None
+        nested = None
         if pattern is None and self.accept("("):
-            if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
-                raise Fault("E703", "A match pattern may nest one level only", self.t)
-            binding = self.ident().text; self.expect(")")
+            if self.t.kind == "id" and self.tokens[self.pos + 1].text in {".", "("}:
+                nested = self.nested_pattern()
+            else: binding = self.ident().text
+            self.expect(")")
         attrs = {"enum": inner_type.name, "payload_name": binding}
+        if nested is not None: attrs["nested"] = nested
         if inner_type != Ty(inner_type.name): attrs["enum_type"] = inner_type
         if pattern is not None: attrs["pattern"] = pattern
         return Node("arm", variant, variant.text, [], attrs)
-    def group_nested_arms(self, arms, wildcard, borrowed):
+    def group_nested_arms(self, arms, wildcard, borrowed, path=()):
         """Fold the nested arms of one outer variant into one arm holding an inner match.
 
         Each nesting level stays a visible tag test; a variant the inner arms
@@ -2330,10 +2350,13 @@ class Parser:
             nested = arm.attrs.pop("nested", None)
             if nested is None: grouped.append(arm); continue
             nested.children = arm.children
-            key = (arm.attrs["enum"], arm.value)
+            key = (arm.attrs.get("enum_type", arm.attrs["enum"]), arm.value)
             if key not in inner_matches:
                 payload = f"@nested_{arm.token.start}"
-                inner = Node("match", arm.token, children=[Node("name", arm.token, payload)], attrs={"arms": []})
+                # Ownership of a generic payload is known after specialization.
+                value = Node("name", arm.token, payload)
+                inner = Node("match", arm.token, children=[value], attrs={"arms": []})
+                inner.attrs["pattern_path"] = (*path, arm.value)
                 # The copied wildcard serves the outer arms too, so it may cover no inner variant.
                 if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard), "inherited_wildcard": True})
                 if borrowed: inner.attrs["borrowed"] = True
@@ -2341,6 +2364,8 @@ class Parser:
                 arm.attrs["payload_name"] = payload; arm.children = [inner]
                 grouped.append(arm)
             inner_matches[key].attrs["arms"].append(nested)
+        for inner in inner_matches.values():
+            inner.attrs["arms"] = self.group_nested_arms(inner.attrs["arms"], wildcard, borrowed, inner.attrs["pattern_path"])
         return grouped
     def literal_match(self, t, value):
         """Parse literal and range arms into one scrutinee binding and an if chain.
@@ -2544,6 +2569,7 @@ class Binding:
     # Shared only by exact let copies of an immutable integer.
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
     exclusive_slot: bool = False
+    view_declaration: Token | None = field(default=None, compare=False, repr=False)
 
 # The hint of E316, the string error of !T and fail "text".
 NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
@@ -2600,7 +2626,7 @@ class ViewTypes:
     def holds_view(self, ty):
         return holds_view(ty, self.value_declaration, self.value_fields, self.__dict__.setdefault("_views_held", {}))
     def mut_view_record(self, ty):
-        """A view-carrying record with a mut []T field: it cannot be returned."""
+        """A record with at least one writable slice field."""
         return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
     def readonly_view_record(self, ty):
         """A view-carrying record with only read-only views: a ref to it borrows
@@ -2768,9 +2794,10 @@ class Checker(ViewTypes):
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
     def view_result(self, ty):
-        """E![]T or E!Record whose record has only read-only view fields: the
-        success value borrows like the bare view or record (docs/reference/stored-views.md)."""
-        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and (self.readonly_view_record(ty.elem) or self.view_enum(ty.elem))
+        """Fallible views borrow the storage of their success value."""
+        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.view_value(ty.elem)
+    def returns_mut_view_record(self, ty):
+        return self.mut_view_record(ty.elem if isinstance(ty, Ty) and ty.name == "error" else ty)
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
@@ -2778,7 +2805,7 @@ class Checker(ViewTypes):
             # A returned view-carrying value, or a variant, borrows from its arguments
             # and from what they borrow. A number lends nothing, and a read-only
             # view never comes from a mut argument (origins.returned_parameter).
-            readonly = not self.mut_view_record(n.attrs.get("resolved"))
+            readonly = not self.returns_mut_view_record(n.attrs.get("resolved"))
             def lends(a):
                 # A comptime type argument such as i64 names a type, not storage.
                 if "comptime_type" in a.attrs: return False
@@ -3071,9 +3098,6 @@ class Checker(ViewTypes):
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
         view_result = allow_fallible_view and self.view_result(ty)
-        if ty.name == "error" and allow_fallible_view and self.mut_view_record(ty.elem):
-            self.fail("E713", f"View-carrying record {ty.elem} has a mut view field and cannot be the value of an error union", node,
-                      "Return the record itself, or give it read-only view fields.")
         if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_value(ty.elem):
             self.fail("E713", f"View-carrying {'enum' if self.view_enum(ty.elem) else 'record'} {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
@@ -3401,8 +3425,10 @@ class Checker(ViewTypes):
         node.kind, node.value = "call", None
         return self.expr(node)
     def expect_data(self, want, node):
-        """Before node is checked: an open constructor of generic data takes its type arguments from want."""
-        if not self.data.has_open or want is None: return
+        """Supply a known type to a call or open constructor before checking it."""
+        if want is None: return
+        if node.kind == "call": node.attrs["expected_result"] = want
+        if not self.data.has_open: return
         if want.name == "error": want = want.elem
         if "open_data" in node.attrs and not self.data.close_constructor(node, want):
             owner = node if node.kind == "record" else node.children[0].children[0]
@@ -3759,7 +3785,7 @@ class Checker(ViewTypes):
                     else: self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if self.index_sink is not None and n.kind == "fn":
                         self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
-                    if self.mut_view_record(self.ret):
+                    if self.returns_mut_view_record(self.ret):
                         # Calls must lend disjoint slices. The origin checker pins only those the result borrows.
                         mutable = [p for p in params if p.attrs["mutable"]]
                         if not mutable or any(p.attrs["type"].name != "slice" for p in mutable):
@@ -4203,6 +4229,7 @@ class Checker(ViewTypes):
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
             bound = Binding(want, n.attrs["mutable"], view_sources=sources,
+                            view_declaration=n.token if sources is not None else None,
                             exclusive_slot=bool(init.attrs.get("exclusive_slot")))
             if not bound.mutable and want.name in RAW_POINTER_TYPES:
                 from crank_lang.frontend.unsafe_advice import address
@@ -4255,8 +4282,11 @@ class Checker(ViewTypes):
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
-                if not self.view_sources(right) <= (binding.view_sources or frozenset()):
-                    self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
+                new_sources = self.view_sources(right) - (binding.view_sources or frozenset())
+                if new_sources:
+                    notes = ((f"Borrower {left.value} declared here", binding.view_declaration),) if binding.view_declaration else ()
+                    raise Fault("E245", f"{left.value} cannot be rebound to borrow from other storage", right.token,
+                                f"Bind a new view within the lifetime of {', '.join(sorted(new_sources))}.", notes=notes)
             self.reject_cell_copy(right, ty)
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,
@@ -4268,6 +4298,10 @@ class Checker(ViewTypes):
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
+            if getattr(self, "return_candidates", None) is not None:
+                if n.children and not _numeric_literal(n.children[0]) and "open_data" not in n.children[0].attrs:
+                    self.return_candidates.append(self.expr(n.children[0]))
+                return
             if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
             if n.children and self.current is not None and self.current.attrs.get("dyn_return"):
                 from crank_lang.frontend.dyn_views import returned
@@ -4360,12 +4394,22 @@ class Checker(ViewTypes):
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"):
-                if not set(variants) - seen and not n.attrs.get("inherited_wildcard"):
+                uncovered = bool(set(variants) - seen) or any(
+                    arm.children and arm.children[0].attrs.get("uses_inherited_wildcard")
+                    for arm in n.attrs["arms"])
+                if n.attrs.get("inherited_wildcard"):
+                    n.attrs["uses_inherited_wildcard"] = uncovered
+                elif not uncovered:
                     self.fail("E700", f"The wildcard arm _ is unreachable: every variant of {self.type_display(ty)} has an arm", n,
                               "Remove the _ arm.")
                 self.block(n.attrs["else"])
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
-            if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
+            if missing:
+                path = n.attrs.get("pattern_path")
+                if not path and self.index_sink is not None:
+                    self.index_sink.missing_arms(n, declaration, missing)
+                context = " inside " + " / ".join(path) + " for " + self.type_display(ty) if path else ""
+                self.fail("E192", "Non-exhaustive match" + context + "; missing " + ", ".join(sorted(missing)), n)
         elif n.kind == "if" and n.attrs.get("literal_match"):
             self.check_literal_match(n)
         elif n.kind in {"if", "while"}:
@@ -5319,6 +5363,7 @@ class Checker(ViewTypes):
             if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
         return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
+        expected = n.attrs.pop("expected_result", None)
         if self.distinct:
             from crank_lang.frontend.distinct_types import operation, check_operation
             found = operation(self, n)
@@ -5381,7 +5426,7 @@ class Checker(ViewTypes):
             if template.attrs.get("dyn_params") and any(p.attrs.get("dyn_mut") for p in template.attrs["params"]):
                 from crank_lang.frontend.dyn_views import arguments
                 arguments(self, template, n.children[1:])
-            checked = closures.specialise_call(self, n)
+            checked = closures.specialise_call(self, n, expected)
             if checked is not None: return checked
             callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
@@ -5887,6 +5932,9 @@ class Checker(ViewTypes):
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg,
                           "Every atomic operation takes the cell by ref; drop the mut." if fn.attrs.get("base_atomic") and explicit else "")
+            if unbound and expected is not None and _untyped_argument(p, actual):
+                self.infer_result(fn, expected, mapping, unbound, sources, n)
+                expected = None
             generic = unbound is not None and self.mentions_unbound(p.attrs["type"], comptime_names)
             pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
             want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)
@@ -5896,7 +5944,7 @@ class Checker(ViewTypes):
                 self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
                           "A literal has no type of its own here; write the comptime arguments." if "open_data" not in actual.attrs
                           else "A constructor without type arguments has no type of its own here; write the comptime arguments.")
-            self.expect_data(want, actual)
+            if not pending: self.expect_data(want, actual)
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
                 if not pending and self.owns_value(want): self.borrow_place(actual)
@@ -5959,6 +6007,7 @@ class Checker(ViewTypes):
                               else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+        if unbound: self.infer_result(fn, expected, mapping, unbound, sources, n)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
@@ -6062,6 +6111,15 @@ class Checker(ViewTypes):
         return found
     def mentions_unbound(self, ty, unbound):
         return bool(self.unbound_in(ty, unbound))
+    def infer_result(self, fn, expected, mapping, unbound, sources, n):
+        """Only complete missing arguments. Already bound arguments are checked
+        against the result by the ordinary expression checker (including views)."""
+        if expected is None or not unbound: return
+        result = fn.attrs["return"]
+        if expected.name == "error" and result.name != "error": expected = expected.elem
+        if self.mentions_unbound(result, unbound):
+            self.infer_comptime(result, expected, mapping, unbound, sources,
+                               ("expected result", expected), fn.value, n, fn)
     def infer_comptime(self, declared, got, mapping, unbound, sources, source, name, arg, fn):
         """G1.2-G1.5: bind comptime parameters by exact structural match; no conversion, no solving."""
         def bind(parameter, value):
@@ -6071,7 +6129,9 @@ class Checker(ViewTypes):
             elif parameter in sources and mapping[parameter] != value:
                 (first, first_type), first_value = sources[parameter]
                 show = lambda v: self.type_display(v) if isinstance(v, Ty) else str(v)
-                self.fail("E361", f"Arguments {first} and {source[0]} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
+                evidence = (f"Returns of callback {first}" if first == source[0] and arg.kind == "closure"
+                            else f"Arguments {first} and {source[0]}")
+                self.fail("E361", f"{evidence} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
                           f"{first}: {show(first_type)} gives {parameter} = {show(first_value)}; "
                           f"{source[0]}: {show(source[1])} gives {parameter} = {show(value)}.")
         if declared.elem is None and not declared.args and declared.size is None:
@@ -6134,7 +6194,7 @@ class Checker(ViewTypes):
         """G1.7: rewrite a call that omitted its comptime block to the explicit form."""
         if unbound:
             self.fail("E360", f"Comptime parameter {min(unbound)} of {self.function_display(name)} is not determined by the call's arguments", n,
-                      "Only the types of the runtime arguments are consulted; write the comptime arguments.")
+                      "Annotate the result or a closure signature, or write the comptime arguments.")
         explicit = []
         for p in params:
             if not p.attrs["comptime"]: continue

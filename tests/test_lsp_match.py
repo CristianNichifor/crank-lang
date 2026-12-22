@@ -1,0 +1,106 @@
+"""Checked quick fixes against the open module graph."""
+
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+from crank_lang.tooling.lsp_server import Server
+
+
+class MatchActions(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.entry = Path(directory.name).resolve() / "main.crk"
+        self.server = Server(io.BytesIO())
+
+    def open(self, path, text):
+        path.touch()
+        self.server.handle({"method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": path.as_uri(), "text": text}}})
+
+    def diagnostics(self):
+        path = str(self.entry)
+        analysis = self.server.analysis(path)
+        return [self.server._diagnostic(analysis.line_index(path), d) for d in analysis.grouped[path]]
+
+    def actions(self, diagnostics, only=None):
+        return self.server.handle({"method": "textDocument/codeAction", "params": {
+            "textDocument": {"uri": self.entry.as_uri()}, "context": {"diagnostics": diagnostics, "only": only}}})
+
+    def apply(self):
+        diagnostics = self.diagnostics()
+        self.assertIn("E192", [d["code"] for d in diagnostics])
+        action, = self.actions(diagnostics)
+        self.assertEqual(action["kind"], "quickfix")
+        self.assertFalse(action.get("isPreferred"))
+        uri = self.entry.as_uri()
+        self.assertEqual(list(action["edit"]["changes"]), [uri])
+        edit, = action["edit"]["changes"][uri]
+        self.assertEqual(edit["range"]["start"], edit["range"]["end"])
+        self.server.handle({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri}, "contentChanges": [{"range": edit["range"], "text": edit["newText"]}]}})
+        self.assertEqual(self.diagnostics(), [])
+        self.assertEqual(self.actions(diagnostics), [])
+        return edit["newText"]
+
+    def test_dispatcher_rechecks_ownership_for_imports_too(self):
+        self.open(self.entry, "fn f() -> io.Error!void {}")
+        action, = self.actions(self.diagnostics())
+        self.assertEqual(action["title"], 'import "core:io"')
+        self.open(self.entry, 'import "base:cleanup"\ntype File { bytes: Buffer(u8) }\n'
+                              'impl cleanup.MustConsume for File {}\nfn f(file: File) -> io.Error!void {}')
+        diagnostics = self.diagnostics()
+        self.assertIn("E294", [d["code"] for d in diagnostics])
+        self.assertEqual(self.actions(diagnostics), [])
+
+    def test_imported_unsaved_variants_preserve_existing_arms_and_payloads(self):
+        other = self.entry.with_name("shapes.crk")
+        other.write_text("pub enum Shape { Dot, Line }\n")
+        source = ("import shapes.{Shape}\r\nfn draw(payload: Shape) {\r\n"
+                  "    match payload {\r\n        Shape.Dot, Shape.Line { print(\"}\") } // }\r\n    }\r\n}\r\n")
+        self.open(self.entry, source)
+        self.assertEqual(self.diagnostics(), [])
+        self.open(other, "pub enum Shape { Dot, Rect { w: i32, h: i32 }, Line, Blank }\n")
+        addition = self.apply()
+        self.assertEqual(addition, "        Shape.Rect(payload1) { assert(false) }\r\n"
+                                   "        Shape.Blank { assert(false) }\r\n")
+        self.assertEqual(self.server.documents[str(self.entry)], source.replace("    }\r\n", addition + "    }\r\n"))
+        self.assertNotIn("Rect", other.read_text())
+
+    def test_generic_inline_borrowed_match_utf16(self):
+        self.open(self.entry, 'enum Slot(comptime T: Type) { Empty, Full(T) }\n'
+                              'fn visit(s: Slot(i32)) { print("🌐") match borrow s { Slot.Empty {} } }')
+        self.assertIn("Slot.Full(payload) { assert(false) }", self.apply())
+
+    def test_empty_match(self):
+        self.open(self.entry, "enum Op { Add, Sub } fn run(op: Op) { match op {} }")
+        self.assertIn("Op.Sub { assert(false) }", self.apply())
+
+    def test_declines_stale_or_unrelated_requests(self):
+        self.open(self.entry, "enum E { A, B } fn f(e: E) { match e { E.A {} } }")
+        d, = self.diagnostics()
+        self.assertEqual(self.actions([d], ["refactor"]), [])
+        self.assertEqual(self.actions([{**d, "message": "missing C"}]), [])
+        self.assertEqual(self.actions([{**d, "source": "other"}]), [])
+        self.assertEqual(self.actions([{**d, "range": {}}]), [])
+
+    def test_declines_invented_return_and_unconsumed_payload(self):
+        for source in (
+            "enum E { A, B } fn f(e: E) -> i32 { match e { E.A { return 1 } } }",
+            'import "base:cleanup"\ntype File { bytes: Buffer(u8) }\nimpl cleanup.MustConsume for File {}\n'
+            'enum E { A, B(File) } fn f(e: E) { match move e { E.A {} } }',
+        ):
+            with self.subTest(source=source):
+                self.open(self.entry, source)
+                diagnostics = self.diagnostics()
+                self.assertIn("E192", [d["code"] for d in diagnostics])
+                self.assertEqual(self.actions(diagnostics), [])
+
+    def test_declines_synthetic_inner_match(self):
+        self.open(self.entry, "enum Op { A, B } enum Token { Op(Op) } "
+                              "fn f(t: Token) { match t { Token.Op(Op.A) {} } }")
+        diagnostics = self.diagnostics()
+        self.assertIn("E192", [d["code"] for d in diagnostics])
+        self.assertEqual(self.actions(diagnostics), [])

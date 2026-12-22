@@ -1,0 +1,52 @@
+import "core:search"
+import "core:sort"
+
+type Job { priority: i32, id: u32 }
+impl sort.Ordered for Job {
+    fn less(self: ref Self, other: ref Self) -> bool { return self.priority > other.priority }
+}
+
+fn main() {
+    let values = [4]i32 { 1, 2, 2, 3 }
+    let run = search.equal_range(view(values), 2)
+    print(run.start, run.end)
+}
+
+test "all subslices agree with a linear scan including empty slices and absent keys" {
+    let values = [6]i32 { -2, -2, -2, 0, 3, 3 }
+    mut checks: usize = 0
+    for i in 0..values.len + 1 {
+        for j in i..values.len + 1 {
+            let items = values[i..j]
+            mut key: i32 = -3
+            while key <= 4 {
+                mut first: usize = 0
+                mut last: usize = 0
+                for item in items {
+                    if item < key { first += 1 }
+                    if item <= key { last += 1 }
+                }
+                let run = search.equal_range(items, key)
+                assert_equal(run.start, first)
+                assert_equal(run.end, last)
+                assert_equal(search.upper_bound(items, key), last)
+                let split = search.partition_point(i32, items, fn [copy key](x: ref i32) -> bool { return x < key })
+                assert_equal(split, first)
+                checks += 1
+                key += 1
+            }
+        }
+    }
+    assert_equal(checks, 224)
+}
+
+test "records compare by descending priority and ignore the id" {
+    let jobs = [4]Job { Job { priority: 8, id: 1 }, Job { priority: 4, id: 2 }, Job { priority: 4, id: 3 }, Job { priority: 1, id: 4 } }
+    let key = Job { priority: 4, id: 0 }
+    let run = search.equal_range(Job, view(jobs), ref key)
+    assert_equal(run.start, 1)
+    assert_equal(run.end, 3)
+    let cutoff: i32 = 4
+    let count = search.partition_point(Job, view(jobs), fn [copy cutoff](job: ref Job) -> bool { return job.priority >= cutoff })
+    assert_equal(count, run.end)
+}

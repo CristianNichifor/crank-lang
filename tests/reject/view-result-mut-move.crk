@@ -1,0 +1,21 @@
+// expect: E715
+import "base:mem"
+
+error Error { include mem.Error, Short }
+type Writer { out: mut []u8 }
+
+fn writer(out: mut []u8) -> Error!Writer {
+    if out.len == 0 { fail Error.Short }
+    return Writer { out }
+}
+
+fn invalid() -> Error!void {
+    mut heap = system_allocator()
+    mut data = try buffer.fill(mut heap, 2, 0 as u8)
+    let pending = writer(mut data[0..])
+    let other = move data
+    mut w = try pending
+    w.out[0] = other[0]
+}
+
+fn main() { invalid() catch return }

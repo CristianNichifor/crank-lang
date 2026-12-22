@@ -1,5 +1,6 @@
 """Deterministic partition contracts for the sharded correctness phases."""
 from pathlib import Path
+import tempfile
 import unittest
 
 from tools.checks import conformance
@@ -9,6 +10,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CorpusShardInventoryTests(unittest.TestCase):
+    def test_test_only_program_is_invalid_for_both_corpus_plans(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fixture = root / "tests/pass/missing.crk"
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text('test "embedded" { assert(true) }\n')
+            self.assertEqual(len(conformance.checked(fixture).tests), 1)
+            for plan, args in ((conformance.corpus_inventory, (root,)),
+                               (conformance.corpus_shard_inventory, (root, 0, 1))):
+                with self.subTest(plan=plan.__name__):
+                    with self.assertRaisesRegex(ValueError, r"missing\.crk: corpus fixture requires fn main"):
+                        plan(*args)
+
     def test_four_shards_cover_each_fixture_and_operation_once(self):
         full = conformance.corpus_inventory(ROOT)
         shards = [conformance.corpus_shard_inventory(ROOT, index, 4)

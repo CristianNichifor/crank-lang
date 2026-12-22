@@ -5,6 +5,14 @@ Start with the [README](../README.md), the [language specification](../SPEC.md) 
 The [snapshot table](../README.md#which-checkout-has-what) identifies features
 by revision. Use the reference for the checkout you build.
 
+## Work outside the checkout
+
+1. [Install the toolchain](guides/local-install.md) and [create a project](reference/project-creation.md).
+2. [Run the project](reference/project-entry.md) or name a file.
+3. Add a [local collection](guides/local-dependencies.md) or [pinned Git source](guides/git-dependencies.md).
+4. [Exercise offline builds and permission checks](../applications/package_client/README.md).
+5. [Check, test and build several projects](reference/workspace.md) with separate permissions.
+
 ## Start with a working program
 
 | Task | Source | Contract |
@@ -16,6 +24,8 @@ by revision. Use the reference for the checkout you build.
 | Process JSON Lines in chunks | [Sensor input](../examples/json-lines-stream.crk) | [Reader limits](reference/json-children.md#reading-json-lines-in-bounded-space) |
 | Report a bad decimal field | [Port validator](../examples/error-context.crk) | [Error details](reference/error-context.md) |
 | Share a counter across workers | [Atomic operations](../tools/checks/wasm_thread_probe/spawn_atomic.crk) | [Clang and Direct Wasm workers](reference/wasm-workers.md) |
+| Replay a simulation | [Round-robin scheduler](../applications/simulation/README.md) | [Deque storage](reference/deque.md) and [bitsets](reference/bitset.md) |
+| Count CSV records by key | [CSV counts](../applications/csv_counts/README.md) | [Streaming CSV](reference/csv.md) |
 | Process files concurrently | [File pipeline](../applications/file_pipeline/README.md) | [Guarded reads](design/threads-and-task-io.md#t3a-guarded-read-pairs) and [deadlines](design/threads-and-task-io.md#file-read-deadlines) |
 | Echo a host-granted stream | [Typed connection](../tests/fixtures/stream-net.crk) | [TCP host and grants](../tools/connected_stream/README.md) |
 | Compare vector lanes | [Float operations](../tests/pass/simd-float.crk) | [Float vectors](reference/simd-float.md), [integer vectors](reference/simd-int.md) and [masks](reference/simd-mask.md) |
@@ -26,6 +36,16 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 
 - [Explicit allocator authority](reference/allocator-authority.md)
 - [Quick reference for coding agents](reference/agent-quick-reference.md)
+- [Ordered maps](reference/ordered-map.md)
+- [Sorted ranges and partition points](reference/search.md)
+- [Translating typed errors](reference/error-translation.md)
+- [Namespace import fixes](reference/auto-imports.md)
+- [Missing match arms](reference/match-actions.md)
+- [Double-ended queues](reference/deque.md)
+- [Priority queues](reference/priority-queue.md)
+- [Fixed-capacity bitsets](reference/bitset.md)
+- [Streaming CSV](reference/csv.md)
+- [Binary integer fields](reference/binary.md)
 - [Arena collections](reference/arena-collections.md)
 - [Hosted arenas](reference/arenas.md)
 - [Scoped borrowed access](reference/borrowed-access-contract.md)
