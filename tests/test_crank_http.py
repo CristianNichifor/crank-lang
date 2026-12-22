@@ -1,4 +1,4 @@
-"""A native Crank guest serves complete HTTP conversations over loopback."""
+"""Exercise a persistent connection on each engine and native listener handoff."""
 from contextlib import contextmanager
 import json
 import os
@@ -44,7 +44,6 @@ def session():
                     guest.terminate()
 
 
-@unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
 class Loopback(unittest.TestCase):
     def reply(self, stream, status, expected, close=False):
         self.assertTrue(stream.readline().startswith(f"HTTP/1.1 {status} ".encode()))
@@ -56,6 +55,32 @@ class Loopback(unittest.TestCase):
         self.assertEqual(stream.readline(), b"\r\n")
         self.assertEqual(json.loads(stream.read(int(length.split(b":")[1]))), expected)
 
+    def test_connected_session_on_each_engine(self):
+        for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+            with self.subTest(backend=backend), socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen(1)
+                listener.settimeout(45)
+                endpoint = "%s:%s" % listener.getsockname()
+                command = [sys.executable, ROOT / "crank-stream", HERE / "main.crk",
+                           "--network", "--backend", backend, "--timeout", "45",
+                           "--connect", endpoint, "--peer", endpoint]
+                with subprocess.Popen(command) as guest:
+                    try:
+                        with listener.accept()[0] as peer, peer.makefile("rb") as stream:
+                            peer.settimeout(45)
+                            peer.sendall(post(b"[2147483647,1]") + post(b"[1,]")
+                                         + HEALTH[:-2] + b"Connection: close\r\n\r\n")
+                            self.reply(stream, 200, {"sum": 2147483648})
+                            self.reply(stream, 400, {"error": "expected i32 array"})
+                            self.reply(stream, 200, {"status": "ok"}, close=True)
+                            self.assertEqual(stream.read(1), b"")
+                        self.assertEqual(guest.wait(10), 0)
+                    finally:
+                        if guest.poll() is None:
+                            guest.terminate()
+
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
     def test_fragment_pipeline_and_close(self):
         with session() as (peer, stream):
             peer.sendall(HEALTH)
@@ -72,11 +97,13 @@ class Loopback(unittest.TestCase):
             self.reply(stream, 404, {"error": "not found"})
             self.reply(stream, 200, {"status": "ok"}, close=True)
 
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
     def test_oversized_header_closes_before_next_request(self):
         with session() as (peer, stream):
             peer.sendall(HEALTH[:-2] + b"X: " + b"a" * 4096 + b"\r\n\r\n" + HEALTH)
             self.reply(stream, 400, {"error": "invalid request"}, close=True)
 
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
     def test_clean_eof(self):
         with session() as (peer, stream):
             peer.sendall(HEALTH)
