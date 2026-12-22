@@ -124,7 +124,6 @@ PLATFORM_GAPS = {
         # backslash paths
         "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
         # Linux-only os calls
-        "tests/test_library_trap_reports.py": WINDOWS_POSIX + "; also the native build, 8.3 short temp path",
         "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
     "darwin": {
