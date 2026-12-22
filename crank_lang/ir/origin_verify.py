@@ -1,7 +1,7 @@
 """A read-only lower bound on local storage origins and outstanding task loans.
 
 This replay checks independently derivable roots at lifetime boundaries.
-The producer handles disjoint places.
+The separate place verifier checks simultaneous subslice loans.
 """
 from collections import defaultdict, deque
 from copy import deepcopy

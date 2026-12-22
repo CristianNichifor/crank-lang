@@ -385,9 +385,20 @@ both emitters check return paths against stable slice arguments. The
 [Direct Wasm guard audit](../../tests/test_direct_guard_audit.py) also tracks
 which branch, earlier checked access or length binding supports a fact.
 [Guarded borrowing](../reference/stored-views.md) can combine direct
-immutable copies and ordered comparisons. Remaining work includes projected
-receivers and alias chains, independent validation of disjoint places, and
-provenance for arithmetic and loop rewrites beyond these checks.
+immutable copies and ordered comparisons.
+
+| Additional replay under `--verify-ir` | Evidence used | Boundary |
+| --- | --- | --- |
+| [Borrowed receivers](../../tests/test_indirect_verify.py) | For directly bound reference results, follow fields, indexed storage, immutable descriptors and stable parameters to the backing binding. Check typed successes too. | A stored descriptor or redirected mutable descriptor may require a different root. |
+| [Reborrows](../../tests/test_origin_verify.py) | Track both the immediate alias and original storage across field loans, shared references and derived slices. Check that cleanup preserves live lenders. | A mutable descriptor with unknown current backing supplies no new evidence. |
+| [Disjoint subslices](../../tests/test_place_verify.py) | Reconstruct affine endpoints from binding identities, immutable copies, lengths and branch conditions for call arguments and record fields sharing the same base and field path. | Different descriptors, dynamically indexed bases and arbitrary non-slice places need separate reasoning. |
+| [Integer arithmetic](../../tests/test_arithmetic_audit.py) | Check no-trap operator, shift and divisor decisions in C and Direct Wasm. Direct Wasm also replays exact addition, subtraction and multiplication from immutable bindings and guards. | Accumulator rewrites and call-count proofs are separate optimizations. |
+| [Loop induction](../../tests/test_loop_verify.py) | Check a lowered range's initializer, strict limit, index identity, writes and final unit step. At emission, recheck unchecked increments against live bounds. | These checks rely on the provenance of the live bounds. They do not reconstruct every loop rewrite. |
+
+The [artifact regression](../../tests/test_ir_verify.py) compares both fresh
+and previously lowered programs with ordinary generation. In each case
+the verifier must preserve valid output and report corrupt evidence before
+publication.
 
 [Lowering](../../crank_lang/ir/ir.py) invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Mandatory checks

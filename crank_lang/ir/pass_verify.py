@@ -124,12 +124,12 @@ def structural(ir, stage):
         reason = error.diagnostic.message.removeprefix("Compiler IR invariant: ")
         failure(stage, name, error.node, reason)
     if enabled() and ir.binding_info:
+        from crank_lang.ir import loop_verify
         from crank_lang.ir.origin_verify import OriginEvidence
         from crank_lang.ir.place_verify import verify_places
 
         verify_places(ir, stage)
         OriginEvidence(ir, stage, verify_drops=True)
-        from crank_lang.ir import loop_verify
         for fn in ir.functions.values():
             loop_verify.ranges(fn, stage)
 

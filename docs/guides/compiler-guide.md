@@ -294,8 +294,15 @@ Direct Wasm also checks instruction references and control nesting after
 inlining and each instruction rewrite, then checks final references and
 statement offsets. The mandatory structural and source safety checks
 continue to run in every build. Cleanup verification uses the owner's
-state at emission. Implicit consumption, full loan and origin replay,
-and verification of optimized machine cleanup code remain open.
+state at emission.
+
+The verifier also follows projected receivers and stable reborrows,
+reconstructs the separation of simultaneous subslices on a common path,
+and checks range induction and selected integer check omissions. See the
+[verification table](../design/full-language-spec.md#ir-semantics-and-verification)
+for examples and limits. Full origin replay across mutable redirects,
+separation across distinct descriptors and verification of optimized
+machine cleanup code remain open.
 
 ### Debug a native program
 
