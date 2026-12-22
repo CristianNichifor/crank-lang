@@ -6,7 +6,7 @@ from crank_lang.frontend.frontend import compile_source
 from crank_lang.ir import enum_lowering
 from crank_lang.ir.ir import lower
 from crank_lang.ir.ir_verify import IRInvariantError
-from crank_lang.ir.pass_verify import verification
+from crank_lang.ir.pass_verify import nodes, verification
 
 
 class MatchVerificationTests(unittest.TestCase):
@@ -50,6 +50,32 @@ class MatchVerificationTests(unittest.TestCase):
         """)
         self.check(source=self.source.replace("match e", "match borrow e"))
         self.check(source=self.source.replace("E.Right(y) { return y }", "_ { return 0 }"))
+
+    def test_only_consuming_affine_nested_matches_move(self):
+        for ty, mode, action in [("i32", "", "name"), ("Buffer(u8)", "borrow ", "name"),
+                                 ("Buffer(u8)", "move ", "move")]:
+            with self.subTest(payload=ty, mode=mode):
+                source = f"""
+                    enum Leaf(comptime T: Type) {{ Value(T), Empty }}
+                    enum Page {{ Entry(Leaf({ty})) }}
+                    fn choose(p: Page) {{
+                        match {mode}p {{
+                            Page.Entry(Leaf.Value(_)) {{}}
+                            Page.Entry(Leaf.Empty) {{}}
+                        }}
+                    }}
+                """
+                _, _, checker, diagnostics = compile_source(source)
+                self.assertEqual(diagnostics, [])
+                with verification("direct-wasm"):
+                    ir = lower(checker)
+                _, inner = [n for n in nodes(ir.functions["choose"].children)
+                                if n.attrs.get("match_scrutinee")]
+                value = inner.children[0]
+                self.assertEqual(value.kind, "prefix" if action == "move" else "name")
+                if action == "move":
+                    self.assertEqual(value.value, "move")
+                self.assertEqual(bool(inner.attrs.get("borrow_alias")), mode == "borrow ")
 
     def test_forged_evidence(self):
         def duplicate(body, test, first, last):

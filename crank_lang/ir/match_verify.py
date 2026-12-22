@@ -4,6 +4,7 @@ from collections import Counter
 from crank_lang.frontend.frontend import BOOL, VOID
 from crank_lang.frontend.error_handlers import CAUGHT
 from crank_lang.ir.pass_verify import failure, nodes
+from crank_lang.semantics.ownership import affine
 
 
 def _fail(name, node, reason):
@@ -59,6 +60,15 @@ def _order(body):
     return order, hidden
 
 
+def _selector(value):
+    """Only a hidden nested payload can acquire a move during lowering."""
+    if value.kind == "prefix" and value.value == "move" and len(value.children) == 1:
+        source = value.children[0]
+        if source.kind == "name" and source.value.startswith("@nested_"):
+            return source
+    return value
+
+
 def _check_order(name, binding, body, plan, rest):
     order, hidden = plan
     if rest and not order and len(body) == 1:
@@ -82,7 +92,7 @@ def _check_order(name, binding, body, plan, rest):
                     _fail(name, use, "catch fallback lost its error binding")
             continue
         block = node and node.attrs.get("body")
-        selector = (block[0].children[0] if block and block[0].attrs.get("match_scrutinee")
+        selector = (_selector(block[0].children[0]) if block and block[0].attrs.get("match_scrutinee")
                     and block[0].children else node)
         if selector is not original:
             _fail(name, binding, "changed arm statements or exit order")
@@ -168,10 +178,15 @@ class MatchEvidence:
                         or node.children[0].value is not True or binding.kind != "bind"
                         or len(binding.children) != 1 or binding.attrs.get("mutable")):
                     _fail(name, node, "invalid scrutinee scope")
-                plan = self.plans.pop((name, id(binding.children[0])), None)
+                value = binding.children[0]
+                source = _selector(value)
+                plan = self.plans.pop((name, id(source)), None)
                 if plan is None:
                     _fail(name, binding, "unexpected or repeated scrutinee")
-                _, ty, borrowed, wildcard, arms, fallback = plan
+                match, ty, borrowed, wildcard, arms, fallback = plan
+                transfer = bool(match.attrs.get("pattern_path")) and not borrowed and affine(ty, ir.records)
+                if (value is not source) != transfer or value.attrs.get("resolved") != ty:
+                    _fail(name, binding, "incorrect nested payload transfer")
                 if binding.attrs.get("resolved") != ty or bool(binding.attrs.get("borrow_alias")) != borrowed:
                     _fail(name, binding, "scrutinee type or borrow mode changed")
                 chain = body[1:]

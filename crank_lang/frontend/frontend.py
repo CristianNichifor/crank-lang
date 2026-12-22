@@ -2353,10 +2353,8 @@ class Parser:
             key = (arm.attrs.get("enum_type", arm.attrs["enum"]), arm.value)
             if key not in inner_matches:
                 payload = f"@nested_{arm.token.start}"
-                # The outer arm took this hidden payload. Transfer it once
-                # to the next consuming match, or keep the alias borrowed.
+                # Ownership of a generic payload is known after specialization.
                 value = Node("name", arm.token, payload)
-                if not borrowed: value = Node("prefix", arm.token, "move", [value])
                 inner = Node("match", arm.token, children=[value], attrs={"arms": []})
                 inner.attrs["pattern_path"] = (*path, arm.value)
                 # The copied wildcard serves the outer arms too, so it may cover no inner variant.
