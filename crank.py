@@ -734,6 +734,12 @@ def run_command(folders):
     s.add_argument("--list", action="store_true", help="Print the rules and exit")
     s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
     s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
+    for command, summary in (("new", "Create a project in a new directory"),
+                             ("init", "Initialize an existing directory without replacing files")):
+        s = sub.add_parser(command, help=summary, description=summary, formatter_class=DeferredColorHelpFormatter)
+        s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
+                       help="Project directory" + (" (default: current directory)" if command == "init" else ""))
+        s.add_argument("--name", help="Package name (default: directory name)")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
     s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
@@ -825,6 +831,11 @@ def run_command(folders):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command in ("new", "init"):
+            from crank_lang.tooling.project_init import create_project
+            create_project(args.path, args.name, new=args.command == "new")
+            print(f"Created crank.toml and main.crk in {args.path}")
+            return 0
         if args.command == "run-wasi-filter":
             from crank_lang.tooling.wasm_held_streams import run_filter
             return run_filter(args, filter_parser)
