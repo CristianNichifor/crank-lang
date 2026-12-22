@@ -499,8 +499,15 @@ def run_command(folders):
     # An explicit prog skips formatting the parent usage (it has no positionals).
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
-    project_commands = {"check", "run", "test", "build", "doc"}
+    project_commands = {"check", "run", "test", "build", "doc", "snapshot"}
     entry_help = "Source file (default main.crk beside the nearest crank.toml)"
+    s = sub.add_parser("snapshot", help="Compare program stdout with a named snapshot", allow_abbrev=False,
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("name", help="Snapshot name under snapshots/ beside the source")
+    s.add_argument("file", nargs="?", help=entry_help + ". Pass program arguments after --")
+    s.add_argument("--update", action="store_true", help="Record successful stdout instead of comparing it")
+    s.add_argument("--backend", choices=["interpreter", "native", "wasm", "direct-wasm"], default="interpreter")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
         if command in project_commands:
@@ -840,7 +847,7 @@ def run_command(folders):
         words[0] = "explain"
     elif words and words[0].startswith("--explain="):
         words[:1] = ["explain", words[0].partition("=")[2]]
-    if words[:1] == ["run"] and "--" in words:
+    if words[:1] in (["run"], ["snapshot"]) and "--" in words:
         program_args = words[words.index("--") + 1:]
         words = words[:words.index("--")]
     args = p.parse_args(words)
@@ -888,6 +895,9 @@ def run_command(folders):
                     result.update(output=[], issues=[], warnings=[])
                 print(json.dumps(result))
                 return 1
+        if args.command == "snapshot":
+            from crank_lang.tooling.snapshot import snapshot
+            return snapshot(args, program_args)
         if args.command == "run-wasi-filter":
             from crank_lang.tooling.wasm_held_streams import run_filter
             return run_filter(args, filter_parser)
