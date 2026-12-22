@@ -81,3 +81,30 @@ fn main() {}
         right.children[1].value = 2
         with verification("native"):
             structural(ir, "reuse")
+
+    def test_exclusive_argument_cannot_overlap_a_whole_record_or_sibling(self):
+        with TemporaryDirectory() as folder, verification("native"):
+            source = Path(folder) / "main.crk"
+            source.write_text("""type Pair { left: i32, right: i32 }
+fn update(a: mut i32, b: mut i32) {}
+fn observe(a: mut i32, b: ref Pair) {}
+fn send(pair: mut Pair, other: ref Pair) {
+    update(mut pair.left, mut pair.right)
+    observe(mut pair.left, ref other)
+}
+fn main() {}
+""")
+            ir = checked(source)
+        for callee in ("update", "observe"):
+            with self.subTest(callee=callee), verification("native"):
+                altered = deepcopy(ir)
+                call = next(n for n in nodes(altered.functions["send"].children)
+                            if n.kind == "call" and n.children[0].value == callee)
+                first = call.children[1].children[0]
+                if callee == "update":
+                    call.children[2].children[0] = deepcopy(first)
+                else:
+                    # Preserve the lowered dereference of the shared argument.
+                    call.children[2].children[0].children[0] = deepcopy(first.children[0])
+                with self.assertRaisesRegex(IRInvariantError, "exclusive call argument overlaps"):
+                    structural(altered, "reuse")

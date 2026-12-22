@@ -1,4 +1,4 @@
-"""Re-derive separation of concurrent argument and record-field slice loans.
+"""Re-derive separation of concurrent argument loans and record-field slices.
 
 Use concrete binding identities, never frontend span / apart annotations.
 A checked expression is interpreted over mathematical integers: if evaluating
@@ -116,6 +116,33 @@ def _ordered(end, start, edges, ranges):
     return minimum + sum(k * ranges[s][k < 0] for s, k in delta.items()) >= 0
 
 
+def _check_arguments(ir, stage, name, call):
+    """Exclusive loans cannot share a place or a prefix of its field path."""
+    callee, args = ir.call_parts(call)
+    target = ir.functions.get(callee)
+    if target is None:
+        return
+    seen = []
+    for arg, param in zip(args, target.attrs["params"]):
+        mutable = param.attrs.get("mutable")
+        if not (mutable or param.attrs.get("readonly")):
+            continue
+        place = arg.children[0] if arg.kind == "deref" else arg
+        if place.kind == "prefix" and place.value in ("ref", "mut"):
+            place = place.children[0]
+        part = place.kind == "slice"
+        path = _place(place.children[0] if part else place)
+        if path is None:
+            continue
+        root, fields = path
+        for other, prior, exclusive, sliced in seen:
+            if other != root or not (exclusive or mutable) or (part and sliced):
+                continue  # Two slices need the endpoint analysis below.
+            if all(a == b for a, b in zip(fields, prior)):
+                failure(stage, name, arg, "exclusive call argument overlaps another loan")
+        seen.append((root, fields, mutable, part))
+
+
 def verify_places(ir, stage):
     for name, fn in ir.functions.items():
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
@@ -146,6 +173,7 @@ def verify_places(ir, stage):
             if node.kind in ("call", "record"):
                 loans = []
                 if node.kind == "call":
+                    _check_arguments(ir, stage, name, node)
                     for arg in node.children[1:]:
                         mutable = arg.kind == "prefix" and arg.value == "mut"
                         value = arg.children[0] if mutable else arg
