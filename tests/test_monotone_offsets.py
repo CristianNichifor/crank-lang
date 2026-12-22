@@ -113,6 +113,33 @@ class MonotoneOffsetAnalysisTests(unittest.TestCase):
         found = {name: len(monotone_offsets(fn)) for name, fn in ir.functions.items()}
         self.assertEqual(found, {name: PROVEN.get(name, 0) for name in found})
 
+    def test_verify_replays_counter_history_before_omitting_subtraction(self):
+        from crank_lang.backends.c import backend
+        from crank_lang.backends.direct_wasm import direct_wasm
+        from crank_lang.ir.ir_verify import IRInvariantError
+        from crank_lang.ir.pass_verify import nodes, verification
+
+        for module, emitter, producer in (
+                (backend, backend.CBackend, "monotone_offsets"),
+                (direct_wasm, direct_wasm.DirectWasmBackend, "module_monotone_offsets")):
+            expected = emitter(lowered()).generate()
+            with verification(module.__name__):
+                self.assertEqual(expected, emitter(lowered()).generate())
+                for name in ("reset", "backward", "lent", "signed", "reversed"):
+                    with self.subTest(target=module.__name__, function=name):
+                        ir = lowered()
+
+                        def forge(subject):
+                            fn = subject.get(name) if isinstance(subject, dict) else subject
+                            if fn is None or fn.value != name:
+                                return set()
+                            statement = next(n for n in nodes(fn.children) if n.kind == "return")
+                            return {id(statement.children[0])}
+
+                        with mock.patch.object(module, producer, forge):
+                            with self.assertRaisesRegex(IRInvariantError, "monotone offset.*" + name):
+                                emitter(ir).generate()
+
     def test_a_mutable_base_proves_nothing(self):
         ir = lowered(SOURCE.replace('    let start = from\n', '    mut start = from\n'))
         self.assertFalse(monotone_offsets(ir.functions['scan']))

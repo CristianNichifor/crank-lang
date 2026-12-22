@@ -117,7 +117,9 @@ class ConfigNativeAnchorTests(unittest.TestCase):
                 emitter = profile_config_native.CBackend(profile_config_native.checked(profile_config_native.PROGRAM))
                 emitter.watch_stack = watch
                 source, _ = emitter.generate()
-                startup = ("UNI_WATCH_MAIN(0); " if watch else "") + "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
+                startup = ("UNI_WATCH_MAIN(0); " if watch else "")
+                startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
+                startup += "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
                 variants = profile_config_native.derive_sources(emitter, source)
                 for mode in ('counters', 'phases'):
                     wrapper = "int main(void) { " + startup + "int status = uni_run(); config_profile_report(); return status; }"

@@ -9,6 +9,8 @@ from crank_lang.frontend.frontend import Node
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
 from crank_lang.ir.ir_verify import IRInvariantError
+from crank_lang.ir.origin_verify import DescriptorDefinitions
+from crank_lang.ir.indirect_verify import _receiver_roots
 from crank_lang.ir.pass_verify import nodes, structural, verification
 from crank_lang.semantics import origins
 
@@ -58,6 +60,37 @@ fn escape(first: mut []u8, second: mut []u8, third: mut []u8, turns: usize) -> W
         first = third
     }
     return Writer { data: first }
+}
+
+fn redirects(first: mut []u8, second: mut []u8, third: mut []u8, turns: usize, flag: bool) {
+    let original = first[0..]
+    print(original[0])
+    if flag { first = second }
+    let branch = first[0..]
+    print(branch[0])
+    for i in 0..turns {
+        first = second
+        second = third
+        continue
+    }
+    let joined = first[0..]
+    print(joined[0])
+    first = third
+    let final = first[0..]
+    print(final[0])
+    mut again = true
+    while count(first) > 0 and again {
+        again = false
+        first = second
+    }
+}
+
+fn local_redirect(data: mut []u8, flag: bool) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut owner = try buffer.fill(mut heap, 5, 7 as u8)
+    if flag { data = view(owner) }
+    let derived = data[0..]
+    print(derived[0])
 }
 
 fn use_writer() {
@@ -111,6 +144,23 @@ fn pick(a: []u8, b: []u8, depth: i32) -> []u8 {
     return a[0..]
 }
 
+type Entry { bytes: Buffer(u8) }
+type Holder { item: Entry }
+
+fn reborrow() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut owner = Holder { item: Entry { bytes: try buffer.fill(mut heap, 4, 17 as u8) } }
+    if true {
+        let outer = mut owner
+        let middle = mut outer.item
+        let inner = mut middle.bytes
+        let shared = ref inner
+        let bytes = view(shared)
+        print(bytes[0])
+    }
+    owner.item.bytes[0] = 8
+}
+
 fn view_cleanup() -> mem.Error!void {
     mut heap = system_allocator()
     let owner = try buffer.fill(mut heap, 4, 17 as u8)
@@ -137,6 +187,7 @@ fn main(system: host.Host) -> Error!void {
     use_writer()
     try aggregate_cleanup()
     try returned_cleanup()
+    try reborrow()
     try view_cleanup()
     try task_cleanup(task.parallel(system))
 }
@@ -201,6 +252,46 @@ class OriginReplayTests(unittest.TestCase):
 
         self.check_forgery(corrupt, "redirect of 'first' omits backing storage 'third'")
 
+    def test_nonreturning_redirects_snapshot_each_use(self):
+        with verification("native"):
+            ir = lower(self.checker)
+        fn = ir.functions["redirects"]
+        states = DescriptorDefinitions(fn)
+        a, b, c, *_ = [p.attrs["binding"] for p in fn.attrs["params"]]
+        condition = next(n for n in nodes(fn.children) if n.kind == "call" and n.children[0].value == "count")
+        self.assertEqual(_receiver_roots(ir, condition.children[1], {}, states), {b, c})
+        for name, roots in (("original", {a}), ("branch", {a, b}), ("joined", {a, b, c}), ("final", {c})):
+            with self.subTest(name=name):
+                node = let(fn, name)
+                self.assertEqual(_receiver_roots(ir, node.children[0], {}, states), roots)
+                self.assertEqual(ir.binding_info[node.attrs["binding"]]["origins"], roots)
+
+                def corrupt(ir):
+                    target = let(ir.functions["redirects"], name)
+                    ir.binding_info[target.attrs["binding"]]["origins"].remove(max(roots))
+
+                self.check_forgery(corrupt, f"binding '{name}' origin omits backing storage")
+
+    def test_redirect_must_retain_local_storage(self):
+        def corrupt(ir):
+            fn = ir.functions["local_redirect"]
+            data = fn.attrs["params"][0].attrs["binding"]
+            ir.binding_info[data]["origins"].remove(let(fn, "owner").attrs["binding"])
+
+        self.check_forgery(corrupt, "redirect of 'data' omits backing storage 'owner'")
+
+    def test_reused_ir_retains_redirected_storage_across_binding(self):
+        for offset in (0, 1):
+            with self.subTest(offset=offset):
+                ir = lower(self.checker)
+                fn = ir.functions["local_redirect"]
+                owner = let(fn, "owner").attrs["binding"]
+                drop = next(n for n in nodes(fn.children) if n.kind == "drop" and n.attrs["binding"] == owner)
+                fn.children.insert(fn.children.index(let(fn, "derived")) + offset, deepcopy(drop))
+                with verification("native"), self.assertRaisesRegex(
+                        IRInvariantError, "cleanup would destroy live backing storage 'owner'"):
+                    structural(ir, "C backend reused IR")
+
     def test_nested_results_retain_only_the_actual_view(self):
         with verification("native"):
             ir = lower(self.checker)
@@ -255,6 +346,29 @@ class OriginReplayTests(unittest.TestCase):
         fn.children.insert(fn.children.index(let(fn, "bytes")) + 1, deepcopy(drop))
         with verification("direct-wasm"):
             with self.assertRaisesRegex(IRInvariantError, r"cleanup would destroy live backing storage 'owner'"):
+                structural(ir, "Direct Wasm reused IR")
+
+    def test_reborrow_keeps_both_the_parent_and_ultimate_owner(self):
+        for name, missing in (("inner", "middle"), ("inner", "owner"), ("middle", "owner"),
+                              ("shared", "owner"), ("bytes", "owner")):
+            with self.subTest(name=name, missing=missing):
+                def corrupt(ir):
+                    fn = ir.functions["reborrow"]
+                    binding = let(fn, name).attrs["binding"]
+                    ir.binding_info[binding]["origins"].remove(let(fn, missing).attrs["binding"])
+
+                self.check_forgery(corrupt, f"binding '{name}' origin omits backing storage '{missing}'")
+
+    def test_reused_ir_retains_reborrowed_storage_through_the_last_view_use(self):
+        with verification("native"):
+            ir = lower(self.checker)
+        fn = ir.functions["reborrow"]
+        owner = let(fn, "owner").attrs["binding"]
+        drop = next(node for node in nodes(fn.children) if node.kind == "drop" and node.attrs["binding"] == owner)
+        body = next(node for node in fn.children if node.kind == "if").attrs["body"]
+        body.insert(body.index(let(fn, "bytes")) + 1, deepcopy(drop))
+        with verification("direct-wasm"):
+            with self.assertRaisesRegex(IRInvariantError, "cleanup would destroy live backing storage 'owner'"):
                 structural(ir, "Direct Wasm reused IR")
 
     def test_wrong_live_view_origin_cannot_license_cleanup(self):

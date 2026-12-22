@@ -1,6 +1,8 @@
 """Check code generation budgets in explicitly selected Crank test fixtures.
 
 Use // codegen: native function=NAME bounds==0 for retained bounds checks.
+Use // codegen: native function=main allocs==0 to execute a trusted fixture
+with the native allocation profiler. system_allocs and arena_allocs select one domain.
 Direct Wasm accepts locals and body_bytes, for example
 // codegen: direct-wasm function=NAME body_bytes<=95.
 Body size includes local declarations, instructions and the final end opcode.
@@ -12,6 +14,8 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
+import tempfile
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
@@ -21,9 +25,9 @@ from crank_lang.frontend.modules import compile_path
 from tools.profiling.wasm_instruction_profile import Reader, _imports, sections
 
 
-# These counts use compiler output directly and require no LLVM or assembler.
+ALLOCATION_METRICS = ("allocs", "system_allocs", "arena_allocs")
 PROFILE = "hosted"
-BACKENDS = {"native": ("native", ("bounds",)), "direct-wasm": ("wasm", ("locals", "body_bytes"))}
+BACKENDS = {"native": ("native", ("bounds", *ALLOCATION_METRICS)), "direct-wasm": ("wasm", ("locals", "body_bytes"))}
 DIRECTIVE = re.compile(r"\s*//\s*codegen\b")
 BUDGET = re.compile(r"\s*//\s*codegen:[ \t]+([a-z-]+)[ \t]+function=([A-Za-z_][A-Za-z_0-9]*)"
                     r"[ \t]+([a-z_]+)(==|<=)([0-9]+)[ \t]*")
@@ -57,6 +61,8 @@ def parse_budgets(source):
             raise BudgetError(f"line {line}: unknown backend {backend}")
         if metric not in BACKENDS[backend][1]:
             raise BudgetError(f"line {line}: unsupported metric {metric} for {backend}")
+        if metric in ALLOCATION_METRICS and function != "main":
+            raise BudgetError(f"line {line}: allocation budgets require function=main")
         key = backend, function, metric
         if key in seen:
             raise BudgetError(f"line {line}: duplicate budget for {backend} {function} {metric}")
@@ -151,6 +157,18 @@ def declared_locals(binary):
     return {index: metrics["locals"] for index, metrics in wasm_body_metrics(binary).items()}
 
 
+def allocation_counts(fixture):
+    """Run a trusted main once with empty stdin, including all its callees."""
+    from crank_lang.tooling.alloc_profile import profile_native
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            report = profile_native(fixture, folder, timeout=30, require_success=True)
+    except subprocess.SubprocessError as error:
+        raise BudgetError(f"allocation workload failed: {error}") from error
+    return {"allocs": report["totals"]["allocations"],
+            **{name + "_allocs": row["allocations"] for name, row in report["domains"].items()}}
+
+
 def check_fixture(fixture):
     fixture = Path(fixture).resolve()
     budgets = parse_budgets(fixture.read_text(encoding="utf-8"))
@@ -169,6 +187,8 @@ def check_fixture(fixture):
             artifact, _ = emitter.generate()
             if backend == "native":
                 counts = {name: {"bounds": n} for name, n in emitter.counts.items()}
+                if any(budget.metric in ALLOCATION_METRICS for budget in selected):
+                    counts.setdefault("main", {}).update(allocation_counts(fixture))
             else:
                 slots = wasm_body_metrics(artifact)
                 counts = {name: slots[index] for name, index in emitter.functions.items() if index in slots}

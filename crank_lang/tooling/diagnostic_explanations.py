@@ -89,6 +89,10 @@ MEANINGS = {
     'E817': 'The repeated build produced different artifacts under --reproduce-check.',
     'R011': 'Stack overflow.',
     'W330': 'A binding with a Cleanup implementation is unused.',
+    'W378': 'The raw offset may leave the allocation.',
+    'E378': 'Strict unsafe checking requires a known raw offset.',
+    'W379': 'A raw slice argument may overlap a writable loan.',
+    'E379': 'Strict unsafe checking rejects possibly overlapping raw slice arguments.',
     'W370': 'An unsafe block contains no operation that requires it.',
 }
 
@@ -103,6 +107,10 @@ BASICS = 'agent-quick-reference.md'
 # A remedy is scoped to the situation it describes. A single code can be issued
 # by several checks, so callers should still read the diagnostic at the site.
 GUIDANCE = {
+    **{code: ('c-interop.md', 'Use a checked slice or an offset within a known fixed array. A one-past pointer must never be dereferenced.')
+       for code in ('W378', 'E378')},
+    **{code: ('c-interop.md', 'Use disjoint checked subslices of one view, or lend storage to one operation at a time.')
+       for code in ('W379', 'E379')},
     'E002': (BASICS, 'Read the expected token at the first error. Use braces for blocks and write a loop as for i in 0..n { ... }.'),
     'E103': (LOOPS, 'Compare the expected and actual types. For a range loop, give both endpoints the same integer type. Two untyped integer literals count in usize.'),
     'E106': (LOOPS, 'Place break or continue inside the body of the loop it controls.'),

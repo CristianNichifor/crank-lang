@@ -3293,6 +3293,9 @@ class MemoryEmitter(FunctionEmitter):
         # overflow (see bounds_facts.exact_step); nor can that of a range loop,
         # which runs only under i < end.
         self.exact_step = n if n.attrs.get("range_step") or exact_step(n, self.proven) else None
+        if self.exact_step is n and self.backend.audit_ir and not n.attrs.get("range_step"):
+            from crank_lang.ir import loop_verify
+            loop_verify.increment(self.fn.value, n, self.proven)
         entry = self.proven
         stepped = stepped_facts(n, self.proven, self.fact_blockers)
         if self.slice_fields and self.proven:

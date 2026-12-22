@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -48,6 +50,85 @@ class UnusedUnsafeTest(unittest.TestCase):
         source = ('import "base:atomic"\n\nfn main() {\n    let flag = atomic.cell(u32, 0)\n'
                   '    unsafe {\n        print(atomic.load(u32, flag, atomic.MemoryOrder.sequentially_consistent))\n    }\n}\n')
         self.assertEqual(warnings_of(source), ["W370"])
+
+
+OFFSET = '''import "base:ptr"
+fn load(i: usize) -> i32 {
+    let a = [2]i32 { 4, 5 }
+    unsafe {
+        let p = ptr.of(ref a)
+        let q = p
+        return ptr.read(ptr.offset(q, i))
+    }
+}
+fn main() { print(load(0)) }
+'''
+
+PAIR = '''import "base:c"
+extern "C" fn values() -> MutPtr(i32);
+fn join(a: mut []i32, b: []i32) {}
+fn main() {
+    unsafe {
+        let p = values()
+        let q = p
+        join(mut c.mut_slice_from(p, 4), c.slice_from(q, 3))
+    }
+}
+'''
+
+
+class UnsafeAdviceTests(unittest.TestCase):
+    def cli(self, source, command, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "main.crk"
+            path.write_text(source)
+            return subprocess.run([sys.executable, ROOT / "crank.py", command, path, *args],
+                                  cwd=directory, text=True, capture_output=True, timeout=30)
+
+    def test_dynamic_and_known_offsets(self):
+        for count, expected in (("i", ["W378"]), ("2", ["W378"]), ("0", []), ("1", [])):
+            with self.subTest(count=count):
+                self.assertEqual(warnings_of(OFFSET.replace("q, i", "q, " + count)), expected)
+        self.assertEqual(warnings_of(PAIR.replace("let q = p", "let q = c.offset(p, 2)")),
+                         ["W378", "W379"])
+
+    def test_raw_arguments(self):
+        self.assertEqual(warnings_of(PAIR), ["W379"])
+        self.assertEqual(warnings_of(PAIR.replace("q, 3", "q, 0")), [])
+        self.assertEqual(warnings_of(PAIR.replace("mut []", "[]").replace("mut c.mut_", "c.")), [])
+
+    def test_diagnostics_and_strict_errors(self):
+        for source, code in ((OFFSET, "378"), (PAIR, "379")):
+            advisory = self.cli(source, "check", "--target", "native", "--json")
+            self.assertEqual(advisory.returncode, 0, advisory.stdout)
+            self.assertIn("W" + code, json.loads(advisory.stdout)["warnings"][0])
+            strict = self.cli(source, "check", "--target", "native", "--strict-unsafe", "--json")
+            self.assertEqual(strict.returncode, 1, strict.stdout)
+            result = json.loads(strict.stdout)
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual(result["issues"][0]["code"], "E" + code)
+            self.assertTrue(result["issues"][0]["hint"])
+
+    def test_cached_check_honors_strict_mode(self):
+        for count, status in (("i", 1), ("1", 0)):
+            with self.subTest(count=count):
+                result = self.cli(OFFSET.replace("q, i", "q, " + count), "check",
+                                  "--cache", "on", "--strict-unsafe")
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual("E378" in result.stderr, bool(status))
+
+    def test_no_bypass_or_downgrade(self):
+        for command in ("check", "run", "build", "test"):
+            result = self.cli(OFFSET, command, "--strict-unsafe")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("error[E378]", result.stderr)
+        for args in ((), ("--strict-unsafe",)):
+            result = self.cli(PAIR.replace("q, 3", "p, 3"), "check", *args)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("error[E112]", result.stderr)
+        result = self.cli("fn main() { unsafe { print(1) } }", "check", "--strict-unsafe")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("warning[W370]", result.stderr)
 
 
 if __name__ == "__main__":
