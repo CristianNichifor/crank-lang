@@ -1,0 +1,62 @@
+import "core:property"
+import "core:random"
+
+fn permutation(trial: property.Case) -> bool {
+    mut rng = property.generator(trial)
+    mut values = [5]u8 { 0, 1, 2, 3, 4 }
+    random.shuffle(u8, mut rng, mut values)
+    mut seen = [5]bool { repeat false }
+    for value in values {
+        if value >= 5 or seen[value as usize] { return false }
+        seen[value as usize] = true
+    }
+    return true
+}
+
+fn main() {
+    match property.check(42, 32, permutation) {
+        property.Outcome.Passed(count) { assert_equal(count, 32) }
+        property.Outcome.Failed(_) { assert(false) }
+    }
+}
+
+fn misses_two(trial: property.Case) -> bool {
+    mut rng = property.generator(trial)
+    return random.below(mut rng, 6) != 2
+}
+
+test "the first counterexample replays without earlier draws" {
+    mut calls: usize = 0
+    match property.check(42, 64, fn [mut calls](trial) {
+            calls += 1
+            return misses_two(trial)
+    }) {
+        property.Outcome.Passed(_) { assert(false) }
+        property.Outcome.Failed(trial) {
+            assert_equal(trial.seed, 42)
+            assert_equal(trial.index, 5)
+            assert_equal(calls, trial.index + 1)
+            assert(!misses_two(trial))
+            assert(!misses_two(property.Case { seed: 42, index: trial.index }))
+            for earlier in 0..trial.index {
+                assert(misses_two(property.Case { seed: 42, index: earlier }))
+            }
+        }
+    }
+}
+
+test "zero trials call nothing" {
+    match property.check(0, 0, fn (_) { return false }) {
+        property.Outcome.Passed(n) { assert_equal(n, 0) }
+        property.Outcome.Failed(_) { assert(false) }
+    }
+}
+
+test "case seeds wrap and each generator restarts at the first draw" {
+    let trial = property.Case { seed: 18446744073709551615, index: 43 }
+    mut first = property.generator(trial)
+    mut again = property.generator(trial)
+    assert_equal(random.next_u64(mut first), 1546998764402558742)
+    assert_equal(random.next_u64(mut first), 6990951692964543102)
+    assert_equal(random.next_u64(mut again), 1546998764402558742)
+}

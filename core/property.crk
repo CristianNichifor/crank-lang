@@ -1,0 +1,23 @@
+module core.property
+
+import "core:random"
+
+/// The original run seed and the zero-based index of one trial.
+pub type Case { seed: u64, index: usize }
+
+/// Passed carries the number checked. Failed identifies the first counterexample.
+pub enum Outcome { Passed(usize), Failed(Case) }
+
+/// Start a fresh stream for a trial, independent of all preceding draws.
+pub fn generator(trial: Case) -> random.Random {
+    return random.from_seed(int.wrapping_add(trial.seed, trial.index as u64))
+}
+
+/// Visit at most limit trials in order. Return false from holds to stop.
+pub fn check(seed: u64, limit: usize, holds: ref fn(Case) -> bool) -> Outcome {
+    for index in 0..limit {
+        let trial = Case { seed, index }
+        if !holds(trial) { return Outcome.Failed(trial) }
+    }
+    return Outcome.Passed(limit)
+}
