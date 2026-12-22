@@ -596,6 +596,8 @@ class MemoryEmitter(FunctionEmitter):
         # Bindings no index fact may rest on (see address_taken_bindings).
         self.fact_blockers = address_taken_bindings(fn, backend.ir, persistent=True)
         self.slice_fields = {}
+        if self.backend.audit_ir:
+            self.checked_slice_fields = {}
         # (slice, index, k) triples with `index + k` known below the length,
         # and lets bound to `slice.len - index`.
         self.proven, self.pending_loop_facts, self.bound_aliases = set(), None, {}
@@ -672,6 +674,9 @@ class MemoryEmitter(FunctionEmitter):
                     self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
                     self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
                     self.slice_fields[p.attrs["binding"]] = (data, length)
+                    if self.backend.audit_ir:
+                        from . import index_audit
+                        index_audit.cache(self, p, local_get(i))
             elif (is_aggregate(ty) and ty.name != "slice" and not p.attrs["mutable"]
                     and not self.owns(ty) and p.attrs["binding"] not in self.address_taken):
                 # An immutable aggregate argument arrives as the address of a
@@ -705,6 +710,9 @@ class MemoryEmitter(FunctionEmitter):
                     self.setup += local_get(i) + memory_op("i32.load", offset=self.layout(ty).offset("data")) + local_set(data)
                     self.setup += local_get(i) + load(Ty("usize"), self.layout(ty).offset("len")) + local_set(length)
                     self.slice_fields[p.attrs["binding"]] = (data, length)
+                    if self.backend.audit_ir:
+                        from . import index_audit
+                        index_audit.cache(self, p, address)
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address
@@ -1573,6 +1581,9 @@ class MemoryEmitter(FunctionEmitter):
             source, index = n.children
             source_type = source.attrs["resolved"]
             fields = self.cached_slice(source)
+            if self.backend.audit_ir:
+                from . import index_audit
+                index_audit.descriptor(self, n, fields)
             if n.attrs.get("proof") == "slab-brand":
                 # A slab never reallocates. Clearing, moving or replacing it
                 # invalidates all its Ids (SPEC "Proven check elision"), so a
@@ -1590,33 +1601,53 @@ class MemoryEmitter(FunctionEmitter):
                 # An id is one u32 word: widening it to usize only to wrap it again is the identity.
                 scale = const(stride, "i32") + OP["i32.mul"] if stride != 1 else b""
                 return data + self.expr(index.children[0]) + scale + OP["i32.add"]
-            proven = self.proven_index(source, index) if fields is not None else None
-            if proven is not None:
-                return self.cached_element(fields, source_type, proven)
+            audit = self.backend.audit_ir
             if fields is not None:
-                code, idx = self.tee(self.index_value(index), Ty("i64"))
+                proven = index_audit.proven(self, source, index) if audit else self.proven_index(source, index)
+                if proven is not None:
+                    result = self.cached_element(fields, source_type, proven)
+                    if audit:
+                        index_audit.address(self, n, None, proven, result, fields)
+                    return result
+                raw = self.index_value(index)
+                code, idx = self.tee(raw, Ty("i64"))
                 code += trap_if(local_get(fields[1]) + OP["i64.ge_u"], self.index_trap(n))
+                if audit:
+                    index_audit.retained(self, n, raw, idx, code, fields=fields)
                 if id(n) in self.__dict__.get("sure_indexes", ()):
                     # The check passed and the statement cannot write the
                     # index, so later reads need no second check.
                     fact = (source.attrs["binding"], index.attrs["binding"], 0)
                     self.proven = self.proven | {fact}
                     self.learned.add(fact)
-                return code + self.cached_element(fields, source_type, local_get(idx))
-            proven = self.proven_array_index(index, source_type.size) if source_type.name == "array" else None
-            if proven is not None:
-                cached = self.element_addresses.get(self.element_key(source, index))
-                if cached is not None:
-                    return local_get(cached)
-                return self.element(self.base_place(source), source_type, proven)
+                result = self.cached_element(fields, source_type, local_get(idx))
+                if audit:
+                    index_audit.address(self, n, None, local_get(idx), result, fields)
+                return code + result
+            if source_type.name == "array":
+                proven = (index_audit.proven(self, source, index, source_type.size) if audit
+                          else self.proven_array_index(index, source_type.size))
+                if proven is not None:
+                    cached = self.element_addresses.get(self.element_key(source, index))
+                    if cached is not None:
+                        return local_get(cached)
+                    base = self.base_place(source)
+                    result = self.element(base, source_type, proven)
+                    if audit:
+                        index_audit.address(self, n, base, proven, result)
+                    return result
             code, base = self.reuse(self.base_place(source), source_type)
-            evaluated, idx = self.tee(self.index_value(index), Ty("i64"))
-            code += evaluated
+            raw = self.index_value(index)
+            evaluated, idx = self.tee(raw, Ty("i64"))
             length = self.length(local_get(base), source_type)
             # A length never reaches 2**63, so the unsigned comparison also
             # rejects every negative index. The teed index is its left operand.
-            code += trap_if(length + OP["i64.ge_u"], self.index_trap(n))
-            return code + self.element(local_get(base), source_type, local_get(idx))
+            evaluated += trap_if(length + OP["i64.ge_u"], self.index_trap(n))
+            result = self.element(local_get(base), source_type, local_get(idx))
+            if audit:
+                index_audit.retained(self, n, raw, idx, evaluated, base=local_get(base))
+                index_audit.address(self, n, local_get(base), local_get(idx), result)
+            return code + evaluated + result
         self.backend.fail(n, "expression has no addressable storage")
 
     def cached_slice(self, node):
@@ -3375,6 +3406,13 @@ class MemoryEmitter(FunctionEmitter):
             self.bound_aliases[n.attrs["binding"]] = alias
         return code
 
+    def verified_operand(self, index, operand, offset=0, *, source=None, size=None):
+        code = self.index_value(operand)
+        if self.backend.audit_ir:
+            from . import index_audit
+            index_audit.evidence(self, index, code, offset, source=source, size=size)
+        return code
+
     def proven_index(self, source, index):
         """The unchecked i64 index when a fact puts it below the length, else None."""
         if call_index_proven(source.attrs.get("binding"), index, self.result_below_parameters):
@@ -3382,7 +3420,7 @@ class MemoryEmitter(FunctionEmitter):
                 from crank_lang.ir import call_bounds_audit
                 call_bounds_audit.index(self.fn.value, self.backend.ir, source.attrs.get("binding"), index,
                                         target="direct-wasm")
-            return self.index_value(index)
+            return self.verified_operand(index, index, source=source)
         view = source.attrs.get("binding")
         if self.backend.no_trap:
             length = minimum_view_length(self.proven, view)
@@ -3390,7 +3428,7 @@ class MemoryEmitter(FunctionEmitter):
                 if self.backend.audit_ir:
                     bounds_audit.no_trap_index(self.fn.value, index, length, facts=self.proven, view=view,
                                                target="direct-wasm")
-                return self.index_value(index)
+                return self.verified_operand(index, index, source=source)
         parsed = view_index_proven(self.proven, view, index)
         if parsed is None:
             return None
@@ -3399,7 +3437,7 @@ class MemoryEmitter(FunctionEmitter):
         # `index + offset < len` holds, so the checked addition cannot overflow;
         # a negative offset comes with a floor that rules out the wrap.
         name, offset = parsed
-        code = self.index_value(name)
+        code = self.verified_operand(index, name, offset, source=source)
         if offset < 0:
             return code + const(-offset, "i64") + OP["i64.sub"]
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
@@ -3435,11 +3473,19 @@ class MemoryEmitter(FunctionEmitter):
             if (key is None or ty.name != "array" or key in self.element_addresses
                     or self.cached_slice(source) is not None):
                 continue
-            proven = self.proven_array_index(index, ty.size)
+            if self.backend.audit_ir:
+                from . import index_audit
+                proven = index_audit.proven(self, source, index, ty.size)
+            else:
+                proven = self.proven_array_index(index, ty.size)
             if proven is None:
                 continue
             local = self.local(ty)
-            code += self.element(self.base_place(source), ty, proven) + local_set(local)
+            base = self.base_place(source)
+            result = self.element(base, ty, proven)
+            if self.backend.audit_ir:
+                index_audit.address(self, item, base, proven, result)
+            code += result + local_set(local)
             self.element_addresses = {**self.element_addresses, key: local}
         return code
 
@@ -3457,22 +3503,22 @@ class MemoryEmitter(FunctionEmitter):
         if mask is not None and mask < size:
             if self.backend.audit_ir:
                 bounds_audit.mask(self.fn.value, index, size, mask, self.audited_bound_declarations)
-            return self.index_value(index)
+            return self.verified_operand(index, index, size=size)
         if self.backend.no_trap and proven_no_trap_index(index, size):
             if self.backend.audit_ir:
                 bounds_audit.no_trap_index(self.fn.value, index, size, target="direct-wasm")
-            return self.index_value(index)
+            return self.verified_operand(index, index, size=size)
         if not array_index_proven(self.proven, index, size, self.fact_blockers):
             return None
         if self.backend.audit_ir:
             bounds_audit.array(self.fn.value, index, size, self.proven, self.fact_blockers, target="direct-wasm")
         if index.kind == "literal":
-            return self.index_value(index)
+            return self.verified_operand(index, index, size=size)
         # `index + offset < size` holds, so the checked addition cannot overflow.
         if index.kind in {"name", "member", "cast"}:
-            return self.index_value(index)
+            return self.verified_operand(index, index, size=size)
         name, offset = index.children[0], index.children[1].value
-        code = self.index_value(name)
+        code = self.verified_operand(index, name, offset, size=size)
         return code + const(offset, "i64") + OP["i64.add"] if offset else code
 
     def statement_body(self, n):
