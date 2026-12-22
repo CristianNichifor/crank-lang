@@ -1,5 +1,5 @@
 """Read-only replay of function-value signatures and erased receiver loans."""
-from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, is_function_type
+from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, dyn_slice_argument, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
 from crank_lang.ir.origin_verify import returned_slices
@@ -23,6 +23,8 @@ def _signature(ir, stage, name, node, signature):
             continue
         if affine(part, ir.records):
             failure(stage, name, node, "indirect call would copy an owner")
+        if erased and not output and dyn_slice_argument(part) and not _borrowed_result(result):
+            continue
         if _borrowed_result(part):
             failure(stage, name, node, "indirect signature would transfer a loan")
         if erased and index == 0:

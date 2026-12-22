@@ -769,6 +769,12 @@ def fallible_view(ty):
     return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
 
 
+def dyn_slice_argument(ty):
+    """Only plain scalar slices may cross a generated slot as a typed descriptor."""
+    return (ty.name == "slice" and isinstance(ty.elem, Ty) and ty.elem.name in _PLAIN_SCALARS
+            and ty == Ty("slice", Ty(ty.elem.name)))
+
+
 def borrowed_type(ty):
     """The two ephemeral borrowed descriptor forms admitted by this slice."""
     return isinstance(ty, Ty) and (ty.name == "ref" or (
@@ -3009,7 +3015,8 @@ class Checker(ViewTypes):
                 # Source function values cannot name the erased environment type.
                 while result.name == "error":
                     result = result.elem
-            if (any(not self.function_value_part(p, scalar_only=generated) for p in ty.args)
+            if (any(not (generated and dyn_slice_argument(p))
+                    and not self.function_value_part(p, scalar_only=generated) for p in ty.args)
                     or not (result == VOID or self.function_value_part(result, nested=generated))):
                 self.fail("E711", f"Function type {ty} requires scalars or plain scalar-field records", node,
                           "Pass numbers, bool, or a copyable record with public fields of those types.")

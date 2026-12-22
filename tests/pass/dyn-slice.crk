@@ -1,0 +1,46 @@
+trait Scan {
+    fn first(self: ref Self, data: []u8) -> i32
+    fn at(self: ref Self, data: []i32, i: usize) -> i32
+}
+
+type Offset { bias: i32 }
+
+impl Scan for Offset {
+    fn first(self: ref Self, data: []u8) -> i32 { return self.bias + (data[0] as i32) }
+    fn at(self: ref Self, data: []i32, i: usize) -> i32 { return self.bias + data[i] }
+}
+
+fn probe(s: ref dyn Scan, a: []u8, b: []i32) -> i32 {
+    return Scan.first(s, a) + Scan.at(s, b, 1)
+}
+
+fn run() -> i32 {
+    let source = Offset { bias: 2 }
+    let bytes = view("a")
+    let values = [3]i32 { 4, 6, 8 }
+    let selected = values[1..3]
+    return probe(dyn(Scan, ref source), bytes, selected)
+}
+
+fn main() { print(run()) }
+
+test "dynamic methods receive typed byte and integer slices" {
+    assert_equal(run(), 109)
+}
+
+trait Add { fn accumulate(self: mut Self, data: []i32) }
+
+impl Add for Offset {
+    fn accumulate(self: mut Self, data: []i32) {
+        for value in data { self.bias += value }
+    }
+}
+
+test "borrowed slice and exclusive receiver retain separate storage" {
+    mut state = Offset { bias: 2 }
+    let raw = [3]i32 { 4, 6, 8 }
+    let data = raw[1..3]
+    let counter: mut dyn Add = dyn(Add, mut state)
+    Add.accumulate(mut counter, data)
+    assert_equal(state.bias, 16)
+}

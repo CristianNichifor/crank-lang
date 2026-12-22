@@ -44,8 +44,8 @@ def declare(checker, view, exclusive):
     slots = []
     for i, tag in enumerate(tags):
         method = checker.trait_dispatch[tag]
-        # Keep the indirect ABI scalar. The generated caller takes source values
-        # once, then projects their fields. Only the matching adapter rebuilds them.
+        # Flatten plain records once, keeping each scalar slice in its own
+        # typed descriptor. Only the matching adapter rebuilds records.
         words = [_ENV]
         for ty in _argument_types(checker, tag):
             words.extend(leaf for _, leaf in _leaves(checker, ty))

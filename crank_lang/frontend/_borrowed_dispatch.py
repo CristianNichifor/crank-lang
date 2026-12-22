@@ -1,7 +1,7 @@
 """Trait slot layouts for opt-in borrowed dispatch."""
 from dataclasses import dataclass, field
 
-from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS, borrowed_type, fallible_view
+from crank_lang.frontend.frontend import Fault, Ty, VOID, _PLAIN_SCALARS, borrowed_type, dyn_slice_argument, fallible_view
 from crank_lang.frontend.traits import _borrowed_view_methods, _shape, impl_for, impl_self_type, implements, implied
 
 
@@ -80,7 +80,8 @@ class _Layouts:
 
 
 def _view_width(checker, ty):
-    """Scalar words for a source view argument, or zero for an inadmissible shape."""
+    """Slot arguments consumed by a source value, or zero for an inadmissible shape."""
+    if dyn_slice_argument(ty): return 1
     # Id(T) and nominal host values can share a scalar representation.
     if ty.name in _PLAIN_SCALARS:
         return int(ty == Ty(ty.name))
@@ -149,8 +150,11 @@ def _validate_target(table, slot, *, allow_records=False, allow_borrowed_result=
         allowed = "scalar, plain record or void" if allow_records else "scalar or void"
         raise ValueError(f"borrowed dispatch requires a {allowed} payload without capabilities")
     for ty, mutable, readonly, comptime in params[1:]:
-        if mutable or readonly or comptime or (ty.name not in _PLAIN_SCALARS
-                                               and not (allow_records and _view_width(checker, ty))):
+        # Build-time selected calls may return a loan tied to the receiver.
+        # Keep that ABI single-lender even if the current slot returns scalars.
+        aggregate = allow_records and _view_width(checker, ty)
+        if allow_borrowed_result and dyn_slice_argument(ty): aggregate = False
+        if mutable or readonly or comptime or (ty.name not in _PLAIN_SCALARS and not aggregate):
             allowed = "scalar or plain record" if allow_records else "scalar"
             raise ValueError(f"borrowed dispatch requires by-value {allowed} arguments")
     return expected
