@@ -9,7 +9,8 @@ from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.ir.origin_verify import DescriptorDefinitions, returned_slices
+from crank_lang.ir.descriptor_results import sources as descriptor_sources
+from crank_lang.ir.origin_verify import DescriptorDefinitions
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -205,34 +206,25 @@ def _replay(value, descriptors, stable, states, seen, budget):
     if value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
         return _spans(value.children[0], descriptors, stable, states, seen, budget)
     if value.kind == "call":
-        alternatives = []
-        for argument, crops in returned_slices(ir, value):
-            spans = _spans(argument, descriptors, stable, states, seen, budget)
-            # Each .len refers to the previous view of this particular arm.
-            # Never interpret callee scalar bindings as caller variables.
-            for crop in crops:
-                base = _place(crop.children[0])
-                spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
-            alternatives.extend(spans)
-        return tuple(alternatives)
+        return _returned(value, (), descriptors, stable, states, seen, budget)
     if value.kind == "slice":
         base = _place(value.children[0])
         spans = _spans(value.children[0], descriptors, stable, states, seen, budget)
         return tuple(_subspan(value, stable, base, *span) for span in spans)
     base = _place(value)
     if base is None:
+        if value.kind == "member" and value.attrs["resolved"].name == "slice":
+            fields = []
+            while value.kind == "member":
+                fields.append(value.value)
+                value = value.children[0]
+            return _returned(value, tuple(reversed(fields)), descriptors, stable, states, seen, budget)
         return ()
     name = value
     while name.kind in {"index", "member"}:
         name = name.children[0]
     if base[1] and _INDEX not in base[1] and value.attrs["resolved"].name == "slice":
-        spans = []
-        for source, fields in definitions.projected(name, base[1]):
-            if fields:
-                spans.append(((source.attrs["binding"], fields), {}, {"len": 1}))
-            else:
-                spans.extend(_spans(source, descriptors, stable, states, seen, budget))
-        return tuple(spans)
+        return _returned(name, base[1], descriptors, stable, states, seen, budget)
     sources = definitions.reaching(name) if not base[1] else ()
     if sources:
         spans = []
@@ -249,6 +241,23 @@ def _replay(value, descriptors, stable, states, seen, budget):
         ty = value.attrs["resolved"]
         length = {None: ty.size} if ty.name == "array" and type(ty.size) is int else None
     return descriptors.get(base, ((base, {}, length),))
+
+
+def _returned(value, fields, descriptors, stable, states, seen, budget):
+    alternatives = []
+    for source, path, crops, widened in descriptor_sources(*states, value, fields):
+        if path:
+            spans = (((source.attrs["binding"], path), {}, {"len": 1}),)
+        else:
+            spans = _spans(source, descriptors, stable, states, seen, budget)
+        for crop in crops:
+            base = _place(crop.children[0])
+            spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
+        for root, start, end in spans:
+            if widened and not isinstance(root, _LoopRoot):
+                root = _LoopRoot(root)
+            alternatives.append((root, start, end))
+    return tuple(alternatives)
 
 
 def _subspan(value, stable, base, root, start, end):
