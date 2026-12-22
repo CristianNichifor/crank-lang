@@ -19,6 +19,8 @@ def project_entry(directory):
     config = nearest_config(Path(directory) / "main.crk")
     if config is None:
         raise ValueError(f"No crank.toml at or above {directory}. Pass a source file explicitly.")
+    # Expand Windows short directory names without following links in the entry.
+    config = config.parent.resolve() / config.name
     defaults, _ = _defaults(config)
     entry = config.parent / defaults.get("entry", "main.crk")
     if not entry.is_file() or entry.resolve() != entry or nearest_config(entry) != config:
