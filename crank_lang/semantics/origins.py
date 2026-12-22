@@ -1141,7 +1141,9 @@ class Origins:
                         if source.kind == "call":
                             for lender in source.children[1:]:
                                 if lender.attrs.get("dyn_forwarded"):
-                                    parent = lender.attrs["binding"]
+                                    parent = self.place_identity(lender)
+                                    if parent is None:
+                                        self.fail("E171", "An exclusive trait result needs a stable lender", lender)
                                     self.dyn_lenders[node.attrs["binding"]] = self.dyn_lenders.get(parent, set()) | {parent}
                     # A mut result pins its argument as a view record with a mut view field does.
                     if node.attrs.get("mut_result"):

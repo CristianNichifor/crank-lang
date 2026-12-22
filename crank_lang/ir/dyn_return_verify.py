@@ -60,10 +60,12 @@ def bound(ir, stage, name, call, args, identity):
         found = True
         arg = _lender_root(ir, stage, name, arg)
         lender = arg.attrs.get("binding")
-        if arg.kind != "name" or lender not in ir.binding_info:
+        if (arg.kind != "name" or lender not in ir.binding_info
+                or ir.binding_info[lender]["name"] != arg.value
+                or ir.binding_info[lender]["type"] != arg.attrs.get("resolved")):
             failure(stage, name, call, "returned trait view requires a named lender")
         roots = ir.binding_info[lender].get("origins", {lender})
-        if not roots.issubset(ir.binding_info[identity].get("origins", ())):
+        if not roots or not roots.issubset(ir.binding_info[identity].get("origins", ())):
             failure(stage, name, call, "returned trait view omits its lender origin")
     if not found:
         failure(stage, name, call, "returned trait view lacks a shared lender")
