@@ -89,9 +89,6 @@ PLATFORM_GAPS = {
         "tests/test_fix_permissions.py": WINDOWS_OTHER,
         "tests/test_host_capabilities.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_memory_limit.py::MemoryLimitDifferential::test_at_below_above_on_every_backend": WINDOWS_OTHER,
-        "tests/test_memory_limit.py::MemoryLimitDifferential::test_read_stdin_charges_alike_on_every_backend":
-            WINDOWS_OTHER,
         "tests/test_permissions.py": WINDOWS_OTHER + "; also the native build, Linux-only os calls",
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
