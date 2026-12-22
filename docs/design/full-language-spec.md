@@ -456,7 +456,15 @@ parameters. A directive such as `// codegen: direct-wasm function=clamped body_b
 limits the encoded function body, including local declarations and the final
 `end` opcode, excluding the size prefix. These metrics require no LLVM text,
 assembly or native toolchain. The test suite checks passing
-and deliberately failing budgets. Distinguish potential allocation
-effects from executed allocations. Defer allocation counts until instrumented
-execution can identify the workload and allocator. Keep wall time outside
-source assertions. Existing workload count gates still apply independently.
+and deliberately failing budgets.
+
+Use `// codegen: native function=main allocs==3` only in a trusted
+[workload](../../tests/fixtures/codegen-budgets/allocations.crk). This directive
+builds and runs the fixture once with Clang and the native allocation profiler,
+empty stdin and a 30-second execution timeout. A nonzero exit or missing
+profile fails the check. The count covers successful Crank system and arena
+allocations throughout the run, including callees. Use `system_allocs` for
+the heap (including arena backing) and `arena_allocs` for arena blocks.
+Growth counts as an allocation plus a release. Foreign library allocations
+are outside this metric. Keep wall time outside source assertions.
+Existing workload count gates still apply independently.
