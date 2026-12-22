@@ -178,6 +178,14 @@ it fails with `mem.Error.OutOfMemory`, and on Wasm it also sizes linear memory
 See the [quickstart](docs/guides/mvp-quickstart.md) and
 [compiler guide](docs/guides/compiler-guide.md) for toolchain details and more examples.
 
+For hosted applications, start with the [HTTP client and server library](docs/reference/http-exchange.md)
+or the [concurrent service example](applications/crank_http/README.md).
+The host can grant [TCP reconnects](docs/reference/tcp-client.md),
+[UDP datagrams](docs/reference/udp.md) or [a DNS lookup](docs/reference/dns.md).
+A lookup returns addresses without permission to connect. POSIX hosts can
+enable [outbound TLS](tools/connected_stream/tls.md) with an explicit CA
+bundle and server name.
+
 For TCP programs, use [`./crank-stream`](tools/connected_stream/README.md)
 on POSIX or `python crank-stream` on Windows. The interpreter, native,
 Clang Wasm and Direct Wasm backends support both the `core:io` relay and
