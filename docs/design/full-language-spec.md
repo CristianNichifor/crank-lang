@@ -417,7 +417,9 @@ The following tests exercise failures at specific compiler boundaries.
   provider, operation and operand order across lowering.
 - [Evaluation order](../../tests/test_sequence_verify.py) checks operand
   order, staged ownership transfers and conditional execution. It covers
-  C short-circuit and catch plans and Direct Wasm boolean gates.
+  C short-circuit and catch plans, Direct Wasm boolean gates and
+  [Wasm catch branches](../../tests/test_wasm_catch_verify.py), including
+  held results and cleanup on the fallback path.
 - [Task replay](../../tests/test_task_verify.py) checks worker signatures
   and spawn and join identities after pruning.
   [Wasm output checks](../../tests/test_wasm_output_verify.py) validate
