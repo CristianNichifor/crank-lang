@@ -67,15 +67,21 @@ assert.equal(operationCancellation().status(), 0);
                 self.assertEqual((report['result'], report['submissions']), (42, 1))
                 self.assertGreater(report['threadId'], 0)
 
-    @unittest.skipUnless(sys.platform in {"linux", "darwin"}, "needs POSIX file grants")
+    @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "needs supported file grants")
     def test_expired_file_read_preserves_sibling_result(self):
-        self.check_file_deadline('wasm-worker-file-cancel.crk', [1, 0])
+        self.check_file_reads('wasm-worker-file-cancel.crk', [1, 0])
 
-    @unittest.skipUnless(sys.platform in {"linux", "darwin"}, "needs POSIX file grants")
+    @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "needs supported file grants")
     def test_expired_scope_gates_both_file_reads(self):
-        self.check_file_deadline('wasm-worker-file-scope-deadline.crk', [0, 0])
+        self.check_file_reads('wasm-worker-file-scope-deadline.crk', [0, 0])
 
-    def check_file_deadline(self, fixture, reads):
+    @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "needs supported file grants")
+    def test_cancelled_file_reads_preserve_handles_for_retry(self):
+        self.check_file_reads('wasm-worker-file-retry.crk', [2, 1], submissions=2)
+
+    def check_file_reads(self, fixture, reads, submissions=1):
+        if sys.platform == 'win32':
+            self.assertEqual(set(BACKENDS), {'direct', 'clang'})
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
@@ -89,8 +95,9 @@ assert.equal(operationCancellation().status(), 0);
                 )
                 self.assertEqual(run.returncode, 0, run.stderr)
                 report = json.loads(run.stdout)
-                self.assertEqual((report['result'], report['submissions']), (42, 1))
+                self.assertEqual((report['result'], report['submissions']), (42, submissions))
                 self.assertEqual(report['fileReadsByLane'], reads)
+                self.assertGreater(report["threadId"], 0)
 
     def test_scope_deadline_requires_live_token_on_worker_io(self):
         source = (FIXTURES / 'wasm-worker-io-scope-deadline.crk').read_text()
