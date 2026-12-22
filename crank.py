@@ -500,7 +500,7 @@ def run_command(folders):
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
     project_commands = {"check", "run", "test", "build", "doc", "snapshot"}
-    entry_help = "Source file (default main.crk beside the nearest crank.toml)"
+    entry_help = "Source file (default project entry or main.crk beside the nearest crank.toml)"
     s = sub.add_parser("snapshot", help="Compare program stdout with a named snapshot", allow_abbrev=False,
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("name", help="Snapshot name under snapshots/ beside the source")
@@ -606,7 +606,7 @@ def run_command(folders):
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
                    help="windows-msvc is for --emit c alone: the C is checked for the runtime that MSVC compiles")
     collection_arguments(s)
-    s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"], default="hosted",
+    s.add_argument("--profile", choices=["hosted", "bounded", "freestanding"],
                    help="Bounded is hosted under a required --memory-limit; freestanding requires "
                         "--target wasm or native and prohibits host I/O and allocation")
     s.add_argument("--no-trap", action="store_true",
@@ -987,7 +987,11 @@ def run_command(folders):
             # One-shot process: its trees live until exit, so collections only re-traverse them.
             import gc
             gc.disable()
-            from crank_lang.backends.shared.resource_profile import validate_memory_bound, validate_profile, validate_wasm_memory_pages
+            from crank_lang.backends.shared.resource_profile import validate_wasm_memory_pages
+            from crank_lang.tooling.project_entry import build_defaults
+            args.profile, args.memory_limit = build_defaults(
+                args.file, args.target, profile=args.profile, memory_limit=args.memory_limit,
+                wasm_memory_pages=args.wasm_memory_pages)
             if args.reuse_direct and (args.target != "wasm" or args.wasm_backend != "direct" or not args.release
                                       or args.output is None or args.profile != "hosted" or args.component
                                       or args.no_trap or args.wasi or args.wasi_socket or args.memory_limit is not None
@@ -1019,8 +1023,6 @@ def run_command(folders):
                 raise ValueError("--native-simd requires --target native with the Clang backend")
             if platform is not None and not args.emit:
                 raise ValueError(f"--target {platform} needs --emit c: this compiler writes the C for it and builds nothing")
-            validate_profile(args.profile, args.target)
-            validate_memory_bound(args.profile, args.memory_limit, args.wasm_memory_pages)
             validate_wasm_memory_pages(args.wasm_memory_pages, args.target)
             if args.wasm_memory_pages is not None:
                 if args.memory_limit is not None:
