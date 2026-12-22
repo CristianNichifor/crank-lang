@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 
@@ -182,6 +183,48 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(done)
         self.assertEqual(self.kv("native", "list"), (0, "".join(done), ""))
 
+    def test_writer_holds_lock_across_repair_and_reopen(self):
+        kept = (MAGIC + record(b"b", b"old") + record(b"a", b"1") + record(b"b", b"2")
+                + record(b"gone", b"x") + record(b"gone", deleted=True))
+        self.store.write_bytes(kept + record(b"b", deleted=True)[:-1])
+        lock = self.root / "s.kv.lock"
+
+        # batch repairs before reading stdin. Keep the pipe open so the writer
+        # cannot finish while the reader and competing writers run.
+        command = self.command("native", ("s.kv", "batch"))
+        with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
+                command, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostic) as writer:
+            try:
+                deadline = time.monotonic() + 30
+                while os.fstat(diagnostic.fileno()).st_size < len(DROPPED):
+                    self.assertIsNone(writer.poll(), "writer exited before repairing the log")
+                    self.assertLess(time.monotonic(), deadline, "timed out waiting for repair")
+                    time.sleep(0.01)
+                self.assertEqual(self.kv("native", "get", "b"), (0, "2\n", ""))
+                for words in (("compact",), ("set", "b", "lost")):
+                    self.assertEqual(self.kv("native", *words), (2, "", LOCKED))
+                    self.assertTrue(lock.exists())
+                self.assertEqual(self.store.read_bytes(), kept)
+                self.assertIsNone(writer.poll())
+            finally:
+                writer.kill()
+                output, _ = writer.communicate(timeout=30)
+            diagnostic.seek(0)
+            self.assertEqual((output, diagnostic.read().decode().splitlines()), (b"", DROPPED.splitlines()))
+
+        # A stale marker is indistinguishable from a live one until the
+        # operator verifies the writer has exited and removes the marker.
+        self.assertEqual(self.kv("native", "compact"), (2, "", LOCKED))
+        lock.unlink()
+        self.assertEqual(self.kv("native", "compact"), (0, "", ""))
+        compacted = MAGIC + record(b"a", b"1") + record(b"b", b"2")
+        self.assertEqual(self.store.read_bytes(), compacted)
+        self.assertEqual(self.kv("native", "list"), (0, "a\nb\n", ""))
+        self.assertEqual(self.kv("native", "get", "b"), (0, "2\n", ""))
+        self.assertEqual(self.kv("native", "set", "b", "3"), (0, "", ""))
+        self.assertEqual(self.store.read_bytes(), compacted + record(b"b", b"3"))
+        self.assertEqual(list(self.root.iterdir()), [self.store])
+
     def test_a_killed_writer_leaves_a_store_that_opens(self):
         """Killed in the middle of a batch, what is there is the start of what it would have written."""
         lines = "".join(f"set k{number % 900} {'x' * (number % 97)}\n" for number in range(60_000)).encode()
@@ -195,9 +238,13 @@ class StoreTests(unittest.TestCase):
                 given.write(lines)
                 given.seek(0)
                 run = subprocess.Popen(command, cwd=self.root, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                while run.poll() is None and self.store.stat().st_size < len(MAGIC) + 65536 * (len(sizes) + 1): pass
-                run.kill()
-                run.wait()
+                try:
+                    deadline = time.monotonic() + 30
+                    while run.poll() is None and self.store.stat().st_size < len(MAGIC) + 65536 * (len(sizes) + 1):
+                        self.assertLess(time.monotonic(), deadline, "timed out waiting for a batch write")
+                finally:
+                    run.kill()
+                    run.wait(timeout=30)
             left = self.store.read_bytes()
             self.assertTrue(whole.startswith(left))
             sizes.add(len(left))
