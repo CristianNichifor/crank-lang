@@ -42,16 +42,22 @@ uses the normal CLI usage error.
 
 ## From an editor
 
-The [task template](../../tools/editor/tasks.json) contains two VS Code
+The [task template](../../tools/editor/tasks.json) contains four VS Code
 process tasks. Copy the tasks into a trusted project's `.vscode/tasks.json`
 and make sure the installed `crank` launcher is on the editor's search path.
 On Windows use a Python command and prepend the path of the installed
-`crank` script to each argument list. Save the current Crank source before
-running either task. Both commands use the file's directory as their working
-directory.
+`crank` script to each argument list. Save your changes and keep a Crank source
+active. Choose **Tasks: Run Task** from the Command Palette.
 
-- **Crank test current file** runs the embedded tests across four engines.
-- **Crank benchmark current program** prints five samples as JSON.
+| Task | Source | Result |
+| --- | --- | --- |
+| Crank test current file | Active file | Embedded tests on four engines |
+| Crank benchmark current program | Active file | Five native samples as JSON |
+| Crank test project entry | Nearest project's entry | Embedded tests on four engines |
+| Crank benchmark project entry | Nearest project's entry | Five native samples as JSON |
 
-Both tasks execute code only when invoked. Use [snapshots](snapshots.md)
-to check output against a reviewed baseline across revisions.
+All four tasks run on demand from the active file's directory. While editing
+a helper module, choose a project task to run the [entry](../reference/project-entry.md)
+selected by the nearest `crank.toml`. Only tests in that entry run.
+Use [snapshots](snapshots.md) to check output against a reviewed baseline
+across revisions.
