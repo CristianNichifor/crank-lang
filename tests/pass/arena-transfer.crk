@@ -1,0 +1,54 @@
+import "base:mem"
+type Pack { space: Arena, size: usize }
+fn make(size: usize) -> mem.ArenaError!Arena {
+    mut heap = system_allocator()
+    return try arena(mut heap, size)
+}
+fn pack(size: usize) -> mem.ArenaError!Pack {
+    return Pack { space: try make(size), size: size }
+}
+fn check() -> mem.ArenaError!void {
+    mut a = try make(64)
+    let p = try pack(128)
+    let Pack { space, size } = move p
+    mut b = move space
+    assert_equal(arena_remaining(mut b), size)
+    mut buf = try buffer.reserve(u8, mut b, 1)
+    try buffer.push(mut buf, 9 as u8)
+    assert_equal(buf[0], 9 as u8)
+    arena_reset(mut b)
+    assert_equal(arena_remaining(mut a), 64)
+}
+test "return and unpack" {
+    try check()
+    assert_equal(live_allocations(), 0)
+}
+
+type Pair { first: Arena, second: Arena }
+
+fn pair(size: usize) -> mem.ArenaError!Pair {
+    mut heap = system_allocator()
+    return Pair { first: try arena(mut heap, 64), second: try make(size) }
+}
+
+fn discard(size: usize) -> mem.ArenaError!void {
+    let owned = try pair(size)
+    let moved = move owned
+    assert_equal(live_allocations(), 2)
+    let Pair { first, second } = move moved
+    mut used = move second
+    assert_equal(arena_remaining(mut used), size)
+}
+
+test "partial construction and unopened arenas clean up once" {
+    discard(0) catch |why| { assert_equal(error_name(why), "ArenaError.InvalidArenaSize") }
+    assert_equal(live_allocations(), 0)
+    try discard(64)
+    assert_equal(live_allocations(), 0)
+}
+
+fn main() -> mem.ArenaError!void {
+    try check()
+    try discard(64)
+    print(live_allocations())
+}

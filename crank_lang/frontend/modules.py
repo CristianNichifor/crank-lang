@@ -212,6 +212,7 @@ def bundled_root(collection, module_path):
 # intrinsic symbol that no source spelling can produce (E207 reserves "@").
 from crank_lang.frontend.simd import OPERATIONS as SIMD_OPERATIONS
 COMPILER_MODULES = {"base:simd": {name: "@simd." + name for name in ("Vector", *SIMD_OPERATIONS)},
+                    "base:source": {"location": "@source.location"},
                     "base:ptr": {name: PTR_INTRINSIC_PREFIX + name for name in PTR_OPERATIONS},
                     "base:c": {name: C_INTRINSIC_PREFIX + name for name in C_OPERATIONS} | C_MODULE_TYPES}
 # The error enums of task.* and base:c, names the compiler knows; a module that
@@ -877,9 +878,22 @@ class ModuleLoader:
         resolved_symbols = set()
         def bind_namespace_members(n):
             """Replace every namespace.member expression by the symbol it names."""
+            if n.kind == "call" and n.children[0].kind == "member" and n.children[0].value == "location":
+                member = n.children[0]
+                owner = member.children[0]
+                if owner.kind == "name" and owner.value in namespaces and namespaces[owner.value][0] == "base:source":
+                    if len(n.children) != 1:
+                        self.error("E108", "source.location expects no arguments", n.token)
+                    # Resolve before specialization. Never embed the checkout directory.
+                    at = member.token
+                    filename = path.name.encode("utf-8", "replace").decode("utf-8")
+                    n.kind, n.value, n.children = "literal", f"{filename}:{at.line}:{at.col}", []
+                    return
             if (n.kind == "member" and n.children[0].kind == "name" and n.children[0].value in namespaces
                     and (n.value == "Error" or n.children[0].value != "task" or not task_enum or n.value in task_traits)):
                 symbol = qualified(n.children[0].value, n.value, n.token)
+                if symbol == "@source.location":
+                    self.error("E108", "Call source.location() directly", n.token)
                 resolved_symbols.add(symbol)
                 n.kind, n.value, n.children = "name", symbol, []
                 return

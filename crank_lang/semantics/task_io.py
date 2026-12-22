@@ -361,8 +361,8 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         # The round dispatcher must finish every runnable task before polling.
         # Only suspended grant frames and finite sibling work may enter it.
         allowed = NETWORK_GRANT_SUSPENDING | NETWORK_GRANT_STEPS | {"compute"}
-        # Node reserves a lane per mixed operation. A regular file read
-        # can block its lane without stalling the native round dispatcher.
+        # Node can finish a regular file read in one turn. The native
+        # dispatcher does not admit synchronous calls in its rounds.
         if worker_metadata:
             allowed |= {"read", "read_at"}
         if any(operation not in allowed for operation in operations): return None
@@ -501,8 +501,12 @@ def validate_worker_network(ir, live, mode):
 def worker_grant_rounds(spawns, ir, workers):
     # Only these direct calls have a resumable ABI. The buffer, explicit
     # progress counter and deadline all survive in the original spawn frame.
-    return len(spawns) > workers + 1 and all(
-        io_operation(spawn, ir) in NETWORK_GRANT_SUSPENDING for spawn in spawns)
+    if len(spawns) <= workers + 1:
+        return False
+    # Regular reads finish on their first turn, even on failure. Keep
+    # file-only groups on the normal dispatcher without a network import.
+    operations = {io_operation(spawn, ir) for spawn in spawns}
+    return bool(operations & NETWORK_GRANT_SUSPENDING) and operations <= NETWORK_GRANT_SUSPENDING | {"read", "read_at"}
 
 
 def require_worker_network_peers(group, ir, workers):

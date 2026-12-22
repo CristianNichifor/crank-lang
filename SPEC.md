@@ -4222,6 +4222,20 @@ types that implement `float.Float`; any other is E223 at the call
 (`tests/reject/core-float-not-float.crk`). Cases: `examples/core-float.crk`,
 `tests/test_core_float.py`.
 
+## Propagation context
+
+`base:source` supplies `source.location()`. The compiler replaces the call
+with a static `str` containing the source basename, line and column of the
+`location` token, separated by colons. Coordinates are one-based and columns count Unicode code points. A generic
+function records its definition site in the source module.
+
+[`core:error_context`](docs/reference/error-context.md) records operation,
+location and cause strings in a caller-provided mutable slice of frames.
+A `catch` block can record `error_name(why)` and rethrow with `fail why`.
+The original error remains typed. Frames are ordered by insertion. On
+overflow the earliest frames are retained and `truncated` becomes true.
+`reset` clears the count and truncation flag. Ordinary `try` records nothing.
+
 ## Configuration reference library
 
 `core.config.parse(allocator: mut Allocator, input: []u8) -> mem.Error!ParseResult` demonstrates library composition
@@ -4242,9 +4256,18 @@ sequence. The copied fields are zero-based `offset: usize` and one-based
 bytes. `location()` returns all zeroes. See
 [error context](docs/reference/error-context.md).
 
+## Owning boxes
+
+[`core:box`](docs/reference/box.md) stores one value in a private
+`Buffer(T)` slot. `box.new` takes an explicit allocator and consumes its
+value even on allocation failure. `box.inspect` lends the value to a scoped
+callback. `box.replace` returns the displaced value, and `box.take` consumes
+the box and returns its contents. Dropping the box cleans up its remaining
+element and storage. Buffer element restrictions and arena lifetimes apply.
+
 ## Allocation domains
 
-`Arena` is an opaque local owner. `mut a = try arena(mut heap, bytes)` creates a positive
+`Arena` is an opaque owner. `mut a = try arena(mut heap, bytes)` creates a positive
 hosted budget with a block of the system allocator `heap`; another allocator there is E172.
 `buffer.reserve(T, mut a, capacity)` returns an empty-prefix
 `mem.Error!Buffer(T)` for a supported finite storage element type, and `arena_remaining(mut a)` reports
@@ -4253,10 +4276,16 @@ zero-capacity reserves still own a header and retain their originating domain.
 Existing buffer growth stays in that domain and is transactional on failure.
 `clone(mut a, value)` copies into the arena; `clone(mut heap, value)` out of it.
 
-`arena_reset(mut a)` is a standalone operation on a directly constructed local.
-Actual dependent-owner cleanup and live views are checked after drop insertion;
-implicit arena destruction has the same obligation. Arena cannot be transferred,
-returned or contained. Helpers may borrow `mut Arena` to allocate and return
+A fallible factory may return a fresh hosted arena with `return try arena(...)`
+or forward another such factory through `try`. A record may hold a fresh
+hosted arena in a direct field. Consume the record by destructuring and
+move the unopened field into a mutable local before allocating from it.
+Active arenas and arenas backed by borrowed storage cannot be transferred.
+See [arena ownership](docs/reference/arenas.md).
+
+`arena_reset(mut a)` is a standalone operation on a local arena.
+The checker accounts for dependent owners and live views after drop
+insertion. Implicit arena destruction has the same obligation. Helpers may borrow `mut Arena` to allocate and return
 rooted owners through checked typed return/store summaries. Nested records, enums,
 containers and normalized mutable iteration retain component provenance.
 Copies of scalar values can escape normally. Unsupported alias or escape forms
@@ -4526,10 +4555,13 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `net.read_grant_suspending`, `net.write_grant_suspending`,
   `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
   Each parked frame retains its loans, deadline and partial progress.
-  Completed transfers are never repeated. All other groups require one
-  lane per task including the caller. A mixed group may read explicitly
-  granted regular files with `fs.read` or `fs.read_at`. A synchronous
-  file read may finish after a socket deadline.
+  A group with at least one of these transfers may also include direct
+  `fs.read` or `fs.read_at` on explicitly granted regular files. Each
+  file read finishes in one synchronous turn and may outlast a socket
+  deadline. Completed operations are never repeated. If file identity
+  checks refuse parallel execution, the caller runs the rounds alone.
+  Other independent grant groups require one lane per task including
+  the caller.
 - On native hosts with [independent TCP grants](docs/reference/net.md#suspended-grant-transfers),
   direct `net.read_grant_suspending` and `net.write_grant_suspending` spawns
   in an eligible parallel I/O group can release their execution slot while

@@ -78,11 +78,17 @@ class WasmTaskBackend(CBackend):
                 guards.append(f"uni_worker_file_group_safe((int[]){{{handles}}}, {len(files)})")
                 executor = "(" + " && ".join([executor, *guards]) + ")"
         if self.worker_network == 'slots' and worker_grant_rounds(spawns, self.ir, self.worker_count):
+            # A refused file guard serializes every round on the caller.
+            # Keep turn wrappers for this fallback so completed reads are
+            # never repeated and a waiting socket yields to later tasks.
+            enabled = self.fresh("grant_parallel")
+            self.line(f"uni_u8 {enabled} = {executor};")
+            executor = enabled
             turns = self.fresh("grant_turns")
             self.line(f"uni_worker_turn {turns}[{len(frames)}];")
             for i in range(len(frames)):
                 self.line(f"{turns}[{i}] = (uni_worker_turn){{{{uni_worker_step, 0}}, {group}[{i}]}};")
-                self.line(f"if ({executor}) {group}[{i}] = &{turns}[{i}].task;")
+                self.line(f"if ({frames[0][2]}) {group}[{i}] = &{turns}[{i}].task;")
             self.line("for (;;) {")
             self.line(f"uni_task_group({group}, {len(frames)}, {executor});")
             pending = " || ".join(f"{turns}[{i}].task.state == 1" for i in range(len(frames)))

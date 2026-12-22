@@ -16,7 +16,7 @@ It adds no implicit allocator selection or capability-bundle syntax.
 ## Operations
 
 - `arena(mut heap, bytes: usize) -> mem.ArenaError!Arena` creates a positive-size hosted arena
-  with one block of the system allocator `heap`. Bind it immediately through `try` to a local. Zero gives `InvalidArenaSize` (`invalid arena size`);
+  with one block of the system allocator `heap`. Use `try` to bind it locally, return it from a factory or initialize a record field. Zero gives `InvalidArenaSize` (`invalid arena size`);
   allocation failure, requests above 64 MiB or exhausted arena slots give
   `OutOfMemory` (`allocation failed`).
 - `buffer.reserve(T, mut arena, capacity: usize) -> mem.Error!Buffer(T)` reserves storage
@@ -29,8 +29,43 @@ It adds no implicit allocator selection or capability-bundle syntax.
   owners have actually been cleaned up and no dependent view remains live.
   It is a standalone statement on the directly constructed local name.
 
-Arena is opaque and owning. It cannot be copied, moved, returned, passed by
-value, stored in an aggregate, or captured by a deferred operation. A helper
+## Transferring fresh storage
+
+A factory can return a newly created hosted arena with `return try arena(mut heap, size)`.
+It can also forward another factory with `return try make(size)`. A record can
+own fresh arenas in direct fields. Moving the unopened record transfers its
+storage. Consume the record with a destructuring `let`, then move each
+immutable arena binding into a mutable local to activate it.
+
+```crk test
+import "base:mem"
+
+type Workspace { scratch: Arena }
+
+fn make(size: usize) -> mem.ArenaError!Arena {
+    mut heap = system_allocator()
+    return try arena(mut heap, size)
+}
+
+test "transfer fresh storage" {
+    let owned = Workspace { scratch: try make(64) }
+    let Workspace { scratch } = move owned
+    mut space = move scratch
+    assert_equal(arena_remaining(mut space), 64)
+}
+```
+
+[The transfer fixture](../../tests/pass/arena-transfer.crk) also exercises
+partial construction failure. Each initialized field is released once,
+including fields discarded before activation. Direct access to the arena
+field is forbidden. A mutable local cannot be moved again, even after reset.
+Fixed regions and native allocator authorities stay local. An arena-bearing
+record cannot be nested or passed as a parameter.
+
+## Active arenas
+
+An active arena cannot be copied, returned, passed by value, moved into a
+record or captured by a deferred operation. A helper
 may borrow `mut Arena` to allocate and return a rooted buffer; it cannot reset
 that parameter. Typed provenance summaries carry owner dependencies through ordinary helpers,
 returns, supported record/enum/error wrappers and mutable container stores.

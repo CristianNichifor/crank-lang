@@ -1,0 +1,80 @@
+import "base:source"
+import "core:error_context" as ctx
+
+error Parse { Invalid = "invalid input" }
+error Load { include Parse, Missing = "missing" }
+
+fn parse(ok: bool) -> Parse!i32 {
+    if !ok { fail Parse.Invalid }
+    return 17
+}
+
+fn read(ok: bool, trace: mut ctx.Trace) -> Load!i32 {
+    let n = parse(ok) catch |why| {
+        ctx.record(mut trace, "parse", source.location(), error_name(why))
+        fail why
+    }
+    return n
+}
+
+fn load(ok: bool, trace: mut ctx.Trace) -> Load!i32 {
+    let n = read(ok, mut trace) catch |why| {
+        ctx.record(mut trace, "read", source.location(), error_name(why))
+        fail why
+    }
+    return n
+}
+
+fn main() {
+    let blank = ctx.empty()
+    mut slots = [2]ctx.Frame { repeat blank }
+    mut trace = ctx.start(mut slots[0..])
+    let n = load(false, mut trace) catch -1
+    print(n, ctx.count(mut trace), ctx.truncated(mut trace))
+    for i in 0..ctx.count(mut trace) {
+        let f = ctx.at(mut trace, i)
+        print(f.operation, f.location, f.cause)
+    }
+}
+
+test "rethrow preserves the typed cause and records inside out" {
+    let blank = ctx.empty()
+    mut slots = [2]ctx.Frame { repeat blank }
+    mut trace = ctx.start(mut slots[0..])
+    let before = live_allocations()
+    let n = load(false, mut trace) catch |why| {
+        assert_equal(why, Load.Invalid)
+        assert_equal(ctx.count(mut trace), 2)
+        assert(!ctx.truncated(mut trace))
+        let first = ctx.at(mut trace, 0)
+        let second = ctx.at(mut trace, 1)
+        assert_equal(first.operation, "parse")
+        assert_equal(first.cause, "Parse.Invalid")
+        assert_equal(first.location, "error-trace.crk:14:47")
+        assert_equal(second.operation, "read")
+        assert_equal(second.cause, "Load.Invalid")
+        assert_equal(second.location, "error-trace.crk:22:46")
+        assert_equal(live_allocations(), before)
+        assert_equal(try load(true, mut trace), 17)
+        assert_equal(ctx.count(mut trace), 2)
+        ctx.reset(mut trace)
+        assert_equal(ctx.count(mut trace), 0)
+        return
+    }
+    assert_equal(n, -1)
+}
+
+test "partial and empty traces preserve propagation" {
+    let blank = ctx.empty()
+    mut slots = [1]ctx.Frame { blank }
+    for capacity in 0..slots.len + 1 {
+        mut trace = ctx.start(mut slots[0..capacity])
+        assert_equal(load(false, mut trace) catch -1, -1)
+        assert_equal(ctx.count(mut trace), capacity)
+        assert(ctx.truncated(mut trace))
+        if capacity != 0 { assert_equal(ctx.at(mut trace, 0).operation, "parse") }
+        ctx.reset(mut trace)
+        assert(!ctx.truncated(mut trace))
+        assert_equal(ctx.count(mut trace), 0)
+    }
+}
