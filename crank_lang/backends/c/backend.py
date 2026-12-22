@@ -1441,7 +1441,7 @@ class CBackend(NativeBoundsFacts):
                 elif k == StepKind.SNAPSHOT:
                     snapshot = self.temporary(step.target_type, f"*{values[i]}")
                 elif k == StepKind.COMBINE:
-                    values[i] = self.arithmetic(step.operator, snapshot, values[i], step.target_type)
+                    values[i] = self.arithmetic(step.operator, snapshot, values[i], step.target_type, operands[0])
                 elif k == StepKind.STORE:
                     self.line(f"*{values[0]} = {values[i]};")
                 elif k == StepKind.CAPTURE_RETURN:
@@ -1934,7 +1934,7 @@ class CBackend(NativeBoundsFacts):
                 return result
             if n.value == "!": return self.temporary(ty, f"!{v}")
             if ty.name.startswith("f"): return self.temporary(ty, f"-{v}")
-            return self.temporary(ty, self.arithmetic("-", "0", v, ty))
+            return self.temporary(ty, self.arithmetic("-", "0", v, ty, n))
         if k == "binary":
             if n.value in {"catch", "and", "or"}:
                 self.note_short_circuit(n)
@@ -1959,10 +1959,9 @@ class CBackend(NativeBoundsFacts):
                 result = self.unchecked(n.value, a, b, ty)
             elif self.no_trap and proven_no_trap_operator(n, ty.name):
                 if self.bounds_audit_function is not None:
-                    from crank_lang.ir import arithmetic_audit
-                    arithmetic_audit.operator(self.bounds_audit_function, n)
+                    self.audit_operator(n)
                 result = f"({a} {n.value} {b})"
-            else: result = self.arithmetic(n.value, a, b, ty)
+            else: result = self.arithmetic(n.value, a, b, ty, n)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
         self.fail(n, f"Unsupported typed IR expression {k}")
@@ -2203,12 +2202,26 @@ class CBackend(NativeBoundsFacts):
         if row is None or (not row.signed and row.bits >= 32): return f"({a} {op} {b})"
         wide = "uni_u64" if row.bits > 32 else "uni_u32"
         return f"({self.ctype(ty)})(({wide}){a} {op} ({wide}){b})"
-    def arithmetic(self, op, a, b, ty):
+    def audit_operator(self, node):
+        from crank_lang.ir import arithmetic_audit
+        if self._audit_ranges is None and node.value in {"+", "-", "*"}:
+            self._audit_ranges = arithmetic_audit.immutable_ranges(self._audit_body)
+        arithmetic_audit.operator(self.bounds_audit_function, node, self._audit_ranges)
+
+    def arithmetic(self, op, a, b, ty, node):
         if self.wrapping_add and op == "+": return self.unchecked(op, a, b, ty)
         plan = plan_arithmetic(op, ty.name)
         if plan.checks or plan.min_neg_one_result is not None:
             self.helpers.add((ty.name, op))
             return f"uni_checked_{ty.name}_{plan.kind.value}({a}, {b}{self.site_argument()})"
+        if (self.bounds_audit_function is not None and ty.name in INTEGER_TYPES
+                and op in {"+", "-", "*", "/", "%", "<<", ">>"}):
+            # Also check an omission originating in the operation plan.
+            if node.kind != "binary" or node.value != op:
+                from crank_lang.ir.pass_verify import failure
+                failure("integer arithmetic validation", self.bounds_audit_function, node,
+                        "missing integer check on unary or compound operation")
+            self.audit_operator(node)
         return f"({a} {op} {b})"
     def cast(self, value, source, target):
         if source.name in RAW_POINTER_TYPES:
@@ -3769,11 +3782,17 @@ class CBackend(NativeBoundsFacts):
                     element = self.temporary(ty.elem, element)
                 self.loop_body(n, n.attrs["body"], {n.value: element})
             bounded = None if alias or raw is not None or n.attrs["mutable"] else self.bounded_accumulators(n, value)
+            if bounded and self.bounds_audit_function is not None:
+                from crank_lang.backends.c.sum_audit import bounded_updates
+                bounded_updates(self.bounds_audit_function, n, bounded)
             if not bounded:
                 summed = None if alias or raw is not None or n.attrs["mutable"] else self.magnitude_sum(n, value)
                 if summed is None:
                     loop()
                     return
+                if self.bounds_audit_function is not None:
+                    from crank_lang.backends.c.sum_audit import magnitude
+                    magnitude(self.bounds_audit_function, n, summed)
                 name, sum_type = summed
                 total, signed = self.env[name], sum_type.name == "i32"
                 length = self.temporary(Ty("usize"), length)

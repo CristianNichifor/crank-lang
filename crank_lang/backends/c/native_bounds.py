@@ -81,6 +81,9 @@ class NativeBoundsFacts:
 
     def reset_bounds_facts(self, fn):
         self.bounds_audit_function = fn.value if pass_verify.enabled() else None
+        if self.bounds_audit_function is not None:
+            self._audit_body = fn
+            self._audit_ranges = None
         memory = _analysis()
         address_taken = getattr(self, "address_taken", set())
         self.stable_views = memory.stable_view_bindings(fn, address_taken)
