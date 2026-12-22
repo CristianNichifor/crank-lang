@@ -102,6 +102,18 @@ def indirect(ir, stage, fn, node, declared):
         if arg.attrs.get("resolved") != expected:
             failure(stage, name, arg, "indirect argument disagrees with signature")
     if _borrowed_result(signature.elem):
+        if fn.attrs.get("dyn_loan") == "caller":
+            # dyn_dispatch_verify checks the paired slot and table. Also
+            # require this exact indirect call to use the first view's env.
+            params = fn.attrs["params"]
+            if (not name.startswith("dyn$") or not params or not args
+                    or params[0].attrs["type"].name + "$call" != name.rstrip("0123456789")
+                    or len(fn.children) != 2 or fn.children[1].children[0] is not node
+                    or args[0].kind != "member" or args[0].value != "env"
+                    or len(args[0].children) != 1
+                    or args[0].children[0].attrs.get("binding") != params[0].attrs.get("binding")):
+                failure(stage, name, node, "indirect result lost its dynamic receiver")
+            return
         # Only the generated borrowed-dispatch route returns a loan through
         # an erased call. Its first two parameters carry code and receiver.
         params = fn.attrs["params"]

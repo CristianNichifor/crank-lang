@@ -87,7 +87,14 @@ def verify_ir(ir):
 
     for record in ir.records.values():
         for field in record.children:
-            if mentions_ref(field.attrs.get('type')): fail('stored borrowed-result field', field)
+            ty = field.attrs.get("type")
+            if mentions_ref(ty):
+                from crank_lang.frontend.frontend import dyn_loan_result
+                owner = ir.records.get(record.value.removesuffix("$table"))
+                if not (owner and owner.attrs.get("dyn_methods") and record.value.startswith("dyn$")
+                        and field.value.startswith("code") and ty.name == "fn" and ty.size is None
+                        and ty.args[:1] == (Ty(ENV_POINTER),) and dyn_loan_result(ty.elem)):
+                    fail('stored borrowed-result field', field)
             concrete(field.attrs.get('type'), field)
 
     foreign_symbols = {}

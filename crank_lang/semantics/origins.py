@@ -794,7 +794,8 @@ class Origins:
             roots = self.expression(actual, seen_held, seen_writes)
             self.settled = outer_settled
             actual_origins.append(roots)
-            if parameter and parameter.attrs.get("dyn_trait"):
+            if parameter and (parameter.attrs.get("dyn_trait") or
+                              index == 0 and function.attrs.get("dyn_loan") == "caller"):
                 # The erased descriptor travels by value, but its lender
                 # stays borrowed until every argument has been consumed.
                 if parameter.attrs.get("dyn_mut"):
@@ -836,6 +837,13 @@ class Origins:
         if self.enforce and "task_spawn" in node.attrs: lend_to_task(self, node, function, arguments, actual_origins)
         if function and function.attrs.get("using"):
             self.check_write({CONTEXT}, held, writes, node)
+        # A generated shared adapter restores its receiver from the first
+        # parameter. Its paired caller invokes the slot on that same address.
+        # Neither can select a by-value sibling as the source of a loan.
+        role = self.function.attrs.get("dyn_loan")
+        if ((role == "caller" and node.attrs.get("indirect")) or
+                (role == "adapter" and name == "closure_env_read")):
+            return actual_origins[0]
         if name == "view" and arguments[0].attrs["resolved"].name == "str":
             return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
         # A branch may select any shared input. Keep all possible lenders
@@ -879,6 +887,8 @@ class Origins:
         return place(node)
 
     def returned_parameter(self, root, info):
+        if self.function.attrs.get("dyn_loan"):
+            return root == self.function.attrs["params"][0].attrs["binding"]
         if self.function.attrs.get("mut_result"):
             # E!mut V projects from the one mut parameter; the caller pins its argument.
             return info['kind'] == 'parameter' and info['mutable']

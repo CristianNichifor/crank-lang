@@ -5,7 +5,7 @@ table of typed code words per (trait, concrete type). In either case the
 first word holds the borrowed address and only a matching adapter restores
 its concrete type.
 """
-from crank_lang.frontend.frontend import ENV_POINTER, VOID, Node, Ty, function_type
+from crank_lang.frontend.frontend import ENV_POINTER, VOID, Node, Ty, dyn_loan_result, function_type
 
 _ENV = Ty(ENV_POINTER)
 
@@ -82,6 +82,8 @@ def _function(checker, token, name, params, result, value, *, before=()):
     statement = Node("expr" if result == VOID else "return", token, children=[value])
     function = Node("fn", token, name, [*before, statement],
                     {"params": params, "return": result, "using": None, "constraints": []})
+    if dyn_loan_result(result):
+        function.attrs["dyn_loan"] = "caller" if before else "adapter"
     checker.functions[name] = function
     checker.program.children.append(function)
     return name

@@ -1,5 +1,5 @@
 """Shared and exclusive trait loans for calls and immutable local bindings."""
-from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS
+from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS, dyn_loan_result, dyn_slice_argument
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_width
 
@@ -83,9 +83,11 @@ def _declare_view(checker, p):
         payload = method.attrs["return"]
         while payload.name == "error":
             payload = payload.elem
+        loan = (not exclusive and dyn_loan_result(method.attrs["return"])
+                and not any(dyn_slice_argument(a.attrs["type"]) for a in params))
         widths = [_view_width(checker, a.attrs["type"]) for a in params]
         if (method.attrs["using"] or method.attrs.get("mut_return")
-                or payload != VOID and not checker.function_value_part(payload, nested=True)
+                or payload != VOID and not loan and not checker.function_value_part(payload, nested=True)
                 or not all(widths) or any(a.attrs.get("readonly") or a.attrs["mutable"] for a in params)):
             checker.fail("E228", "A borrowed trait view requires a method with scalar, scalar slice or plain record arguments and a scalar, plain record or void result payload", p)
         # The Wasm runner accepts at most 1000 parameters, including the
@@ -305,7 +307,8 @@ def argument(checker, param, arg, args, params):
     try:
         table = checker.dyn_layouts.table(trait, concrete)
         for slot in table.slots:
-            _validate_target(table, slot, allow_records=True)
+            result = checker.trait_dispatch[slot.method].attrs["return"]
+            _validate_target(table, slot, allow_records=True, allow_borrowed_result=dyn_loan_result(result))
     except ValueError as exc:
         checker.fail("E223", f"Cannot borrow {concrete} as {source_name(trait)}: {exc}", arg)
     maker = dyn_lowering.maker(checker, view, table, arg.token)

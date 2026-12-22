@@ -1,0 +1,22 @@
+type Line { data: [3]i32, bias: i32 }
+trait Read {
+    fn tail(self: ref Self) -> []i32
+    fn current(self: ref Self) -> ref i32
+}
+impl Read for Line {
+    fn tail(self: ref Self) -> []i32 { return self.data[1..3] }
+    fn current(self: ref Self) -> ref i32 { return ref self.bias }
+}
+fn run() -> i32 {
+    mut line = Line { data: [3]i32 { 4, 8, 15 }, bias: 3 }
+    let item: ref dyn Read = dyn(Read, ref line)
+    let before = Read.tail(item)
+    let n = Read.current(item)
+    let total = before[1] + n
+    line.bias += 1
+    return total + line.bias
+}
+fn main() { print(run()) }
+test "loan from erased receiver" {
+    assert_equal(run(), 22)
+}

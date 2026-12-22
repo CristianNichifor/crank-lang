@@ -1,7 +1,7 @@
 """Replay the private dyn ABI before trusting an erased receiver address."""
 from re import fullmatch
 
-from crank_lang.frontend.frontend import ENV_POINTER, Ty
+from crank_lang.frontend.frontend import ENV_POINTER, Ty, dyn_loan_result
 from crank_lang.ir.pass_verify import failure
 
 _ENV = Ty(ENV_POINTER)
@@ -36,6 +36,9 @@ def _entry(ir, stage, fn, concrete, tag, exclusive):
     params = fn.attrs["params"]
     _require(stage, fn, fn, params and params[0].attrs["type"] == _ENV and len(fn.children) == 1
              and fn.attrs.get("indirect_target"), "invalid entry")
+    if dyn_loan_result(fn.attrs["return"]):
+        _require(stage, fn, fn, not exclusive and fn.attrs.get("dyn_loan") == "adapter"
+                 and all(p.attrs["type"].name != "slice" for p in params), "invalid borrowed adapter")
     statement = fn.children[0]
     _require(stage, fn, statement, len(statement.children) == 1, "missing implementation call")
     call = statement.children[0]
@@ -44,6 +47,12 @@ def _entry(ir, stage, fn, concrete, tag, exclusive):
     impl = ir.functions.get(target)
     _require(stage, fn, call, impl and impl.attrs["params"] and target == call.attrs.get("callee"),
              "unresolved implementation")
+    if ir.binding_info and dyn_loan_result(fn.attrs["return"]):
+        from crank_lang.semantics.origins import STATIC
+        for function in (fn, impl):
+            origins = function.attrs.get("return_origins")
+            _require(stage, fn, call, origins is not None and set(origins) <= {0, STATIC},
+                     "borrowed method has an unrelated result origin")
     receiver = impl.attrs["params"][0]
     method = impl.attrs.get("trait_dispatch") if impl.attrs.get("trait_default") else impl.attrs.get("trait_impl")
     _require(stage, fn, call, method == tag and receiver.attrs["type"] == concrete
@@ -150,6 +159,20 @@ def _upcast(ir, stage, fn, target, param):
     _parameter(stage, fn, base)
 
 
+def borrowed_binding(ir, stage, fn, node, args, identity):
+    if not ir.binding_info or identity is None:
+        return
+    _require(stage, fn, node, args, "missing method receiver")
+    place = args[0]
+    while place.kind == "member" and place.children:
+        place = place.children[0]
+    source = place.attrs.get("binding")
+    roots = ir.binding_info.get(source, {}).get("origins", {source})
+    _require(stage, fn, node, place.kind == "name" and source in ir.binding_info and roots
+             and roots.issubset(ir.binding_info.get(identity, {}).get("origins", ())),
+             "method result omits the receiver origin")
+
+
 def verify(ir, stage):
     checked = set()
     for name, fn in ir.functions.items():
@@ -169,6 +192,11 @@ def verify(ir, stage):
         view = ir.records.get(params[0].attrs["type"].name)
         tags = view and view.attrs.get("dyn_methods")
         _require(stage, fn, fn, tags and len(fn.children) == 2, "invalid caller")
+        if dyn_loan_result(fn.attrs["return"]):
+            _require(stage, fn, fn, not view.attrs.get("dyn_mut") and fn.attrs.get("dyn_loan") == "caller"
+                     and all(p.attrs["type"].name != "slice" for p in params)
+                     and (not ir.binding_info or fn.attrs.get("return_origins") == [0]),
+                     "lost the borrowed method lender")
         bind, result = fn.children
         code = _operand(stage, fn, bind, "bind", "$code")
         suffix = name.removeprefix(view.value + "$call")

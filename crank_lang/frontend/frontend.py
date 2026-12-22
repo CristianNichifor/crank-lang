@@ -769,6 +769,12 @@ def fallible_view(ty):
     return isinstance(ty, Ty) and ty.name == "error" and isinstance(ty.elem, Ty) and ty.elem.name == "slice"
 
 
+def dyn_loan_result(ty):
+    """Only direct scalar loans have a single unambiguous result origin."""
+    return (isinstance(ty, Ty) and ty.name in {"ref", "slice"} and isinstance(ty.elem, Ty) and ty.elem.name in _PLAIN_SCALARS
+            and ty == Ty(ty.name, Ty(ty.elem.name)))
+
+
 def dyn_slice_argument(ty):
     """Only plain scalar slices may cross a generated slot as a typed descriptor."""
     return (ty.name == "slice" and isinstance(ty.elem, Ty) and ty.elem.name in _PLAIN_SCALARS
@@ -2993,7 +2999,9 @@ class Checker(ViewTypes):
         return self.plain_value(ty)
     def valid_type(self, ty, node, allow_slice=False, allow_fallible_view=False):
         if ty.name == "error" and ty.size: self.error_enum(ty, node)
-        if mentions_ref(ty):
+        slot_loan = (is_function_type(ty) and ty.args[:1] == (Ty(ENV_POINTER),) and dyn_loan_result(ty.elem)
+                     and not any(dyn_slice_argument(arg) for arg in ty.args))
+        if mentions_ref(ty) and not slot_loan:
             if not allow_slice or not borrowed_type(ty):
                 self.fail("E172", "Borrowed results cannot be nested or stored in value types", node)
             target = ty.elem if ty.name == 'ref' else ty.elem.elem
@@ -3024,7 +3032,7 @@ class Checker(ViewTypes):
                     result = result.elem
             if (any(not (generated and dyn_slice_argument(p))
                     and not self.function_value_part(p, scalar_only=generated) for p in ty.args)
-                    or not (result == VOID or self.function_value_part(result, nested=generated))):
+                    or not (slot_loan or result == VOID or self.function_value_part(result, nested=generated))):
                 self.fail("E711", f"Function type {ty} requires scalars or plain scalar-field records", node,
                           "Pass numbers, bool, or a copyable record with public fields of those types.")
             # A record takes one address in the Wasm ABI, including a leading

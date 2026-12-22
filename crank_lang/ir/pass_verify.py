@@ -97,6 +97,8 @@ def concrete_calls(ir, stage, source_functions=()):
                 if callee in source_functions and callee not in ir.foreign_functions and callee not in ir.imported:
                     failure(stage, name, node, f"unresolved concrete instance of {callee}")
                 continue  # primitives and separately declared foreign or imported calls
+            if target.attrs.get("dyn_loan") == "caller":
+                dyn_dispatch_verify.borrowed_binding(ir, stage, fn, node, args, bound_calls.get(id(node)))
             if target.attrs.get("dyn_return"):
                 dyn_return_verify.bound(ir, stage, name, node, args, bound_calls.get(id(node)))
             params = target.attrs["params"]
