@@ -35,6 +35,14 @@ To inspect retained native bounds checks, use
 `./crank --explain-checks FILE --json`. The original `./crank bounds FILE`
 command keeps its existing report.
 
+With `build --verify-ir`, the C emitter compares the element checks in each
+generated function with the recorded index sites. Every check needs a known
+reason, a missing fact, a suggestion and a source position. Verification
+uses a one-column span without reopening the source. The CLI expands it to
+the closing bracket when the source is available. Generic copies are checked
+individually before the CLI groups them by source location. This audit covers
+element indexing. Slice range checks use separate lowering.
+
 ## Output contract
 
 `--explain CODE --json` writes one object to standard output. Its

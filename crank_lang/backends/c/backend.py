@@ -1218,6 +1218,8 @@ class CBackend(NativeBoundsFacts):
                 if fixed:
                     return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))}{self.site_argument()})")
+                if self.audit_ir:
+                    self.index_sites[checked] = n
                 self.note_kept_check(n, base, index)
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
@@ -1240,6 +1242,8 @@ class CBackend(NativeBoundsFacts):
                 return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))}{self.site_argument()})")
             self.note_checked_read(n, base, index)
+            if self.audit_ir:
+                self.index_sites[checked] = n
             self.note_kept_check(n, base, index)
             return f"({value}).data[{checked}]"
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
@@ -4052,6 +4056,10 @@ class CBackend(NativeBoundsFacts):
                 self.return_type=fn.attrs["return"]
                 if self.audit_ir:
                     self.cleanup_function = fn
+                    self.index_sites = {}
+                    if self.kept_checks is None:
+                        self.kept_checks = []
+                    first_check = len(self.kept_checks)
                 from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir)
                 self.reset_bounds_facts(fn)
@@ -4116,6 +4124,9 @@ class CBackend(NativeBoundsFacts):
             atomic = self.atomic_body(fn, signature)
             if atomic is not None:
                 body = self.lower_atomic(fn, body, atomic)
+            if self.audit_ir:
+                from crank_lang.tooling.bounds_report import verify_emitted_checks
+                verify_emitted_checks(fn, body, self.index_sites, self.kept_checks[first_check:])
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
