@@ -97,9 +97,13 @@ class NativeCallbackTest(unittest.TestCase):
         (root / 'foreign.c').write_text(c_source)
         (root / 'main.crk').write_text(program)
         subprocess.run([CLANG, '-std=c11', *PIC, '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
-        subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
-                        '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.crk'],
-                       check=True, capture_output=True, text=True)
+        try:
+            subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
+                            '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.crk'],
+                           check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            exc.add_note(exc.stdout + exc.stderr)
+            raise
         return root / 'out'
 
     def test_a_record_needs_no_imported_function(self):

@@ -169,6 +169,19 @@ class HostGapTests(unittest.TestCase):
                 else: self.check_header(f'names{number}')
 
     def test_two_libraries_may_have_an_error_enum_of_one_name(self):
+        crt_symbols = set()
+        if WINDOWS:
+            # At -O0 the UCRT emits inline stdio functions as external COFF
+            # definitions. Measure them with the same compiler and headers.
+            (self.folder / 'stdio_probe.c').write_text(
+                '#include <stdio.h>\n'
+                'int probe(char *p, size_t n, int i) { return snprintf(p, n, "%d", i); }\n')
+            compiled = self.run_tool('clang', '-w', '-c', 'stdio_probe.c', '-o', 'stdio_probe.o')
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            crt = self.run_tool('llvm-nm', '-g', '--defined-only', 'stdio_probe.o')
+            self.assertEqual(crt.returncode, 0, crt.stderr)
+            crt_symbols = {tuple(line.split()[-2:]) for line in crt.stdout.splitlines()}
+            crt_symbols.remove(('T', 'probe'))
         for name in ('one', 'two'):
             self.built(name, SHARED.replace('NAME', name))
             self.assertEqual(self.run_tool('clang', '-w', *PIC, '-c', f'{name}/module.c', '-o', f'{name}.o').returncode, 0)
@@ -183,6 +196,8 @@ class HostGapTests(unittest.TestCase):
             for line in listed.stdout.splitlines():
                 fields = line.split()
                 kind, symbol = fields[-2:]
+                if (kind, symbol) in crt_symbols:
+                    continue
                 # Clang gives COFF string literals external COMDAT names.
                 # They have no C identifiers and are folded by the linker.
                 if WINDOWS and kind == 'R' and symbol.startswith('??_C@'):
