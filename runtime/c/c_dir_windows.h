@@ -39,6 +39,11 @@ static int uni_dir_open_name(HANDLE folder, wchar_t *name, USHORT length, ACCESS
     IO_STATUS_BLOCK result;
     NTSTATUS status=create(opened,access|SYNCHRONIZE,&object,&result,NULL,FILE_ATTRIBUTE_NORMAL,
                            share,disposition,options|0x20,NULL,0); /* FILE_SYNCHRONOUS_IO_NONALERT */
+    /* A pending deletion or a sharing conflict still occupies the name.
+       Preserve actual ACL denials and the status of nonexclusive opens. */
+    if (disposition==FILE_CREATE &&
+        ((ULONG)status==0xc0000056UL || (ULONG)status==0xc0000043UL)) /* DELETE_PENDING, SHARING_VIOLATION */
+        return UNI_FILE_EXISTS;
     return status<0 ? uni_dir_error(status) : 0;
 }
 

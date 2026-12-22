@@ -1,4 +1,5 @@
 """applications/kv: a key-value store in one file that survives a cut at every byte."""
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -151,6 +152,23 @@ class StoreTests(unittest.TestCase):
                     self.assertEqual(self.kv(way, *words), (2, "", LOCKED))
                 self.assertEqual(self.kv(way, "get", "a"), (0, "1\n", ""))
         (self.root / "s.kv.lock").unlink()
+
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows pending deletion")
+    def test_pending_lock_deletion_keeps_the_name_busy(self):
+        from crank_lang.interpreter import os_dirs as fs
+        root = fs.open_path(str(self.root).encode(), True)
+        self.assertGreaterEqual(root, 0)
+        self.addCleanup(os.close, root)
+        name = b"s.kv.lock"
+        fd = fs.create(root, name, fs.ONLY_NEW)
+        self.assertGreaterEqual(fd, 0)
+        try:
+            self.assertEqual(fs.change(root, name, 1), 0)
+            self.assertEqual(self.kv("native", "set", "a", "1"), (2, "", LOCKED))
+            self.assertFalse(self.store.exists())
+        finally:
+            os.close(fd)
+        self.assertEqual(self.kv("native", "set", "a", "1"), (0, "", ""))
 
     def test_writers_at_the_same_time_lose_nothing_that_was_answered(self):
         runs = [(number, subprocess.Popen([str(word) for word in self.command("native", ("s.kv", "set", f"k{number:03d}", "v" * number))],

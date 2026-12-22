@@ -17,6 +17,16 @@ class WindowsComponents(unittest.TestCase):
                 self.assertEqual(win.open_beneath(5, path, False), fs.INVALID_PATH)
         self.assertEqual(win._parts('a/🗂'.encode()), ['a', '🗂'])
 
+    def test_busy_name_only_conflicts_with_exclusive_create(self):
+        for status in (0xc0000056, 0xc0000043, 0xc0000022):
+            for mode in (win.CREATE, win.OPEN, win.OPEN_IF):
+                with self.subTest(status=status, mode=mode), patch.object(win, '_open', create=True, return_value=status), \
+                        patch.object(win, '_translate', create=True, return_value=5):
+                    with self.assertRaises(win.Refusal) as error:
+                        win._child(7, 's.kv.lock', 0x80, disposition=mode)
+                    collision = mode == win.CREATE and status != 0xc0000022
+                    self.assertEqual(error.exception.status, fs.EXISTS if collision else fs.DENIED)
+
     def test_listing_preserves_the_native_cause(self):
         for status in (fs.DENIED, fs.INVALID_PATH):
             with self.subTest(status=status), patch.object(win, '_reopen', side_effect=win.Refusal(status)):
