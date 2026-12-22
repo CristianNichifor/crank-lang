@@ -621,7 +621,13 @@ class Lowerer:
         if audit:
             pass_verify.concrete_calls(self.ir, "concrete specialization", self.source_function_names)
         from crank_lang.ir.allocator_lowering import lower_allocators
+        if audit:
+            from crank_lang.ir.allocator_verify import AllocatorEvidence
+            allocations = AllocatorEvidence(self.ir)
         lower_allocators(self.ir, checked.allocating)
+        if audit:
+            allocations.verify(self.ir)
+            del allocations
         from crank_lang.ir.enum_lowering import lower_matches
         if audit:
             from crank_lang.ir.match_verify import MatchEvidence

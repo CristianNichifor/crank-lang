@@ -178,9 +178,14 @@ def structural(ir, stage):
         failure(stage, name, error.node, reason)
     if enabled() and ir.binding_info:
         from crank_lang.ir import loop_verify
+        from crank_lang.ir.allocator_verify import verify_providers
         from crank_lang.ir.origin_verify import OriginEvidence
         from crank_lang.ir.place_verify import verify_places
 
+        # Cached IR can be supplied directly, and even fresh IR has gone
+        # through cleanup insertion since the original brand analysis.
+        slab_proofs(ir)
+        verify_providers(ir, stage)
         verify_places(ir, stage)
         OriginEvidence(ir, stage, verify_drops=True)
         for fn in ir.functions.values():
