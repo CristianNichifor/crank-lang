@@ -127,8 +127,13 @@ instead sizes the WASI string vector, takes one block of exactly that size from 
 caller's allocator and compacts the payload into it. An unset
 variable is `environment variable not set`. Programs that do not call them import
 neither function and their artifacts are unchanged. JavaScript hosts supply
-`io.args` (strings) and `io.env` (an object); native builds read `argv` and
-`environ`; `crank run` hands on the words after `--` on every backend, and the
+`io.args` (strings) and `io.env` (an object). Native POSIX builds read
+`argv` and `environ`. On the Windows MSVC ABI, the executable reads the
+wide arguments and environment supplied to `wmain`, encoding them as UTF-8
+without using the active ANSI code page. Environment names match exact
+bytes up to the first equals sign. Invalid UTF-16 in an argument or in
+the selected value yields `host query failed`.
+`crank run` hands on the words after `--` on every backend, and the
 interpreter sees its process environment.
 
 `write_bytes` does not return a partial-write count. Adapters backed by partial-write

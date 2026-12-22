@@ -74,8 +74,6 @@ PLATFORM_GAPS = {
             "links a sanitized ELF executable with libm",
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
-        "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_task_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
         # The Windows runner may lack permission to create symlinks.
