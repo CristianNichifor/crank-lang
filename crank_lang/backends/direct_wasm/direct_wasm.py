@@ -1086,8 +1086,11 @@ class DirectWasmBackend:
 
     def accumulator_operations(self):
         if self._accumulator_operations is None:
-            self._accumulator_operations = (module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
-                                            | module_monotone_offsets(self.ir.functions))
+            bounded = module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+            if self.audit_ir and bounded:
+                from crank_lang.ir import accumulator_audit
+                accumulator_audit.verify(self.ir, self.ir.functions.values(), bounded)
+            self._accumulator_operations = bounded | module_monotone_offsets(self.ir.functions)
         return self._accumulator_operations
 
     def call_count_sums(self):

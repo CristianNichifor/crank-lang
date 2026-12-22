@@ -4063,6 +4063,9 @@ class CBackend(NativeBoundsFacts):
                     from crank_lang.ir import call_count_audit
                     call_count_audit.verify(self.ir.functions, self.call_count_sums, owner=fn)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
+                if self.audit_ir and self.accumulator_operations:
+                    from crank_lang.ir import accumulator_audit
+                    accumulator_audit.verify(self.ir, (fn,), self.accumulator_operations)
                 self.monotone_differences = monotone_offsets(fn)
                 self.internal_result = (fn.value in self.typed_void_results
                                         or fn.value in self.typed_word_results)
