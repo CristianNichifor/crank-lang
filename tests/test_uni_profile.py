@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from crank_lang.tooling import alloc_profile
 from crank_lang.backends.c import backend
+from crank_lang.backends.c.native_build import COFF, host_target
 from crank_lang.frontend.modules import compile_path
 
 PROGRAM = ROOT / "tests" / "fixtures" / "alloc-profile.crk"
@@ -55,8 +56,16 @@ class AllocationProfileTests(unittest.TestCase):
             source = (Path(plain) / "module.c").read_bytes()
             # The emitted C is the same text; only the profiled command line defines the hook.
             self.assertEqual(source, (Path(hooked) / "module.c").read_bytes())
-            symbols = lambda folder: subprocess.run(["nm", str(Path(folder) / "program")], check=True,
-                                                    capture_output=True, text=True).stdout
+            def symbols(folder):
+                # PE executables discard COFF symbols. Inspect their compiler inputs.
+                if host_target() == COFF:
+                    objects = sorted(Path(folder).rglob("*.o"))
+                    self.assertTrue(objects)
+                    command = ["llvm-nm", *objects]
+                else:
+                    command = ["nm", Path(folder) / host_target().program_name]
+                return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+
             self.assertNotIn("uni_alloc_profile", symbols(plain))
             self.assertIn("uni_alloc_profile", symbols(hooked))
             preprocess = lambda *flags: subprocess.run(

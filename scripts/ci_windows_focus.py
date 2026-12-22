@@ -42,6 +42,9 @@ EXPORT_PROBES = (
     'tests.test_c_export_errors.WasmErrorTests.test_node_sees_what_c_sees',
 )
 ADDON_PROBES = (
+    'test_dir_capabilities.DirCapabilityTests.test_listing_lands_in_the_callers_arena',
+    'test_dir_capabilities.DirCapabilityTests.test_hosts_refuse_an_unparsed_path',
+    'test_dir_capabilities.DirCapabilityTests.test_walk_hidden_files_and_nested_directories',
     'test_worker_grant_parity.WorkerGrantParityTests.test_directory_operations_and_symlink_boundary',
     'test_worker_grant_parity.WorkerGrantParityTests.test_write_group_mutates_distinct_files_concurrently',
     'test_worker_grant_parity.WorkerGrantParityTests.test_windows_held_directory_rights_identity_and_cursor',
@@ -53,6 +56,7 @@ ADDON_PROBES = (
     'test_host_capabilities.HostCapabilityTests.test_windows_wasm_directory_file_operations',
     'test_search.SearchTests.test_the_sample',
     'test_kv.StoreTests.test_every_command_and_the_same_bytes_on_every_backend',
+    'test_kv.StoreTests.test_unit_tests_pass_on_every_backend',
     'test_link_check.LinkCheckTests.test_every_backend_prints_the_same',
     *(probe.removeprefix('tests.') for probe in WORKER_PROBES if '.test_wasm_worker_io_cancel.' in probe),
 )

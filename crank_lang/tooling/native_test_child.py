@@ -23,8 +23,12 @@ def invoke(library, symbol, bitmap=None):
     for read in readers:
         if read is not None: read.restype = ctypes.c_int64  # a count below zero wraps
     before = [read and read() for read in readers]
+    guarded = getattr(module, "crank_run_guarded", None) if sys.platform == "win32" else None
+    if guarded is not None:
+        guarded.argtypes, guarded.restype = [ctypes.c_void_p], None
     try:
-        test()
+        if guarded is None: test()
+        else: guarded(test)
     except OSError:
         # Windows ctypes converts a structured exception in the called function
         # into OSError. Keep its traceback off the end of the guest trap report.

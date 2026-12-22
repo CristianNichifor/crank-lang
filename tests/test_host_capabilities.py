@@ -207,11 +207,13 @@ class HostCapabilityTests(unittest.TestCase):
             process.env.CRANK_NODE_DIR_ADDON = resolve('fake.node');
             Object.defineProperty(process, 'platform', {value: 'win32'});
             const calls = [];
+            const listings = [-5, 4097, -10];
             process.dlopen = module => {
                 module.exports = {
                     openPath(path, dir) { calls.push(['root', path.toString(), dir]); return 7; },
                     open(dir, path, mode) { calls.push(['open', dir, path.toString(), mode]); return 8; },
                     close(fd) { calls.push(['close', fd]); return 0; },
+                    list(fd, data) { assert.equal(fd, 7); return listings.shift(); },
                 };
             };
             const {nodeFiles} = await import(process.argv[1]);
@@ -220,6 +222,8 @@ class HostCapabilityTests(unittest.TestCase):
             const child = nodeFiles.openBeneath(root, name, false);
             assert.equal(nodeFiles.openBeneath(7, name, false), -2);
             assert.equal(nodeFiles.openBeneath(-2, name, false), -2);
+            assert.equal(nodeFiles.list(root), -5);
+            assert.equal(nodeFiles.list(root), -10); // Failure during the larger retry.
             nodeFiles.close(child);
             nodeFiles.close(root);
             nodeFiles.openBeneath(-1, name, false);
@@ -357,7 +361,7 @@ class HostCapabilityTests(unittest.TestCase):
             for child in [*expression_children(node), *node.children, *node.attrs.get('body', [])]: walk(child)
         for fn in checker.functions.values(): walk(fn)
         literals = list({id(n): n for n in literals}.values())
-        self.assertEqual({(n.token.file or '').rsplit('/', 1)[-1] for n in literals}, {'host.crk'})
+        self.assertEqual({Path(n.token.file or '').name for n in literals}, {'host.crk'})
         self.assertEqual([sorted(n.attrs['fields']) for n in literals], [['input', 'output']] * len(literals))
         self.assertIn(len(literals), (1, 2))
 

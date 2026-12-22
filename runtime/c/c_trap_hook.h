@@ -13,7 +13,7 @@ UNI_RUNTIME_STORAGE _Thread_local int uni_trapping UNI_RUNTIME_INIT(= 0);
    a name of its own for the symbol. */
 #define UNI_TRAP_TEXT_OF(prefix) #prefix
 #define UNI_TRAP_TEXT(prefix) UNI_TRAP_TEXT_OF(prefix)
-#ifdef UNI_MSVC
+#ifdef _WIN32
 #include <io.h>
 #define uni_trap_write(file, data, size) _write(file, data, (unsigned)(size))
 #else

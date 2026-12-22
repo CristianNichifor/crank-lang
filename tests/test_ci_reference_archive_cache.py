@@ -2,7 +2,9 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -13,13 +15,23 @@ HELPER = ROOT / "scripts/ci_reference_archives.sh"
 
 class ReferenceArchiveCacheTests(unittest.TestCase):
     def run_fetch(self, root, checksum):
+        # Select Git Bash explicitly. Windows' system bash invokes WSL,
+        # which cannot use the runner's Python and temporary paths.
+        bash = "bash"
+        if os.name == "nt":
+            git = shutil.which("git")
+            if git is None: self.skipTest("Git Bash required")
+            bash = Path(git).resolve().parents[1] / "bin/bash.exe"
+            if not bash.is_file(): self.skipTest("Git Bash required")
         return subprocess.run(
-            ["bash", "-c", 'source "$HELPER"; fetch_reference_archive fixture://archive "$CHECKSUM" "$ARCHIVE"'],
-            env={**os.environ, "HELPER": str(HELPER), "CHECKSUM": checksum,
-                 "ARCHIVE": str(root / "cache/archive.tar"),
-                 "FIXTURE": str(root / "fixture"), "CURL_LOG": str(root / "curl.log"),
-                 "PATH": f"{root / 'bin'}:{os.environ['PATH']}"},
-            capture_output=True, text=True, timeout=3)
+            [bash, "-c", """
+                export PATH="$PWD/bin:$PATH" FIXTURE="$PWD/fixture" CURL_LOG="$PWD/curl.log"
+                python3() { "$PYTHON_EXE" "$@"; }
+                source "$HELPER" && fetch_reference_archive fixture://archive "$CHECKSUM" "$PWD/cache/archive.tar"
+            """],
+            cwd=root, env={**os.environ, "HELPER": HELPER.as_posix(), "CHECKSUM": checksum,
+                           "PYTHON_EXE": Path(sys.executable).as_posix()},
+            capture_output=True, text=True, timeout=30)
 
     def test_workflow_uses_runner_temp_only_in_step_cache_path(self):
         workflow = (ROOT / ".github/workflows/correctness-phase.yml").read_text()
@@ -53,7 +65,7 @@ class ReferenceArchiveCacheTests(unittest.TestCase):
             curl = bin_dir / "curl"
             curl.write_text("#!/bin/sh\nprintf called >> \"$CURL_LOG\"\n"
                             "while [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then "
-                            "shift; cp \"$FIXTURE\" \"$1\"; exit; fi; shift; done\n")
+                            "shift; cp \"$FIXTURE\" \"$1\"; exit; fi; shift; done\n", newline="\n")
             curl.chmod(0o755)
             result = self.run_fetch(root, hashlib.sha256(fixture).hexdigest())
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -63,7 +75,7 @@ class ReferenceArchiveCacheTests(unittest.TestCase):
     def test_cache_verification_without_gnu_sha256sum(self):
         with tempfile.TemporaryDirectory() as temporary:
             # A backslash is a literal POSIX filename byte, not checksum-line escaping.
-            root = Path(temporary) / "cache path\\name"
+            root = Path(temporary) / ("cache path name" if os.name == "nt" else "cache path\\name")
             root.mkdir()
             fixture = b"binary archive\x00\xff\r\n"
             archive = root / "cache/archive.tar"
@@ -72,10 +84,10 @@ class ReferenceArchiveCacheTests(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             missing = bin_dir / "sha256sum"
-            missing.write_text("#!/bin/sh\nexit 127\n")
+            missing.write_text("#!/bin/sh\nexit 127\n", newline="\n")
             missing.chmod(0o755)
             curl = bin_dir / "curl"
-            curl.write_text("#!/bin/sh\nexit 99\n")
+            curl.write_text("#!/bin/sh\nexit 99\n", newline="\n")
             curl.chmod(0o755)
             result = self.run_fetch(root, hashlib.sha256(fixture).hexdigest())
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -90,7 +102,7 @@ class ReferenceArchiveCacheTests(unittest.TestCase):
             bin_dir.mkdir()
             curl = bin_dir / "curl"
             curl.write_text("#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ \"$1\" = --output ]; then "
-                            "shift; cp \"$FIXTURE\" \"$1\"; exit; fi; shift; done\n")
+                            "shift; cp \"$FIXTURE\" \"$1\"; exit; fi; shift; done\n", newline="\n")
             curl.chmod(0o755)
             result = self.run_fetch(root, hashlib.sha256(b"expected bytes").hexdigest())
             self.assertNotEqual(result.returncode, 0)

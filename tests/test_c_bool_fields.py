@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import unittest
 
-from tests.test_c_exports import CLANG, ROOT, CExportTestCase
+from tests.test_c_exports import CLANG, ROOT, CExportTestCase, PIC, PROGRAM_EXE, HOST_EXE, HOST_LIBS, WINDOWS
 
 FIXTURE = (ROOT / 'tests/pass/c-bool-fields.crk').read_text()
 LIBRARY = FIXTURE[:FIXTURE.index('fn main()')]
@@ -70,23 +70,23 @@ class CBoolFieldTests(CExportTestCase):
             self.source(HOST, 'host.c')
             for compiler in COMPILERS:
                 with self.subTest(options=options, compiler=compiler):
-                    built = self.run_tool(compiler, '-std=c11', '-O2', '-w', f'-I{self.out}', 'host.c', self.out / 'module.c', '-lm', '-lpthread', '-o', 'host')
+                    built = self.run_tool(compiler, '-std=c11', '-O2', '-w', f'-I{self.out}', 'host.c', self.out / 'module.c', *HOST_LIBS, '-o', HOST_EXE)
                     self.assertEqual(built.returncode, 0, built.stderr)
-                    done = self.run_tool(self.root / 'host')
+                    done = self.run_tool(self.root / HOST_EXE)
                     self.assertEqual((done.returncode, done.stdout.splitlines()), (0, HOST_OUTPUT), done.stderr)
 
     def test_the_emitted_c_has_no_undefined_bool_load(self):
         self.build(LIBRARY)
         self.source(HOST, 'host.c')
-        built = self.run_tool('clang', '-std=c11', '-g', '-w', '-fsanitize=undefined', '-fno-sanitize-recover=all', f'-I{self.out}', 'host.c',
-                              self.out / 'module.c', '-lm', '-lpthread', '-o', 'host')
+        built = self.run_tool('clang', '-std=c11', '-g', '-w', '-fsanitize=undefined', '-fsanitize-trap=all' if WINDOWS else '-fno-sanitize-recover=all', f'-I{self.out}', 'host.c',
+                              self.out / 'module.c', *HOST_LIBS, '-o', HOST_EXE)
         self.assertEqual(built.returncode, 0, built.stderr)
-        done = self.run_tool(self.root / 'host')
+        done = self.run_tool(self.root / HOST_EXE)
         self.assertEqual((done.returncode, done.stdout.splitlines()), (0, HOST_OUTPUT), done.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'needs node')
     def test_a_wasm_host_with_other_bytes(self):
-        host = self.source(NODE % {'root': ROOT}, 'host.mjs')
+        host = self.source(NODE % {'root': ROOT.as_uri()}, 'host.mjs')
         for backend in ('direct', 'clang'):
             with self.subTest(backend=backend):
                 self.crank('build', self.source(LIBRARY), '--target', 'wasm', '--wasm-backend', backend, '-o', self.out)
@@ -95,11 +95,11 @@ class CBoolFieldTests(CExportTestCase):
 
     def test_bools_behind_a_c_pointer(self):
         self.source('#include <stdbool.h>\nstatic unsigned char b[3] = {2, 0, 255};\nconst bool *flags(void) { return (const bool *)b; }\n', 'flags.c')
-        self.assertEqual(self.run_tool('clang', '-O2', '-fPIC', '-c', 'flags.c', '-o', 'flags.o').returncode, 0)
+        self.assertEqual(self.run_tool('clang', '-O2', *PIC, '-c', 'flags.c', '-o', 'flags.o').returncode, 0)
         for options in ((), ('--release',)):
             with self.subTest(options=options):
                 self.build(POINTERS, '--foreign-object', 'flags.o', *options)
-                self.assertEqual(self.run_tool(self.out / 'program').stdout, 'true 2\n')
+                self.assertEqual(self.run_tool(self.out / PROGRAM_EXE).stdout, 'true 2\n')
 
     def test_other_programs_keep_plain_bool_code(self):
         source = 'fn f(x: mut bool, y: bool) -> bool { x = x == y return x }\nfn main() { mut a = true print(f(mut a, false)) }\n'

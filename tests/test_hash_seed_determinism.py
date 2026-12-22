@@ -39,7 +39,7 @@ for name in sys.argv[2:]:
 
 
 def run(seed, programs):
-    env = dict(os.environ, PYTHONHASHSEED=seed)
+    env = dict(os.environ, PYTHONHASHSEED=seed, PYTHONIOENCODING="utf-8")
     result = subprocess.run([sys.executable, "-c", SCRIPT, str(ROOT), *programs], cwd=ROOT, env=env,
                             capture_output=True, timeout=600, check=True)
     return result.stdout

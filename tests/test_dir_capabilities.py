@@ -27,6 +27,8 @@ def crank(*arguments, cwd=None):
     """Run crank in its own process group, so a program that hangs on a FIFO
     is stopped with it; otherwise it would hold the output pipes open."""
     command = [sys.executable, ROOT / 'crank', *arguments]
+    if os.name == 'nt':
+        return subprocess.run(command, cwd=cwd, capture_output=True, timeout=TIMEOUT)
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           start_new_session=True) as process:
         try:
@@ -37,15 +39,22 @@ def crank(*arguments, cwd=None):
     return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
-def build_tree(folder):
-    """A directory to open and, beside it, a secret its links point at."""
+def portable_tree(folder):
+    """A directory and a secret outside it, with identical bytes on each host."""
     outside, root = Path(folder) / 'outside', Path(folder) / 'root'
     (root / 'sub/inner').mkdir(parents=True)
     (root / 'empty').mkdir()
     outside.mkdir()
-    (outside / 'secret').write_text('secret\n')
-    (root / 'plain.txt').write_text('plain\n')
-    (root / 'sub/inner/deep.txt').write_text('deep\n')
+    (outside / 'secret').write_bytes(b'secret\n')
+    (root / 'plain.txt').write_bytes(b'plain\n')
+    (root / 'sub/inner/deep.txt').write_bytes(b'deep\n')
+    (root / 'a').touch()
+    return root
+
+
+def build_tree(folder):
+    root = portable_tree(folder)
+    outside = root.parent / 'outside'
     (root / 'out').symlink_to(outside)
     (root / 'up').symlink_to('..')
     (root / 'sub/up').symlink_to('../../outside')
@@ -53,7 +62,6 @@ def build_tree(folder):
     os.mkfifo(root / 'zpipe')
     # A name path.parse refuses is still listed; a prefix sorts first.
     (root / 'a:b').write_text('')
-    (root / 'a').write_text('')
     return root
 
 
@@ -71,6 +79,7 @@ done
 
 
 class DirCapabilityTests(unittest.TestCase):
+    @unittest.skipIf(os.name == 'nt', 'needs a POSIX FIFO and colon in a file name')
     def test_listing_and_escapes_agree_on_all_backends(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
@@ -78,7 +87,20 @@ class DirCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 self.assertEqual(run.stdout, EXPECTED)
 
-    @unittest.skipIf(os.geteuid() == 0, 'root can list every directory')
+    def test_walk_hidden_files_and_nested_directories(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = portable_tree(folder)
+                (root / '.first').touch()
+                (root / 'sub/.hidden').mkdir()
+                (root / 'sub/.hidden/file').touch()
+                run = crank('run', '--backend', backend, WALK, cwd=root)
+                self.assertEqual(run.returncode, 0, run.stderr.decode())
+                self.assertEqual(run.stdout, b'a\nplain.txt\nsub/inner/deep.txt\nend\n'
+                                 b'.first\na\nplain.txt\nsub/.hidden/file\nsub/inner/deep.txt\nend\n')
+
+    @unittest.skipIf(os.name == 'nt', 'needs POSIX permission bits and colon in a file name')
+    @unittest.skipIf(os.name != 'nt' and os.geteuid() == 0, 'root can list every directory')
     def test_a_walk_agrees_on_all_backends(self):
         skipped = ('a', 'a:b', 'plain.txt', 'closed: permission denied', 'odd:name: invalid path', 'sub/z.txt',
                    'sub/inner/deep.txt', 'end')
@@ -98,10 +120,13 @@ class DirCapabilityTests(unittest.TestCase):
     def test_hosts_refuse_an_unparsed_path(self):
         # The guest only sends parsed paths; each host still checks the names.
         with tempfile.TemporaryDirectory() as folder:
-            root = os.open(build_tree(folder), os.O_RDONLY)
-            self.addCleanup(os.close, root)
-            for path in (b'..', b'sub/../plain.txt', b'/etc/passwd', b'', b'./plain.txt', b'plain.txt\0'):
-                self.assertEqual(os_dirs.open_beneath(root, path, False), os_dirs.INVALID_PATH, path)
+            root = os_dirs.open_path(os.fsencode(portable_tree(folder)), True)
+            self.assertGreaterEqual(root, 0)
+            try:
+                for path in (b'..', b'sub/../plain.txt', b'/etc/passwd', b'', b'./plain.txt', b'plain.txt\0'):
+                    self.assertEqual(os_dirs.open_beneath(root, path, False), os_dirs.INVALID_PATH, path)
+            finally:
+                os.close(root)
             script = ("const {nodeFiles} = await import(process.argv[1]);"
                       "const root = nodeFiles.openBeneath(-1, new Uint8Array(), true);"
                       "console.log(['..', 'sub/../plain.txt', '/etc/passwd', '', './plain.txt', 'plain.txt\\0', 'plain.txt']"
@@ -134,12 +159,13 @@ fn main(host: core_host.Host) -> Error!void {
 '''
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
-                tree = build_tree(folder)
+                tree = portable_tree(folder) if os.name == 'nt' else build_tree(folder)
                 program = Path(folder) / 'arena.crk'
                 program.write_text(source)
                 run = crank('run', '--backend', backend, program, cwd=tree)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, b'9 true\nallocation failed\n')
+                count = b'4' if os.name == 'nt' else b'9'
+                self.assertEqual(run.stdout, count + b' true\nallocation failed\n')
 
     def test_wasm_host_without_directories_reports_unavailable(self):
         script = ("import {readFile} from 'node:fs/promises';"
@@ -164,11 +190,18 @@ fn main(host: core_host.Host) -> Error!void {
         script = """
             import {readFile} from 'node:fs/promises';
             const [runtime, adapter, wasm, mode] = process.argv.slice(1);
+            const windows = process.platform === 'win32';
             delete process.env.CRANK_NODE_DIR_ADDON;
             Object.defineProperty(process, 'platform', {value: 'darwin'});
             const {instantiate} = await import(runtime);
             const {nodeFiles} = await import(adapter);
             const files = {...nodeFiles};
+            // Simulate an already-open directory on Windows where Node's
+            // openSync cannot open one without the native adapter.
+            if (windows) {
+                files.openPath = () => 99;
+                files.close = () => 0;
+            }
             if (mode === 'missing') delete files.list;
             if (mode === 'failure') files.list = () => null;
             if (mode === 'denied') files.list = () => -5;

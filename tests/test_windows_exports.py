@@ -41,7 +41,7 @@ test "digit" { assert_equal(try digit(2), 2) }
             options = _shared_link_options(COFF, emitter, manifest, require_defined=True, published_dir=Path(folder))
             self.assertCountEqual(options, ["-Wl,/noimplib", "-Wl,/export:digit",
                 "-Wl,/export:digits_Parse_message", "-Wl,/export:digits_on_trap",
-                "-Wl,/export:uni___test_0", "-Wl,/export:crank_watch_stack",
+                "-Wl,/export:uni___test_0", "-Wl,/export:crank_watch_stack", "-Wl,/export:crank_run_guarded",
                 "-Wl,/export:crank_live_allocations", "-Wl,/export:crank_live_bytes"])
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-objdump"), "requires Clang and LLVM objdump")

@@ -982,6 +982,25 @@ def run_granted_slots(args, path):
         return status if status >= 0 else 128 - status
 
 
+def restore_windows_grants(streams, blocking):
+    # A killed native guest skips its atexit handler. WSAEventSelect is
+    # shared across duplicated sockets and prevents returning to blocking
+    # mode until explicitly cleared. Try every slot even if one fails.
+    import ctypes
+    winsock = ctypes.WinDLL('ws2_32')
+    select_event = winsock.WSAEventSelect
+    select_event.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_long]
+
+    def restore(stream):
+        if select_event(stream.fileno(), None, 0):
+            raise ctypes.WinError(winsock.WSAGetLastError())
+        stream.setblocking(blocking)
+
+    with ExitStack() as cleanup:
+        for stream in streams:
+            cleanup.callback(restore, stream)
+
+
 def run_windows_granted_slots(args, path):
     """Validate a bounded handoff before launching either kind of guest."""
     import _winapi
@@ -1054,8 +1073,7 @@ def run_windows_granted_slots(args, path):
                 if child.poll() is None:
                     child.kill()
                 child.wait()
-                for stream in streams:
-                    stream.setblocking(args.shared_socket == 'blocking')
+                restore_windows_grants(streams, args.shared_socket == 'blocking')
         return status if status >= 0 else 128 - status
 
 

@@ -44,7 +44,8 @@ class LengthAndSumFacts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             unit = Path(folder) / 'module.c'
             unit.write_text(re.sub(r'static inline __attribute__\(\(unused\)\) (?=\S+ u_function_)', '__attribute__((noinline, used)) ', source))
-            done = subprocess.run(['clang', '-O3', '-c', unit, '-o', Path(folder) / 'module.o', '-Rpass=loop-vectorize'],
+            done = subprocess.run(['clang', '-O3', '-c', unit, '-o', Path(folder) / 'module.o', '-Rpass=loop-vectorize',
+                                   '-fdiagnostics-format=clang', '-fno-color-diagnostics'],
                                   capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = {int(line) for line in re.findall(r'module\.c:(\d+):\d+: remark: vectorized loop', done.stderr)}

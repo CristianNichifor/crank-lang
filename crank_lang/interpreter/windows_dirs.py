@@ -140,7 +140,9 @@ def _child(parent, name, access, share=SHARE_ALL, disposition=OPEN, options=NO_F
     io = (HANDLE * 2)()
     result = _open(c.byref(handle), access | 0x100000, c.byref(attrs), io, None, 0x80,
                    share, disposition, options | 0x20, None, 0)
-    if result == 0xc000050b and disposition == CREATE:
+    # Reparse points, delete-pending files and sharing conflicts still
+    # occupy the name for an exclusive create. Keep real ACL failures.
+    if disposition == CREATE and result in (0xc000050b, 0xc0000056, 0xc0000043):
         raise Refusal(fs.EXISTS)
     _check(result)
     return handle.value
@@ -249,6 +251,7 @@ def rename(root, old, new):
             _close(handle)
 
 
+@_status
 def listing(root):
     handle = _reopen(root)
     try:

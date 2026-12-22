@@ -29,16 +29,20 @@ def wasmtime_package():
     return True
 
 
-def wasi_command(module, args=(), env=(), folder=None, guest="."):
+def wasi_command(module, args=(), env=(), folder=None, guest=".", *, bindings=None):
     """Wasmtime first (the Python package CI pins, then the CLI), Node's node:wasi last.
 
     The guest sees args after the program name, only the env pairs given here and
     no directory but folder, under the name guest."""
     pairs = [f"{key}={value}" for key, value in env]
     given = [f"--dir={folder}::{guest}"] if folder is not None else []
-    if wasmtime_package():
-        return [sys.executable, str(Path(__file__).resolve()), "--run", str(module),
-                *[f"--env={pair}" for pair in pairs], *given, "--", *args]
+    if bindings or wasmtime_package():
+        runner = [sys.executable, str(Path(__file__).resolve())]
+        if bindings:
+            # Load the pinned wheel only inside this child, even under xdist.
+            script = "import sys, runpy; sys.path.insert(0, sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1), run_name='__main__')"
+            runner = [sys.executable, "-I", "-S", "-c", script, str(bindings), str(Path(__file__).resolve())]
+        return [*runner, "--run", str(module), *[f"--env={pair}" for pair in pairs], *given, "--", *args]
     wasmtime = shutil.which("wasmtime")
     if wasmtime:
         return [wasmtime, "run", *[f"--env={pair}" for pair in pairs], *given, str(module), *args]
@@ -51,8 +55,8 @@ def run_module(module, args=(), env=(), folders=()):
     engine = wasmtime.Engine()
     linker = wasmtime.Linker(engine)
     linker.define_wasi()
-    store = wasmtime.Store(engine)
-    with tempfile.TemporaryDirectory(prefix="uni-wasi-run-") as scratch:
+    # Release the preopens and redirected files before Windows removes them.
+    with tempfile.TemporaryDirectory(prefix="uni-wasi-run-") as scratch, wasmtime.Store(engine) as store:
         stdin, stdout, stderr = (Path(scratch) / name for name in ("stdin", "stdout", "stderr"))
         stdin.write_bytes(sys.stdin.buffer.read())
         stdout.touch()

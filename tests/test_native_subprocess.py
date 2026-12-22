@@ -39,6 +39,15 @@ class NativeSubprocessTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "loader error"):
                 native_test_child.invoke("module.so", "entry")
 
+    def test_windows_stack_guard_invokes_the_selected_test_once(self):
+        from unittest.mock import Mock
+        module = Mock(spec=["entry", "crank_run_guarded"])
+        module.crank_run_guarded.side_effect = lambda entry: entry()
+        with patch.object(sys, "platform", "win32"), patch.object(native_test_child.ctypes, "CDLL", return_value=module):
+            self.assertEqual(native_test_child.invoke("module.so", "entry"), [None, None])
+        module.crank_run_guarded.assert_called_once_with(module.entry)
+        module.entry.assert_called_once_with()
+
     def test_windows_selects_subprocess_before_requesting_fork(self):
         with patch.object(sys, "platform", "win32"), patch.object(run_tests, "_run_native_subprocess") as runner:
             list(run_tests.run_native("build", {}, [], timeout=3))

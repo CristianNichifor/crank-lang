@@ -30,7 +30,7 @@ typedef int (*demo_compare)(const void *, const void *);
 demo_stream *demo_open(const char *path, demo_flags flags);
 void demo_close(demo_stream *stream);
 size_t demo_read(demo_stream *stream, uint8_t *bytes, size_t count);
-struct demo_point demo_move(struct demo_point p, int dx, long dy);
+struct demo_point demo_move(struct demo_point p, int dx, int64_t dy);
 double demo_area(const demo_shape *shape);
 long long demo_wide(unsigned long long v);
 int demo_log(const char *format, ...);

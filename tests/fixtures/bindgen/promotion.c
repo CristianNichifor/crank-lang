@@ -5,5 +5,5 @@ const Packet *packet_ref(void) {
     return &two;
 }
 
-unsigned long packet_read(const Packet *p) { return p->count; }
-unsigned long packet_take(Packet p) { return p.count; }
+__UINT64_TYPE__ packet_read(const Packet *p) { return p->count; }
+__UINT64_TYPE__ packet_take(Packet p) { return p.count; }

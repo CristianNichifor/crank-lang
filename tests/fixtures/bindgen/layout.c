@@ -1,5 +1,5 @@
 #include "layout.h"
 
-unsigned long read_aligned(struct aligned_payload payload) {
+__UINT64_TYPE__ read_aligned(struct aligned_payload payload) {
     return payload.marker + payload.count + payload.tail + payload.end;
 }

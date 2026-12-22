@@ -1,6 +1,7 @@
 """The kv workload: its cases agree with the model on the Crank release build and the C port."""
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -13,11 +14,16 @@ ENGINES = ('unified-release', 'c')
 class CaseTests(unittest.TestCase):
     def test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own(self):
         case = bench.Case('named', b'in', b'', 0, ('f', 'g'), (('f', b'one '), ('g', b'two ')))
-        # Check file names directly. BSD wc pads its count, so appending
-        # that count to stdin makes the result depend on the host.
-        run = bench.run_case(['/bin/sh', '-ec', 'cat "$1" "$2" -; printf "\\n"; ls -1; echo made > h', 'sh'], case)
+        listing = "sys.stdout.buffer.write(('\\n'.join(sorted(os.listdir())) + '\\n').encode())"
+        probe = [sys.executable, '-c', (
+            "import os, sys, pathlib; "
+            "data = b''.join(pathlib.Path(f).read_bytes() for f in sys.argv[1:]); "
+            "sys.stdout.buffer.write(data + sys.stdin.buffer.read() + b'\\n'); "
+            + listing + "; pathlib.Path('h').write_bytes(b'made')"
+        )]
+        run = bench.run_case(probe, case)
         self.assertEqual((run.returncode, run.stdout), (0, b'one two in\nf\ng\n'))
-        again = bench.run_case(['/bin/sh', '-ec', 'ls -1'], case)
+        again = bench.run_case([sys.executable, '-c', 'import os, sys; ' + listing], case)
         self.assertEqual((again.returncode, again.stdout), (0, b'f\ng\n'))
         self.assertEqual(case.metadata()['args'], ['f', 'g'])
         self.assertEqual(sorted(case.metadata()['files']), ['f', 'g'])
@@ -47,6 +53,20 @@ class WorkloadTests(unittest.TestCase):
                 with self.subTest(case=case.name, key=key):
                     run = bench.run_case([bench.artifact(self.folder, key)], case)
                     self.assertEqual((run.returncode, run.stdout), (case.status, case.stdout), run.stderr[-400:])
+
+    def test_repair_replaces_the_file_then_retries_the_write(self):
+        kept = bench.kv_oracle.store({b'old': b'1'})
+        partial = bench.kv_oracle.record(b'cut', b'off')[:-1]
+        for key in ENGINES:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 's.kv'
+                path.write_bytes(kept + partial)
+                run = bench.subprocess.run([bench.artifact(self.folder, key), path.name, 'set', 'new', '2'],
+                                           cwd=folder, input=b'', capture_output=True, timeout=60)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (0, b'', b'kv: dropped an unfinished write at the end of the store\n'))
+                self.assertEqual(path.read_bytes(), kept + bench.kv_oracle.record(b'new', b'2'))
+                self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_both_programs_leave_the_same_store_and_say_the_same(self):
         script = b'set a 1\nget a\nget none\ndelete a\nset b two words\nset c \ndelete none\nlist\nget b\n'

@@ -143,7 +143,7 @@ class BorrowingHarnessTests(unittest.TestCase):
             build(ir,dest/'native',target='native',optimize=True,native_artifact='shared')
             build(ir,dest/'clang',target='wasm',optimize=True)
             build_direct(ir,dest/'direct')
-            subprocess.run([shutil.which('clang'),'-std=c11','-O2','-Wall','-Wextra','-Werror',str(b.ROOT/'tools/bench/borrowing_native_runner.c'),'-ldl','-o',str(dest/'native/runner')],check=True,capture_output=True,timeout=30)
+            subprocess.run(b.build_runner(shutil.which('clang'),b.ROOT,dest),check=True,capture_output=True,timeout=30)
             for engine in b.ENGINES:
                 for function in b.FUNCTIONS:
                     with patch.object(b.time,'perf_counter_ns',side_effect=AssertionError('verification clock')):

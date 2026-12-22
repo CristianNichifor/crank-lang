@@ -32,7 +32,9 @@ def wasm_only(name, text, start, end, native=""):
 # Its arguments are evaluated before, so no Crank code runs under the lock.
 PRINT_LOCK = """#ifdef _WIN32
 #define UNI_PRINT_LOCK() _lock_file(stdout)
-#define UNI_PRINT_UNLOCK() _unlock_file(stdout)
+/* With a static CRT, the caller cannot flush its DLL's private stdout.
+   Finish the print under the same lock before returning to the host. */
+#define UNI_PRINT_UNLOCK() do { fflush(stdout); _unlock_file(stdout); } while (0)
 #else /* -std=c11 hides the POSIX declarations */
 extern void flockfile(FILE *);
 extern void funlockfile(FILE *);

@@ -22,12 +22,13 @@ TRAPS = ROOT / "tests/fixtures/test-traps.crk"
 FAILURES = ROOT / "tests/fixtures/test-failures.crk"
 TRY_FAILURES = ROOT / "tests/fixtures/test-try-failures.crk"
 BACKENDS = ("interpreter", "native", "wasm", "direct-wasm")
+PIC = () if sys.platform == "win32" else ("-fPIC",)
 TOOLS = unittest.skipUnless(shutil.which("clang") and shutil.which("node"), "Clang and Node required")
 
 
 def crank_test(*args):
     run = command([sys.executable, ROOT / "crank", "test", *args], timeout=120)
-    return run.returncode, run.stdout.decode(), run.stderr.decode()
+    return run.returncode, run.stdout.decode().replace("\r\n", "\n"), run.stderr.decode().replace("\r\n", "\n")
 
 
 def checked_source(text):
@@ -220,15 +221,17 @@ class CompiledRunnerTests(unittest.TestCase):
     def test_output_this_process_buffered_is_not_a_test_output(self):
         import ctypes
         import os
+        libc = ctypes.CDLL("ucrtbase" if sys.platform == "win32" else None)
         saved = os.dup(1)
         try:
             with open(os.devnull, "w") as null: os.dup2(null.fileno(), 1)
             sys.stdout.write("pending")
-            ctypes.CDLL(None).printf(b"pending")
+            if sys.platform == "win32": libc.puts(b"pending")
+            else: libc.printf(b"pending")
             results = self.outcomes('test "quiet" { }\ntest "loud" { print("a") }\n', timeout=15)
         finally:
             sys.stdout.flush()
-            ctypes.CDLL(None).fflush(None)
+            libc.fflush(None)
             os.dup2(saved, 1)
             os.close(saved)
         found = results["native"]
@@ -248,7 +251,7 @@ class CompiledRunnerTests(unittest.TestCase):
         self.assertIn("SKIP [direct-wasm] ", out.getvalue())
         self.assertIn("Direct Wasm: unsupported", out.getvalue())
 
-    @unittest.skipUnless(sys.platform in {"linux", "darwin"}, "Native test stack watch required")
+    @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "Native test stack watch required")
     def test_native_bad_pointer_does_not_pass_as_stack_overflow(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "main.crk"
@@ -261,7 +264,10 @@ class CompiledRunnerTests(unittest.TestCase):
                               '}\n')
             status, out, err = crank_test("--backend", "native", source)
             self.assertEqual(status, 1, out + err)
-            self.assertRegex(out, r"expected trap R011, got killed by SIG(SEGV|BUS) without a trap report")
+            if sys.platform == "win32":
+                self.assertIn("expected trap R011, got native exception without a trap report", out)
+            else:
+                self.assertRegex(out, r"expected trap R011, got killed by SIG(SEGV|BUS) without a trap report")
 
     def test_debug_and_release_builds_have_the_test_hook(self):
         # Both name a stack overflow; only a static build has no watch.
@@ -443,7 +449,7 @@ class LeakTests(unittest.TestCase):
             folder = Path(temporary)
             (folder / "keep.c").write_text("#include <stdint.h>\n#include <stdlib.h>\nstatic void *kept;\n"
                                            "int32_t keep_bytes(int32_t n) { kept = malloc((size_t)n); return kept != 0; }\n")
-            made = command(["clang", "-fPIC", "-c", folder / "keep.c", "-o", folder / "keep.o"])
+            made = command(["clang", *PIC, "-c", folder / "keep.c", "-o", folder / "keep.o"])
             self.assertEqual(made.returncode, 0, made.stderr)
             source = folder / "main.crk"
             source.write_text('extern "C" fn keep_bytes(n: i32) -> i32;\ntype Lost { data: Buffer(u8) }\n'
@@ -459,13 +465,15 @@ class LeakTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
             (folder / "triple.c").write_text("int triple(int value) { return value * 3; }\n")
-            made = command(["clang", "-fPIC", "-c", folder / "triple.c", "-o", folder / "triple.o"])
+            made = command(["clang", *PIC, "-c", folder / "triple.c", "-o", folder / "triple.o"])
             self.assertEqual(made.returncode, 0, made.stderr)
             source = folder / "main.crk"
             source.write_text('extern "C" fn triple(value: i32) -> i32;\nextern "C" fn abs(value: i32) -> i32;\n'
                               'test "object" { unsafe { assert(triple(3) == 9) } }\n'
                               'test "library" { unsafe { assert(abs(-3) == 3) } }\nfn main() {}\n')
-            links = ("--foreign-object", folder / "triple.o", "--link-library", "c")
+            # The MSVC target supplies abs through its default CRT.
+            links = ("--foreign-object", folder / "triple.o")
+            if sys.platform != "win32": links += ("--link-library", "c")
             status, out, errors = crank_test(source, "--backend", "native", *links)
             self.assertEqual((status, out), (0, "PASS [native] object\nPASS [native] library\n[native] 2/2 tests passed\n"), errors)
             for backend in ("interpreter", "wasm", "direct-wasm", "all"):
