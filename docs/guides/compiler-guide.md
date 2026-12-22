@@ -300,8 +300,9 @@ The verifier follows mutable slice parameters through branches and loops.
 A saved view retains its original backing storage when a later assignment
 redirects the parameter. For simultaneous loans through different descriptors,
 the verifier compares ranges relative to the backing storage and assumes
-dynamic indices can coincide. A redirect that changes the offset can leave
-the verifier without a comparable range.
+dynamic indices can coincide. It can replay an offset-changing assignment or a
+single-return slice helper. Repeated loop-carried offsets and more complex
+helpers can leave it without a comparable range.
 
 The verifier also checks range induction and selected integer check omissions.
 See the [verification table](../design/full-language-spec.md#ir-semantics-and-verification)
