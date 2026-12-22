@@ -20,6 +20,19 @@ def crank(*args, data=b''):
     return subprocess.run([sys.executable, bench.ROOT / 'crank', *args], input=data, capture_output=True, timeout=300)
 
 
+class ConfigPermissionsTests(unittest.TestCase):
+    def test_named_file_requires_explicit_path_authority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('main.crk', 'syntax.crk'):
+                shutil.copyfile(APPLICATION / name, root / name)
+            (root / 'crank.toml').write_text('[permissions]\nproject = ["files", "input", "output", "args"]\n')
+            proc = crank('check', root / 'main.crk')
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn(b'E410', proc.stderr)
+            self.assertIn(b'anywhere', proc.stderr)
+
+
 @unittest.skipUnless(TOOLS['clang'] and TOOLS['node'], 'clang and node required')
 class ConfigCheckTests(unittest.TestCase):
     @classmethod
@@ -63,6 +76,28 @@ class ConfigCheckTests(unittest.TestCase):
                     run = subprocess.run([program, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
                     self.assertEqual((run.returncode, run.stdout), (status, out))
                     self.assertIn(err, run.stderr.lower())
+
+    def test_cli_validates_arguments_before_reading_input(self):
+        good = self.cases['good'].data
+        (self.folder / '--help').write_bytes(good)
+        for key in ('unified-debug', 'unified-release'):
+            program = bench.artifact(self.folder, key)
+            def run(*args, data=b'bad JSON'):
+                return subprocess.run([program, *args], input=data, cwd=self.folder,
+                                      capture_output=True, timeout=60)
+            for flag in ('-h', '--help'):
+                with self.subTest(engine=key, flag=flag):
+                    proc = run(flag)
+                    self.assertEqual((proc.returncode, proc.stderr), (0, b''))
+                    self.assertIn(b'usage: config_check', proc.stdout)
+                    self.assertIn(b'Exit 0', proc.stdout)
+            for args in [('',), ('--',), ('--bad',), ('--help', 'extra'), ('--', '', 'second')]:
+                with self.subTest(engine=key, args=args):
+                    proc = run(*args, data=good)
+                    self.assertEqual((proc.returncode, proc.stdout), (2, b''))
+                    self.assertIn(b'usage: config_check', proc.stderr)
+            for proc in (run('--', '--help'), run('-', data=good)):
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, b'', b''))
 
     def test_unit_tests_pass_on_every_backend(self):
         run = crank('test', '--backend', 'all', APPLICATION / 'main.crk')

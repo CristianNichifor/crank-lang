@@ -1,0 +1,144 @@
+"""Explicit source-only publication and installation in a local directory."""
+import json
+import os
+from pathlib import Path
+import re
+import stat
+from tempfile import TemporaryDirectory
+
+from crank_lang.frontend import lockfile, modules, permissions
+from crank_lang.tooling.add_collection import install_snapshot
+from crank_lang.tooling.versions import parse_version, satisfies, select_version
+
+
+def _plain(path, directory):
+    info = path.lstat()
+    correct = stat.S_ISDIR if directory else stat.S_ISREG
+    if not correct(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise ValueError(f"expected a plain {'directory' if directory else 'file'} at {path}")
+
+
+def _license(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+-]{0,99}", value):
+        raise ValueError("supply a single license identifier")
+    return value
+
+
+def _copy_sources(root, stage, *, publishing):
+    files, seen = {}, set()
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            if publishing and path.name.startswith("."):
+                continue
+            if path.is_dir():
+                _plain(path, True)
+                pending.append(path)
+                continue
+            _plain(path, False)
+            if publishing and not path.name.lower().endswith(".crk"):
+                continue
+            key = path.relative_to(root).as_posix()
+            lockfile._check_file_path(key, "registry source")
+            if key.casefold() in seen:
+                raise ValueError(f"ambiguous source {key}")
+            seen.add(key.casefold())
+            data = path.read_bytes()
+            data.decode("utf-8")
+            files[key] = lockfile.bytes_digest(data)
+            dest = stage / key
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as stream:
+                stream.write(data)
+    if not files:
+        raise ValueError("no Crank sources to publish or install")
+    return lockfile.tree_digest(files)
+
+
+def _metadata(name, version, license_id, tree):
+    return json.dumps(dict(name=name, version=version, license=_license(license_id), tree=tree),
+                      sort_keys=True).encode("ascii") + b"\n"
+
+
+def publish(registry, version, license_id):
+    parse_version(version)
+    _license(license_id)
+    project = Path.cwd()
+    config = project / "crank.toml"
+    _plain(config, False)
+    loaded = permissions.read_config(config)
+    package = lockfile.read_package(config, loaded=loaded)
+    if not package or not package.name:
+        raise ValueError("publish requires [package] name")
+    if loaded[1].get("collections") or "workspace" in loaded[1]:
+        raise ValueError("publish a standalone collection without workspace or collection dependencies")
+    name = package.name
+    modules._checked_collection_table({name: project})
+    store = Path(registry).resolve()
+    if project == store or project in store.parents:
+        raise ValueError("registry must be outside the published project")
+    folder = store / name
+    folder.mkdir(parents=True, exist_ok=True)
+    _plain(folder, True)
+    dest = folder / version
+    if os.path.lexists(dest):
+        raise ValueError(f"{name} {version} already published or occupied")
+    with TemporaryDirectory(dir=folder, prefix=".stage-") as tmp:
+        release = Path(tmp) / "release"
+        sources = release / "sources"
+        sources.mkdir(parents=True)
+        tree = _copy_sources(project, sources, publishing=True)
+        (release / "package.json").write_bytes(_metadata(name, version, license_id, tree))
+        # A concurrent publication creates a non-empty directory, so the
+        # rename cannot replace a completed release on POSIX or Windows.
+        release.rename(dest)
+    print(f"{name} {version} {license_id} {tree}")
+    return 0
+
+
+def add_registry(name, registry, constraint, *, update=False):
+    if not constraint:
+        raise ValueError("--registry requires --version")
+    project, lock, config = lockfile.lock_place(Path.cwd() / "main.crk")
+    modules._checked_collection_table({name: project})
+    if not config or config.is_symlink() or lock.is_symlink():
+        raise ValueError("expected a project manifest and no linked project files")
+    pin = lockfile.read_lock(lock).get(name) if lock.exists() else None
+    origin = (pin or {}).get("origin") or ""
+    if pin and not origin.startswith("registry+"):
+        raise ValueError("existing pin is not from a registry")
+    locked = origin.removeprefix("registry+").split("#")[0]
+    folder = Path(registry).resolve() / name
+    if pin and not update:
+        if not satisfies(locked, constraint):
+            raise ValueError("locked version conflicts with requirement, review and pass --update")
+        version = locked
+    else:
+        _plain(folder, True)
+        version = select_version([p.name for p in folder.iterdir() if not p.name.startswith(".")], constraint)
+    release = folder / version
+
+    def metadata():
+        _plain(folder, True)
+        _plain(release, True)
+        path = release / "package.json"
+        _plain(path, False)
+        return path.read_bytes()
+
+    if version != locked:
+        record = json.loads(metadata())
+        if not isinstance(record, dict):
+            raise ValueError("invalid registry record")
+        origin = f"registry+{version}#{_license(record.get('license'))}"
+
+    def snapshot(repo, stage):
+        sources = release / "sources"
+        raw = metadata()
+        _plain(sources, True)
+        tree = _copy_sources(sources, stage, publishing=False)
+        if raw != _metadata(name, version, origin.split("#")[-1], tree):
+            raise ValueError(f"registry metadata or digest mismatch for {name} {version}")
+
+    result = install_snapshot(name, "registry", origin, update, snapshot)
+    print(origin)
+    return result

@@ -20,9 +20,10 @@ check it.
 ## Project workflow update, 2026-12-22
 
 The [general-purpose plan](general-purpose.md) revises T3 below.
-Explicit `crank add` accepts a local directory or a Git repository at a
-full commit. T4 and T5 still apply to builds. See [Git sources](../guides/git-dependencies.md)
-for offline restoration. Registry and version solving remain proposed.
+Explicit `crank add` accepts a local directory, a Git repository at a
+full commit or a [local registry](../guides/local-registry.md) release. T4 and T5 still apply to builds. See [Git sources](../guides/git-dependencies.md)
+for offline restoration. The registry selects stable versions of standalone
+collections. Transitive dependency solving remains proposed.
 
 ## Decisions in one page
 
@@ -30,7 +31,7 @@ for offline restoration. Registry and version solving remain proposed.
 | --- | --- |
 | T1 | The user command is `crank`. `crank` stays as an alias with the same argument parser until the queued branches merge, then is removed. |
 | T2 | `crank.toml` is the only project file. It holds `[package]`, `[collections]`, `[build]`, `[target.<name>]` and `[test]`. A command-line flag always overrides it. Nothing is read from the environment. |
-| T3 | No registry, no version solving and no fetching. A dependency is a directory named as a collection root. How it got on disk is the user's business. |
+| T3 | A dependency is a directory named as a collection root. Only explicit commands fetch Git sources or publish and install versioned local collections. |
 | T4 | `crank.lock` records the SHA-256 of every file a build may read from a root outside the project. Builds verify, and never write, the lock. |
 | T5 | Every build is offline. There is no `--offline` flag because there is no online mode. |
 | T6 | "Profile" means resource profile only: `hosted`, `bounded`, `freestanding`. Optimisation is `--release`, never a profile. |

@@ -1,0 +1,54 @@
+module core.log
+
+import "core:json"
+
+pub enum Level { Debug, Info, Warn, Error }
+
+fn label(level: Level) -> str {
+    match level {
+        Level.Debug { return "debug" }
+        Level.Info { return "info" }
+        Level.Warn { return "warn" }
+        Level.Error { return "error" }
+    }
+}
+
+fn literal(text: str, out: mut []u8, start: usize) -> usize {
+    mut at = start
+    for byte in view(text) {
+        out[at] = byte
+        at += 1
+    }
+    return at
+}
+
+/// Encode one JSON Lines record including LF. On failure the output is unchanged.
+export fn write(level: Level, message: []u8, data: []u8, fields: []json.Member, out: mut []u8) -> json.Error!usize {
+    let prefix = "{\"level\":\""
+    let name = label(level)
+    let body = "\",\"message\":"
+    let extra = ",\"fields\":"
+    let suffix = "}\n"
+
+    // Reserve punctuation and the fixed level before sizing either variable part.
+    let fixed = prefix.len + name.len + body.len + extra.len + suffix.len
+    if fixed > out.len { fail json.Error.NoRoom }
+    let remaining = out.len - fixed
+    let size = try json.string_size(message, remaining)
+    try json.string_object_size(data, fields, remaining - size)
+
+    mut at = literal(prefix, mut out, 0)
+    at = literal(name, mut out, at)
+    at = literal(body, mut out, at)
+    at += try json.write_string(message, mut out[at..])
+    at = literal(extra, mut out, at)
+    at += try json.write_string_object(data, fields, mut out[at..])
+    return literal(suffix, mut out, at)
+}
+
+/// Encode a message with an empty fields object.
+export fn line(level: Level, message: []u8, out: mut []u8) -> json.Error!usize {
+    let empty = json.Span { start: 0, end: 0 }
+    let scratch = [1]json.Member { json.Member { key: empty, value: empty } }
+    return try write(level, message, "", scratch[0..0], mut out)
+}

@@ -1,0 +1,97 @@
+module core.http
+
+pub type Request {
+    method_end: usize,
+    target_end: usize,
+    length: usize,
+    has_length: bool,
+    close: bool
+}
+
+pub error Error {
+    Invalid = "invalid or unsupported HTTP/1.1 request head",
+    HeadLimit = "request head exceeds limit",
+    BodyLimit = "declared body exceeds limit",
+}
+
+fn lower(b: u8) -> u8 {
+    if b >= 'A' and b <= 'Z' { return b + 32 }
+    return b
+}
+
+fn named(data: []u8, key: []u8) -> bool {
+    if data.len != key.len { return false }
+    mut i: usize = 0
+    while i < key.len {
+        if lower(data[i]) != key[i] { return false }
+        i += 1
+    }
+    return true
+}
+
+fn end_line(data: []u8, start: usize) -> Error!usize {
+    mut i = start
+    while i + 1 < data.len {
+        if data[i] == 13 and data[i + 1] == 10 { return i }
+        if data[i] < 32 or data[i] > 126 { fail Error.Invalid }
+        i += 1
+    }
+    fail Error.Invalid
+}
+
+/// Parse one complete ASCII HTTP/1.1 request head, including the final blank line.
+export fn request_head(head: []u8, head_limit: usize, body_limit: usize) -> Error!Request {
+    if head.len > head_limit { fail Error.HeadLimit }
+    let line = try end_line(head, 0)
+    if line < 12 or head[line - 9..line] != view(" HTTP/1.1") { fail Error.Invalid }
+    let target_end = line - 9
+    mut method_end: usize = 0
+    while method_end < target_end and head[method_end] >= 'A' and head[method_end] <= 'Z' { method_end += 1 }
+    if method_end == 0 or method_end + 1 >= target_end or head[method_end..method_end + 2] != view(" /") { fail Error.Invalid }
+    for b in head[method_end + 2..target_end] { if b == 32 or b == '#' { fail Error.Invalid } }
+    mut host_seen = false
+    mut length_seen = false
+    mut close = false
+    mut size: usize = 0
+    mut start = line + 2
+    while start < head.len {
+        let end = try end_line(head, start)
+        if end == start {
+            if end + 2 != head.len or !host_seen { fail Error.Invalid }
+            return Request { method_end, target_end, length: size, has_length: length_seen, close }
+        }
+        mut colon = start
+        while colon < end and head[colon] != ':' {
+            let b = lower(head[colon])
+            if b != '-' and (b < 'a' or b > 'z') and (b < '0' or b > '9') { fail Error.Invalid }
+            colon += 1
+        }
+        if colon == start or colon == end { fail Error.Invalid }
+        let name = head[start..colon]
+        mut left = colon + 1
+        while left < end and head[left] == 32 { left += 1 }
+        mut right = end
+        while right > left and head[right - 1] == 32 { right -= 1 }
+        let value = head[left..right]
+        if named(name, "host") {
+            if host_seen or value.len == 0 { fail Error.Invalid }
+            host_seen = true
+        } else if named(name, "content-length") {
+            if length_seen or value.len == 0 { fail Error.Invalid }
+            length_seen = true
+            for b in value {
+                if b < '0' or b > '9' { fail Error.Invalid }
+                let digit = (b - '0') as usize
+                if size > body_limit / 10 or (size == body_limit / 10 and digit > body_limit % 10) { fail Error.BodyLimit }
+                size = size * 10 + digit
+            }
+        } else if named(name, "connection") {
+            if named(value, "close") { close = true }
+            else if !named(value, "keep-alive") { fail Error.Invalid }
+        } else if named(name, "transfer-encoding") or named(name, "expect") or named(name, "upgrade") {
+            fail Error.Invalid
+        }
+        start = end + 2
+    }
+    fail Error.Invalid
+}

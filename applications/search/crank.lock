@@ -1,6 +1,6 @@
 # crank.lock: written by "crank lock"; do not edit
 lock = 1
-compiler = "crank sha256:2770e6485b8f7808c227f95561c5bde6aed940a240d5e78c12d0bb5d1acbe899"
+compiler = "crank sha256:3379bf84f63ed5dd9349436c985ca3ce4680e5d5e66b2bd7479b482a1c78a21e"
 
 [[root]]
 name = "matching"

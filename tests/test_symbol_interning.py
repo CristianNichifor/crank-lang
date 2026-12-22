@@ -63,7 +63,7 @@ def legacy_parse_module(path, source, *, _identity_sink=None):
         raise Fault("E003", "Source nesting exceeds the frontend limit", parser.t)
     if parser.diagnostics:
         d = parser.diagnostics[0]
-        raise Fault(d.code, d.message, d.token, d.hint)
+        raise Fault(d.code, d.message, d.token, d.hint, notes=d.notes)
     for token in parser.lossless:
         if token.kind == "id" and re.match(r"m\d+__", token.text):
             raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)

@@ -1,0 +1,105 @@
+module core.calendar
+
+pub type Date { year: i32, month: i32, day: i32 }
+pub type DateTime { date: Date, hour: i32, minute: i32, second: i32 }
+impl Equal for Date from fields
+impl Equal for DateTime from fields
+
+pub error Error {
+    InvalidDate = "invalid Gregorian date",
+    InvalidTime = "invalid time of day",
+    InvalidOffset = "offset must be less than one day in either direction",
+    OutOfRange = "local year outside 1 through 9999",
+}
+
+fn leap(year: i32) -> bool {
+    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+export fn is_leap_year(year: i32) -> Error!bool {
+    if year < 1 or year > 9999 { fail Error.OutOfRange }
+    return leap(year)
+}
+
+fn month_length(year: i32, month: i32) -> i32 {
+    if month == 2 {
+        if leap(year) { return 29 }
+        return 28
+    }
+    if month == 4 or month == 6 or month == 9 or month == 11 { return 30 }
+    return 31
+}
+
+export fn days_in_month(year: i32, month: i32) -> Error!i32 {
+    if year < 1 or year > 9999 { fail Error.OutOfRange }
+    if month < 1 or month > 12 { fail Error.InvalidDate }
+    return month_length(year, month)
+}
+
+// Days at January 1 relative to January 1, 1970. Only called for years
+// 1 through 10000, so every intermediate fits and division floors.
+fn year_start(year: i32) -> i64 {
+    let n = (year - 1) as i64
+    return n * 365 + n / 4 - n / 100 + n / 400 - 719162
+}
+
+export fn to_epoch_days(date: Date) -> Error!i64 {
+    let limit = try days_in_month(date.year, date.month)
+    if date.day < 1 or date.day > limit { fail Error.InvalidDate }
+    mut index = date.day - 1
+    mut month = 1
+    while month < date.month {
+        index += month_length(date.year, month)
+        month += 1
+    }
+    return year_start(date.year) + (index as i64)
+}
+
+export fn from_epoch_days(days: i64) -> Error!Date {
+    if days < year_start(1) or days >= year_start(10000) { fail Error.OutOfRange }
+    mut year = 1
+    mut upper = 10000
+    while year + 1 < upper {
+        let middle = (year + upper) / 2
+        if year_start(middle) <= days { year = middle } else { upper = middle }
+    }
+    mut index = (days - year_start(year)) as i32
+    mut month = 1
+    while index >= month_length(year, month) {
+        index -= month_length(year, month)
+        month += 1
+    }
+    return Date { year, month, day: index + 1 }
+}
+
+fn offset_seconds(offset_minutes: i32) -> Error!i64 {
+    if offset_minutes <= -1440 or offset_minutes >= 1440 { fail Error.InvalidOffset }
+    return (offset_minutes as i64) * 60
+}
+
+export fn to_epoch_seconds(local: DateTime, offset_minutes: i32) -> Error!i64 {
+    let shift = try offset_seconds(offset_minutes)
+    let days = try to_epoch_days(local.date)
+    if local.hour < 0 or local.hour > 23 or local.minute < 0 or local.minute > 59 or local.second < 0 or local.second > 59 {
+        fail Error.InvalidTime
+    }
+    let elapsed = local.hour * 3600 + local.minute * 60 + local.second
+    return days * 86400 + (elapsed as i64) - shift
+}
+
+export fn from_epoch_seconds(seconds: i64, offset_minutes: i32) -> Error!DateTime {
+    let shift = try offset_seconds(offset_minutes)
+    // Shift the small bounds before adding the offset to arbitrary input.
+    if seconds < year_start(1) * 86400 - shift or seconds >= year_start(10000) * 86400 - shift {
+        fail Error.OutOfRange
+    }
+    let local = seconds + shift
+    mut days = local / 86400
+    mut elapsed = (local % 86400) as i32
+    if elapsed < 0 {
+        days -= 1
+        elapsed += 86400
+    }
+    let date = try from_epoch_days(days)
+    return DateTime { date, hour: elapsed / 3600, minute: elapsed / 60 % 60, second: elapsed % 60 }
+}

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import stat
 from tempfile import TemporaryDirectory
 
 from crank_lang.frontend import lockfile, modules, permissions
@@ -121,3 +122,72 @@ def add_command(name, path, *, update=False, origin=None):
         _publish(config, before, after, lock, previous, text.encode("utf-8"))
     print(f"{name} {pins[name]['tree']}")
     return 0
+
+
+def _check_cache(root, pin):
+    # An update may replace this directory only when every file belongs to the pin.
+    pending = [root]
+    files = {}
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("linked collection cache entry")
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                files[path.relative_to(root).as_posix()] = lockfile.bytes_digest(path.read_bytes())
+            else:
+                raise ValueError("unexpected collection cache entry")
+    if files != pin["files"] or lockfile.tree_digest(files) != pin["tree"]:
+        raise ValueError("collection cache differs from crank.lock")
+
+
+def install_snapshot(name, kind, origin, update, snapshot):
+    entry = Path.cwd() / "main.crk"
+    project, lock, config = lockfile.lock_place(entry)
+    if config is None or config.is_symlink() or lock.is_symlink():
+        raise ValueError("expected a project manifest and no linked project files")
+    modules._checked_collection_table({name: project})
+    cache = project / f".crank-{kind}"
+    root = cache / name
+    for part in (cache, root):
+        if part.is_symlink() or (part.exists() and part.resolve() != part):
+            raise ValueError("linked cache directory")
+    pin = lockfile.read_lock(lock).get(name) if lock.exists() else None
+    if pin:
+        if not (pin["origin"] or "").startswith(kind + "+") or pin["path"] != root.relative_to(project).as_posix():
+            raise ValueError("existing pin is not a matching cache for this collection")
+        if root.exists():
+            _check_cache(root, pin)
+            if pin["origin"] == origin:
+                return add_command(name, str(root), origin=origin)
+        if pin["origin"] != origin and not update:
+            raise ValueError("pass --update to change a source pin")
+    elif root.exists() or update:
+        raise ValueError("expected a clean location for a new source pin")
+    cache.mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=cache) as tmp:
+        folder = Path(tmp)
+        stage, repo, previous = folder / "sources", folder / "git", folder / "previous"
+        stage.mkdir()
+        repo.mkdir()
+        snapshot(repo, stage)
+        if pin and pin["origin"] == origin:
+            _check_cache(stage, pin)
+        if root.exists():
+            if not pin:
+                raise ValueError("cache appeared during add")
+            _check_cache(root, pin)
+            root.rename(previous)
+        try:
+            stage.rename(root)
+            try:
+                return add_command(name, str(root), update=update, origin=origin)
+            except BaseException:
+                root.rename(stage)
+                raise
+        except BaseException:
+            if previous.exists():
+                previous.rename(root)
+            raise

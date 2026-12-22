@@ -883,15 +883,17 @@ class Server:
         return None if analysis.program is None else analysis
 
     def code_actions(self, params):
-        """Quick fixes for diagnostics in the requested document."""
+        """Quick fixes and selection-based refactorings for the document."""
+        from .lsp_extract import extract_actions
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
+        from .lsp_trait import trait_actions
 
         only = (params.get("context") or {}).get("only")
+        actions = extract_actions(self, params) if not only or {"refactor", "refactor.extract"}.intersection(only) else []
         if only and "quickfix" not in only:
-            return []
+            return actions
         uri = params["textDocument"]["uri"]
-        actions = []
         for diagnostic in (params.get("context") or {}).get("diagnostics", ()):
             replacement = (diagnostic.get("data") or {}).get("replacement")
             if not replacement:
@@ -901,6 +903,7 @@ class Server:
                             "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
         actions.extend(auto_import_actions(self, params))
         actions.extend(match_actions(self, params))
+        actions.extend(trait_actions(self, params))
         return actions
 
     def signature_help(self, params):
@@ -1266,7 +1269,7 @@ class Server:
             "referencesProvider": True,
             "documentHighlightProvider": True,
             "renameProvider": {"prepareProvider": True},
-            "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+            "codeActionProvider": {"codeActionKinds": ["quickfix", "refactor.extract"]},
             "completionProvider": {"triggerCharacters": []},
             "workspaceSymbolProvider": True,
             "semanticTokensProvider": {"legend": {"tokenTypes": _SEMANTIC_TOKEN_TYPES,

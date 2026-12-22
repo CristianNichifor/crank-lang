@@ -172,9 +172,13 @@ def api_text(source, interface=None):
     return "".join(shown[at] + "\n" for at in sorted(shown))
 
 
-def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False):
+def api(path, *, as_json=False, declared=False, check=None, target=None, effects=False, compare=None):
     """Print the interface of one module, or compare it with the file check; return the exit status."""
     interface = Interface(path, target, include_may_effects=effects and not declared)
+    if compare is not None:
+        from .api_compatibility import report
+        old = Interface(compare, target, include_may_effects=effects and not declared)
+        return report(compare, old, path, interface, declared, as_json)
     if as_json:
         document = interface.document(declared)
         if interface.may_effects is not None:

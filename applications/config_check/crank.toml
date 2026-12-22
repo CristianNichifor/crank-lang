@@ -1,0 +1,3 @@
+# Named file input uses fs.open_path. No process, environment or network permissions.
+[permissions]
+project = ["files", "anywhere", "input", "output", "args"]
