@@ -272,6 +272,14 @@ def verify_native_c_import_sanitizers(output):
     return [result]
 
 
+def _corpus_program(path):
+    """Corpus guests run as programs in addition to their embedded tests."""
+    ir = checked(path)
+    if "main" not in ir.functions:
+        raise ValueError(f"{path}: corpus fixture requires fn main() even when it contains tests")
+    return ir
+
+
 def corpus_inventory(root=ROOT):
     """Plan corpus fixture and operation identities without running guests."""
     reject_paths=[*sorted((root/"examples"/"invalid").glob("*.crk")),
@@ -284,7 +292,7 @@ def corpus_inventory(root=ROOT):
     tasks += ["corpus:reject:"+str(path.relative_to(root)) for path in reject_paths]
     operations=[]
     for path in [*paths, *trap_paths]:
-        ir=checked(path); label=str(path.relative_to(root)); kind="trap" if path in trap_paths else "positive"
+        ir=_corpus_program(path); label=str(path.relative_to(root)); kind="trap" if path in trap_paths else "positive"
         tasks.append(f"corpus:{kind}:{label}")
         operations.extend([f"corpus:{kind}:{label}:direct:{mode}" for mode in ("debug", "release")])
         if kind == "positive":
@@ -321,7 +329,7 @@ def corpus_shard_inventory(root, shard_index, shard_count):
         label=str(path.relative_to(root))
         if owner[label] != shard_index:
             continue
-        ir=checked(path)
+        ir=_corpus_program(path)
         kind="trap" if path in trap_paths else "positive"
         tasks.append(f"corpus:{kind}:{label}")
         operations.extend([f"corpus:{kind}:{label}:direct:{mode}" for mode in ("debug","release")])
@@ -556,7 +564,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
         planning_error=None
         try:
             for path in [*paths, *trap_paths]:
-                ir=checked(path)
+                ir=_corpus_program(path)
                 label=str(path.relative_to(ROOT))
                 kind="trap" if path in trap_paths else "positive"
                 operation(f"corpus:{kind}:{label}:direct:debug")
@@ -598,7 +606,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
                 expected_exit = int(lines[0].removeprefix("// exit: "))
                 expected_output = json.loads(lines[1].removeprefix("// output: ")).encode()
             with verification("both"):
-                ir=checked(path)
+                ir=_corpus_program(path)
             direct = direct_artifact(ir, folder, label)
             # Interpreter reference for every embedded test.
             references={}
@@ -662,7 +670,7 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
         try:
             folder=output/"traps"/path.stem
             with verification("both"):
-                ir=checked(path)
+                ir=_corpus_program(path)
             direct = direct_artifact(ir, folder, str(path.relative_to(ROOT)))
             expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
             try: Interpreter(ir,lambda _:None).run(); code="none"
