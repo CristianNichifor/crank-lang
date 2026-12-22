@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.native_build import host_target
-from test_worker_grant_parity import BACKENDS, NODE_FILE_GRANTS, WINDOWS_DIRECTORY, WRITE_GATE
+from test_worker_grant_parity import BACKENDS, NODE_FILE_GRANTS, DIRECTORY_GRANTS, WRITE_GATE
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -128,7 +128,7 @@ fn check_read(file: mut core_host.FileAccess, dest: mut []u8) -> fs.Error!void {
                 row = self.workers(backend, PLAIN, '--read-file', 'left', '--read-file', 'right')
                 self.assertEqual((row['result'], row['submissions'], row['fileReadsByLane']), (186, 1, [1, 1]))
 
-    @unittest.skipUnless(NODE_FILE_GRANTS and (sys.platform == 'linux' or WINDOWS_DIRECTORY),
+    @unittest.skipUnless(NODE_FILE_GRANTS and DIRECTORY_GRANTS,
                          'needs Node descriptor-relative directory operations')
     def test_workers_write_and_sync_independent_handles(self):
         for backend in BACKENDS:

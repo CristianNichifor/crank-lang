@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests' / 'fixtures'
 NODE_FILE_GRANTS = shutil.which('node') and sys.platform in ('linux', 'darwin', 'win32')
 WINDOWS_DIRECTORY = sys.platform == 'win32' and os.environ.get('CRANK_NODE_DIR_ADDON')
+DIRECTORY_GRANTS = sys.platform == 'linux' or (
+    sys.platform in ('darwin', 'win32') and bool(os.environ.get('CRANK_NODE_DIR_ADDON')))
 BACKENDS = ('direct', 'clang') if all(shutil.which(name) for name in ('clang', 'wasm-ld')) else ('direct',)
 
 WRITE_GATE = """
@@ -74,7 +76,7 @@ class WorkerGrantParityTests(unittest.TestCase):
             cwd=folder, env=env, capture_output=True, text=True, timeout=60,
         )
 
-    @unittest.skipUnless(sys.platform == "linux" or WINDOWS_DIRECTORY, "needs descriptor-relative directory operations")
+    @unittest.skipUnless(DIRECTORY_GRANTS, "needs descriptor-relative directory operations")
     def test_write_group_mutates_distinct_files_concurrently(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
@@ -92,7 +94,7 @@ class WorkerGrantParityTests(unittest.TestCase):
                 self.assertEqual((output / 'left').read_bytes(), b'L:caller')
                 self.assertEqual((output / 'right').read_bytes(), b'R:worker')
 
-    @unittest.skipUnless(sys.platform == "linux" or WINDOWS_DIRECTORY, "needs descriptor-relative directory operations")
+    @unittest.skipUnless(DIRECTORY_GRANTS, "needs descriptor-relative directory operations")
     def test_directory_operations_and_symlink_boundary(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
