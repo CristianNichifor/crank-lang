@@ -102,41 +102,54 @@ def indirect(ir, stage, fn, node, declared):
             failure(stage, name, node, "indirect result lost its receiver origin")
 
 
-def _receiver_root(ir, place, bindings):
+def _receiver_roots(ir, place, bindings, states):
     """Follow storage projections and immutable descriptors, ignoring advertised origins."""
-    seen = set()
+    seen, fields = set(), []
     while True:
         if place.kind in {"member", "index", "enum_borrow", "slice", "deref"}:
-            # Crossing a stored descriptor requires field-sensitive replay.
-            if place.kind == "member" and place.attrs.get("resolved", VOID).name in {"ref", "slice"}:
-                return None
+            if place.kind == "member" and (fields or place.attrs.get("resolved", VOID).name in {"ref", "slice"}):
+                # Plain fields live in the enclosing record. Descriptor fields
+                # instead forward the storage of the selected initializer.
+                fields.append(place.value)
             place = place.children[0]
-        elif place.kind == "prefix" and place.value in {"ref", "mut"}:
+        elif place.kind == "record" and fields:
+            place = place.attrs["fields"].get(fields.pop())
+            if place is None:
+                return set()
+        elif place.kind == "prefix" and place.value in {"ref", "mut", "move"}:
             place = place.children[0]
+        elif place.kind == "call":
+            callee, args = ir.call_parts(place)
+            if callee != "view" or len(args) != 1:
+                return set()
+            place = args[0]
         elif place.kind == "name":
             root = place.attrs.get("binding")
+            state = states.get(id(place), {})
+            if root in state:
+                return state[root]
             decl = bindings.get(root)
             if decl is None:
                 info = ir.binding_info.get(root, {})
                 if info.get("kind") == "parameter" and not info.get("mutable"):
-                    return root
+                    return {root}
                 if info.get("kind") == "local" and not info.get("origins"):
-                    return root
-                return None
+                    return {root}
+                return set()
             if root in seen:
-                return None
-            if (decl.attrs["resolved"].name not in {"ref", "slice"}
+                return set()
+            if (not fields and decl.attrs["resolved"].name not in {"ref", "slice"}
                     and not decl.attrs.get("borrow_alias") and not decl.attrs.get("alias_mutable")):
-                return root
+                return {root}
             if decl.attrs.get("mutable"):
-                return None  # The descriptor may have been redirected.
+                return set()  # The descriptor may have been redirected.
             seen.add(root)
             place = decl.children[0]
         else:
-            return None
+            return set()
 
 
-def receiver(ir, stage, name, call, args, binding, bindings):
+def receiver(ir, stage, name, call, args, binding, bindings, states):
     """Match the concrete receiver behind an erased code/environment pair."""
     if len(args) < 2 or args[0].kind != "function_ref" or not _borrowed_result(call.attrs.get("resolved", VOID)):
         return
@@ -166,6 +179,6 @@ def receiver(ir, stage, name, call, args, binding, bindings):
     while result.name == "error":
         result = result.elem
     if binding is not None and result.name == "ref":
-        root = _receiver_root(ir, loan.children[0], bindings)
-        if root is not None and root not in ir.binding_info.get(binding, {}).get("origins", ()):
+        roots = _receiver_roots(ir, loan.children[0], bindings, states)
+        if roots.difference(ir.binding_info.get(binding, {}).get("origins", ())):
             failure(stage, name, call, "borrowed dispatch result omits the receiver origin")

@@ -84,6 +84,57 @@ class IndirectVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(IRInvariantError, "omits the receiver origin"):
             concrete_calls(ir, "borrowed dispatch")
 
+    def test_mutable_slice_and_projected_descriptor_receiver_origins(self):
+        source = """type Counter { value: i32 }
+type Shelf { items: []Counter, more: []Counter }
+trait Read { fn current(self: ref Self) -> ref i32 }
+impl Read for Counter {
+    fn current(self: ref Self) -> ref i32 { return ref self.value }
+}
+fn inspect(flag: bool, cursor: mut []Counter) {
+    let a = [1]Counter { Counter { value: 1 } }
+    let b = [1]Counter { Counter { value: 2 } }
+    let b_view = view(b)
+    let shelf = Shelf { items: a[0..], more: b_view }
+    let field = Read.current(shelf.items[0])
+    let another = Read.current(shelf.more[0])
+    print(field, another)
+    let incoming = Read.current(cursor[0])
+    print(incoming)
+    cursor = a[0..]
+    let saved = cursor[0..]
+    let before = Read.current(cursor[0])
+    print(before)
+    cursor = b[0..]
+    let retained = Read.current(saved[0])
+    print(retained)
+    let after = Read.current(cursor[0])
+    print(after)
+    if flag { cursor = a[0..] }
+    let merged = Read.current(cursor[0])
+    print(merged)
+}
+fn main() {}
+"""
+        with TemporaryDirectory() as folder, verification("native"):
+            path = Path(folder) / "main.crk"
+            path.write_text(source)
+            original = lower(compile_path(path)[1], borrowed_dispatch=BorrowedDispatch("Read", ("Counter",)))
+            before = original.dump()
+            concrete_calls(original, "replay")
+            self.assertEqual(original.dump(), before)
+        fn = original.functions["inspect"]
+        bindings = {n.value: n.attrs["binding"] for n in nodes(fn.children) if n.kind == "bind"}
+        bindings["cursor"] = fn.attrs["params"][1].attrs["binding"]
+        for label, missing in (("incoming", "cursor"), ("field", "a"), ("another", "b"),
+                               ("before", "a"), ("retained", "a"), ("after", "b"),
+                               ("merged", "a"), ("merged", "b")):
+            with self.subTest(binding=label, missing=missing):
+                ir = deepcopy(original)
+                ir.binding_info[bindings[label]]["origins"].remove(bindings[missing])
+                with self.assertRaisesRegex(IRInvariantError, "omits the receiver origin"):
+                    concrete_calls(ir, "borrowed dispatch")
+
     def test_projected_and_aliased_receivers_retain_the_original_storage(self):
         source = """type Counter { value: i32 }
 type Holder { counter: Counter }

@@ -64,7 +64,7 @@ def concrete_calls(ir, stage, source_functions=()):
     from crank_lang.ir import indirect_verify
 
     for name, fn in ir.functions.items():
-        declared = None
+        declared = states = None
         bound_calls, bindings = {}, {}
         for node in nodes(fn.children):
             if node.kind == "bind" and node.children:
@@ -83,7 +83,10 @@ def concrete_calls(ir, stage, source_functions=()):
                 indirect_verify.indirect(ir, stage, fn, node, declared)
                 continue
             callee, args = ir.call_parts(node)
-            indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)), bindings)
+            if states is None and args and args[0].kind == "function_ref":
+                from crank_lang.ir.origin_verify import descriptor_states
+                states = descriptor_states(fn)
+            indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)), bindings, states)
             target = ir.functions.get(callee)
             if target is None:
                 if callee in source_functions and callee not in ir.foreign_functions and callee not in ir.imported:
