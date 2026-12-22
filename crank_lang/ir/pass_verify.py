@@ -285,6 +285,7 @@ def slab_proofs(ir):
 
 
 def pruned_functions(before, after, stage, *, target=None):
+    from crank_lang.ir.task_verify import sites
     from crank_lang.semantics.host_uses import HostUses
 
     graph = HostUses(before)
@@ -295,7 +296,11 @@ def pruned_functions(before, after, stage, *, target=None):
     for name in sorted(after.task_functions - alive.keys()):
         failure(stage, name, before.functions.get(name), "task table names a missing definition", target=target)
     for name, fn in alive.items():
+        current = sites(after, name, stage, target=target)
         if name in before.functions:
+            if name in after.task_functions or name in before.task_functions:
+                if current != sites(before, name, stage, target=target):
+                    failure(stage, name, fn, "pruning changed a task identity or worker", target=target)
             for edge in graph.direct(name)[1]:
                 if edge.target not in alive:
                     failure(stage, name, edge.node, f"retained operation names removed definition {edge.target}", target=target)
@@ -389,26 +394,12 @@ def wasm_module(stage, backend):
         wasm_body(stage, name, fn, reader.data[start:-1], count, module, lines=lines)
 
 
-def task_handles(ir, stage):
-    """Match lowered join moves with the concrete binding of each spawn."""
-    for name, fn in ir.functions.items():
-        spawns, moves, explicit = {}, {}, []
-        for node in nodes(fn.children):
-            if node.kind == "bind" and node.children and "task_spawn" in node.children[0].attrs:
-                identity = node.attrs.get("binding")
-                _, number = node.children[0].attrs["task_spawn"]
-                if identity is None or identity in spawns:
-                    failure(stage, name, node, "task spawn has no unique handle binding")
-                spawns[identity] = number, node
-            if node.kind == "prefix" and node.value == "move" and node.children[0].kind == "name":
-                identity = node.children[0].attrs.get("binding")
-                moves.setdefault(identity, []).append(node)
-                if "task_join" in node.attrs:
-                    explicit.append((identity, node))
-        for identity, node in explicit:
-            if identity not in spawns or spawns[identity][0] != node.attrs["task_join"]:
-                failure(stage, name, node, "task join names a different or missing spawn")
-        for identity, (_, spawn) in spawns.items():
-            consumers = moves.get(identity, ())
-            if len(consumers) != 1:
-                failure(stage, name, spawn, "task handle has missing or duplicate join")
+def task_handles(ir, stage, *, table=True):
+    """The first replay runs before origin analysis constructs the task table."""
+    from crank_lang.ir.task_verify import sites
+
+    if table:
+        for name in sorted(ir.task_functions - ir.functions.keys()):
+            failure(stage, name, None, "task table names a missing definition")
+    for name in ir.functions:
+        sites(ir, name, stage, table=table)

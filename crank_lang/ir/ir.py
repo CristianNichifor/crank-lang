@@ -656,7 +656,7 @@ class Lowerer:
         if audit:
             from crank_lang.ir.ownership_verify import verify_moves
             verify_moves(self.ir, "bound ownership replay")
-            pass_verify.task_handles(self.ir, "task binding")
+            pass_verify.task_handles(self.ir, "task binding", table=False)
         if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
