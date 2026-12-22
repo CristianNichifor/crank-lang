@@ -377,9 +377,11 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 - Explicit `--native-lto thin` and `--native-lto full` use `ld64.lld` on macOS.
   Automatic release builds keep the system linker and compile one C unit.
   Tests specific to the ELF linker still need an ELF host.
-- Native binaries built in different folders can still differ. Staged links
-  now record published object paths in Mach-O debug maps, so a first build
-  and a rebuild in the same folder can use the same debug information.
+- Mach-O debug maps (`N_OSO`) name published objects for LLDB. The
+  [library install name](calling-crank.md) identifies the published dylib.
+  These paths change when the output moves. Compare native bytes and
+  output digests at the same destination. Staged link receipts use
+  published paths for both new and reused objects.
 - Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos-and-windows)
   with Apple Clang and the headers from the selected Node installation.
   They load the binary before setting `CRANK_NODE_DIR_ADDON` for the

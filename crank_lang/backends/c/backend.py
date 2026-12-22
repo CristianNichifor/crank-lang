@@ -5417,7 +5417,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     with phase("link"):
         def link(command):
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
-                                 published=debug_dir if native == COFF else None, link_cwd=link_cwd)
+                                 published=debug_dir if native in (COFF, MACHO) else None, link_cwd=link_cwd)
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor, wait
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -5512,7 +5512,19 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
         environment["ZERO_AR_DATE"] = link_env["ZERO_AR_DATE"]
     linker = shutil.which(native.system_linker)
     keyed_command = command
-    if published is not None:
+    if native == MACHO and published is not None:
+        # Keep fresh and reused ld64 inputs identical in the receipt. The
+        # mirror root is removed by -oso_prefix, so only the published
+        # object name matters. Preserve every other flag and tool path.
+        mirror = str(output / ".debug-map")
+        keyed_command = []
+        for word in command:
+            if word.startswith(mirror + os.sep):
+                word = word[len(mirror):]
+            elif word == mirror or word.startswith(str(output) + os.sep):
+                word = str(published) + word[len(str(output)):]
+            keyed_command.append(word)
+    elif published is not None:
         from crank_lang.backends.c.native_build import coff_published_command
         keyed_command = coff_published_command(command, output, published)
     link_format = "unified.coff-link.v2" if native == COFF else "unified.native-link.v1"
@@ -5527,6 +5539,7 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
         return record
 
     receipt_path = Path(output) / ".native-cache" / ("link-" + dest.name + ".json")
+    images = (dest, dest.with_suffix(".pdb")) if native == COFF else (dest,)
     previous = receipt_path if published is None else Path(published) / ".native-cache" / receipt_path.name
     try:
         receipt = json.loads(previous.read_text())
@@ -5534,15 +5547,18 @@ def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
             if published is not None:
                 # Check the copies that will be published, not the originals.
                 # A failed build must never modify the last good image or PDB.
-                for path in (dest, dest.with_suffix(".pdb")):
-                    shutil.copyfile(Path(published) / path.name, path)
+                for path in images:
+                    original = Path(published) / path.name
+                    shutil.copyfile(original, path)
+                    if native == MACHO:
+                        path.chmod(original.stat().st_mode & 0o777)
             if receipt == receipt_for_outputs():
                 return None
     except (OSError, ValueError, KeyError, TypeError):
         pass
     if published is not None:
-        dest.unlink(missing_ok=True)
-        dest.with_suffix(".pdb").unlink(missing_ok=True)
+        for path in images:
+            path.unlink(missing_ok=True)
     receipt_path.unlink(missing_ok=True)
     link()
     receipt_path.parent.mkdir(parents=True, exist_ok=True)

@@ -168,6 +168,36 @@ class ReproducibleBuilds(unittest.TestCase):
         shutil.rmtree(staging)
         self.assertEqual(link([cached, final]), first)
 
+    @unittest.skipIf(os.name == "nt", "Mach-O debug maps require POSIX paths")
+    def test_macho_staged_receipts_match_for_clean_and_cached_links(self):
+        driver = self.macho_driver()
+        published = self.root / "published, library"
+        cached = published / ".native-cache" / "entry.o"
+        cached.parent.mkdir(parents=True)
+        subprocess.run([*driver, "-g", "-c", "-x", "c", "-", "-o", cached],
+                       input="int main(void) { return 7; }", text=True, check=True, timeout=30)
+        results = []
+        with patch.object(native_build, "host_target", return_value=MACHO):
+            for name in ("first stage", "another stage", "cached"):
+                stage = self.root / name
+                (stage / ".native-cache").mkdir(parents=True)
+                obj = cached if name == "cached" else shutil.copyfile(cached, stage / ".native-cache" / cached.name)
+                inputs, options = _macho_staged_objects([obj], stage, published)
+                dest = stage / "program"
+                command = [*driver, "-fuse-ld=lld", "-nostdlib", *options, *map(str, inputs), "-o", str(dest)]
+                _link_reusing(command, stage, reusable=True, published=published)
+                results.append((dest.read_bytes(), (stage / ".native-cache/link-program.json").read_bytes()))
+                self.assertIn(os.fsencode(cached) + b"\0", results[-1][0])
+            dest.replace(published / dest.name)
+            native_build.publish_cache(stage, published)
+            with patch("crank_lang.backends.c.backend.compiler_process.run") as linker:
+                _link_reusing(command, stage, reusable=True, published=published)
+                linker.assert_not_called()
+            self.assertTrue(os.access(dest, os.X_OK))
+            self.assertEqual(dest.read_bytes(), results[0][0])
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], results[2])
+
     def test_macho_link_ignores_object_modification_times(self):
         if native_build.host_target() == native_build.COFF:
             return self.check_coff_symbols(True)
@@ -249,6 +279,24 @@ class ReproducibleBuilds(unittest.TestCase):
                                     capture_output=True, text=True, timeout=60)
         self.assertNotEqual(unresolved.returncode, 0)
         self.assertIn("missing", unresolved.stderr)
+
+    def test_clean_native_rebuilds_at_the_same_published_path(self):
+        # Even with absolute Mach-O debug and library names the source and
+        # working folders may move. Hold the tool environment constant.
+        output = self.root / "published"
+        for name in FOLDERS:
+            write(self.root / name / "source", PROGRAM)
+        for options in ({"optimize": True}, {"trap_reports": False}):
+            with self.subTest(**options):
+                images = []
+                for name in FOLDERS:
+                    folder = self.root / name
+                    images.append(self.build(folder / "source/app/main.crk", output, folder / "shell",
+                                             target="native", native_artifact="both", native_lto="none", **options))
+                    self.assertEqual(sorted(images[-1]), sorted([EXE, "module.so", "module.c"]))
+                    self.assertNotIn(os.fsencode(folder), images[-1][EXE])
+                    shutil.rmtree(output)
+                self.assertEqual(*images)
 
     def test_one_unit(self):
         self.assert_same([EXE, "module.so"], PROGRAM, "app/main.crk", target="native", optimize=True,

@@ -125,15 +125,11 @@ PLATFORM_GAPS = {
         }),
         # Darwin bindgen requires explicit experimental opt-in (test_bindgen_macos.py).
         "tests/test_bindgen.py::BindgenTest": "Darwin bindings require explicit experimental opt-in",
-        # native executables differ between two builds on macOS (ld64 output, not yet traced): 8 tests
-        "tests/test_build_facts.py::BuildFactsTests::test_two_builds_in_two_folders_write_the_same_bytes": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_recipes.py::RecipeTests::test_cmake": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_recipes.py::RecipeTests::test_make": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_debug_files_name_the_source_folder_only": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
+        # Mach-O contains published paths by design. Same-path rebuilds run here.
+        "tests/test_build_facts.py::BuildFactsTests::test_two_builds_in_two_folders_write_the_same_bytes": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
+        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_debug_files_name_the_source_folder_only": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
+        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
+        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
         # go and zig are not installed on the macOS runner: 2 tests
         "tests/test_config_benchmarks.py::ConfigBenchmarkTests": "go and zig are not installed on the macOS runner",
         # gcc on macOS is Apple clang: 2 tests
