@@ -285,9 +285,9 @@ class Origins:
         for identity, backing in self.locks.items():
             if (identity != holder and identity in self.live and identity in self.active
                     and roots & backing):
-                if self.info[identity]["type"].name.startswith("mutdyn$"):
-                    # A returned reborrow may exercise an ancestor's lock.
-                    # The ancestor itself stays suspended until the child dies.
+                ty = self.info[identity]["type"]
+                if ty.name.startswith("mutdyn$") or (ty.name in self.ir.records and self.ir.records[ty.name].attrs.get("exclusive_fields")):
+                    # An exclusive result temporarily exercises its ancestor's loan.
                     if identity in self.dyn_lenders.get(holder, ()): continue
                     self.fail("E172", "Access overlaps a live exclusive trait view", node)
                 self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
@@ -686,9 +686,14 @@ class Origins:
             roots, written, viewed, apart = set(), {}, {}, node.attrs.get("apart_fields", ())
             fields = {field.value: field.attrs for field in self.ir.records[node.attrs["resolved"].name].children}
             for name, value in node.attrs["fields"].items():
+                # Once an exclusive descriptor exists even reading its backing
+                # through a later field initializer would bypass the grant.
                 found = self.expression(value, borrowed | roots, exclusive)
                 mutable = fields[name]["type"].name == "slice" and fields[name]["mutable"]
                 if mutable: self.require_writable_redirect(value)
+                if fields[name].get("dyn_mut"):
+                    exclusive = exclusive | found
+                    mutable = True
                 if fields[name].get("dyn_trait") or fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
                     others = {**written, **viewed} if mutable else written
                     self.check_fields(found, set().union(*(held for other, held in others.items() if (name, other) not in apart)), value)
@@ -1151,6 +1156,8 @@ class Origins:
                     if taken: self.taken[node.attrs["binding"]] = taken
                     else: self.taken.pop(node.attrs["binding"], None)
                     self.writes[node.attrs["binding"]] = self.written(node.children[0], roots)
+                    if node.children[0].attrs.get("exclusive_slot"):
+                        self.locks[node.attrs["binding"]] = self.writes[node.attrs["binding"]]
                     if not fallible_view(node.attrs["resolved"]): self.view_records.add(node.attrs["binding"])
                 elif node.attrs["resolved"].name == "Allocator" and node.children[0].kind == "call":
                     # allocator_of: the owner stays where it is, and alive, while its allocator is used.

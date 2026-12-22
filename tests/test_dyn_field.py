@@ -63,5 +63,5 @@ fn f() {
         for action in ("let y = s.item", "print(s.item.env)", "let y = Slot { item: s.item, tag: 1 }"):
             with self.subTest(action=action):
                 self.rejected("fn f() { let x = Counter { value: 1 } let s = make(ref x) " + action + " }", "E171")
-        self.rejected("type Bad { item: mut dyn Read }", "E171")
+        self.rejected("type Bad { item: mut ref dyn Read }", "E171")
         self.rejected("type Bad(comptime T: Type) { item: ref dyn Read, tag: T }", "E171")

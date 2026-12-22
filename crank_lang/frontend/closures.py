@@ -157,7 +157,7 @@ def _lift(checker, literal, want, number):
             checker.fail("E232", "Capture mode move is not available yet", capture,
                          "Non-escaping closures capture with ref, copy or mut.")
         ty = checker.lookup(capture.value, capture).ty
-        if ty.name in checker.dyn_views:
+        if ty.name in checker.dyn_views or (ty.name in checker.records and checker.records[ty.name].attrs.get("exclusive_fields")):
             checker.fail("E171", "A borrowed trait view cannot be captured", capture)
         if mode == "copy" and checker.owns_value(ty):
             checker.fail("E232", f"Cannot copy-capture owner {capture.value}", capture, "Capture it with ref.")

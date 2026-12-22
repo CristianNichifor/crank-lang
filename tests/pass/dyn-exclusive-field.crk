@@ -1,0 +1,28 @@
+trait Update {
+    fn add(self: mut Self, n: i32)
+    fn get(self: ref Self) -> i32
+}
+type Counter { value: i32 }
+impl Update for Counter {
+    fn add(self: mut Self, n: i32) { self.value += n }
+    fn get(self: ref Self) -> i32 { return self.value }
+}
+type Slot { item: mut dyn Update, count: i32 }
+fn bump(v: mut dyn Update) { Update.add(mut v, 1) }
+
+fn run() -> i32 {
+    mut x = Counter { value: 4 }
+    let s = Slot { item: dyn(Update, mut x), count: 2 }
+    let count = s.count
+    Update.add(mut s.item, count)
+    bump(mut s.item)
+    let n = Update.get(s.item)
+    x.value += 1
+    return n + x.value
+}
+
+fn main() { print(run()) }
+
+test "exclusive field borrows through the final call" {
+    assert_equal(run(), 15)
+}
