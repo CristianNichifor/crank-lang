@@ -129,6 +129,9 @@ def structural(ir, stage):
 
         verify_places(ir, stage)
         OriginEvidence(ir, stage, verify_drops=True)
+        from crank_lang.ir import loop_verify
+        for fn in ir.functions.values():
+            loop_verify.ranges(fn, stage)
 
 
 class CleanupEvidence:

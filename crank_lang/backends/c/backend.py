@@ -3527,6 +3527,9 @@ class CBackend(NativeBoundsFacts):
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
         # `while c { i += 1 }` add 0 or 1 and test c twice.
         self.exact_step = n if self.steps_exactly(n) and n is not self.only_step else None
+        if self.exact_step is n and self.bounds_audit_function is not None:
+            from crank_lang.ir import loop_verify
+            loop_verify.increment(self.bounds_audit_function, n, self.proven)
         entry = self.proven
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
