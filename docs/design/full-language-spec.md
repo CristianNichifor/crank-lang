@@ -353,13 +353,18 @@ cover PE or Mach-O normalization.
 
 **Current implementation.** [Compiler verification](../guides/compiler-guide.md)
 with `crank build --verify-ir` checks call targets, task joins, cleanup
-insertion, slab proofs and selected backend rewrites. The table below
-defines the broader target. C and Direct Wasm compare structured exit
+insertion, slab proofs and selected backend rewrites. During `crank verify`,
+the corpus jobs check lowering and each compiled target, including debug
+and release C generation. Planning the inventory alone does not run these
+extra checks. [Value contracts](../../tests/test_value_contract_verify.py)
+cover binding, assignment, control operands, constructors, projections,
+typed failure handling and returns on fresh and reused IR. C and Direct Wasm compare structured exit
 actions with the live scope state, including early returns and typed
 failure propagation. Both emitters audit tracked bounds facts at writes
 and guard fall-throughs and recheck slice indices against live facts before
 omitting checks. Concrete ownership replay follows explicit moves and
-drops across structured control flow. Last-use cleanup checks recomputed
+drops across structured control flow. [Cleanup joins](../../tests/test_cleanup_join_verify.py)
+track transfers through short-circuit operands and early branch exits. Last-use cleanup checks recomputed
 liveness and the retained view and arena roots before it can destroy an
 owner. A separate replay derives directly expressed local backing and task
 loans from bound IR, checks their origin annotations, and keeps those loans
@@ -389,12 +394,17 @@ immutable copies and ordered comparisons.
 
 | Additional replay under `--verify-ir` | Evidence used | Boundary |
 | --- | --- | --- |
-| [Borrowed receivers](../../tests/test_redirected_receiver.py) | For directly bound reference results, follow copied views, whole-record replacements and indexed receivers. Require each backing binding that can reach the call through a branch or loop. | Nested record replacements are tracked by field. Writes through another alias and opaque aggregate returns can hide the backing storage. |
+| [Borrowed receivers](../../tests/test_redirected_receiver.py) | For directly bound reference results, follow copied views, whole-record replacements and indexed receivers. Require each backing binding that can reach the call through a branch or loop. | [Named exclusive aliases and aggregate helper results](../../tests/test_receiver_projection_verify.py) are tracked by field. Indexed alias writes and opaque bodies can still hide a particular field's origin. |
 | [Reborrows](../../tests/test_origin_verify.py) | Replay mutable slice parameter assignments, join branches and loop back edges, and preserve earlier views across redirects. Check cleanup against live lenders. | Only independently recovered origins are checked. |
-| [Descriptor aliases](../../tests/test_descriptor_verify.py) | Express nested slices, offset-changing redirects, stored slice initializers and [branching helpers](../../tests/test_branching_slice_verify.py) as ranges relative to their original storage. Compare simultaneous loans in direct calls and record construction. | Nested direct calls share a 1,024-step search with up to 32 call levels. Recursive and opaque results can lose range information. [Loop-carried reborrows](../../tests/test_loop_descriptor_verify.py) use enclosing ranges when offsets change. |
+| [Descriptor aliases](../../tests/test_descriptor_verify.py) | Express nested slices, offset-changing redirects, stored slice initializers and [branching helpers](../../tests/test_branching_slice_verify.py) as ranges relative to their original storage. Compare simultaneous loans in direct calls and record construction. | Nested direct calls share a 1,024-step search with up to 32 call levels. [Recursive and imported results](../../tests/test_recursive_descriptor_verify.py) retain enclosing ranges when precise offsets are unavailable. [Loop-carried reborrows](../../tests/test_loop_descriptor_verify.py) use enclosing ranges when offsets change. |
 | [Indexed loans](../../tests/test_indexed_place_verify.py) | Separate distinct fields before an index. Assume indices may coincide and recheck subslice endpoints using immutable bindings and branch guards. | Only fixed array lengths can be shared across different indexed elements. Distinct indices alone never establish disjointness. |
-| [Integer arithmetic](../../tests/test_arithmetic_audit.py) | Check no-trap operator, shift and divisor decisions in C and Direct Wasm. Direct Wasm also replays exact addition, subtraction and multiplication from immutable bindings and guards. | This checks selected integer omissions, not arbitrary numerical transformations. |
-| [Loop induction](../../tests/test_loop_verify.py) | Check a lowered range's initializer, strict limit, index identity, writes and final unit step. At emission, recheck unchecked increments against live bounds. | These checks rely on the provenance of the live bounds. They do not reconstruct every loop rewrite. |
+| [Integer arithmetic](../../tests/test_arithmetic_audit.py) | Check no-trap operator, shift and divisor decisions in C and Direct Wasm. Both emitters use immutable bindings and guards. [C reduction checks](../../tests/test_native_sum_audit.py) also replay entry bounds and widened counters. | This checks selected integer omissions, not arbitrary numerical transformations. |
+| [Loop induction](../../tests/test_loop_verify.py) | Check a lowered range's initializer, strict limit, index identity, writes and final unit step. At emission, recheck unchecked increments against live bounds. | [Control replay](../../tests/test_control_replay.py) checks live endpoint stability, continue routing and the order of match arm statements. Catch rewrites have separate handling. |
+
+[Direct Wasm index replay](../../tests/test_wasm_index_emission.py) checks
+the emitted guard, trap location, descriptor loads and address calculation
+against the selected operands. This check covers the access itself. It
+assumes its child expressions supply the validated operands.
 
 Two additional checks cover sums and differences. The
 [call-count audit](../../tests/test_call_count_audit.py) flattens each
