@@ -1,5 +1,12 @@
 import "core:environment"
 
+fn main() -> environment.Error!void {
+    mut heap = system_allocator()
+    mut grant = try environment.empty(mut heap)
+    try environment.add(mut grant, "MODE", "test")
+    assert(try environment.get(ref grant, "MODE") == view("test"))
+}
+
 test "grant sorts entries and distinguishes empty from missing" {
     mut heap = system_allocator()
     mut grant = try environment.empty(mut heap)

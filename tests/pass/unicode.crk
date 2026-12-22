@@ -1,6 +1,8 @@
 import "core:unicode" as uni
 
-fn main() {}
+fn main() -> uni.Error!void {
+    try check(uni.Transform.NFC, "Å", "Å")
+}
 
 fn check(kind: uni.Transform, input: []u8, expected: []u8) -> uni.Error!void {
     mut work = [32]u32 { repeat 0 }

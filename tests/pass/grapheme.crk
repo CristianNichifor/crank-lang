@@ -2,6 +2,15 @@ import "core:utf8"
 import "core:grapheme"
 import "core:text"
 
+fn main() -> utf8.Error!void {
+    mut state = grapheme.stream()
+    let expected = [1]usize {0}
+    mut index: usize = 0
+    try feed(mut state, "á", view(expected), mut index)
+    assert_equal(index, 1)
+    assert_equal(try grapheme.finish(state), 3)
+}
+
 test "byte offsets" {
     mut heap = system_allocator()
     let value = try text.from_slice(mut heap, "á🇺🇸🇨👩🏽‍🚀क्ष\r\n각")
