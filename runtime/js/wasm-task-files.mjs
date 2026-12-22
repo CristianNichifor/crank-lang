@@ -365,6 +365,14 @@ export function fileImports(memory, grants, lane = 0, laneCancelled) {
         file_sync(handle) {
             return use(handle, write, denied, nodeFiles.sync);
         },
+        file_modified_ns(handle, pointer, capacity) {
+            if (capacity < 8) return invalid;
+            return use(handle, 0, invalid, fd => {
+                const result = nodeFiles.modifiedNs(fd);
+                if (!result.status) bytes(pointer, 8).writeBigInt64LE(result.nanos);
+                return result.status;
+            });
+        },
         file_size(handle) {
             return use(handle, 0, -1n, nodeFiles.size);
         },

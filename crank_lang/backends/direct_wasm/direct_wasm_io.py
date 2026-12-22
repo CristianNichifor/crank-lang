@@ -31,6 +31,7 @@ IMPORTS = {
     "sleep_ns": (("i64",), None),
     "write_error": (("i32", "i32"), "i32"),
     "path_open": (("i32", "i32", "i32"), "i32"),
+    "file_modified_ns": (("i32", "i32", "i32"), "i32"),
     "file_read": (("i32", "i32", "i32"), "i32"),
     "file_read_at": (("i32", "i32", "i32", "i64"), "i32"),
     "file_write": (("i32", "i32", "i32"), "i32"),
@@ -66,6 +67,7 @@ FILE_IMPORTS = {
     "host_net_write_cancel": "net_write_cancel",
     "host_net_close": "net_close",
     "host_path_open": "path_open",
+    "host_file_modified_ns": "file_modified_ns",
     "host_file_read": "file_read",
     "host_file_read_at": "file_read_at",
     "host_file_write": "file_write",
@@ -573,7 +575,7 @@ def emit_file(emitter, name, args):
     code, handle = emitter.capture(emitter.expr(args[0]), Ty("i32"))
     if name in {"host_net_close", "host_file_close", "host_file_sync", "host_file_size", "host_file_kind"}:
         return code + local_get(handle) + request
-    if name in {"host_file_read", "host_dir_list"}:
+    if name in {"host_file_modified_ns", "host_file_read", "host_dir_list"}:
         part, into = emit_into(emitter, args[1].children[0])
         return code + part + local_get(handle) + into + request
     if name == "host_file_read_at":

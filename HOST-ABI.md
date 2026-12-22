@@ -32,6 +32,7 @@ themselves; the low-level instance facade does not have manifest type informatio
 | `file_close` | `(i32 handle) -> i32` | Close the handle; zero for success, nonzero for failure. |
 | `file_sync` | `(i32 handle) -> i32` | Wait until the contents of an open file, or the names in an open directory, are on the disk; zero for success, -13 when the host cannot do that for a directory, another value for failure. |
 | `file_size` | `(i32 handle) -> i64` | The size in bytes of an open file, or -1 for failure. |
+| `file_modified_ns` | `(i32 handle, i32 out, i32 capacity) -> i32` | Write eight little-endian bytes of signed Unix nanoseconds on success (0). Return -1 on failure or short storage, -2 for unavailable, nonregular or out of range, -5 for denial. Leave output untouched on error. |
 | `file_kind` | `(i32 handle) -> i32` | Classify the held object: 0 for regular, 1 for another known type, -1 for failure, -2 for unavailable or unknown type, -5 for permission denial. |
 | `file_truncate` | `(i32 handle, i64 size) -> i32` | Cut an open file to size bytes, or grow it with zero bytes, as POSIX `ftruncate` does; the place where `file_read` and `file_write` go on does not move. Zero for success, -1 for failure, also for a size of 2^63 or more. |
 | `dir_open` | `(i32 handle, i32 path, i32 length, i32 directory) -> i32` | Open the path beneath an open directory, as a directory (directory 1) or as a file for reading (directory 0). Handle -1 is the working directory here and in the four calls below. An empty path opens the directory itself, as a handle of its own. Return a non-negative handle or a status (below); -2 when the host has no directory support. |
@@ -76,7 +77,7 @@ and refuses an empty name, `.`, `..` and NUL. `dir_change` and `dir_rename` open
 directories that hold the last names in that way and act on the last name itself, also
 when it is a link. As a file it opens only a regular
 file and never blocks on a FIFO: POSIX hosts open with `O_NONBLOCK`, then check
-the type. `file_read`, `file_read_at`, `file_write`, `file_sync`, `file_size`, `file_kind`, `file_truncate` and `file_close` take
+the type. `file_read`, `file_read_at`, `file_write`, `file_sync`, `file_modified_ns`, `file_size`, `file_kind`, `file_truncate` and `file_close` take
 the handles `dir_open` and `dir_create` return. `file_close` of -1 fails and changes nothing.
 The Windows native runtime uses handle-relative NT lookups, rejects trailing
 dots and spaces in path components, and classifies reparse points as links.
@@ -352,7 +353,7 @@ component form yet. The `LIBRARY_E_message` functions stay core exports only.
 optional `io.read(view)` / `io.write(view)` / `io.error(view)` /
 `io.randomFill(view)` callbacks and an
 `io.files` object (`openPath(pathBytes, directory)`, `read(handle, view)`, `readAt(handle, view, position)` with a BigInt, `write(handle, view)`,
-`sync(handle)`, `close(handle)`, optional `kind(handle)` returning the `file_kind` status (missing callback returns -2), and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
+`sync(handle)`, `close(handle)`, optional `modifiedNs(handle)` returning `{status: 0, nanos: bigint}` or `{status: negativeCode}` (missing callback returns -2), optional `kind(handle)` returning the `file_kind` status (missing callback returns -2), and for `core.dir` `openBeneath(handle, pathBytes, directory)`,
 `list(handle)`, `create(handle, pathBytes, how)`, `mode(handle, pathBytes)`, `change(handle, pathBytes, change)` and
 `rename(handle, fromBytes, toBytes)`). A missing directory callback reports `Unavailable`.
 `list(handle)` returns the listing bytes, null for a generic failure, or a negative status (-2 when unavailable).
@@ -725,6 +726,7 @@ are imported only by a module with file calls:
 | `file_read`, `file_write`, `file_close` | `fd_read`, `fd_write` until every byte is accepted, `fd_close` |
 | `file_sync` | `fd_sync`; its `badf`, Wasmtime's answer for any directory, is -13 |
 | `file_size`, `file_truncate` | the size field of `fd_filestat_get`, `fd_filestat_set_size` |
+| `file_modified_ns` | `fd_filestat_get` byte 48, regular files only, values above the signed maximum return -2 |
 | `file_kind` | filetype field of `fd_filestat_get` (4 regular, 0 unknown) |
 | `dir_list` | `fd_readdir` from the start into 4096 bytes, then 16 times as many while they fill; again from the start on `noent`, at most 16 times |
 

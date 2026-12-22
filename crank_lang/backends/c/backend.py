@@ -2540,6 +2540,10 @@ class CBackend(NativeBoundsFacts):
             elif name in {"host_dir_open", "host_dir_open_file"}:
                 handle=self.expr(args[0]); path=self.expr(args[1])
                 call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')})"
+            elif name == "host_file_modified_ns":
+                self.uses_file_time = True
+                handle=self.expr(args[0]); into=self.expr(args[1].children[0])
+                call=f"uni_file_modified({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))})"
             elif name in {"host_file_read", "host_dir_list"}:
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
                 call=f"{'uni_dir_list' if name == 'host_dir_list' else 'uni_file_read_some'}({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))})"
@@ -4382,7 +4386,10 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
+            if getattr(self, "reads_at", False) or getattr(self, "uses_file_time", False):
                 header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n"
+            if getattr(self, "uses_file_time", False):
+                header += "\n#ifndef __wasm__\n" + self.runtime_text("c_file_time_runtime.h") + "\n#endif\n"
             header += "\n" + self.runtime_text("c_files_runtime.h")
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)

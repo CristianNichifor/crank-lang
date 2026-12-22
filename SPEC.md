@@ -2118,6 +2118,14 @@ right, and `core:fs` streams through it:
   neither read nor write right, allocates no guest storage, keeps the token and its rights,
   and preserves the file's contents and position. It has the `files` host effect and is
   unavailable in freestanding code.
+- `modified_ns(ref FileAccess) -> fs.Error!i64` returns the held regular file's
+  last modification time in signed Unix nanoseconds. It has the same rights,
+  effects, cursor and error rules as `kind`. A nonregular file or time outside
+  the representable range yields `Unavailable`. WASI preview 1 accepts only
+  nonnegative times and can clamp dates before the epoch.
+- `metadata(ref FileAccess) -> fs.Error!fs.Metadata` queries `modified_ns`
+  then `size`, propagating the first failure. The record contains `size: u64`
+  and `modified_ns: i64`. Concurrent writes can occur between queries.
 - `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
@@ -2137,7 +2145,7 @@ calls `discard` in a `catch` handler before it returns.
 Natively a handle is a POSIX file descriptor (`O_CLOEXEC`; calls are retried on
 `EINTR`); on Wasm it is a handle of the host (HOST-ABI.md); the interpreter makes
 the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
-`host_file_sync`, `host_file_size`, `host_file_kind`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
+`host_file_sync`, `host_file_modified_ns`, `host_file_size`, `host_file_kind`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,

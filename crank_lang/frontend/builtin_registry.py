@@ -110,6 +110,7 @@ BUILTINS = {
     'host_stream_write_cancel': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_read_at': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_kind': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
+    'host_file_modified_ns': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_size': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_sync': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_file_truncate': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),

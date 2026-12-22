@@ -87,7 +87,6 @@ function checked(opened, check) {
 }
 const regular = found => found.isFile() ? 0 : found.isDirectory() ? DIRECTORY : NOT_REGULAR;
 
-// Private timestamp adapter prototype, not mapped into Wasm imports yet.
 // A successful signed timestamp may itself be negative; the status is separate.
 export function fileModifiedNs(handle, stat = fstatSync, platform = process.platform) {
   if (!Number.isInteger(handle) || handle < 0 || handle > 0x7fffffff) return {status: FAILED};
@@ -162,6 +161,7 @@ export const nodeFiles = {
     } catch { return FAILED; }
   },
   sync(handle) { try { retryInterrupted(fsyncSync, handle); return 0; } catch { return -1; } },
+  modifiedNs: fileModifiedNs,
   size(handle) { try { return retryInterrupted(fstatSync, handle, {bigint: true}).size; } catch { return -1n; } },
   kind(handle) {
     if (!Number.isInteger(handle) || handle < 0) return FAILED;
@@ -262,6 +262,12 @@ if ((process.platform === 'darwin' || windowsDirectoryAddon) && addon) {
   const untag = handle => isNative(handle) ? handle - nativeDescriptorBase : handle;
   const directoryCall = handle => !windowsDirectoryAddon || handle === -1 || isNative(handle);
   if (windowsDirectoryAddon) {
+    nodeFiles.modifiedNs = handle => {
+      if (!isNative(handle)) return fileModifiedNs(handle);
+      if (!native.modifiedNs) return {status: UNAVAILABLE};
+      const value = native.modifiedNs(untag(handle));
+      return typeof value === 'bigint' ? {status: 0, nanos: value} : {status: value};
+    };
     nodeFiles.openGrant = (path, directory) => tag(native.openPath(path, Number(directory)));
     // A held directory must stay in the same descriptor table as its children.
     const openPath = nodeFiles.openPath;

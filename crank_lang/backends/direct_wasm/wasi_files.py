@@ -29,6 +29,7 @@ WASI_FILE_IMPORTS = {
     "file_read_at": {"fd_pread": (("i32", "i32", "i32", "i64", "i32"), "i32")},
     "file_close": {"fd_close": _OPENS["fd_close"]},
     "file_sync": {"fd_sync": (("i32",), "i32")},
+    "file_modified_ns": {"fd_filestat_get": _OPENS["fd_filestat_get"]},
     "file_size": {"fd_filestat_get": _OPENS["fd_filestat_get"]},
     "file_kind": {"fd_filestat_get": _OPENS["fd_filestat_get"]},
     "file_truncate": {"fd_filestat_set_size": (("i32", "i64"), "i32")},
@@ -225,6 +226,20 @@ def install_wasi_files(backend, needed):
         functions["file_sync"] = define(1, 1, (
             local_get(0) + call(imports["fd_sync"]) + local_set(cause) + when(equal(cause, 8), answer(NO_SYNC))
             + i32(FAILED) + i32(0) + local_get(cause) + OP["select"]))
+    if "file_modified_ns" in needed:
+        file, out, capacity, cause = range(4)
+        nanos = i32(base + _OPENED) + memory_op("i64.load", offset=48)
+        functions["file_modified_ns"] = define(3, 1, (
+            when(local_get(file) + i32(0) + OP["i32.lt_s"], answer(FAILED))
+            + when(local_get(capacity) + i32(8) + OP["i32.lt_u"], answer(FAILED))
+            + local_get(file) + i32(base + _OPENED) + call(imports["fd_filestat_get"]) + local_set(cause)
+            + b"".join(when(equal(cause, errno), answer(DENIED)) for errno in (2, 63, 69, 76))
+            + b"".join(when(equal(cause, errno), answer(UNAVAILABLE)) for errno in (52, 58, 61))
+            + when(local_get(cause), answer(FAILED))
+            + when(i32(base + _OPENED) + memory_op("i32.load8_u", offset=16)
+                   + i32(4) + OP["i32.ne"], answer(UNAVAILABLE))
+            + when(nanos + const(0, "i64") + OP["i64.lt_s"], answer(UNAVAILABLE))
+            + local_get(out) + nanos + memory_op("i64.store") + i32(0)))
     if "file_size" in needed:
         # The size field of the filestat, at byte 32; any failure is FAILED.
         index = functions["file_size"] = backend.module.declare_function(("i32",), "i64")

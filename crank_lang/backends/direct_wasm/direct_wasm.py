@@ -41,7 +41,7 @@ from crank_lang.ir.call_count_sums import module_call_count_additions
 from crank_lang.ir.loop_accumulators import module_bounded_accumulator_operations
 from crank_lang.ir.monotone_offsets import module_monotone_offsets
 
-IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
+IO_INTRINSICS = {"print", "read_stdin", "write_stdout", "write_stderr", "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_dir_open", "host_dir_open_file", "host_dir_list", "__time_monotonic_ns", "__time_wall_ns", "__time_sleep_ns",
                  "host_net_take", "host_net_read", "host_net_write", "host_net_close",
                  "host_net_read_cancel", "host_net_write_cancel",
                  "host_file_read_cancel", "host_file_read_at_cancel", "host_file_write_cancel",

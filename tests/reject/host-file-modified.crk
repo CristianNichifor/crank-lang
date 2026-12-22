@@ -1,0 +1,5 @@
+// expect: E204
+fn main() {
+    mut raw = [8]u8 { repeat 0 }
+    print(host_file_modified_ns(0, mut raw[0..]))
+}

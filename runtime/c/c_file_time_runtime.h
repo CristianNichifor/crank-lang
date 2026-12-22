@@ -1,5 +1,4 @@
-/* Private timestamp adapter prototype. It is not included by generated C.
-   Status and value are separate: every signed i64 timestamp, including -1,
+/* Status and value are separate: every signed i64 timestamp, including -1,
    can be a valid time in nanoseconds since the Unix epoch. */
 #ifndef UNI_FILE_TIME_RUNTIME_H
 #define UNI_FILE_TIME_RUNTIME_H

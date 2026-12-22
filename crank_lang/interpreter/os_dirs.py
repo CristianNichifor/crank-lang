@@ -53,7 +53,7 @@ def kind(handle):
 
 
 def modified_ns(handle):
-    """Private timestamp prototype: status and signed Unix nanoseconds."""
+    """Modification time: status and signed Unix nanoseconds."""
     if type(handle) is not int or not 0 <= handle < 1 << 31:
         return FAILED, None
     try:

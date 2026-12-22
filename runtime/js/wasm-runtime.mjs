@@ -455,6 +455,17 @@ export async function instantiate(bytes, write = text => console.log(text), io =
     file_sync(handle) {
       return io.files?.sync ? status(io.files.sync(handle)) : -1;
     },
+    file_modified_ns(handle, ptr, capacity) {
+      if (handle < 0 || capacity < 8) return -1;
+      if (!io.files?.modifiedNs) return -2;
+      const result = synchronous(io.files.modifiedNs(handle));
+      const code = status(result.status);
+      if (code !== 0) return code;
+      const nanos = result.nanos;
+      if (typeof nanos !== 'bigint' || BigInt.asIntN(64, nanos) !== nanos) return -2;
+      new DataView(memory.buffer, ptr >>> 0, 8).setBigInt64(0, nanos, true);
+      return 0;
+    },
     // Optional io.files.size(handle), a size or a negative status, and truncate(handle, size as a BigInt).
     file_size(handle) {
       if (!io.files?.size) return -1n;

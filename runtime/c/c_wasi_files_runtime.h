@@ -243,6 +243,17 @@ static int uni_host_file_write(int file, const uni_u8 *data, uni_u32 count) {
 }
 static int uni_host_file_close(int file) { return uni_wasi_fd_close(file); }
 /* Wasmtime syncs files but no directory: badf, for a handle that is open. */
+static int uni_host_file_modified_ns(int file, uni_u8 *out, uni_u32 capacity) {
+    if (file<0 || capacity<8) return UNI_FILE_FAILED;
+    uni_u64 stat[8];
+    int cause=uni_wasi_fd_filestat_get(file,stat);
+    if (cause==2 || cause==63 || cause==69 || cause==76) return UNI_FILE_DENIED;
+    if (cause==52 || cause==58 || cause==61) return UNI_FILE_UNAVAILABLE;
+    if (cause) return UNI_FILE_FAILED;
+    if (((uni_u8 *)stat)[16]!=4 || stat[6]>>63) return UNI_FILE_UNAVAILABLE;
+    for (int i=0;i<8;i++) out[i]=((uni_u8 *)stat)[48+i];
+    return 0;
+}
 /* The size field of the filestat, at byte 32. */
 static uni_i64 uni_host_file_size(int file) { uni_u64 stat[8]; return uni_wasi_fd_filestat_get(file,stat) ? UNI_FILE_FAILED : (uni_i64)stat[4]; }
 static int uni_host_file_kind(int file) {

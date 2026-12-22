@@ -1525,6 +1525,16 @@ class Interpreter:
         if name == "host_dir_rename":
             from crank_lang.interpreter import os_dirs
             return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))
+        if name == "host_file_modified_ns":
+            from crank_lang.interpreter import os_dirs
+            handle = self.expr(args[0])
+            into = self.expr(args[1].children[0])
+            if len(into) < 8: return -1
+            status, nanos = os_dirs.modified_ns(handle)
+            if status == 0:
+                for index, byte in enumerate(nanos.to_bytes(8, "little", signed=True)):
+                    into[index] = byte
+            return status
         if name in {"host_file_size", "host_file_truncate"}:
             import os
             handle = self.expr(args[0])

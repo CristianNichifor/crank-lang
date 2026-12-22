@@ -21,6 +21,9 @@ typedef uint64_t uni_u64;
 typedef int32_t uni_i32;
 typedef int64_t uni_i64;
 #define UNI_FILE_DESCRIPTORS_ONLY
+#ifdef _WIN32
+#include "../c/c_file_time_runtime.h"
+#endif
 #include "../c/c_files_runtime.h"
 #include "../c/c_dir_runtime.h"
 #ifdef _WIN32
@@ -79,7 +82,7 @@ done:
 #ifdef _WIN32
 /* Node and the addon need not share a CRT descriptor table. Keep every
    operation on the descriptors made by the native directory runtime here. */
-enum file_operation { PATH_OPEN, READ, READ_AT, WRITE, CLOSE, SYNC, FILE_SIZE, KIND, TRUNCATE, IDENTITY };
+enum file_operation { PATH_OPEN, READ, READ_AT, WRITE, CLOSE, SYNC, MODIFIED_NS, FILE_SIZE, KIND, TRUNCATE, IDENTITY };
 
 static HANDLE file_handle(int file) {
 #ifdef _MSC_VER
@@ -164,6 +167,12 @@ static napi_value invoke_file(napi_env env, napi_callback_info info) {
             if (!status) status=attributes&FILE_ATTRIBUTE_DIRECTORY ? UNI_FILE_NO_SYNC : uni_file_sync(file);
             break;
         }
+        case MODIFIED_NS: {
+            int64_t nanos;
+            status=uni_file_modified_ns(file,&nanos);
+            if (status) break;
+            return napi_create_bigint_int64(env,nanos,&result)==napi_ok ? result : NULL;
+        }
         case FILE_SIZE:
             return napi_create_bigint_int64(env,uni_file_size(file),&result)==napi_ok ? result : NULL;
         case KIND: status=uni_file_kind(file); break;
@@ -188,8 +197,8 @@ NAPI_MODULE_INIT() {
             napi_set_named_property(env,exports,names[i],fn)!=napi_ok) return NULL;
     }
 #ifdef _WIN32
-    static enum file_operation fops[]={PATH_OPEN, READ, READ_AT, WRITE, CLOSE, SYNC, FILE_SIZE, KIND, TRUNCATE, IDENTITY};
-    static const char *files[]={"openPath", "read", "readAt", "write", "close", "sync", "size", "kind", "truncate", "identity"};
+    static enum file_operation fops[]={PATH_OPEN, READ, READ_AT, WRITE, CLOSE, SYNC, MODIFIED_NS, FILE_SIZE, KIND, TRUNCATE, IDENTITY};
+    static const char *files[]={"openPath", "read", "readAt", "write", "close", "sync", "modifiedNs", "size", "kind", "truncate", "identity"};
     for (size_t i=0;i<sizeof(fops)/sizeof(fops[0]);++i) {
         napi_value fn;
         if (napi_create_function(env,files[i],NAPI_AUTO_LENGTH,invoke_file,&fops[i],&fn)!=napi_ok ||
