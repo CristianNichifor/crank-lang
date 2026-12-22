@@ -33,6 +33,57 @@ def _receiver(name, node, binding):
         _fail(name, node, "variant operation lost its scrutinee or integer tag")
 
 
+def _order(body):
+    """Lowering replaces nested matches but preserves their selector identities."""
+    return tuple(id(n.children[0]) if n.kind == "match" else id(n)
+                 for n in body if "catch_follow" not in n.attrs)
+
+
+def _check_order(name, binding, body, order, rest):
+    if rest and not order and len(body) == 1:
+        empty = body[0]
+        if (empty.kind == "if" and len(empty.children) == 1 and empty.children[0].kind == "literal"
+                and empty.children[0].value is True and not empty.attrs.get("body") and not empty.attrs.get("else")):
+            return
+    actual = []
+    for node in body:
+        if "catch_follow" in node.attrs:
+            continue
+        block = node.attrs.get("body")
+        if block and block[0].attrs.get("match_scrutinee") and block[0].children:
+            actual.append(id(block[0].children[0]))
+        else:
+            actual.append(id(node))
+    if tuple(actual) != order:
+        _fail(name, binding, "changed arm statements or exit order")
+
+
+def _payload_prefix(name, binding, arm, fields, local):
+    head = arm[0]
+    if not fields:
+        if head.kind != "bind" or head.value != local or head.attrs.get("mutable"):
+            _fail(name, head, "wrong payload binding")
+        return 1
+    if head.kind == "destructure":
+        pattern = head.attrs.get("pattern", {})
+        if any(key not in pattern or pattern[key].value != value or pattern[key].attrs.get("type") != ty
+               for key, value, ty in fields):
+            _fail(name, head, "wrong payload destructure")
+        return 1
+    if len(arm) <= len(fields):
+        _fail(name, binding, "missing payload field")
+    for item, (key, value, ty) in zip(arm[1:], fields):
+        if (item.kind != "bind" or item.value != value or item.attrs.get("resolved") != ty
+                or len(item.children) != 1 or item.attrs.get("mutable")):
+            _fail(name, item, "wrong field binding")
+        member = item.children[0]
+        if (member.kind != "member" or member.value != key or member.attrs.get("resolved") != ty
+                or len(member.children) != 1 or member.children[0].kind != "name"
+                or member.children[0].value != head.value):
+            _fail(name, member, "wrong payload field")
+    return len(fields) + 1
+
+
 class MatchEvidence:
     def __init__(self, ir):
         self.plans = {}
@@ -45,10 +96,14 @@ class MatchEvidence:
                     tags = tuple(arm.attrs.get("tags") or (arm.attrs["tag"],))
                     reads = (any(field.value != "_" for field in arm.attrs["bindings"])
                              if "bindings" in arm.attrs else arm.attrs["payload_name"] not in (None, "_"))
-                    arms.append((tags, arm.attrs["type"] if reads else None))
+                    fields = tuple((f.attrs["field"], f.value, f.attrs["type"])
+                                   for f in arm.attrs.get("bindings", ()) if f.value != "_")
+                    arms.append((tags, arm.attrs["type"] if reads else None, fields,
+                                 arm.attrs["payload_name"], _order(arm.children)))
                 source = match.children[0]
                 self.plans[name, id(source)] = (match, source.attrs["resolved"],
-                    bool(match.attrs.get("borrowed")), bool(match.attrs.get("wildcard")), arms)
+                    bool(match.attrs.get("borrowed")), bool(match.attrs.get("wildcard")), arms,
+                    _order(match.attrs.get("else", ())))
 
     def verify(self, ir):
         for name, fn in ir.functions.items():
@@ -72,11 +127,11 @@ class MatchEvidence:
                 plan = self.plans.pop((name, id(binding.children[0])), None)
                 if plan is None:
                     _fail(name, binding, "unexpected or repeated scrutinee")
-                _, ty, borrowed, wildcard, arms = plan
+                _, ty, borrowed, wildcard, arms, fallback = plan
                 if binding.attrs.get("resolved") != ty or bool(binding.attrs.get("borrow_alias")) != borrowed:
                     _fail(name, binding, "scrutinee type or borrow mode changed")
                 chain = body[1:]
-                for index, (tags, payload) in enumerate(arms):
+                for index, (tags, payload, fields, local, order) in enumerate(arms):
                     tested = wildcard or index < len(arms) - 1
                     if tested:
                         if len(chain) != 1 or chain[0].kind != "if" or len(chain[0].children) != 1:
@@ -88,6 +143,7 @@ class MatchEvidence:
                     else:
                         arm = chain
                     if payload is None:
+                        _check_order(name, binding, arm, order, not tested)
                         continue
                     if not arm or arm[0].kind not in ("bind", "destructure") or len(arm[0].children) != 1:
                         _fail(name, binding, "missing arm payload binding")
@@ -98,6 +154,10 @@ class MatchEvidence:
                             or access.attrs.get("tag_known") != ("tested" if tested else "rest")):
                         _fail(name, access, "payload access diverged from checked arm")
                     expected[id(access)] += 1
+                    prefix = _payload_prefix(name, binding, arm, fields, local)
+                    _check_order(name, binding, arm[prefix:], order, not tested)
+                if wildcard:
+                    _check_order(name, binding, chain, fallback, True)
             if actual != expected:
                 _fail(name, fn, "unexpected variant payload access outside its checked arm")
         for (name, _), (match, *_) in self.plans.items():
