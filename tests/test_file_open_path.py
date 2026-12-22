@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.interpreter import os_dirs
+from crank_lang.interpreter import os_dirs, windows_dirs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +73,15 @@ class FileOpenPathTests(unittest.TestCase):
                                        ('gone', os_dirs.DENIED)]:
                     path = os.path.join(folder, name).encode()
                     self.assertEqual(os_dirs.open_path(path, False), expected)
-                    self.assertEqual(os_dirs.open_path(path, True), os_dirs.DENIED)
+            # Directory grants use CreateFileW rather than the CRT. Simulate
+            # ERROR_ACCESS_DENIED on that API with real metadata on disk.
+            with patch.object(os_dirs.os, 'name', 'nt'), patch.object(
+                    windows_dirs, '_create', return_value=windows_dirs.HANDLE(-1).value,
+                    create=True), patch.object(windows_dirs.c, 'get_last_error', return_value=5, create=True):
+                for name, expected in [('dir', os_dirs.DENIED), ('file', os_dirs.NOT_DIRECTORY),
+                                       ('gone', os_dirs.DENIED)]:
+                    path = os.path.join(folder, name).encode()
+                    self.assertEqual(os_dirs.open_path(path, True), expected)
             with patch.object(os_dirs.os, 'name', 'nt'), patch.object(
                     os_dirs.os, 'open', side_effect=FileNotFoundError(errno.ENOENT, 'missing')):
                 for name, expected in [('dir', os_dirs.NOT_FOUND), ('file', os_dirs.NOT_DIRECTORY),

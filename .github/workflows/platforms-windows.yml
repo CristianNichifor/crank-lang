@@ -61,6 +61,7 @@ jobs:
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
       - name: Windows Wasm C exports
+        id: bindings
         if: matrix.part != 'corpus'
         run: |
           python -m pip install --require-hashes --only-binary=:all: --target "$RUNNER_TEMP/wasmtime-win" -r scripts/ci_windows_wasmtime.txt
@@ -96,8 +97,10 @@ jobs:
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       # A test that hangs is killed by the step limit, before the job limit, so
       # the report step still runs; faulthandler prints the hung test's stack.
+      # Keep the JUnit receipt even if a separate directory probe fails.
+      # The failed probe still fails this job and the release check.
       - name: Unit tests
-        if: matrix.part == 'units'
+        if: "!cancelled() && matrix.part == 'units' && steps.bindings.outcome == 'success'"
         timeout-minutes: 20
         env:
           PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
