@@ -436,8 +436,13 @@ that earlier ownership decisions were preserved.
 
 ## Code generation budgets
 
-Run `python3 -m tools.checks.codegen_budgets FIXTURE.crk` for explicitly
-selected test fixtures. Use one directive per backend, source function and
+The [compiler test suite](../../tests/test_codegen_budgets.py) checks every
+`.crk` file directly inside [codegen-budgets](../../tests/fixtures/codegen-budgets/).
+Adding a fixture there enrolls it in CI. Each fixture needs at least one
+assertion. Run `python3 -m tools.checks.codegen_budgets tests/fixtures/codegen-budgets/*.crk`
+to see the measurements locally, or pass one fixture path for a focused run.
+
+Use one directive per backend, source function and
 metric. For example, `// codegen: native function=lookup bounds==0` checks
 an exact count, and `// codegen: direct-wasm function=lookup locals<=4`
 checks an upper limit. The harness resolves exactly one concrete
