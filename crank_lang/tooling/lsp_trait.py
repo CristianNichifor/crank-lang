@@ -3,6 +3,7 @@
 import re
 
 from crank_lang.frontend.frontend import Fault, Parser
+from crank_lang.integer_types import LANGUAGE_INTEGERS
 
 
 def _stub(parser, token, newline):
@@ -22,7 +23,7 @@ def _stub(parser, token, newline):
         return signature + " { assert(false) }"
     if result.name == "bool":
         value = "false"
-    elif result.name in {"u8", "i8", "u16", "i16", "u32", "i32", "u64", "i64", "usize"}:
+    elif result.name in LANGUAGE_INTEGERS:
         value = "0"
     elif result.name in {"f32", "f64"}:
         value = "0.0"
