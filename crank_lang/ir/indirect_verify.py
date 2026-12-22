@@ -130,7 +130,7 @@ def indirect(ir, stage, fn, node, declared):
             # dyn_dispatch_verify checks the paired slot and table. Also
             # require this exact indirect call to use the first view's env.
             params = fn.attrs["params"]
-            if (not name.startswith("dyn$") or not params or not args
+            if (not name.startswith(("dyn$", "mutdyn$")) or not params or not args
                     or params[0].attrs["type"].name + "$call" != name.rstrip("0123456789")
                     or len(fn.children) != 2 or fn.children[1].children[0] is not node
                     or args[0].kind != "member" or args[0].value != "env"

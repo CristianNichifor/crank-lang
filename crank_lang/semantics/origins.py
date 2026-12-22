@@ -289,6 +289,7 @@ class Origins:
                 if ty.name.startswith("mutdyn$") or (ty.name in self.ir.records and self.ir.records[ty.name].attrs.get("exclusive_fields")):
                     # An exclusive result temporarily exercises its ancestor's loan.
                     if identity in self.dyn_lenders.get(holder, ()): continue
+                    if identity in self.views.get(holder, ()): continue
                     self.fail("E172", "Access overlaps a live exclusive trait view", node)
                 self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
 
@@ -794,6 +795,15 @@ class Origins:
             roots = self.expression(actual, seen_held, seen_writes)
             self.settled = outer_settled
             actual_origins.append(roots)
+            if parameter and parameter.attrs["type"].name.startswith("mutdyn$"):
+                # Pin the descriptor as well as its backing storage. A loan
+                # through a child view also suspends each forwarding parent.
+                holder = self.place_identity(actual)
+                if function.attrs.get("dyn_loan") == "caller":
+                    actual_origins[-1] = roots | {holder} | self.dyn_lenders.get(holder, set())
+                elif self.enforce and (parameter.attrs.get("dyn_write") or parameter.attrs.get("dyn_mut")):
+                    if holder in self.loans(actual) | held | self.kept_temporaries | self.waiting:
+                        self.fail("E172", "Cannot mutate or forward a trait view while a method result is live", actual)
             if parameter and (parameter.attrs.get("dyn_trait") or
                               index == 0 and function.attrs.get("dyn_loan") == "caller"):
                 # The erased descriptor travels by value, but its lender
