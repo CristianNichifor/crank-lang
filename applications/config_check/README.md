@@ -6,11 +6,34 @@ outputs/config-check/program config.json
 ./crank run applications/config_check/main.crk < config.json
 ```
 
-The program reads a JSON document from the file it is given, or from standard
-input without one, checks its syntax and a small schema, and prints every
-problem as `line:column: message`, in source order. The status is 0 when there
-is nothing to report, 1 when there are problems, and 2 when the input cannot be
-read (no such file, a directory, more than one argument, more than 4 MiB).
+Pass a filename to check one JSON document. With no arguments or a lone
+`-`, the checker reads standard input. Pass `-- FILE` to treat a name
+like `--help` or `-` literally. Empty paths, unknown options and extra
+arguments are rejected before input is read.
+
+```sh
+./crank run applications/config_check/main.crk -- --help
+printf '%s' '{"name":"api","port":8080,"limits":{"memory":64}}' | outputs/config-check/program -
+outputs/config-check/program -- --help
+```
+
+The last command checks a file named `--help`. Both `-h` and `--help`
+alone print usage without opening a file or reading stdin.
+
+| Status | Meaning | Output |
+| --- | --- | --- |
+| 0 | Valid document or help requested | Silent on success, help to stdout |
+| 1 | JSON syntax or schema problems | One `line:column: message` per problem on stdout, in source order |
+| 2 | Usage, read, resource or write failure | Diagnostic on stderr when available |
+
+The [project manifest](crank.toml) allows arguments, input, output and file
+reads with named paths. File input uses `fs.open_path`, which requires
+`anywhere` even when the program is invoked with stdin. The manifest is
+checked for the whole application. Removing that permission produces E410
+before the program runs. Network, child process and environment access are
+outside the permission set.
+
+Example diagnostics follow.
 
 ```text
 3:11: port must be between 1 and 65535
