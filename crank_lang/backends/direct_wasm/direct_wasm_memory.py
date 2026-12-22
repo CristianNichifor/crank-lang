@@ -1774,7 +1774,7 @@ class MemoryEmitter(FunctionEmitter):
             if raw is not None: return raw
         if n.kind == "binary" and n.value == "and":
             left, right = n.children
-            code = self.expr(left) + OP["if"] + VALTYPE["i32"]
+            lhs = self.expr(left)
             self.labels.append(None)
             saved = self.proven
             self.proven = saved | {fact for fact in bound_facts(left, self.slice_fields, self.bound_aliases)
@@ -1785,17 +1785,16 @@ class MemoryEmitter(FunctionEmitter):
                 guard_audit.edge(self, left, True, self.proven - saved, prior=saved, right=right)
             # Its temporaries exist only when the left was true, so they end here.
             self.cleanup.push()
-            code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
+            rhs = self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()
-            code += OP["else"] + const(0, "i32")
             self.proven = saved
             self.labels.pop()
-            return code + OP["end"]
+            return self.boolean_branch(n, lhs, rhs)
         if n.kind == "binary" and n.value == "or":
             # The right side runs only after the left was false, so index
             # checks the left always runs have passed and its comparisons failed.
             left, right = n.children
-            code = self.expr(left) + OP["if"] + VALTYPE["i32"] + const(1, "i32") + OP["else"]
+            lhs = self.expr(left)
             self.labels.append(None)
             saved = self.proven
             self.proven = (saved | refuted_indexes(left, n, self.slice_fields)
@@ -1805,11 +1804,11 @@ class MemoryEmitter(FunctionEmitter):
                 from crank_lang.backends.direct_wasm import guard_audit
                 guard_audit.edge(self, left, False, self.proven - saved, right=right)
             self.cleanup.push()
-            code += self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
+            rhs = self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()
             self.proven = saved
             self.labels.pop()
-            return code + OP["end"]
+            return self.boolean_branch(n, lhs, rhs)
         ty = n.attrs["resolved"]
         owner = self.owns(ty)
         if owner and n.kind in {"name", "member", "index", "deref"}:
@@ -2217,13 +2216,11 @@ class MemoryEmitter(FunctionEmitter):
             return code + (result if is_aggregate(ty) else result + load(ty))
         if k == "binary" and n.value in {"and", "or"}:
             left, right = n.children
-            code = self.expr(left) + OP["if"] + VALTYPE["i32"]
+            lhs = self.expr(left)
             self.cleanup.push()
             rhs = self.expr(right) + self.emit_unwind(len(self.cleanup) - 1)
             self.cleanup.pop()
-            if n.value == "and":
-                return code + rhs + OP["else"] + const(0, "i32") + OP["end"]
-            return code + const(1, "i32") + OP["else"] + rhs + OP["end"]
+            return self.boolean_branch(n, lhs, rhs)
         if k == "static_table":
             return self.read(self.place(n), ty)
         if k == "name":
@@ -3155,6 +3152,9 @@ class MemoryEmitter(FunctionEmitter):
         params = [Parameter(p.attrs["type"], p.attrs["mutable"], p.attrs.get("readonly", False)) for p in fn.attrs["params"]]
         actuals = [a.children[0] if p.mutable else a for p, a in zip(params, args)]
         steps = plan_call((a.attrs["resolved"] for a in actuals), params, self.backend.ir.records)
+        if self.backend.audit_ir:
+            from crank_lang.ir import sequence_verify
+            sequence_verify.call(self.fn.value, n, params, self.backend.ir.records, steps)
         if not any(step.kind == StepKind.STAGE_OWNER for step in steps):
             # No argument hands an owner over, so nothing runs between the
             # operands and the call except their own adaptation: each value

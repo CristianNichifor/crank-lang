@@ -1476,7 +1476,11 @@ class CBackend(NativeBoundsFacts):
         emit(steps)
         return result, values
     def eager(self, operands):
-        _, values = self.sequence(plan_eager(self.ty(n) for n in operands), operands)
+        steps = plan_eager(self.ty(n) for n in operands)
+        if self.audit_ir:
+            from crank_lang.ir import sequence_verify
+            sequence_verify.eager(self.bounds_audit_function, operands, steps)
+        _, values = self.sequence(steps, operands)
         return [values[i] for i in range(len(operands))]
     def included_code(self, n, code):
         """The code that an error keeps or takes in the including enum of a try or fail."""
@@ -1939,6 +1943,9 @@ class CBackend(NativeBoundsFacts):
             if n.value in {"catch", "and", "or"}:
                 self.note_short_circuit(n)
                 steps = plan_short_circuit(n.value, self.ty(n.children[0]), ty)
+                if self.audit_ir:
+                    from crank_lang.ir import sequence_verify
+                    sequence_verify.conditional(self.bounds_audit_function, n, steps)
                 return self.sequence(steps, n.children)[0]
             a, b = self.eager(n.children)
             if n.value in {"==", "!="}:
@@ -2805,6 +2812,9 @@ class CBackend(NativeBoundsFacts):
                     # descriptor expression until INVOKE; capture it now.
                     captured.append(replace(step, kind=StepKind.CAPTURE_VALUE))
             steps = tuple(captured)
+        if self.audit_ir:
+            from crank_lang.ir import sequence_verify
+            sequence_verify.call(self.bounds_audit_function, n, parameters, self.ir.records, steps, foreign)
         def invoke(values):
             if foreign:
                 arguments = []
