@@ -30,7 +30,9 @@ class ObjectAttributes(c.Structure):
 
 
 class RenameInfo(c.Structure):
-    _fields_ = [('replace', c.c_ubyte), ('root', HANDLE), ('length', ULONG), ('name', c.c_wchar * 1024)]
+    # Allow for the padded FILE_RENAME_INFORMATION header plus up to
+    # 1023 UTF-16 code units, even with 32-bit handles.
+    _fields_ = [('replace', c.c_ubyte), ('root', HANDLE), ('length', ULONG), ('name', c.c_wchar * 1025)]
 
 
 if os.name == 'nt':
@@ -245,7 +247,7 @@ def rename(root, old, new):
         handle = _child(source, name, DELETE)
         try:
             io = (HANDLE * 2)()
-            _check(_rename(handle, io, c.byref(info), RenameInfo.name.offset + info.length, 10))
+            _check(_rename(handle, io, c.byref(info), c.sizeof(info), 10))
             return 0
         finally:
             _close(handle)
