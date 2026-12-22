@@ -1,0 +1,199 @@
+module core.unicode
+
+import "core:unicode_data" as data
+import "core:format_digits"
+import "core:utf8"
+
+pub const VERSION: str = "16.0.0"
+
+pub enum Transform { NFC, NFD, NFKC, NFKD, Lower, Upper, Fold }
+impl Equal for Transform from fields
+
+pub error Error {
+    include utf8.Error,
+    ScratchFull = "Unicode scalar workspace full",
+    NoRoom = "Unicode byte output full",
+}
+
+// tools/gen_unicode.py stores four little-endian base-56 digits per integer.
+fn number(table: []u8, at: usize) -> u32 {
+    let a = (table[at] - 36) as u32
+    let b = (table[at + 1] - 36) as u32
+    let c = (table[at + 2] - 36) as u32
+    let d = (table[at + 3] - 36) as u32
+    return a + 56 * (b + 56 * (c + 56 * d))
+}
+
+// Rows are sorted by a single scalar or, for composition, a pair.
+fn lookup(table: []u8, first: u32, second: u32, width: usize, fallback: u32) -> u32 {
+    mut low: usize = 0
+    mut high = table.len / width
+    while low < high {
+        let mid = low + (high - low) / 2
+        let at = mid * width
+        let key = number(table, at)
+        mut tail: u32 = 0
+        if width == 12 { tail = number(table, at + 4) }
+        if first == key and second == tail { return number(table, at + width - 4) }
+        if first < key or (first == key and second < tail) { high = mid }
+        else { low = mid + 1 }
+    }
+    return fallback
+}
+
+// Only called on validated input at a scalar boundary.
+fn next_scalar(input: []u8, index: mut usize) -> u32 {
+    let lead = input[index]
+    index += 1
+    if lead < 128 { return lead as u32 }
+    mut value = (lead & 31) as u32
+    if lead >= 240 { value = value & 7 }
+    else if lead >= 224 { value = value & 15 }
+    while index < input.len and (input[index] & 192) == 128 {
+        value = value * 64 + (input[index] & 63) as u32
+        index += 1
+    }
+    return value
+}
+
+fn followed_by_cased(input: []u8, start: usize) -> bool {
+    mut i = start
+    while i < input.len {
+        let property = lookup(data.CONTEXT, next_scalar(input, mut i), 0, 8, 0)
+        if property != 2 { return property == 1 }
+    }
+    return false
+}
+
+fn mapping(kind: Transform) -> []u8 {
+    if kind == Transform.Upper { return data.UPPER }
+    if kind == Transform.Lower { return data.LOWER }
+    if kind == Transform.Fold { return data.FOLD }
+    if kind == Transform.NFC or kind == Transform.NFD { return data.NFD }
+    return data.NFKD
+}
+
+fn combining(cp: u32) -> u32 {
+    if cp < 768 { return 0 }
+    return lookup(data.CCC, cp, 0, 8, 0)
+}
+
+// Stable insertion within the current combining sequence.
+fn append(work: mut []u32, used: mut usize, cp: u32, order: bool) -> Error!void {
+    if used == work.len { fail Error.ScratchFull }
+    mut i = used
+    if order {
+        let c = combining(cp)
+        while c != 0 and i > 0 and combining(work[i - 1]) > c {
+            work[i] = work[i - 1]
+            i -= 1
+        }
+    }
+    work[i] = cp
+    used += 1
+}
+
+fn pair(a: u32, b: u32) -> u32 {
+    if a >= 0x1100 and a < 0x1113 and b >= 0x1161 and b < 0x1176 {
+        return 0xac00 + ((a - 0x1100) * 21 + (b - 0x1161)) * 28
+    }
+    if a >= 0xac00 and a <= 0xd7a3 and (a - 0xac00) % 28 == 0 and b > 0x11a7 and b < 0x11c3 {
+        return a + (b - 0x11a7)
+    }
+    return lookup(data.PAIRS, a, b, 12, 0)
+}
+
+fn compose(work: mut []u32, used: usize) -> usize {
+    mut written: usize = 0
+    mut starter = used
+    mut previous: u32 = 0
+    for i in 0..used {
+        let cp = work[i]
+        let c = combining(cp)
+        if starter < used and (previous == 0 or previous < c) {
+            let combined = pair(work[starter], cp)
+            if combined != 0 {
+                work[starter] = combined
+                continue
+            }
+        }
+        if c == 0 { starter = written }
+        previous = c
+        work[written] = cp
+        written += 1
+    }
+    return written
+}
+
+fn prepare(kind: Transform, input: []u8, work: mut []u32) -> Error!usize {
+    try utf8.validate(input)
+    let table = mapping(kind)
+    let order = kind != Transform.Upper and kind != Transform.Lower and kind != Transform.Fold
+    mut used: usize = 0
+    mut i: usize = 0
+    mut cased = false
+    while i < input.len {
+        let cp = next_scalar(input, mut i)
+        if order and cp >= 0xac00 and cp <= 0xd7a3 {
+            let syllable = cp - 0xac00
+            try append(mut work, mut used, 0x1100 + syllable / 588, false)
+            try append(mut work, mut used, 0x1161 + syllable / 28 % 21, false)
+            if syllable % 28 != 0 {
+                try append(mut work, mut used, 0x11a7 + syllable % 28, false)
+            }
+            continue
+        }
+        mut code = cp
+        if cp >= 128 { code = lookup(table, cp, 0, 8, cp) }
+        else if (kind == Transform.Lower or kind == Transform.Fold) and cp >= 65 and cp <= 90 { code += 32 }
+        else if kind == Transform.Upper and cp >= 97 and cp <= 122 { code -= 32 }
+        if kind == Transform.Lower {
+            if cp == 0x3a3 and cased and !followed_by_cased(input, i) { code = 0x3c2 }
+            let property = lookup(data.CONTEXT, cp, 0, 8, 0)
+            if property != 2 { cased = property == 1 }
+        }
+        if code < 0x110000 {
+            try append(mut work, mut used, code, order)
+        } else {
+            let offset = ((code - 0x110000) / 32) as usize
+            let count = (code % 32) as usize
+            for j in 0..count {
+                try append(mut work, mut used, number(data.POOL, (offset + j) * 4), order)
+            }
+        }
+    }
+    if kind == Transform.NFC or kind == Transform.NFKC { return compose(mut work, used) }
+    return used
+}
+
+fn size(work: []u32, used: usize, limit: usize) -> Error!usize {
+    mut total: usize = 0
+    for i in 0..used {
+        let cp = work[i]
+        mut width: usize = 1
+        if cp >= 65536 { width = 4 }
+        else if cp >= 2048 { width = 3 }
+        else if cp >= 128 { width = 2 }
+        if width > limit - total { fail Error.NoRoom }
+        total += width
+    }
+    return total
+}
+
+/// Return the exact transformed UTF-8 byte count using caller scratch.
+pub fn measure(kind: Transform, input: []u8, work: mut []u32) -> Error!usize {
+    let used = try prepare(kind, input, mut work)
+    return size(work, used, int.max_value(usize))
+}
+
+/// Transform one complete UTF-8 string. Errors leave out unchanged.
+pub fn transform(kind: Transform, input: []u8, work: mut []u32, out: mut []u8) -> Error!usize {
+    let used = try prepare(kind, input, mut work)
+    let count = try size(work, used, out.len)
+    mut at: usize = 0
+    for i in 0..used {
+        let width = format_digits.scalar_utf8(mut out, at, work[i]) catch |e| { fail Error.NoRoom }
+        at += width
+    }
+    return count
+}
