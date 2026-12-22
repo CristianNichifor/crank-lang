@@ -1909,6 +1909,16 @@ waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
 
+On Linux, [two-stage pipelines](docs/reference/process-pipelines.md) use
+`process.pipeline_timeout(access, first, second, input, mut output, mut errors, limit, timeout_ms)`.
+The first stage receives the input slice and pipes stdout to the second.
+Early input closure discards unsent bytes. The host limits second-stage
+stdout and combined stderr separately and returns both exit statuses and
+truncation flags. The maximum `usize` limit is invalid. One wait budget
+begins after both launches. Failure to launch the second stage or expiry
+stops and reaps remaining direct children without appending either capture.
+Other hosted systems return `Failed` before launch.
+
 `core:net` supports explicitly granted connections on the interpreter,
 hosted native builds and both hosted Wasm backends with the
 [`env` network imports](HOST-ABI.md#network-channel). Reachable operations

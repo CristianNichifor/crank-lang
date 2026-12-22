@@ -1509,6 +1509,10 @@ class Interpreter:
         if name in {"host_process_read", "host_process_close"}:
             # The captured output of a child is an open file: read and closed as one (os_process.py).
             name = {"host_process_read": "host_file_read", "host_process_close": "host_file_close"}[name]
+        if name == "host_process_pipeline":
+            from crank_lang.interpreter import os_process
+            first, second, data = (bytes(self.expr(arg)) for arg in args[:3])
+            return os_process.pipeline(first, second, data, self.expr(args[3].children[0]))
         if name == "host_process_run":
             from crank_lang.interpreter import os_process
             return os_process.run(bytes(self.expr(args[0])), self.expr(args[1].children[0]))

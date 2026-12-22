@@ -2481,6 +2481,16 @@ class CBackend(NativeBoundsFacts):
         if name == "host_random_fill":
             into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
             return self.temporary(ty, f"uni_random_fill({into}.data,{length})")
+        if name == "host_process_pipeline":
+            self.uses_files = self.uses_process = self._body_uses_process = True
+            params = []
+            for arg in args[:3]:
+                value = self.expr(arg)
+                params.extend((f"{value}.data", str(self.length(value, self.ty(arg)))))
+            target = args[3].children[0]
+            into = self.place(target)
+            params.extend((f"{into}.data", str(self.length(into, self.ty(target)))))
+            return self.temporary(ty, f"uni_process_pipeline({','.join(params)})")
         if name == "host_process_run":
             self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
@@ -4493,6 +4503,8 @@ void crank_run_guarded(void (*test)(void)) {
             for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
                 header += self.runtime_text(runtime) + "\n"
             header += "#else\n" + self.runtime_text("c_process_runtime.h") + "\n#endif\n"
+            if any("uni_process_pipeline(" in body for body in bodies):
+                header += self.runtime_text("c_process_pipeline.h") + "\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):

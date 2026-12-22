@@ -25,6 +25,9 @@ flag is true only when the child wrote more than the limit on that stream.
 With a zero limit, the flags report which streams were nonempty. The caller
 owns the builders and can reuse the command.
 
+For a pair of concurrent commands with caller-supplied input, see
+[Linux process pipelines](process-pipelines.md).
+
 ## Capture storage
 
 On Linux, the interpreter and hosted native runtime use pipes for

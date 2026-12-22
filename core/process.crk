@@ -160,3 +160,34 @@ fn drain(handle: i32, into: mut ByteBuilder, limit: usize) -> Error!bool {
         remaining -= received
     }
 }
+
+// Both statuses are observable even when one stage exits early.
+pub type Pipeline {
+    first_status: i32,
+    second_status: i32,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+}
+
+// Linux only. Feed input to first, connect its stdout to second and collect
+// second's stdout and both programs' stderr under one shared wait budget.
+export fn pipeline_timeout(access: ref host.ProcessAccess, first: ref Command, second: ref Command, input: []u8, output: mut ByteBuilder, errors: mut ByteBuilder, limit: usize, timeout_ms: i32) -> WaitError!Pipeline {
+    if !host.process_can_run(access) { fail WaitError.PermissionDenied }
+    if timeout_ms < 0 or limit == 18446744073709551615 { fail WaitError.Failed }
+    mut handles = [20]u8 { repeat 0 }
+    store_limit(mut handles, limit)
+    // The host replaces the budget with the first exit status on success.
+    let budget = timeout_ms as u32
+    for i in 0..4 {
+        handles[8 + i] = ((budget >> ((i * 8) as u32)) & 255) as u8
+    }
+    let status = host_process_pipeline(first.words, second.words, input, mut handles)
+    if status == -6 { fail WaitError.TimedOut }
+    let result = try collect(status, handles, mut output, mut errors, limit)
+    return Pipeline {
+        first_status: word(handles, 8),
+        second_status: result.status,
+        stdout_truncated: result.stdout_truncated,
+        stderr_truncated: result.stderr_truncated,
+    }
+}

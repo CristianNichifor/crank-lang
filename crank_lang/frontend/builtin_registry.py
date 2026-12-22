@@ -117,6 +117,7 @@ BUILTINS = {
     'host_file_write': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_process_close': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_process_read': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
+    'host_process_pipeline': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_process_run': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_net_close': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
     'host_net_read': _row('reserved effect_summary io no_native_callback no_owner_effect profile_host'),
