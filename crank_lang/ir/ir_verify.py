@@ -5,6 +5,8 @@ soundness. Those remain the responsibility of ownership/origins/provenance.
 """
 from crank_lang.frontend.c_interop import pointer_converts
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ENV_POINTER, validate_native_provider_declaration, validate_foreign_declaration, Fault, Ty, TYPES, expression_children, mentions_ref, borrowed_type
+from crank_lang.frontend.frontend import (BOOL, VOID, CONSTANT_OPERATORS, LANGUAGE_INTEGERS,
+                                          NUMBERS, time_assignment, time_arithmetic)
 from crank_lang.semantics.ownership import owns
 
 
@@ -38,7 +40,134 @@ def operands(node):
     return [*node.children, *fields.values()] if fields else node.children
 
 
+def _value_contract(node, result, ir, fail):
+    """Check concrete data flow, including implicit success and slice conversions."""
+    from crank_lang.ir.pass_verify import _argument_type
+
+    kind, op = node.kind, node.value
+    ty = node.attrs.get("resolved")
+    children = node.children
+
+    def operand(index):
+        if index >= len(children) or not isinstance(children[index].attrs.get("resolved"), Ty):
+            fail(f"{kind} has an untyped or missing operand", node)
+        return children[index].attrs["resolved"]
+
+    def expect(want, got):
+        if not isinstance(want, Ty) or not _argument_type(want, got):
+            fail(f"{kind} operand has type {got}, expected {want}", node)
+
+    def exact(want):
+        if ty != want:
+            fail(f"{kind} result has type {ty}, expected {want}", node)
+
+    if kind == "cast":
+        exact(node.attrs.get("type"))
+    elif kind == "literal" and type(op) is bool:
+        exact(BOOL)
+    elif kind == "return":
+        if len(children) > 1:
+            fail("return has multiple values", node)
+        expect(result, operand(0) if children else VOID)
+    elif kind == "bind":
+        expect(ty, operand(0))
+    elif kind == "assign":
+        left = operand(0)
+        expect(time_assignment(op, left) or left, operand(1))
+    elif kind in {"if", "while"}:
+        expect(BOOL, operand(0))
+    elif kind == "record":
+        declaration = ir.records.get(ty.name) or ir.contexts.get(ty.name)
+        fields = node.attrs.get("fields", {})
+        if declaration is None or fields.keys() != {field.value for field in declaration.children}:
+            fail("record initializer disagrees with its fields", node)
+        for field in declaration.children:
+            expect(field.attrs["type"], fields[field.value].attrs.get("resolved"))
+    elif kind == "member":
+        base = operand(0)
+        if op == "len" and base.name in {"array", "slice", "buffer", "str"}:
+            exact(Ty("usize"))
+        else:
+            declaration = ir.records.get(base.name) or ir.contexts.get(base.name)
+            field = declaration and next((f for f in declaration.children if f.value == op), None)
+            if not field:
+                fail("member has no declared field", node)
+            exact(field.attrs["type"])
+    elif kind == "variant":
+        tag = node.attrs.get("tag")
+        enum = ir.records.get(ty.name) if isinstance(ty, Ty) else None
+        if not enum or enum.kind != "enum" or type(tag) is not int or not 1 <= tag <= len(enum.children):
+            fail("variant has no declared tag", node)
+        payload = enum.children[tag - 1].attrs["type"]
+        if len(children) != int(payload != VOID):
+            fail("variant payload arity mismatch", node)
+        if children:
+            expect(payload, operand(0))
+    elif kind == "array":
+        if ty.name != "array" or len(children) != ty.size and not (node.attrs.get("filled") and len(children) == 1):
+            fail("array initializer disagrees with its extent", node)
+        for index in range(len(children)):
+            expect(ty.elem, operand(index))
+    elif kind in {"index", "slice"}:
+        base = operand(0)
+        if base.name not in {"array", "slice", "buffer"} or len(children) != (2 if kind == "index" else 3):
+            fail(f"invalid {kind} operands", node)
+        for index in range(1, len(children)):
+            if operand(index).name not in LANGUAGE_INTEGERS:
+                fail(f"noninteger {kind} bound", node)
+        exact(base.elem if kind == "index" else Ty("slice", base.elem))
+    elif kind == "prefix" and op != "mut":
+        source = operand(0)
+        if op == "try":
+            if source.name != "error":
+                fail("try requires an error union", node)
+            exact(source.elem)
+        elif op == "ref":
+            exact(Ty("ref", source))
+        elif op == "!":
+            expect(BOOL, source)
+            exact(BOOL)
+        elif op == "move":
+            exact(source)
+        else:
+            if op not in {"-", "~"} or source.name not in (LANGUAGE_INTEGERS if op == "~" else NUMBERS):
+                fail("invalid unary operand", node)
+            exact(source)
+    elif kind == "binary":
+        left, right = operand(0), operand(1)
+        if op == "catch":
+            if left.name != "error":
+                fail("catch requires an error union", node)
+            expect(left.elem, right)
+            exact(left.elem)
+        elif op in {"and", "or"}:
+            expect(BOOL, left)
+            expect(BOOL, right)
+            exact(BOOL)
+        elif op in {"==", "!="}:
+            storage = {"array", "slice", "buffer"}
+            if left.name in storage and right.name in storage:
+                expect(left.elem, right.elem)
+            else:
+                expect(left, right)
+            exact(BOOL)
+        elif (timed := time_arithmetic(op, left, right)) is not None:
+            exact(timed)
+        else:
+            expect(left, right)
+            ordering = op in {"<", "<=", ">", ">="}
+            if not ordering and op not in CONSTANT_OPERATORS:
+                fail("unknown binary operator", node)
+            integers = op in {"&", "|", "^", "<<", ">>", "%"}
+            if left.name not in (LANGUAGE_INTEGERS if integers else NUMBERS):
+                fail("invalid arithmetic operand", node)
+            exact(BOOL if ordering else left)
+
+
 def verify_ir(ir):
+    from crank_lang.ir.pass_verify import enabled
+    check_values = enabled()
+
     def fail(message, node):
         raise IRInvariantError(message, node)
 
@@ -213,6 +342,8 @@ def verify_ir(ir):
                 concrete(node.attrs['resolved'], node)
             elif node.kind in {'literal', 'name', 'member', 'index', 'slice', 'cast', 'binary', 'call', 'array', 'record', 'enum_is', 'enum_take', 'enum_borrow'}:
                 fail('value has no resolved type', node)
+            if check_values:
+                _value_contract(node, fn.attrs["return"], ir, fail)
             if node.kind in {'name', 'drop'}:
                 identity = node.attrs.get('binding')
                 if node.kind == 'name' and node.value == 'context':
