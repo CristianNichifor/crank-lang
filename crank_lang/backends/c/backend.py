@@ -4167,6 +4167,8 @@ class CBackend(NativeBoundsFacts):
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             startup = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
             if self.profile == "hosted":
+                # Register once in main, even when the workload allocates nothing.
+                startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
                 startup += "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
             if uses_os_host(bodies):
                 bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + startup + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")

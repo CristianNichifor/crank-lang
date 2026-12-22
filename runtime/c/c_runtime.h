@@ -705,11 +705,6 @@ static __attribute__((unused)) void uni_alloc_profile_dump(void) {
         (unsigned long long)uni_alloc_profile_peak,(unsigned long long)uni_alloc_profile_live);
     if (f!=stderr) fclose(f);
 }
-/* Report zero explicitly too. Register once in the runtime translation
-   unit so a missing report can never pass as an allocation-free run. */
-UNI_RUNTIME_INIT(static __attribute__((constructor)) void uni_alloc_profile_start(void) {
-    atexit(uni_alloc_profile_dump);
-})
 /* A threaded build serialises the profile with a spin lock: the peak needs
    the live total and the maximum updated together. */
 #if UNI_THREADS
