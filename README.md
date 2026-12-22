@@ -38,6 +38,27 @@ view to a supertrait parameter. [Ownership and cleanup](docs/reference/operation
 covers moves and loans. A recoverable error runs cleanup. A trap terminates
 execution without unwinding owners or defers.
 
+## Start a project
+
+After [installing a local toolchain](docs/guides/local-install.md), run these
+commands in a writable directory with the launcher on your path.
+
+```sh
+crank new hello
+cd hello
+crank check
+crank run
+crank test --backend all
+```
+
+The program prints `42`. Use [`crank init`](docs/reference/project-creation.md)
+for an existing directory. Commands find [the nearest project entry](docs/reference/project-entry.md)
+when you omit a filename. Explicit files still work. Try the
+[shipping quote client](applications/package_client/README.md) to add a
+[local dependency](docs/guides/local-dependencies.md), verify the lockfile
+and rebuild offline. For a [Git collection](docs/guides/git-dependencies.md),
+select a full commit ID explicitly. Builds never fetch dependencies.
+
 ## Which checkout has what?
 
 This is a development snapshot. The [versioning policy](docs/guides/versioning.md)

@@ -5,6 +5,13 @@ Start with the [README](../README.md), the [language specification](../SPEC.md) 
 The [snapshot table](../README.md#which-checkout-has-what) identifies features
 by revision. Use the reference for the checkout you build.
 
+## Work outside the checkout
+
+1. [Install the toolchain](guides/local-install.md) and [create a project](reference/project-creation.md).
+2. [Run the project](reference/project-entry.md) or name a file.
+3. Add a [local collection](guides/local-dependencies.md) or [pinned Git source](guides/git-dependencies.md).
+4. [Exercise offline builds and permission checks](../applications/package_client/README.md).
+
 ## Start with a working program
 
 | Task | Source | Contract |

@@ -17,6 +17,13 @@ Every claim about current behaviour cites file:line in this tree, or
 on it; "unverified" means the claim is from memory and the URL is where to
 check it.
 
+## Project workflow update, 2026-12-22
+
+The [general-purpose plan](general-purpose.md) revises T3 below.
+Explicit `crank add` accepts a local directory or a Git repository at a
+full commit. T4 and T5 still apply to builds. See [Git sources](../guides/git-dependencies.md)
+for offline restoration. Registry and version solving remain proposed.
+
 ## Decisions in one page
 
 | # | Decision |

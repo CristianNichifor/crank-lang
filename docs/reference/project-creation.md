@@ -6,14 +6,14 @@ on your command search path. From any writable directory, run
 ```sh
 crank new hello-world
 cd hello-world
-crank check main.crk
-crank run main.crk
-crank test main.crk --backend all
+crank check
+crank run
+crank test --backend all
 ```
 
 The example prints `42`. Its test exercises the same function as the entry
 point. The four-engine command requires the native and Wasm toolchains.
-Use `crank test main.crk` for the interpreter alone.
+Use `crank test` for the interpreter alone. See [project entry selection](project-entry.md).
 
 For a directory you already have, run `crank init` inside it or pass the
 directory to `crank init PATH`. Both commands accept `--name my_package`
