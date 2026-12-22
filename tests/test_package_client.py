@@ -1,4 +1,5 @@
 """Reproduce the two-package shipping example outside a checkout."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +14,8 @@ SAMPLE = ROOT / 'applications' / 'package_client'
 
 @unittest.skipUnless((ROOT / '.git').exists(), 'installer uses the current commit')
 class PackageClientTests(unittest.TestCase):
-    def test_local_rebuild_and_review(self):
+    @contextmanager
+    def installed_client(self):
         env = os.environ.copy()
         env.pop('PYTHONPATH', None)
         with tempfile.TemporaryDirectory() as tmp:
@@ -38,6 +40,38 @@ class PackageClientTests(unittest.TestCase):
             app = workspace / 'quote'
             shutil.copyfile(SAMPLE / 'main.crk', app / 'main.crk')
             shutil.copytree(SAMPLE / 'rates', workspace / 'rates')
+            yield workspace, app, cli
+
+    def test_registry_update_survives_relocation_without_the_registry(self):
+        with self.installed_client() as (workspace, app, cli):
+            package = workspace / 'rates'
+            (package / 'crank.toml').write_text('[package]\nname = "rates"\n')
+            registry = workspace / 'registry'
+            publish = ('publish', '--registry', registry, '--license', 'MIT', '--version')
+            install = ('add', 'rates', '--registry', registry, '--version', '^1.0.0')
+            cli(package, *publish, '1.0.0')
+            cli(app, *install)
+            self.assertEqual(cli(app, 'run'), '625')
+            lock = app / 'crank.lock'
+            original = lock.read_bytes()
+            source = package / 'shipping.crk'
+            for version, price in (('1.1.0', '150'), ('2.0.0', '200')):
+                source.write_text((SAMPLE / 'rates/shipping.crk').read_text().replace('* 125', '* ' + price))
+                cli(package, *publish, version)
+            cli(app, *install)
+            self.assertEqual(lock.read_bytes(), original)
+            cli(app, *install, '--update')
+            self.assertIn('registry+1.1.0#MIT', lock.read_text())
+            offline = workspace / 'offline'
+            app.rename(offline)
+            shutil.rmtree(package)
+            shutil.rmtree(registry)
+            cli(offline, 'lock', '--check')
+            self.assertEqual(cli(offline, 'run'), '650')
+            self.assertFalse(registry.exists())
+
+    def test_local_rebuild_and_review(self):
+        with self.installed_client() as (workspace, app, cli):
             args = ('add', 'rates', '--path', '../rates')
             cli(app, *args)
             cli(app, 'lock', '--check')

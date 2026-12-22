@@ -56,3 +56,28 @@ only to the client.
 The [integration test](../../tests/test_package_client.py) exercises these
 cases in temporary directories. See [local dependencies](../../docs/guides/local-dependencies.md)
 for pin updates and permission checks.
+
+## Pin a registry release
+
+Use the installed toolchain and fresh copies of the shipping sources in a
+temporary directory. From the repository root, with `crank` on your path, run
+
+```sh
+work=$(mktemp -d)
+cp -R applications/package_client/rates "$work/rates"
+printf '[package]\nname = "rates"\n' > "$work/rates/crank.toml"
+crank new "$work/quote"
+cp applications/package_client/main.crk "$work/quote/"
+cd "$work/rates"
+crank publish --registry ../registry --version 1.0.0 --license MIT
+cd ../quote
+crank add rates --registry ../registry --version '^1.0.0'
+crank lock --check
+crank run
+```
+
+The client prints `625`. A later compatible release needs an explicit
+`--update`. The [installed client test](../../tests/test_package_client.py)
+publishes a higher rate in 1.1.0 and another in 2.0.0. It checks that an
+update selects 1.1.0, relocates the consumer with its cache and reproduces
+the new quote of `650` with the registry and source directory removed.
