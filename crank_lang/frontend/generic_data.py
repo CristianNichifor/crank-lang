@@ -23,6 +23,11 @@ _STORAGE_ATTRIBUTES = frozenset((*_STORAGE_TYPES, *_STORAGE_NESTED, "fields"))
 _MAX_DISPLAY_LENGTH = 4096
 
 
+def _dyn_marks(declaration):
+    """Symbolic and concrete instances must agree on field loans and copy restrictions."""
+    return {key: True for key in ("dyn_fields", "exclusive_fields") if declaration.attrs.get(key)}
+
+
 def _atomic_mark(declaration):
     """Instances keep the base:atomic mark that selects E764 over E206."""
     return {"base_atomic": True} if declaration.attrs.get("base_atomic") else {}
@@ -375,7 +380,8 @@ class GenericData(ViewTypes):
         declaration = self.application(ty, node)
         fields = self.fields(declaration, ty.args, symbolic)
         return Node(declaration.kind, declaration.token, declaration.value, fields,
-                    {"module_id": declaration.attrs.get("module_id", 0), **_atomic_mark(declaration), **_variant_mark(declaration)})
+                    {"module_id": declaration.attrs.get("module_id", 0), **_dyn_marks(declaration),
+                     **_atomic_mark(declaration), **_variant_mark(declaration)})
 
     @staticmethod
     def valid_vector_elements():
@@ -462,7 +468,7 @@ class GenericData(ViewTypes):
                                             fields, {"display_name": display,
                                                      "type_arguments": arguments,
                                                      "module_id": declaration.attrs.get("module_id", 0),
-                                                     **({"dyn_fields": True} if declaration.attrs.get("dyn_fields") else {}),
+                                                     **_dyn_marks(declaration),
                                                      **_atomic_mark(declaration), **_variant_mark(declaration, display)})
         return instance
 

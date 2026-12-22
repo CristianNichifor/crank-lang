@@ -1843,7 +1843,7 @@ class Parser:
                 exclusive = mutable and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id"
                 if exclusive or self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn":
                     from crank_lang.frontend.traits import trait_path
-                    if mutable != exclusive or t.text != "type" or exclusive and attrs.get("type_params"):
+                    if mutable != exclusive or t.text != "type":
                         raise Fault("E171", "Trait fields require an ordinary record", f)
                     if not exclusive: self.take()
                     self.take()
@@ -2744,6 +2744,9 @@ class Checker(ViewTypes):
         return found
     def value_declaration(self, ty):
         return self.data.templates.get(ty.name) if ty.args else self.records.get(ty.name)
+    def exclusive_record(self, ty):
+        decl = self.value_declaration(ty)
+        return bool(decl and decl.attrs.get("exclusive_fields"))
     def value_fields(self, ty):
         if ty.args: return self.data.applied_fields(ty)
         return [(field, field.attrs["type"]) for field in self.records[ty.name].children]
@@ -4169,12 +4172,13 @@ class Checker(ViewTypes):
             if (init.kind == "prefix" and init.value == "mut") or n.attrs.get("alias_mutable"):
                 self.check_alias_bind(n, init)
                 return
-            if init.kind == "record" and not n.attrs["mutable"]:
-                decl = self.records.get(init.value)
-                if decl and decl.attrs.get("exclusive_fields"):
-                    init.attrs["exclusive_slot"] = True
             if init.kind == "call" and init.children[0].value == "allocator_of": self.bound_allocator = init
             self.expect_data(declared, init)
+            if init.kind == "record" and not n.attrs["mutable"] and self.dyn_views:
+                # The expected type may just have closed an open constructor.
+                decl = self.records.get(init.value) or self.data.templates.get(init.value)
+                if decl and decl.attrs.get("exclusive_fields"):
+                    init.attrs["exclusive_slot"] = True
             ty = self.typed_constant(n.children[0], declared) or self.expr(n.children[0], readonly_slice=declared is not None and declared.name == "slice")
             want = declared or ty
             self.valid_type(want, n, allow_slice=True, allow_fallible_view=True)
@@ -4569,8 +4573,7 @@ class Checker(ViewTypes):
             if n.value in self.functions and not any(n.value in scope for scope in self.scopes):
                 return self.function_value(n)
             binding = self.lookup(n.value, n)
-            if (self.dyn_views and binding.ty.name in self.records
-                    and self.records[binding.ty.name].attrs.get("exclusive_fields")
+            if (self.dyn_views and self.exclusive_record(binding.ty)
                     and not (binding.exclusive_slot and n.attrs.get("slot_base"))):
                 self.fail("E171", "An exclusive trait record may only be accessed through its fields", n)
             if self.dyn_views and binding.ty.name in self.dyn_views and not n.attrs.get("dyn_argument"):
