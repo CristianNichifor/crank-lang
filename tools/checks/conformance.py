@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
+from crank_lang.ir.pass_verify import verification
 from crank_lang.interpreter.runtime import Interpreter, Result
 from crank_lang.backends.c.backend import build
 
@@ -233,14 +234,16 @@ def verify_native_c_import_sanitizers(output):
             raise RuntimeError(result.stderr.decode() or f"Exit status {result.returncode}")
         return result
     try:
-        ir = checked(fixture)
+        with verification("native"):
+            ir = checked(fixture)
         imports = destination / "module.imports.h"
         imports.write_text(CBackend(ir).foreign_header())
         foreign_object = destination / "cleanup.foreign.o"
         run(["clang", "-std=c11", "-g", "-O1", "-fPIC", "-Wall", "-Werror", "-include", imports,
              "-c", foreign_source, "-o", foreign_object])
         evidence["foreign_object"] = {"sha256": digest_file(foreign_object), "instrumented": False}
-        build(ir, destination, target="native", native_artifact="exe", foreign_objects=[foreign_object])
+        with verification("native"):
+            build(ir, destination, target="native", native_artifact="exe", foreign_objects=[foreign_object])
         driver = destination / "sanitizer.c"
         driver.write_text('#define main uni_original_main\n#include "module.c"\n#undef main\n'
                           'int main(void) { int status = uni_run(); '
@@ -461,7 +464,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
         from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
         dest = folder / "direct-wasm"
         try:
-            build_direct(ir, dest)
+            with verification("direct-wasm"):
+                build_direct(ir, dest)
         except Fault as error:
             if error.diagnostic.code != "W001": raise
             if label in DIRECT_REQUIRED:
@@ -592,7 +596,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
                 lines = path.read_text().splitlines()
                 expected_exit = int(lines[0].removeprefix("// exit: "))
                 expected_output = json.loads(lines[1].removeprefix("// output: ")).encode()
-            ir=checked(path)
+            with verification("both"):
+                ir=checked(path)
             direct = direct_artifact(ir, folder, label)
             # Interpreter reference for every embedded test.
             references={}
@@ -602,7 +607,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
                 references[f"__test_{i}"]=b"".join(lines)
             for release in (False,True):
                 mode="release" if release else "debug"; dest=folder/mode
-                artifacts,manifest=build(ir,dest,optimize=release)
+                with verification("both"):
+                    artifacts,manifest=build(ir,dest,optimize=release)
                 sample=(path.parent/"sample.txt").read_bytes() if (path.parent/"sample.txt").exists() else b""
                 direct_key=f"corpus:positive:{label}:direct:{mode}"; begin_operation(direct_key)
                 compare_direct(dest, direct, f"{label} {mode}", sample)
@@ -653,7 +659,9 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
             continue
         task(key); begin(key)
         try:
-            ir=checked(path); folder=output/"traps"/path.stem
+            folder=output/"traps"/path.stem
+            with verification("both"):
+                ir=checked(path)
             direct = direct_artifact(ir, folder, str(path.relative_to(ROOT)))
             expected=path.read_text().splitlines()[0].removeprefix("// expect: ").strip()
             try: Interpreter(ir,lambda _:None).run(); code="none"
@@ -661,7 +669,8 @@ def verify(phase="all", shard_index=None, shard_count=None, output_dir=None, *, 
             for release in (False, True):
                 mode = "release" if release else "debug"
                 dest = folder / mode
-                build(ir,dest,optimize=release)
+                with verification("both"):
+                    build(ir,dest,optimize=release)
                 direct_key=f"corpus:trap:{path.relative_to(ROOT)}:direct:{mode}"; begin_operation(direct_key)
                 compare_direct(dest, direct, f"runtime trap {path.name} {mode}")
                 complete_operation(direct_key)

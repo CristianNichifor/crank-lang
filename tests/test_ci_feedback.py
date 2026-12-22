@@ -232,7 +232,18 @@ class NestedUnitLogTests(unittest.TestCase):
         class EmptyIR:
             tests = ()
 
+        from crank_lang.ir.pass_verify import enabled
+        checks = []
+
+        def fake_checked(path):
+            checks.append(("lower", enabled()))
+            return EmptyIR()
+
+        def fake_direct(*args):
+            checks.append(("direct", enabled()))
+
         def fake_build(_ir, destination, **_kwargs):
+            checks.append(("release" if _kwargs.get("optimize") else "debug", enabled()))
             destination.mkdir(parents=True, exist_ok=True)
             return (), {}
 
@@ -265,10 +276,14 @@ class NestedUnitLogTests(unittest.TestCase):
         with patch.object(conformance, 'ROOT', root), \
              patch.object(conformance, 'DIRECT_REQUIRED', set()), \
              patch.object(conformance, 'verify_native_c_import_sanitizers', return_value=[]), \
-             patch.object(conformance, 'checked', return_value=EmptyIR()), \
+             patch.object(conformance, 'checked', side_effect=fake_checked), \
              patch.object(conformance, 'build', side_effect=fake_build), \
-             patch('crank_lang.backends.direct_wasm.direct_wasm.build', return_value=None), command_patch:
+             patch('crank_lang.backends.direct_wasm.direct_wasm.build', side_effect=fake_direct), command_patch:
             status = conformance.verify()
+        self.assertFalse(enabled())
+        if status == 0:
+            self.assertEqual(checks[-4:], [("lower", True), ("direct", True),
+                                           ("debug", True), ("release", True)])
         return root, status
 
     def test_unit_stdout_and_stderr_are_retained_for_success_and_failure(self):
