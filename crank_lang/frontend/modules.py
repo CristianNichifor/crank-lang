@@ -394,6 +394,20 @@ _COLLECTION_IMPORT = re.compile(
     r"(?:as([A-Za-z_]\w*))?;?")
 
 
+def import_cycle_message(active, path):
+    """Show the closed loop with enough path components to distinguish each file."""
+    cycle = active[active.index(path):]
+    labels = []
+    for module in cycle:
+        parts = module.parts
+        for depth in range(1, len(parts) + 1):
+            suffix = parts[-depth:]
+            if all(other == module or other.parts[-depth:] != suffix for other in cycle):
+                labels.append(Path(*suffix).as_posix())
+                break
+    return "Import cycle: " + " -> ".join([*labels, labels[0]])
+
+
 def parse_import(node, named=None):
     """named() returns the named collection roots; without it only base: and core: exist.
 
@@ -657,7 +671,7 @@ class ModuleLoader:
             if self.target is None: self.target = own or "native"
             if own not in {None, self.target}: self.error("E297", f"{path.name} is a file for target {own}, not {self.target}", Parser("", file=str(path)).t)
         if len(self.active)>128: self.error("E201","Import nesting exceeds 128 modules",import_token)
-        if path in self.active: self.error("E201", "Import cycle: " + " -> ".join(p.name for p in [*self.active, path]), import_token)
+        if path in self.active: self.error("E201", import_cycle_message(self.active, path), import_token)
         if path in self.modules: return self.modules[path]
         if path in self.inline_sources: source = self.inline_sources[path]
         elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
