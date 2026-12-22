@@ -533,7 +533,7 @@ class Server:
         self.output = output
         self.documents = {}          # resolved path -> buffer text
         self.parse_cache = ParseCache()
-        self.published = {}          # entry path -> paths it last published to
+        self.published = {}          # entry path -> diagnostics by target path
         self.analyses = {}           # entry path -> Analysis
         self.last_good = {}          # entry path -> last Analysis that parsed
         self.encoding = "utf-16"
@@ -669,17 +669,24 @@ class Server:
             item["data"] = {"replacement": issue["replacement"]}
         return item
 
-    def publish(self, path):
+    def _update_diagnostics(self, path, targets):
         analysis = self.analyse(path)
         grouped = {target: [self._diagnostic(self.lines_of(analysis, target), d) for d in items]
                    for target, items in analysis.grouped.items()}
         if analysis.doc_issues:
             lines = self.lines_of(analysis, path)
             grouped[path].extend(self._doc_diagnostic(lines, issue) for issue in analysis.doc_issues)
-        for stale in self.published.get(path, set()) - set(grouped):
-            grouped[stale] = []
-        self.published[path] = {p for p, items in grouped.items() if items} | {path}
-        for target, items in grouped.items():
+        targets.update(dict.fromkeys(grouped))
+        targets.update(dict.fromkeys(self.published.get(path, ())))
+        self.published[path] = grouped
+
+    def _publish_targets(self, targets):
+        # LSP replaces all diagnostics for a URI. Combine open entries only
+        # after refreshing every importer, including ones that dropped a file.
+        for target in targets:
+            items = [item for grouped in self.published.values() for item in grouped.get(target, ())]
+            if len(items) > 1:
+                items = list({json.dumps(item, sort_keys=True): item for item in items}.values())
             self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                        "params": {"uri": uri_from_path(target), "diagnostics": items}})
 
@@ -1291,14 +1298,20 @@ class Server:
             capabilities["documentFormattingProvider"] = True
         return {"capabilities": capabilities, "serverInfo": {"name": "crank-lsp", "version": "0.2"}}
 
-    def _refresh_entries(self, changed, *, exclude=None, rediscover=False):
+    def _refresh_entries(self, changed, *, edited=None, rediscover=False):
         """Refresh each affected open entry once, including transitive users."""
         # A newly created target variant or a changed manifest can change
         # resolution without modifying any previously loaded source.
         if rediscover:
             self.scanned.clear()
+        targets = {}  # Preserve notification order, edited document first.
+        if edited is not None:
+            if edited in self.documents:
+                self._update_diagnostics(edited, targets)
+            else:
+                targets.update(dict.fromkeys(self.published.pop(edited, ())))
         for entry in self.documents:
-            if entry == exclude:
+            if entry == edited:
                 continue
             analysis = self.analyses.get(entry)
             good = self.last_good.get(entry)
@@ -1307,7 +1320,8 @@ class Server:
                 # Completion may retain a broken document's previous index,
                 # but it must never retain a superseded imported interface.
                 self.last_good.pop(entry, None)
-                self.publish(entry)
+                self._update_diagnostics(entry, targets)
+        self._publish_targets(targets)
 
     def handle(self, message):
         method = message.get("method")
@@ -1351,12 +1365,7 @@ class Server:
                 self.documents.pop(path, None)
                 self.analyses.pop(path, None)
                 self.last_good.pop(path, None)
-                for target in self.published.pop(path, ()):
-                    self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
-                               "params": {"uri": uri_from_path(target), "diagnostics": []}})
-            if method != "textDocument/didClose":
-                self.publish(path)
-            self._refresh_entries({path}, exclude=path)
+            self._refresh_entries({path}, edited=path)
         elif method == "workspace/didChangeWatchedFiles":
             changed = set()
             rediscover = False

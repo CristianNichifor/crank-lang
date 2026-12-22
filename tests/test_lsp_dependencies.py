@@ -121,3 +121,25 @@ class EditorDependencies(unittest.TestCase):
         self.compare_fresh(False)
         self.notify(self.leaf, "didClose")
         self.compare_fresh(True)
+
+    def test_shared_import_diagnostics_survive_until_last_importer_drops_them(self):
+        self.leaf.write_text("pub fn value() -> bool { return true }\n")
+        visible = {}
+        target = uri_from_path(self.middle)
+
+        def receive(message):
+            params = message["params"]
+            visible[params["uri"]] = params["diagnostics"]
+
+        with patch.object(self.server, "send", side_effect=receive):
+            self.notify(self.main)
+            issue, = visible[target]
+            self.notify(self.other, text=self.main.read_text())
+            self.assertEqual(visible[target], [issue])
+            self.notify(self.main, "didChange", "fn main() {}\n")
+            self.assertEqual(visible[target], [issue])
+            self.notify(self.main, "didChange", self.main.read_text())
+            self.notify(self.other, "didClose")
+            self.assertEqual(visible[target], [issue])
+            self.notify(self.main, "didClose")
+            self.assertEqual(visible[target], [])
