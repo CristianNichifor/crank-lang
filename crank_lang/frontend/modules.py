@@ -952,7 +952,7 @@ class ModuleLoader:
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
             if context.attrs.get("dyn_trait"):
-                if context.kind == "bind":
+                if context.kind in {"bind", "field"}:
                     trait = context.attrs["dyn_trait"]
                     identity = (qualified(*trait.split(".", 1), context.token)
                                 if "." in trait else trait_scope.get(trait))

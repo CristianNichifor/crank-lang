@@ -109,8 +109,20 @@ record. A matching override takes precedence over a default body, including
 for inherited methods. A generic implementation is specialized for the
 concrete receiver. The function receiving the view must be ordinary and
 non-generic.
-Neither kind can be copied into another binding, stored in a container,
-returned, captured or sent to a task.
+Local views cannot be copied into another binding, captured or sent to a task.
+
+## Shared record fields
+
+A non-generic record can hold a shared trait view alongside other fields.
+Initialize the field from a named plain record. In the
+[field example](../../tests/pass/dyn-field.crk), `make` returns a record
+that borrows its caller's counter. Use `Read.get(slot.item)` to call a
+method or pass `slot.item` to a matching shared parameter.
+
+The [stored-view rules](stored-views.md) keep the counter read-only until
+the last use of the record and its copies. Deferred calls count as uses.
+A record borrowing a local counter cannot leave its function. The field
+cannot be extracted as a standalone descriptor or declared `mut dyn`.
 
 ## Exclusive receivers
 

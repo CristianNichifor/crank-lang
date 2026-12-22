@@ -5174,9 +5174,19 @@ loan prevents the write. A returned reference remains live during cleanup.
 A local declared with `let s: mut dyn Shape = dyn(Shape, mut c)` holds
 an exclusive loan of the writable record through the last use of `s`,
 including deferred uses. Until then, access to the record must go through
-`s` (E172). The binding itself stays immutable. Neither kind of view
-can be copied into another binding, stored in a container, returned,
-captured or sent to a task (E171).
+`s` (E172). The binding itself stays immutable. A local view cannot be copied into another binding,
+captured or sent to a task (E171). An exclusive view cannot be stored
+or returned.
+
+A non-generic record can declare a shared field such as
+`type Slot { item: ref dyn Read }`. Initialize it directly with
+`Slot { item: dyn(Read, ref counter) }`. Use the field of a named record
+as a qualified method receiver or pass it to a matching shared parameter.
+The erased descriptor cannot be extracted into a standalone value (E171).
+The record follows stored-view rules. Its copies borrow the same storage
+through their last uses, including deferred reads (E715). The record may
+be returned when the receiver is a caller-owned `ref` parameter. A local
+receiver or by-value parameter cannot back a returned record (E713).
 
 A view contains two words. The first is the borrowed
 address. For a single method the second word is its typed function reference.
