@@ -3034,6 +3034,12 @@ class MemoryEmitter(FunctionEmitter):
         if name in {"arena_remaining", "arena_reset"}:
             token = self.place(args[0].children[0]) + load(Ty("u64"))
             return token + call(getattr(self.backend.allocator, name))
+        if name == "arena_from_address":
+            # A guest offset is never an embedder-owned native address.
+            # Preserve the effects of both operands before refusing the grant.
+            code = self.eager(args) + OP["drop"] * 2
+            result = self.slot(ty)
+            return code + self.zero(result, ty) + self.write_static_failure(result, ty, "allocation failed", n) + result
         if name == "arena_from_slice":
             backing = args[0].children[0]
             count = backing.attrs["resolved"].size

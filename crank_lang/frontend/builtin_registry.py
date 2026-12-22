@@ -51,7 +51,7 @@ BUILTINS = {
     'allocator_reserve': _row('reserved effect_summary allocates mutates_allocator wasm_direct wasm_allocates'),
     'allocator_slab_reserve': _row('reserved effect_summary allocates mutates_allocator wasm_direct wasm_allocates'),
     'arena': _row('reserved effect_summary allocates profile_allocates wasm_direct wasm_allocates'),
-    'arena_from_address': _row('reserved effect_summary allocates'),
+    'arena_from_address': _row('reserved effect_summary allocates wasm_direct wasm_allocates'),
     'arena_from_slice': _row('reserved effect_summary allocates wasm_direct wasm_allocates'),
     'arena_remaining': _row('reserved effect_summary no_native_callback profile_allocates wasm_direct wasm_allocates'),
     'arena_reserve': _row('reserved effect_summary allocates mutates_allocator profile_allocates wasm_direct wasm_allocates'),

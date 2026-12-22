@@ -1502,7 +1502,9 @@ class Interpreter:
             except OSError: return Result(error="output write failed")
             return Result()
         if name == "arena_from_address":
-            # The interpreter has no memory at a raw address.
+            # Evaluate both operands even though the interpreter cannot use a raw address.
+            for arg in args:
+                self.expr(arg)
             return Result(error="allocation failed")
         if name in {"host_process_read", "host_process_close"}:
             # The captured output of a child is an open file: read and closed as one (os_process.py).

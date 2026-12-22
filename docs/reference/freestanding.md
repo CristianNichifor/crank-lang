@@ -105,6 +105,11 @@ finds no slot, an allocation fails through its ordinary `try`, and a reset,
 destroy or release leaves memory as it was rather than reusing it. So an
 embedder region from `arena_from_address` builds in the kernel target
 (`examples/kernel-allocator-hook.crk`, `examples/kernel-arena-reuse.crk`).
+On the interpreter, hosted native builds and both hosted Wasm backends,
+`arena_from_address` evaluates the address and size in order and returns
+`mem.ArenaError.OutOfMemory`. A guest offset cannot grant access to native
+storage. The [hosted refusal test](../../tests/fixtures/hosted-arena-address.crk)
+checks both the operand effects and the error code.
 
 `base:atomic` lowers to the compiler's `__atomic_*` builtins, which need no
 header, so a native freestanding object passes E721 with atomic cells; the
