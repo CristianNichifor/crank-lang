@@ -3,6 +3,7 @@ module applications.kv.main
 import "base:mem"
 import "core:bytes"
 import "core:dir"
+import "core:file_lock"
 import "core:format"
 import "core:fs"
 import "core:host" as core_host
@@ -73,13 +74,6 @@ fn lock_name(name: []u8) -> Failure!path.Path {
     return try path.parse(mut space, text)
 }
 
-fn take_lock(folder: ref core_host.DirectoryAccess, lock: ref path.Path) -> Failure!void {
-    let made = try dir.create_new(folder, lock)
-    fs.discard(move made)
-}
-
-fn unlock(folder: ref core_host.DirectoryAccess, lock: ref path.Path) { dir.delete_file(folder, lock) catch return }
-
 // One command that only reads needs no lock: the log grows at its end, and compact
 // puts a new file in its place while this one stays open.
 fn read_store(host: ref core_host.Host, at: ref path.Path, command: ref commands.Command) -> Failure!void {
@@ -120,11 +114,11 @@ fn append_value_line(store: ref stores.Store, file: mut core_host.FileAccess, ke
 
 fn write_store(host: ref core_host.Host, name: []u8, at: ref path.Path, command: ref commands.Command) -> Failure!u64 {
     let lock = try lock_name(name)
-    take_lock(host.files, lock) catch |why| {
-        if why == Failure.AlreadyExists { fail Failure.Locked }
+    file_lock.acquire(host.files, lock) catch |why| {
+        if why == fs.Error.AlreadyExists { fail Failure.Locked }
         fail why
     }
-    defer unlock(host.files, lock)
+    defer file_lock.discard(host.files, lock)
     let tables = checksum.new_tables()
     while true {
         match try write_once(host, at, command, tables) {
@@ -272,6 +266,8 @@ fn main(host: core_host.Host) -> Failure!i32 {
     return 0
 }
 
+fn remove_test_file(folder: ref core_host.DirectoryAccess, at: ref path.Path) { dir.delete_file(folder, at) catch return }
+
 test "a failed get line preserves earlier output" (system: Host) {
     let tables = checksum.new_tables()
     mut heap = system_allocator()
@@ -281,7 +277,7 @@ test "a failed get line preserves earlier output" (system: Host) {
 
     let at = try path.parse(mut heap, "kv-get-line-test.kv")
     mut writer = try dir.create_new(system.files, at)
-    defer unlock(system.files, at)
+    defer remove_test_file(system.files, at)
     defer fs.discard(move writer)
     try fs.write(mut writer, log)
     mut reader = try dir.open_read(system.files, at)

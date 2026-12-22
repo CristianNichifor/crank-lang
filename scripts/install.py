@@ -11,7 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 INPUTS = ('crank', 'crank-stream', 'crank.py', 'crank_lang', 'base', 'core',
-          'runtime', 'tools', 'examples', 'LICENSE', 'LICENSE-APACHE', 'LICENSE-MIT')
+          'runtime', 'tools', 'examples', 'LICENSE', 'LICENSE-APACHE', 'LICENSE-MIT',
+          'LICENSE-UNICODE')
 
 
 def git(*args):

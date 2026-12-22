@@ -133,6 +133,38 @@ class DebugLineTests(unittest.TestCase):
                 changed.write_text("\n" + changed.read_text())
                 self.assertEqual([name for name, reused in units().items() if not reused], [f"module:{changed}"])
 
+    def test_debug_bindings_are_for_hosted_debug_builds(self):
+        for target in ("native", "wasm"):
+            out = self.build(target, target=target)
+            data = json.loads((out / "module.ir.json").read_text())
+            pick, = [f for f in data["c_debug"]["functions"].values() if f["file"] == "dep.crk"]
+            self.assertEqual(pick["name"], "dep::pick")
+            self.assertEqual([(b["name"], b["type"], b["parameter"]) for b in pick["bindings"]],
+                             [("values", "[3]i32", True), ("index", "usize", True), ("doubled", "usize", False)])
+        out = self.build("silent", trap_reports=False)
+        self.assertNotIn("c_debug", json.loads((out / "module.ir.json").read_text()))
+
+    @unittest.skipUnless(shutil.which("gdb") and host_target() == ELF, "GDB on ELF required")
+    def test_source_names_step_and_inspect_caller(self):
+        program = self.build() / "program"
+        adapter = Path(__file__).resolve().parents[1] / "tools/crank-gdb.py"
+        commands = ["set debuginfod enabled off", "set may-call-functions off",
+                    "break dep.crk:2", "run", "crank-print doubled", "next", "crank-bt",
+                    "crank-print index", "crank-print doubled", "frame 1", "crank-print held.items.len",
+                    "crank-print pick()", "crank-bt"]
+        done = subprocess.run(["gdb", "-nx", "-batch", "-x", adapter,
+                               *(part for command in commands for part in ("-ex", command)), program],
+                              capture_output=True, text=True, timeout=120)
+        if "ptrace" in done.stderr:
+            self.skipTest("this machine does not let gdb start a program")
+        if "Python scripting is not supported" in done.stderr:
+            self.skipTest("GDB lacks Python scripting")
+        self.assertIn("No visible Crank binding named doubled", done.stderr)
+        self.assertIn("expected a local name or field path", done.stderr)
+        self.assertEqual(done.stdout.count("#0 dep::pick at dep.crk:3\n#1 main at main.crk:8"), 2, done.stdout)
+        self.assertEqual(done.stdout.count("usize = 0"), 2)
+        self.assertIn("usize = 4", done.stdout)
+
     @unittest.skipUnless(shutil.which("gdb"), "gdb required")
     def test_a_debugger_stops_at_a_source_line(self):
         program = self.build() / "program"

@@ -1,0 +1,57 @@
+import "core:environment"
+
+fn main() -> environment.Error!void {
+    mut heap = system_allocator()
+    mut grant = try environment.empty(mut heap)
+    try environment.add(mut grant, "MODE", "test")
+    assert(try environment.get(ref grant, "MODE") == view("test"))
+}
+
+test "grant sorts entries and distinguishes empty from missing" {
+    mut heap = system_allocator()
+    mut grant = try environment.empty(mut heap)
+    assert_equal(environment.entries(ref grant).len, 0)
+    try environment.add(mut grant, "AB", "x=y")
+    try environment.add(mut grant, "B", "b")
+    try environment.add(mut grant, "A", "")
+    assert_equal(environment.entries(ref grant)[1], '=')
+    assert_equal((try environment.get(ref grant, "A")).len, 0)
+    assert_equal((try environment.get(ref grant, "AB"))[1], '=')
+    assert_equal((try environment.get(ref grant, "B"))[0], 'b')
+    let unexpected = environment.get(ref grant, "NO") catch |why| {
+        assert(why == environment.Error.VariableNotSet)
+        return
+    }
+    assert(false)
+}
+
+fn rejected(reason: environment.Error) -> environment.Error!void { fail reason }
+
+test "rejected entries leave the grant unchanged" {
+    mut heap = system_allocator()
+    mut grant = try environment.empty(mut heap)
+    try environment.add(mut grant, "SAFE", "initial")
+    let invalid = rejected(environment.Error.InvalidName)
+    assert(environment.add(mut grant, "", "x") == invalid)
+    assert(environment.add(mut grant, "9A", "x") == invalid)
+    assert(environment.add(mut grant, "A=B", "x") == invalid)
+    assert(environment.add(mut grant, "safe", "x") == invalid)
+    assert(environment.add(mut grant, "SAFE", "new") == rejected(environment.Error.DuplicateName))
+    let zero = [2]u8 { 120, 0 }
+    assert(environment.add(mut grant, "OK", zero) == rejected(environment.Error.InvalidValue))
+    assert_equal(environment.entries(ref grant).len, 13)
+}
+
+test "partial allocation failure retains the old entry" {
+    mut heap = system_allocator()
+    mut small = try arena(mut heap, 256)
+    mut grant = try environment.empty(mut small)
+    try environment.add(mut grant, "X", "a")
+    let value = [512]u8 { repeat 120 }
+    environment.add(mut grant, "A", value) catch |_why| {
+        assert_equal(environment.entries(ref grant).len, 4)
+        assert_equal((try environment.get(ref grant, "X"))[0], 'a')
+        return
+    }
+    assert(false)
+}

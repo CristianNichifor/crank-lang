@@ -1,6 +1,7 @@
 module core.fs
 
 import "core:host"
+import "core:binary"
 import "core:file_read"
 
 // What an open file can do. core:dir opens files beneath a directory; open_path
@@ -186,6 +187,24 @@ export fn write(file: mut host.FileAccess, data: []u8) -> Error!void {
 export fn sync(file: mut host.FileAccess) -> Error!void {
     if !host.file_can_write(file) { fail Error.NoWriteRight }
     if host_file_sync(host.file_handle(file)) != 0 { fail Error.SyncFailed }
+}
+
+/// Last modification in signed nanoseconds since the Unix epoch.
+export fn modified_ns(file: ref host.FileAccess) -> Error!i64 {
+    mut raw = [8]u8 { repeat 0 }
+    let status = host_file_modified_ns(host.file_handle(file), mut raw[0..])
+    if status == -2 { fail Error.Unavailable }
+    if status == -5 { fail Error.PermissionDenied }
+    if status != 0 { fail Error.ReadFailed }
+    return binary.read_i64(view(raw), 0, binary.Endian.Little) catch |why| { fail Error.ReadFailed }
+}
+
+pub type Metadata { size: u64, modified_ns: i64 }
+
+/// The two queries can observe different writes on a changing file.
+export fn metadata(file: ref host.FileAccess) -> Error!Metadata {
+    let modified = try modified_ns(file)
+    return Metadata { size: try size(file), modified_ns: modified }
 }
 
 // The size of an open file in bytes, as the host has it now.

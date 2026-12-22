@@ -192,6 +192,7 @@ export extern "C" fn probe() -> i32 { return leaf() }
                 self.assertTrue(self.inspect(out)['imports'])
                 written = json.loads((out / 'module.ir.json').read_text())
                 written.pop('c_symbols', None)  # only where the C backend ran
+                written.pop('c_debug', None)  # hosted Clang debug builds
                 self.assertEqual(written, self.named_files(ir, before))
                 explicit_files, explicit = self.build(engine, ir, out, profile='hosted')
                 self.assertEqual((explicit_files, explicit), (hosted_files, hosted_manifest))

@@ -1,0 +1,42 @@
+import "core:dir"
+import "core:file_lock"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+fn rejected(why: fs.Error) -> fs.Error!void { fail why }
+
+fn write_attempt(folder: ref host.DirectoryAccess, marker: ref path.Path) -> fs.Error!void {
+    try file_lock.acquire(folder, marker)
+    defer file_lock.discard(folder, marker)
+    let reader = try dir.read_only(folder)
+    defer dir.discard(move reader)
+    assert(file_lock.release(reader, marker) == rejected(fs.Error.NoWriteRight))
+    assert(file_lock.acquire(folder, marker) == rejected(fs.Error.AlreadyExists))
+    try rejected(fs.Error.WriteFailed)
+}
+
+test "only a successful writer cleans up its marker" (system: host.Host) {
+    mut heap = system_allocator()
+    let marker = try path.parse(mut heap, "writer.lock")
+    let reader = try dir.read_only(system.files)
+    defer dir.discard(move reader)
+    assert(file_lock.acquire(reader, marker) == rejected(fs.Error.NoWriteRight))
+    assert(write_attempt(system.files, marker) == rejected(fs.Error.WriteFailed))
+    try file_lock.acquire(system.files, marker)
+    try file_lock.release(system.files, marker)
+    assert(file_lock.release(system.files, marker) == rejected(fs.Error.NotFound))
+}
+
+test "contention preserves an existing marker" (system: host.Host) {
+    mut heap = system_allocator()
+    let marker = try path.parse(mut heap, "occupied.lock")
+    mut writer = try dir.create_new(system.files, marker)
+    defer file_lock.discard(system.files, marker)
+    let written = fs.write(mut writer, "busy")
+    try fs.close(move writer)
+    try written
+    assert(file_lock.acquire(system.files, marker) == rejected(fs.Error.AlreadyExists))
+    let bytes = try dir.read_file(system.files, mut heap, marker)
+    assert(view(bytes) == view("busy"))
+}

@@ -99,9 +99,10 @@ A change only adds bytes at the end and is synced before the program ends with s
 
 ## Two programs at once
 
-A writer makes `FILE.lock` and deletes it at its end. While it is there, another writer
-stops with status 2. A killed writer leaves it behind, and then it must be deleted by hand.
-Readers need no lock: they see the store as it was at some moment, because the file only grows
+A writer uses `core:file_lock` to create `FILE.lock` exclusively and deletes it
+when it finishes. While the marker exists, another writer stops with status 2.
+A killed writer leaves the marker behind. Confirm that no writer is running
+before removing it by hand. Readers need no lock because the file only grows
 and `compact` puts a new one in its place.
 
 ## Memory
@@ -147,7 +148,13 @@ mkdir run && cp OUT/kv/files/s.kv run && cd run
 | `[permissions]` in `crank.toml` | `log/`, which takes the untrusted bytes apart, uses nothing of the host; the rest uses files, input, output and arguments. Anything more is E410 at compile time. |
 | `host.files` | No path leads out of the working directory. |
 
-`tests/test_kv.py` checks this, with a cut at every byte of the last record.
+`tests/test_kv.py` checks these limits and cuts the last record at every byte.
+Its native `test_writer_holds_lock_across_repair_and_reopen` starts with a
+partial delete of `b`. It waits up to 30 seconds for the repair diagnostic
+and keeps the batch input pipe open. A reader still sees `b` as `2`, while
+`set` and `compact` exit with status 2. After killing and reaping the writer,
+the test checks that the lock still blocks compaction. It removes the stale
+marker, compacts, checks the exact sorted records and reopens for another write.
 
 ```sh
 python3 -m unittest tests.test_kv

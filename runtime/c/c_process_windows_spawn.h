@@ -5,8 +5,8 @@
 
    As with other Win32 launchers, the host must not concurrently launch an
    unrelated child inheriting every handle while our duplicates are live. */
-static HANDLE uni_process_windows_spawn(const WCHAR *application, WCHAR *line,
-                                         const HANDLE streams[3]) {
+static HANDLE uni_process_windows_spawn_env(const WCHAR *application, WCHAR *line,
+                                         const HANDLE streams[3], WCHAR *environment) {
     STARTUPINFOEXW startup={0};
     PROCESS_INFORMATION child={0};
     HANDLE inherited[3]={0};
@@ -44,8 +44,8 @@ static HANDLE uni_process_windows_spawn(const WCHAR *application, WCHAR *line,
     startup.StartupInfo.hStdInput=inherited[0];
     startup.StartupInfo.hStdOutput=inherited[1];
     startup.StartupInfo.hStdError=inherited[2];
-    launched=CreateProcessW(application,line,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT,
-                            NULL,NULL,&startup.StartupInfo,&child);
+    launched=CreateProcessW(application,line,NULL,NULL,TRUE,EXTENDED_STARTUPINFO_PRESENT |
+                            (environment ? CREATE_UNICODE_ENVIRONMENT : 0),environment,NULL,&startup.StartupInfo,&child);
     if (!launched) error=GetLastError();
 done:
     if (initialized) DeleteProcThreadAttributeList(startup.lpAttributeList);
@@ -54,4 +54,9 @@ done:
     if (!launched) { SetLastError(error); return NULL; }
     CloseHandle(child.hThread);
     return child.hProcess;
+}
+
+static inline HANDLE uni_process_windows_spawn(const WCHAR *application, WCHAR *line,
+                                                const HANDLE streams[3]) {
+    return uni_process_windows_spawn_env(application,line,streams,NULL);
 }

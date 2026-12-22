@@ -1,0 +1,75 @@
+import "core:unicode" as uni
+
+fn main() -> uni.Error!void {
+    try check(uni.Transform.NFC, "Å", "Å")
+}
+
+fn check(kind: uni.Transform, input: []u8, expected: []u8) -> uni.Error!void {
+    mut work = [32]u32 { repeat 0 }
+    mut out = [64]u8 { repeat 255 }
+    let count = expected.len
+    assert_equal(try uni.transform(kind, input, mut work[0..], mut out[0..count]), count)
+    assert(view(out)[0..count] == expected)
+    assert_equal(out[count], 255)
+}
+
+test "canonical order, blocking, composition exclusions" {
+    try check(uni.Transform.NFC, "", "")
+    try check(uni.Transform.NFD, "Ạ̊", "Ạ̊")
+    try check(uni.Transform.NFC, "Ǻ", "Ǻ")
+    try check(uni.Transform.NFC, "A̅́", "A̅́")
+    try check(uni.Transform.NFC, "̈́", "̈́")
+}
+
+test "Hangul and compatibility" {
+    try check(uni.Transform.NFD, "각", "각")
+    try check(uni.Transform.NFC, "각", "각")
+    try check(uni.Transform.NFKD, "①ﬃÅ", "1ffiÅ")
+    try check(uni.Transform.NFKC, "①ﬃÅ", "1ffiÅ")
+}
+
+test "full default case mappings and final sigma through case ignorable marks" {
+    try check(uni.Transform.Lower, "IİΣ ΌΣ́Α ΌΣ́", "ii̇ς όσ́α ός́")
+}
+
+test "full uppercase and folding" {
+    try check(uni.Transform.Upper, "straße ﬃ 𐐨", "STRASSE FFI 𐐀")
+    try check(uni.Transform.Fold, "Straße Σς İ", "strasse σσ i̇")
+}
+
+fn rejected(input: []u8, work: mut []u32, out: mut []u8, expected: uni.Error) -> bool {
+    let n = uni.transform(uni.Transform.Upper, input, mut work, mut out) catch |e| {
+        return e == expected
+    }
+    return false
+}
+
+test "incomplete UTF-8 and malformed input leave output untouched" {
+    mut work = [2]u32 { repeat 0 }
+    mut out = [4]u8 { repeat 255 }
+    let input = view("𐐀")
+    for end in 1..input.len {
+        assert_equal(uni.transform(uni.Transform.Lower, input[0..end], mut work[0..], mut out[0..]) catch 0, 0)
+        assert_equal(uni.transform(uni.Transform.NFC, input[end..], mut work[0..], mut out[0..]) catch 0, 0)
+    }
+    for byte in out { assert_equal(byte, 255) }
+    let bad = [3]u8 {237, 160, 128}
+    let invalid = uni.measure(uni.Transform.NFC, bad, mut work[0..]) catch |e| {
+        assert(e == uni.Error.InvalidUtf8)
+        return
+    }
+    assert(false)
+}
+
+test "exact workspace and byte count for an expansion" {
+    mut work = [3]u32 { repeat 0 }
+    mut out = [3]u8 { repeat 255 }
+    let count = try uni.measure(uni.Transform.Upper, "ﬃ", mut work[0..])
+    assert_equal(count, 3)
+    assert(rejected("ﬃ", mut work[0..2], mut out[0..], uni.Error.ScratchFull))
+    assert_equal(out[0], 255)
+    assert(rejected("ﬃ", mut work[0..], mut out[0..2], uni.Error.NoRoom))
+    assert_equal(out[0], 255)
+    assert_equal(try uni.transform(uni.Transform.Upper, "ﬃ", mut work[0..], mut out[0..]), count)
+    assert(view(out) == view("FFI"))
+}

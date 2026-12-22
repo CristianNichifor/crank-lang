@@ -1,0 +1,67 @@
+import "core:utf8"
+import "core:grapheme"
+import "core:text"
+
+fn main() -> utf8.Error!void {
+    mut state = grapheme.stream()
+    let expected = [1]usize {0}
+    mut index: usize = 0
+    try feed(mut state, "á", view(expected), mut index)
+    assert_equal(index, 1)
+    assert_equal(try grapheme.finish(state), 3)
+}
+
+test "byte offsets" {
+    mut heap = system_allocator()
+    let value = try text.from_slice(mut heap, "á🇺🇸🇨👩🏽‍🚀क्ष\r\n각")
+    let expected = [7]usize {0, 3, 11, 15, 30, 39, 41}
+    mut index: usize = 0
+    let starts = grapheme.of(value)
+    for start in starts {
+        assert_equal(start, expected[index])
+        index += 1
+    }
+    assert_equal(index, expected.len)
+    assert_equal(text.len(value), 50)
+}
+
+fn feed(state: mut grapheme.Stream, bytes: []u8, expected: []usize, index: mut usize) -> utf8.Error!void {
+    for byte in bytes {
+        if try grapheme.push(mut state, byte) {
+            assert_equal(grapheme.offset(state), expected[index])
+            index += 1
+        }
+    }
+}
+
+test "all splits across combining mark and following scalar" {
+    let bytes = view("á🌸")
+    let expected = [2]usize {0, 3}
+    for split in 0..bytes.len + 1 {
+        mut state = grapheme.stream()
+        mut index: usize = 0
+        try feed(mut state, bytes[0..split], view(expected), mut index)
+        try feed(mut state, bytes[split..bytes.len], view(expected), mut index)
+        assert_equal(index, expected.len)
+        assert_equal(try grapheme.finish(state), bytes.len)
+    }
+}
+
+fn valid(bytes: []u8) -> bool {
+    mut state = grapheme.stream()
+    for byte in bytes {
+        let boundary = grapheme.push(mut state, byte) catch |why| { return false }
+    }
+    let end = grapheme.finish(state) catch |why| { return false }
+    return end == bytes.len
+}
+
+test "invalid lead, continuation, overlong, surrogate, out of range and partial input" {
+    assert(valid(view("")))
+    assert(!valid([1]u8 {128}))
+    assert(!valid([2]u8 {194, 32}))
+    assert(!valid([3]u8 {224, 159, 191}))
+    assert(!valid([3]u8 {237, 160, 128}))
+    assert(!valid([4]u8 {244, 144, 128, 128}))
+    assert(!valid([3]u8 {240, 159, 140}))
+}

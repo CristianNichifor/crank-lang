@@ -1,0 +1,52 @@
+module core.watch
+
+import "core:bytes"
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+pub error Error { include fs.Error, Cancelled = "directory watch cancelled" }
+
+pub enum Change { Added, Removed, KindChanged }
+impl Equal for Change from fields
+
+/// Compare one fresh directory listing with before, in raw name order.
+/// Return false from emit to stop. Only a successful poll returns a new
+/// baseline. Use a separate bounded arena for each live listing.
+pub fn poll(root: ref host.DirectoryAccess, space: mut Allocator, before: ref dir.Entries, emit: ref fn(Change, []u8) -> bool) -> Error!dir.Entries {
+    let after = try dir.entries(root, mut space)
+    mut i: usize = 0
+    mut j: usize = 0
+    while i < dir.count(before) or j < dir.count(after) {
+        if j == dir.count(after) or (i < dir.count(before) and bytes.less(dir.name(before, i), dir.name(after, j))) {
+            if !emit(Change.Removed, dir.name(before, i)) { fail Error.Cancelled }
+            i += 1
+        } else if i == dir.count(before) or bytes.less(dir.name(after, j), dir.name(before, i)) {
+            if !emit(Change.Added, dir.name(after, j)) { fail Error.Cancelled }
+            j += 1
+        } else {
+            if dir.kind(before, i) != dir.kind(after, j) {
+                if !emit(Change.KindChanged, dir.name(after, j)) { fail Error.Cancelled }
+            }
+            i += 1
+            j += 1
+        }
+    }
+    return move after
+}
+
+pub type Sample { used: usize, changed: bool }
+
+/// Compare an existing file with the last successful sample. On error
+/// discard the scratch contents and keep the previous bytes.
+pub fn file(root: ref host.DirectoryAccess, at: ref path.Path, before: []u8, scratch: mut []u8) -> fs.Error!Sample {
+    mut opened = try dir.open_read(root, at)
+    defer fs.discard(move opened)
+    let used = try fs.read_up_to(mut opened, mut scratch)
+    if used == scratch.len {
+        mut probe = [1]u8 { 0 }
+        if try fs.read(mut opened, mut probe) != 0 { fail fs.Error.ReadTooLarge }
+    }
+    return Sample { used, changed: scratch[0..used] != before }
+}

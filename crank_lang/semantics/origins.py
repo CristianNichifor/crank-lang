@@ -863,7 +863,7 @@ class Origins:
                 # Slice arguments and builtin inspection keep storage borrowed for
                 # the entire call, including evaluation of later arguments.
                 is_view = parameter is not None and (parameter.attrs["type"].name == "slice" or borrowed_type(parameter.attrs["type"]) or self.view_value(parameter.attrs["type"]) or parameter.attrs.get("readonly"))
-                inspected = not function and name in {"view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_process_run", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
+                inspected = not function and name in {"view", "print", "assert_equal", "clone", "allocator_clone", "write_stdout", "write_stderr", "host_path_open", "host_process_pipeline", "host_process_run", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_write", "host_dir_open", "host_dir_open_file"}
                 if is_view or inspected:
                     if base is not None or span_held: self.track_spans(span_held, roots, held, base)
                     place = self.node_path(actual) if self.field_argument(actual) else None

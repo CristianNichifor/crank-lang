@@ -1,0 +1,100 @@
+module core.environment
+
+import "core:host"
+
+// Pass a Grant by ref to code that should only see the selected values.
+pub type Grant {
+    private bytes: Buffer(u8)
+}
+
+pub error Error {
+    include host.Error,
+    InvalidName = "invalid environment name",
+    DuplicateName = "duplicate environment name",
+    InvalidValue = "zero byte in environment value",
+}
+
+export fn empty(space: mut Allocator) -> Error!Grant {
+    return Grant { bytes: try buffer.reserve(u8, mut space, 0) }
+}
+
+fn validate(name: []u8) -> Error!void {
+    if name.len == 0 { fail Error.InvalidName }
+    if name[0] >= '0' and name[0] <= '9' { fail Error.InvalidName }
+    for b in name {
+        if b == '_' or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9') { continue }
+        fail Error.InvalidName
+    }
+}
+
+type Position { offset: usize, found: bool }
+
+// Windows environment blocks require sorted keys. Compare just the name.
+fn locate(bytes: []u8, name: []u8) -> Position {
+    mut start: usize = 0
+    while start < bytes.len {
+        mut i: usize = 0
+        while i < name.len and name[i] == bytes[start + i] { i += 1 }
+        if i == name.len { return Position { offset: start, found: bytes[start + i] == '=' } }
+        if bytes[start + i] != '=' and bytes[start + i] > name[i] { break }
+        while bytes[start] != 0 { start += 1 }
+        start += 1
+    }
+    return Position { offset: start, found: false }
+}
+
+export fn get(grant: ref Grant, name: []u8) -> Error![]u8 {
+    try validate(name)
+    let pos = locate(grant.bytes, name)
+    if !pos.found { fail Error.VariableNotSet }
+    let start = pos.offset + name.len + 1
+    mut end = start
+    while grant.bytes[end] != 0 { end += 1 }
+    return grant.bytes[start..end]
+}
+
+export fn add(grant: mut Grant, name: []u8, value: []u8) -> Error!void {
+    try validate(name)
+    for b in value {
+        if b == 0 { fail Error.InvalidValue }
+    }
+    let pos = locate(grant.bytes, name)
+    if pos.found { fail Error.DuplicateName }
+    let size = name.len + value.len + 2
+    let old = grant.bytes.len
+    for i in 0..size {
+        buffer.push(mut grant.bytes, 0) catch |why| {
+            buffer.truncate(mut grant.bytes, old)
+            fail why
+        }
+    }
+    mut at = old
+    while at > pos.offset {
+        at -= 1
+        grant.bytes[at + size] = grant.bytes[at]
+    }
+    for b in name {
+        grant.bytes[at] = b
+        at += 1
+    }
+    grant.bytes[at] = '='
+    at += 1
+    for b in value {
+        grant.bytes[at] = b
+        at += 1
+    }
+    grant.bytes[at] = 0
+}
+
+// Read exactly one named value with the caller's host and env permission.
+export fn copy_from(grant: mut Grant, source: ref host.Host, space: mut Allocator, name: []u8) -> Error!void {
+    try validate(name)
+    if locate(grant.bytes, name).found { fail Error.DuplicateName }
+    let value = try os.env(source, mut space, name)
+    try add(mut grant, name, value)
+}
+
+// Each entry is NAME=value followed by a zero byte.
+export fn entries(grant: ref Grant) -> []u8 {
+    return view(grant.bytes)
+}
