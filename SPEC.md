@@ -4575,8 +4575,8 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
   Each parked frame retains its loans, deadline and partial progress.
   A group with at least one of these transfers may also include direct
-  `fs.read` or `fs.read_at` on explicitly granted regular files. Each
-  file read finishes in one synchronous turn and may outlast a socket
+  `fs.read` or `fs.read_at` or user file functions on explicitly granted
+  regular files. Each file task finishes in one synchronous turn and may outlast a socket
   deadline. Independent compute tasks that satisfy the worker effect
   and loan checks may also run in these rounds. Each must finish without
   waiting for a sibling. A long computation can delay a deadline check.

@@ -432,7 +432,7 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         # Node can finish a regular file read in one turn. The native
         # dispatcher does not admit synchronous calls in its rounds.
         if worker_metadata:
-            allowed |= {"read", "read_at"}
+            allowed |= {"read", "read_at", "user_file"}
         if any(operation not in allowed for operation in operations): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
@@ -592,8 +592,8 @@ def worker_grant_rounds(spawns, ir, workers):
     # Only complete independent groups reach this point. Compute tasks
     # still pass the worker effect checks and, like regular file reads,
     # use one turn. Groups without sockets need no network import.
-    operations = {io_operation(spawn, ir) for spawn in spawns}
-    allowed = NETWORK_GRANT_SUSPENDING | {"read", "read_at", "compute"}
+    operations = {worker_io_site(spawn, ir)[0] for spawn in spawns}
+    allowed = NETWORK_GRANT_SUSPENDING | {"read", "read_at", "compute", "user_file"}
     return bool(operations & NETWORK_GRANT_SUSPENDING) and operations <= allowed
 
 

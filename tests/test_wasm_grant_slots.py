@@ -34,6 +34,9 @@ class SlotTests(unittest.TestCase):
                 'sent = try task.join(move marker)', 'sent = task.join(move marker) catch 0'))
             self.check_refusal(source, b'requires at least 2 Wasm workers')
 
+    def test_general_network_calls_require_stack_space_before_launch(self):
+        self.check_refusal(SOURCE.with_name('general-io.crk'), b'requires at least 2 Wasm workers')
+
     def test_single_worker_rotates_stalled_grants(self):
         self.check_rotation('worker-grant-rounds.crk')
 
