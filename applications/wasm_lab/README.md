@@ -30,3 +30,17 @@ Run the kernel checks and the Node test of the bundled page.
 ./crank test applications/wasm_lab/julia.crk --backend all
 python3 -m unittest discover -s tests -p 'test_wasm_lab.py'
 ```
+
+## Plugin acceptance
+
+The page accepts only freestanding kernels with zero imports. Each bundled
+kernel runs in its own instance and receives only five numbers per call.
+The 256-step bound is enforced inside the supplied Crank code. It does
+not limit execution time or memory for arbitrary replacement modules.
+
+The Node test compares the two builds on a 96 × 72 canvas and substitutes
+a module requesting `env.write`. The page reports the refused import before
+instantiation and disables PNG export. A simulated canvas failure also
+disables export. After restoring the kernel or canvas, a successful redraw
+enables export again. The Crank tests request 1,000 steps for two orbits
+that escape at steps 256 and 257 and expect 256 and −1 respectively.

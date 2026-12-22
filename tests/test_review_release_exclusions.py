@@ -7,6 +7,7 @@ import unittest
 import zipfile
 
 from scripts import review_release_exclusions as review
+from scripts.ci_windows_focus import EXPORT_PROBES
 
 
 class ReviewExclusionsTests(unittest.TestCase):
@@ -66,6 +67,17 @@ class ReviewExclusionsTests(unittest.TestCase):
         self.assertEqual(review.category("Windows", case), "required test blocked")
         case = {"test": "tests.test_a.C.test_a", "reason": "platform gap on win32: not yet traced"}
         self.assertEqual(review.category("Windows", case), "unexplained failure")
+
+    def test_windows_exports_are_required_and_visible_even_without_receipts(self):
+        passed, skipped, missing = (test.removeprefix("tests.") for test in EXPORT_PROBES)
+        skip = {"job": self.windows, "test": "tests." + skipped, "reason": "needs Wasmtime"}
+        rows = review.operation_review({passed: [self.windows]}, [skip])
+        exports = [row for row in rows if row["operation"] == "Wasm C exports"]
+        self.assertEqual({row["host"] for row in exports}, {"Windows"})
+        self.assertEqual({row["test"]: row["status"] for row in exports},
+                         {passed: "passed", skipped: "excluded", missing: "missing"})
+        self.assertEqual(review.category("Windows", skip), "required test blocked")
+        self.assertEqual(review.category("macOS", skip), "Wasmtime dependency")
 
     def test_operation_rows_distinguish_missing_and_excluded_hosts(self):
         mac = "units and corpus 0/2 (macos-latest)"

@@ -28,3 +28,8 @@ of eight replays and checks every output byte. The refusal test uses one
 queue slot. Submitting B while A is active reports `Full`, a duplicate A
 reports `Busy` and lowercase a reports `InvalidJob`. None consumes a
 quantum. An empty arrival completes A and frees the slot for B.
+
+The retry test submits `ABCB..`. The second B reports `Busy` after the
+prefix `AAB`, leaving the rest of the trace untouched and B and C queued.
+Replaying `ABC...` on the same scheduler clears both jobs and produces
+`AABCBC` in the same trace buffer.

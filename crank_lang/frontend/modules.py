@@ -663,6 +663,8 @@ class ModuleLoader:
         found = self._real_paths.get(path)
         if found is None: found = self._real_paths[path] = Path(path).resolve()
         return found
+    def source_exists(self, path):
+        return path.is_file()
     def visit(self, path, entry=False, import_token=None):
         path = self.real(path)
         if self._entry is None:
@@ -674,7 +676,7 @@ class ModuleLoader:
         if path in self.active: self.error("E201", import_cycle_message(self.active, path), import_token)
         if path in self.modules: return self.modules[path]
         if path in self.inline_sources: source = self.inline_sources[path]
-        elif not path.is_file(): self.error("E202", f"Module file not found: {path}", import_token)
+        elif not self.source_exists(path): self.error("E202", f"Module file not found: {path}", import_token)
         else: source = self.read_source(path)
         self.sources[str(path)] = source
         from crank_lang.tooling.compiler_profile import phase

@@ -41,3 +41,11 @@ printf 'a,ok\nb,"unfinished' | outputs/csv_counts/program
 ./crank test applications/csv_counts/main.crk --backend all
 python3 -m unittest tests.test_csv_counts
 ```
+
+The pipeline acceptance tests split an escaped quote across two reads and
+check the sorted counts on all four backends. They also put byte 257 of a
+field at the start of the second read and expect status 1 with empty stdout.
+On Linux with Python 3.10 or later, the native test withholds reads until
+the pipe has less than one row of space left, then drains it and checks all
+1,024 sorted rows, including a key repeated at capacity. Other hosts check
+the same output without measuring pipe occupancy.

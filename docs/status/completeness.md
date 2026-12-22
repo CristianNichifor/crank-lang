@@ -15,6 +15,10 @@ The earlier rows retain their original evidence. A met criterion describes
 the named capability. See [production readiness](production-readiness.md#nightly)
 for restrictions and the [roadmap](../../ROADMAP.md) for the separate performance gate.
 
+The [general-purpose candidate](production-readiness.md#general-purpose-candidate)
+adds application acceptance checks. F23 stays open for release evidence
+until the scoped team results, costs and exclusions match the same tree.
+
 This page turns the gap inventory
 ([docs/status/language-gaps.md](language-gaps.md)) and the [roadmap](../../ROADMAP.md)
 into one checkable list. The original numbered phases 2–5 are now organized

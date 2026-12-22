@@ -1,9 +1,10 @@
 """Check the first-column CSV pipeline at stream, storage and output boundaries."""
 from pathlib import Path
-import select
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from crank_lang.backends.c.native_build import host_target
@@ -36,11 +37,22 @@ class CsvCountsTests(unittest.TestCase):
         # Four 255-byte rows and three bytes put the first quote of the pair at offset 1023.
         data = (b'z,' + b'x' * 252 + b'\n') * 4 + b'"ab""c",ok\r\n"line\nbreak",ok\n"ab""c"'
         expected = b'"ab""c",2\r\n"line\nbreak",1\r\nz,4\r\n'
+        self.check_backends(data, 0, expected)
+
+    def test_field_exceeds_limit_on_first_byte_of_next_chunk(self):
+        # The first chunk ends with an exactly full field after three complete records.
+        data = (b'z,' + b'x' * 253 + b'\n') * 3 + b'a' * 256
+        self.assertEqual(len(data), 1024)
+        self.check_backends(data + b'b', 1, b'', b'CSV field')
+
+    def check_backends(self, data, status, expected, diagnostic=None):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
             with self.subTest(backend=backend):
                 proc = subprocess.run([*CRANK, 'run', '--backend', backend, APP], input=data,
                                       capture_output=True, timeout=120)
-                self.assertEqual((proc.returncode, proc.stdout), (0, expected), proc.stderr)
+                self.assertEqual((proc.returncode, proc.stdout), (status, expected), proc.stderr)
+                if diagnostic:
+                    self.assertIn(diagnostic, proc.stderr)
 
     def test_bad_input_never_emits_a_partial_report(self):
         cases = [(b'ok,1\nbad,"foo', b'unterminated'),
@@ -65,7 +77,21 @@ class CsvCountsTests(unittest.TestCase):
                                   stderr=subprocess.PIPE, **limits) as proc:
                 try:
                     if limits:
-                        self.assertTrue(select.select([proc.stdout], [], [], 30)[0])
+                        import fcntl
+                        import termios
+
+                        # Readability alone only proves that the first write succeeded.
+                        # Wait until even one more 260-byte row cannot fit.
+                        capacity = fcntl.fcntl(proc.stdout, fcntl.F_GETPIPE_SZ)
+                        self.assertLess(capacity, len(expected))
+                        deadline = time.monotonic() + 30
+                        while True:
+                            pending = fcntl.ioctl(proc.stdout, termios.FIONREAD, bytes(4))
+                            if capacity - struct.unpack('i', pending)[0] < len(keys[0]) + 4:
+                                break
+                            self.assertIsNone(proc.poll())
+                            self.assertLess(time.monotonic(), deadline, 'pipe did not fill')
+                            time.sleep(0.01)
                         self.assertIsNone(proc.poll())
                     output, err = proc.communicate(timeout=30)
                 finally:
