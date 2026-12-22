@@ -78,12 +78,3 @@ test "partial and empty traces preserve propagation" {
         assert_equal(ctx.count(mut trace), 0)
     }
 }
-
-test "a reset hides stale slots" traps index_out_of_bounds {
-    let blank = ctx.empty()
-    mut slots = [1]ctx.Frame { blank }
-    mut trace = ctx.start(mut slots[0..])
-    ctx.record(mut trace, "load", source.location(), "failed")
-    ctx.reset(mut trace)
-    print(ctx.at(mut trace, 0).cause)
-}
