@@ -1,0 +1,20 @@
+// codegen: native function=main allocs==3
+// codegen: native function=main system_allocs==1
+// codegen: native function=main arena_allocs<=2
+
+import "base:mem"
+
+error Error { include mem.Error, include mem.ArenaError }
+
+fn workload() -> Error!void {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    for i in 0..2 {
+        let data = try buffer.fill(mut space, 4, i as u8)
+        assert_equal(data[0], i as u8)
+    }
+}
+
+fn main() -> Error!void { try workload() }
+
+test "bounded arena workload" { try workload() }

@@ -64,11 +64,15 @@ def concrete_calls(ir, stage, source_functions=()):
     from crank_lang.ir import indirect_verify
 
     for name, fn in ir.functions.items():
-        declared = None
-        bound_calls = {}
+        declared = states = None
+        bound_calls, bindings = {}, {}
         for node in nodes(fn.children):
-            if node.kind == "bind" and node.children and node.children[0].kind == "call":
-                bound_calls[id(node.children[0])] = node.attrs.get("binding")
+            if node.kind == "bind" and node.children:
+                identity = node.attrs.get("binding")
+                if identity is not None:
+                    bindings[identity] = node
+                if node.children[0].kind == "call":
+                    bound_calls[id(node.children[0])] = identity
             if node.kind == "function_ref":
                 indirect_verify.reference(ir, stage, name, node)
             if node.kind != "call":
@@ -79,7 +83,10 @@ def concrete_calls(ir, stage, source_functions=()):
                 indirect_verify.indirect(ir, stage, fn, node, declared)
                 continue
             callee, args = ir.call_parts(node)
-            indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)))
+            if states is None and args and args[0].kind == "function_ref":
+                from crank_lang.ir.origin_verify import DescriptorDefinitions
+                states = DescriptorDefinitions(fn)
+            indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)), bindings, states)
             target = ir.functions.get(callee)
             if target is None:
                 if callee in source_functions and callee not in ir.foreign_functions and callee not in ir.imported:
@@ -120,9 +127,14 @@ def structural(ir, stage):
         reason = error.diagnostic.message.removeprefix("Compiler IR invariant: ")
         failure(stage, name, error.node, reason)
     if enabled() and ir.binding_info:
+        from crank_lang.ir import loop_verify
         from crank_lang.ir.origin_verify import OriginEvidence
+        from crank_lang.ir.place_verify import verify_places
 
+        verify_places(ir, stage)
         OriginEvidence(ir, stage, verify_drops=True)
+        for fn in ir.functions.values():
+            loop_verify.ranges(fn, stage)
 
 
 class CleanupEvidence:

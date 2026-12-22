@@ -385,9 +385,34 @@ both emitters check return paths against stable slice arguments. The
 [Direct Wasm guard audit](../../tests/test_direct_guard_audit.py) also tracks
 which branch, earlier checked access or length binding supports a fact.
 [Guarded borrowing](../reference/stored-views.md) can combine direct
-immutable copies and ordered comparisons. Remaining work includes projected
-receivers and alias chains, independent validation of disjoint places, and
-provenance for arithmetic and loop rewrites beyond these checks.
+immutable copies and ordered comparisons.
+
+| Additional replay under `--verify-ir` | Evidence used | Boundary |
+| --- | --- | --- |
+| [Borrowed receivers](../../tests/test_redirected_receiver.py) | For directly bound reference results, follow copied views, whole-record replacements and indexed receivers. Require each backing binding that can reach the call through a branch or loop. | Opaque call results and nested field replacements can hide the receiver's backing storage. |
+| [Reborrows](../../tests/test_origin_verify.py) | Replay mutable slice parameter assignments, join branches and loop back edges, and preserve earlier views across redirects. Check cleanup against live lenders. | Only independently recovered origins are checked. |
+| [Descriptor aliases](../../tests/test_descriptor_verify.py) | Express nested slices, offset-changing redirects, stored slice initializers and single-return slice helpers as ranges relative to their original storage. Compare simultaneous loans in direct calls and record construction. | Repeated offsets through a loop and multi-statement callees can lose range information. |
+| [Indexed loans](../../tests/test_indexed_place_verify.py) | Separate distinct fields before an index. Assume indices may coincide and recheck subslice endpoints using immutable bindings and branch guards. | Only fixed array lengths can be shared across different indexed elements. Distinct indices alone never establish disjointness. |
+| [Integer arithmetic](../../tests/test_arithmetic_audit.py) | Check no-trap operator, shift and divisor decisions in C and Direct Wasm. Direct Wasm also replays exact addition, subtraction and multiplication from immutable bindings and guards. | This checks selected integer omissions, not arbitrary numerical transformations. |
+| [Loop induction](../../tests/test_loop_verify.py) | Check a lowered range's initializer, strict limit, index identity, writes and final unit step. At emission, recheck unchecked increments against live bounds. | These checks rely on the provenance of the live bounds. They do not reconstruct every loop rewrite. |
+
+Two additional checks cover sums and differences. The
+[call-count audit](../../tests/test_call_count_audit.py) flattens each
+return expression, allowing completed recursive calls and at most one
+additional unit per invocation. It excludes additions inside call arguments.
+The [offset audit](../../tests/test_monotone_offsets.py) checks that the
+unsigned counter and immutable snapshot share a starting value and that
+the counter can only increase through checked additions.
+
+For [bounded accumulators](../../tests/test_accumulator_audit.py), the
+verifier recovers the counter's starting value and exit test, checks
+intervening writes and replays operand ranges at each permitted update.
+It accepts only the supported guarded loops within its 256-step budget.
+
+The [artifact regression](../../tests/test_ir_verify.py) compares both fresh
+and previously lowered programs with ordinary generation. In each case
+the verifier must preserve valid output and report corrupt evidence before
+publication.
 
 [Lowering](../../crank_lang/ir/ir.py) invokes the
 [structural verifier](../../crank_lang/ir/ir_verify.py). Mandatory checks
@@ -411,8 +436,13 @@ that earlier ownership decisions were preserved.
 
 ## Code generation budgets
 
-Run `python3 -m tools.checks.codegen_budgets FIXTURE.crk` for explicitly
-selected test fixtures. Use one directive per backend, source function and
+The [compiler test suite](../../tests/test_codegen_budgets.py) checks every
+`.crk` file directly inside [codegen-budgets](../../tests/fixtures/codegen-budgets/).
+Adding a fixture there enrolls it in CI. Each fixture needs at least one
+assertion. Run `python3 -m tools.checks.codegen_budgets tests/fixtures/codegen-budgets/*.crk`
+to see the measurements locally, or pass one fixture path for a focused run.
+
+Use one directive per backend, source function and
 metric. For example, `// codegen: native function=lookup bounds==0` checks
 an exact count, and `// codegen: direct-wasm function=lookup locals<=4`
 checks an upper limit. The harness resolves exactly one concrete
@@ -426,7 +456,15 @@ parameters. A directive such as `// codegen: direct-wasm function=clamped body_b
 limits the encoded function body, including local declarations and the final
 `end` opcode, excluding the size prefix. These metrics require no LLVM text,
 assembly or native toolchain. The test suite checks passing
-and deliberately failing budgets. Distinguish potential allocation
-effects from executed allocations. Defer allocation counts until instrumented
-execution can identify the workload and allocator. Keep wall time outside
-source assertions. Existing workload count gates still apply independently.
+and deliberately failing budgets.
+
+Use `// codegen: native function=main allocs==3` only in a trusted
+[workload](../../tests/fixtures/codegen-budgets/allocations.crk). This directive
+builds and runs the fixture once with Clang and the native allocation profiler,
+empty stdin and a 30-second execution timeout. A nonzero exit or missing
+profile fails the check. The count covers successful Crank system and arena
+allocations throughout the run, including callees. Use `system_allocs` for
+the heap (including arena backing) and `arena_allocs` for arena blocks.
+Growth counts as an allocation plus a release. Foreign library allocations
+are outside this metric. Keep wall time outside source assertions.
+Existing workload count gates still apply independently.

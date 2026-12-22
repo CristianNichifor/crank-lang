@@ -716,9 +716,7 @@ static volatile char uni_alloc_profile_busy;
 #define UNI_ALLOC_PROFILE_UNLOCK()
 #endif
 static __attribute__((unused)) void uni_alloc_profile_allocate(int domain, uni_u64 bytes) {
-    static int registered;
     UNI_ALLOC_PROFILE_LOCK();
-    if (!registered) { registered=1; atexit(uni_alloc_profile_dump); }
     ++uni_alloc_profile_counts[domain][0]; uni_alloc_profile_counts[domain][1]+=bytes;
     uni_alloc_profile_live+=bytes;
     if (uni_alloc_profile_live>uni_alloc_profile_peak) uni_alloc_profile_peak=uni_alloc_profile_live;

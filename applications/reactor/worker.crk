@@ -1,0 +1,200 @@
+import "core:json"
+
+// A colon occupies one nonempty path segment. Leave ID parsing to the
+// application so an authenticated endpoint can check permissions first.
+fn matches(path: []u8, pattern: []u8) -> bool {
+    mut at: usize = 0
+    for byte in pattern {
+        if at == path.len { return false }
+        if byte == ':' {
+            if path[at] == '/' { return false }
+            while at < path.len and path[at] != '/' { at += 1 }
+        } else {
+            if path[at] != byte { return false }
+            at += 1
+        }
+    }
+    return at == path.len
+}
+
+fn route(method: []u8, path: []u8) -> i32 {
+    if method == view("GET") {
+        if path == view("/health") { return 1 }
+        if path == view("/feed") { return 2 }
+        if matches(path, "/posts/:") { return 3 }
+        if path == view("/api/user") { return 13 }
+        if matches(path, "/api/profiles/:") { return 15 }
+        if path == view("/api/articles") { return 18 }
+        if path == view("/api/articles/feed") { return 19 }
+        if matches(path, "/api/articles/:") { return 20 }
+        if matches(path, "/api/articles/:/comments") { return 26 }
+        if path == view("/api/tags") { return 29 }
+    }
+    if method == view("POST") {
+        if path == view("/posts") { return 4 }
+        if matches(path, "/posts/:/like") { return 5 }
+        if path == view("/api/users") { return 11 }
+        if path == view("/api/users/login") { return 12 }
+        if matches(path, "/api/profiles/:/follow") { return 16 }
+        if path == view("/api/articles") { return 21 }
+        if matches(path, "/api/articles/:/favorite") { return 24 }
+        if matches(path, "/api/articles/:/comments") { return 27 }
+    }
+    if method == view("PUT") {
+        if path == view("/api/user") { return 14 }
+        if matches(path, "/api/articles/:") { return 22 }
+    }
+    if method == view("DELETE") {
+        if matches(path, "/api/profiles/:/follow") { return 17 }
+        if matches(path, "/api/articles/:") { return 23 }
+        if matches(path, "/api/articles/:/favorite") { return 25 }
+        if matches(path, "/api/articles/:/comments/:") { return 28 }
+    }
+    return 0
+}
+
+// The host supplies a framed request. Match only its HTTP/1.1 request line.
+// A negative code is malformed, zero is a well-formed but unknown route.
+export extern "C" fn reactor_route(request: []u8) -> i32 {
+    mut at: usize = 0
+    while at < request.len and request[at] != ' ' {
+        if request[at] < 33 or request[at] > 126 { return -1 }
+        at += 1
+    }
+    if at == 0 or at == request.len { return -1 }
+    let method_end = at
+    at += 1
+    if at == request.len or request[at] != '/' { return -1 }
+    let start = at
+    mut end = request.len
+    while at < request.len and request[at] != ' ' {
+        if request[at] <= 32 or request[at] == 127 or request[at] == '#' { return -1 }
+        if request[at] == '?' and end == request.len { end = at }
+        at += 1
+    }
+    if end == request.len { end = at }
+    let suffix = view(" HTTP/1.1\r\n")
+    if request.len - at < suffix.len or request[at..at + suffix.len] != suffix { return -1 }
+    return route(request[0..method_end], request[start..end])
+}
+
+export extern "C" fn reactor_json(body: []u8) -> i32 {
+    let value = json.parse(body) catch |why| { return 0 }
+    return 1
+}
+
+fn status_line(status: i32) -> []u8 {
+    if status == 200 { return view("HTTP/1.1 200 OK") }
+    if status == 201 { return view("HTTP/1.1 201 Created") }
+    if status == 204 { return view("HTTP/1.1 204 No Content") }
+    if status == 400 { return view("HTTP/1.1 400 Bad Request") }
+    if status == 401 { return view("HTTP/1.1 401 Unauthorized") }
+    if status == 403 { return view("HTTP/1.1 403 Forbidden") }
+    if status == 404 { return view("HTTP/1.1 404 Not Found") }
+    if status == 405 { return view("HTTP/1.1 405 Method Not Allowed") }
+    if status == 413 { return view("HTTP/1.1 413 Content Too Large") }
+    if status == 422 { return view("HTTP/1.1 422 Unprocessable Content") }
+    if status == 500 { return view("HTTP/1.1 500 Internal Server Error") }
+    if status == 503 { return view("HTTP/1.1 503 Service Unavailable") }
+    return view("")
+}
+
+fn append(output: mut []u8, used: mut usize, data: []u8) {
+    for byte in data {
+        output[used] = byte
+        used += 1
+    }
+}
+
+// Check the complete size before touching caller memory. No body or
+// Content-Length is allowed for 204, even on a persistent connection.
+export extern "C" fn reactor_response(status: i32, body: []u8, output: mut []u8) -> usize {
+    let line = status_line(status)
+    if line.len == 0 or body.len > output.len { return 0 }
+    mut used: usize = 0
+    if status == 204 {
+        if body.len != 0 or output.len < line.len + 4 { return 0 }
+        append(mut output, mut used, line)
+        append(mut output, mut used, "\r\n\r\n")
+        return used
+    }
+    let fields = view("\r\nContent-Type: application/json\r\nContent-Length: ")
+    mut digits = [20]u8 { repeat 0 }
+    mut at: usize = digits.len
+    mut left = body.len
+    while true {
+        at -= 1
+        digits[at] = (48 + left % 10) as u8
+        left = left / 10
+        if left == 0 { break }
+    }
+    let size = line.len + fields.len + (digits.len - at) + 4
+    if size > output.len - body.len { return 0 }
+    append(mut output, mut used, line)
+    append(mut output, mut used, fields)
+    append(mut output, mut used, digits[at..])
+    append(mut output, mut used, "\r\n\r\n")
+    append(mut output, mut used, body)
+    return used
+}
+
+test "feed routes keep auth separate from ID validation" {
+    assert_equal(reactor_route("GET /health HTTP/1.1\r\n\r\n"), 1)
+    assert_equal(reactor_route("GET /feed?foo=? HTTP/1.1\r\nHost: local\r\n\r\n"), 2)
+    assert_equal(reactor_route("GET /posts/42 HTTP/1.1\r\n"), 3)
+    assert_equal(reactor_route("POST /posts HTTP/1.1\r\n"), 4)
+    assert_equal(reactor_route("POST /posts/abc/like HTTP/1.1\r\n"), 5)
+}
+
+test "Conduit routes prefer exact feed over article slug" {
+    assert_equal(reactor_route("POST /api/users HTTP/1.1\r\n"), 11)
+    assert_equal(reactor_route("POST /api/users/login HTTP/1.1\r\n"), 12)
+    assert_equal(reactor_route("GET /api/user HTTP/1.1\r\n"), 13)
+    assert_equal(reactor_route("PUT /api/user HTTP/1.1\r\n"), 14)
+    assert_equal(reactor_route("GET /api/profiles/j HTTP/1.1\r\n"), 15)
+    assert_equal(reactor_route("POST /api/profiles/j/follow HTTP/1.1\r\n"), 16)
+    assert_equal(reactor_route("DELETE /api/profiles/j/follow HTTP/1.1\r\n"), 17)
+    assert_equal(reactor_route("GET /api/articles?limit=1&offset=0 HTTP/1.1\r\n"), 18)
+    assert_equal(reactor_route("GET /api/articles/feed HTTP/1.1\r\n"), 19)
+    assert_equal(reactor_route("GET /api/articles/slug HTTP/1.1\r\n"), 20)
+    assert_equal(reactor_route("POST /api/articles HTTP/1.1\r\n"), 21)
+    assert_equal(reactor_route("PUT /api/articles/s HTTP/1.1\r\n"), 22)
+    assert_equal(reactor_route("DELETE /api/articles/s HTTP/1.1\r\n"), 23)
+    assert_equal(reactor_route("POST /api/articles/s/favorite HTTP/1.1\r\n"), 24)
+    assert_equal(reactor_route("DELETE /api/articles/s/favorite HTTP/1.1\r\n"), 25)
+    assert_equal(reactor_route("GET /api/articles/s/comments HTTP/1.1\r\n"), 26)
+    assert_equal(reactor_route("POST /api/articles/s/comments HTTP/1.1\r\n"), 27)
+    assert_equal(reactor_route("DELETE /api/articles/s/comments/7 HTTP/1.1\r\n"), 28)
+    assert_equal(reactor_route("GET /api/tags HTTP/1.1\r\n"), 29)
+}
+
+test "reject short request lines and distinguish unknown routes" {
+    let line = view("GET /api/articles/feed HTTP/1.1\r\n")
+    for end in 0..line.len { assert_equal(reactor_route(line[0..end]), -1) }
+    assert_equal(reactor_route("GET /feed#bad HTTP/1.1\r\n"), -1)
+    assert_equal(reactor_route("GET /posts/ HTTP/1.1\r\n"), 0)
+    assert_equal(reactor_route("GET /api/articles//comments HTTP/1.1\r\n"), 0)
+    assert_equal(reactor_route("POST /feed HTTP/1.1\r\n"), 0)
+}
+
+test "validate exactly one JSON value" {
+    assert_equal(reactor_json(" { \"body\": \"hello\" } \n"), 1)
+    assert_equal(reactor_json("[true,false,null]"), 1)
+    assert_equal(reactor_json(""), 0)
+    assert_equal(reactor_json("{}[]"), 0)
+    assert_equal(reactor_json("{\"body\":}"), 0)
+}
+
+test "responses fit exactly or leave caller storage unchanged" {
+    mut output = [128]u8 { repeat 33 }
+    let body = view("{\"ok\":true}")
+    let expected = view("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+    assert_equal(reactor_response(200, body, mut output[0..expected.len - 1]), 0)
+    assert_equal(reactor_response(204, body, mut output), 0)
+    assert_equal(reactor_response(777, body, mut output), 0)
+    for byte in output { assert_equal(byte, 33) }
+    assert_equal(reactor_response(200, body, mut output[0..expected.len]), expected.len)
+    assert(output[0..expected.len] == expected)
+    let length = reactor_response(204, "", mut output)
+    assert(output[0..length] == view("HTTP/1.1 204 No Content\r\n\r\n"))
+}

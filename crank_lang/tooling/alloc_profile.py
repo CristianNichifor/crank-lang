@@ -175,17 +175,23 @@ def build_native(path, folder):
     return Path(folder) / host_target().program_name
 
 
-def profile_native(path, folder, data=b"", timeout=300):
+def profile_native(path, folder, data=b"", timeout=300, *, require_success=False):
     """Totals per domain from the native hook. Call sites are interpreter only;
     a growth is one allocation plus one free; system bytes include the arena
     backing and are block sizes (rounded to 16 when the domain runtime is linked)."""
     program = build_native(path, folder)
     with tempfile.TemporaryDirectory() as scratch:
         out = Path(scratch) / "alloc"
-        subprocess.run([str(program)], input=data, stdout=subprocess.DEVNULL, timeout=timeout,
-                       env={**os.environ, "UNI_ALLOC_PROFILE_OUT": str(out)})
+        result = subprocess.run([str(program)], input=data, stdout=subprocess.DEVNULL, timeout=timeout,
+                                env={**os.environ, "UNI_ALLOC_PROFILE_OUT": str(out)})
+        if require_success and result.returncode:
+            raise ValueError(f"allocation workload exited with status {result.returncode}")
+        if require_success and not out.exists():
+            raise ValueError("missing native allocation profile")
         fields = out.read_text().split() if out.exists() else ["uni-alloc-profile", "1", *["0"] * 8]
-    if fields[:2] != ["uni-alloc-profile", "1"]: raise ValueError("Unrecognized native allocation profile")
+    if (fields[:2] != ["uni-alloc-profile", "1"] or len(fields) != 10
+            or any(not field.isdecimal() for field in fields[2:])):
+        raise ValueError("Unrecognized native allocation profile")
     n = [int(field) for field in fields[2:]]
     domains = {name: {"allocations": n[3 * i], "bytes_allocated": n[3 * i + 1], "frees": n[3 * i + 2],
                       "reallocs": None, "peak_live_bytes": None} for i, name in enumerate(DOMAINS)}

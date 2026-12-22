@@ -677,7 +677,8 @@ registry is not edited here; the owner adds the row.
 | E375 | `base:ptr` unsafe operation outside lexical `unsafe` when D5's E214 is not yet in the tree (S1-S2 only; folds into E214 when D5 slice 3 lands) |
 | E376 | reserved |
 | E377 | cast between a pointer and a function or `CFn` |
-| E378-E379 | reserved |
+| W378, E378 | unverified raw offset, escalated by `--strict-unsafe` |
+| W379, E379 | raw slice argument may overlap a writable loan, escalated by `--strict-unsafe` |
 | W370 | `unsafe` block containing no operation that needs it |
 
 Existing codes kept as they are: E210, E211, E212 (narrowed in S1 to

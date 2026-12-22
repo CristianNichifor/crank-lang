@@ -389,3 +389,17 @@ the flags and the pattern. `./crank bindgen --check FILE.crk` regenerates from
 what `FILE.crk` records and exits 1 with **E324** when the text differs. The
 recorded paths are relative to the folder of `FILE.crk`, so the check runs from
 anywhere and on any machine with the same layout.
+
+### Review raw offsets and overlapping views
+
+Run `./crank check FILE --json` to see warnings, then
+`./crank check FILE --strict-unsafe --json` to reject unverified raw
+offsets (W378 becomes E378) and simultaneous slice arguments with a
+raw view and a writable loan (W379 becomes E379). The same switch works
+on source files with `build`, `run` and `test`.
+
+Prefer indexing a checked slice to moving a pointer by a dynamic count.
+When a call needs two regions, derive checked disjoint subslices from
+one view. A guard around raw arithmetic or disjoint foreign allocations
+can still trigger advice. Passing this check does not establish that a
+pointer is valid. The host must still maintain lifetime and alignment.

@@ -1086,13 +1086,23 @@ class DirectWasmBackend:
 
     def accumulator_operations(self):
         if self._accumulator_operations is None:
-            self._accumulator_operations = (module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
-                                            | module_monotone_offsets(self.ir.functions))
+            bounded = module_bounded_accumulator_operations(self.ir.functions, self.ir.call_parts)
+            if self.audit_ir and bounded:
+                from crank_lang.ir import accumulator_audit
+                accumulator_audit.verify(self.ir, self.ir.functions.values(), bounded)
+            differences = module_monotone_offsets(self.ir.functions)
+            if self.audit_ir and differences:
+                from crank_lang.ir import loop_verify
+                loop_verify.offsets(self.ir.functions.values(), differences)
+            self._accumulator_operations = bounded | differences
         return self._accumulator_operations
 
     def call_count_sums(self):
         if self._call_count_sums is None:
             self._call_count_sums = module_call_count_additions(self.ir.functions, self.ir.call_parts)
+            if self.audit_ir and self._call_count_sums:
+                from crank_lang.ir import call_count_audit
+                call_count_audit.verify(self.ir.functions, self._call_count_sums)
         return self._call_count_sums
 
 
@@ -1416,6 +1426,9 @@ class FunctionEmitter:
         if name in {"int.floor_div", "int.floor_rem"}:
             code, (a, b) = self.eager_slots(args)
             proven = self.backend.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if proven and self.backend.audit_ir:
+                from crank_lang.ir import arithmetic_audit
+                arithmetic_audit.divisor(self.fn.value, args[1], floor_rem=name == "int.floor_rem")
             if self.backend.trap_reports and not proven:
                 check = wasm_numeric.explicit_division(wasm_numeric.Helper((carrier, carrier), carrier, (), b""),
                                                        "/" if name == "int.floor_div" else "%", ty.name)
@@ -1568,6 +1581,9 @@ class FunctionEmitter:
                 self.labels.pop()
                 return code + OP["end"]
             if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_no_trap_operator(n, ty.name):
+                if self.backend.audit_ir:
+                    from crank_lang.ir import arithmetic_audit
+                    arithmetic_audit.operator(self.fn.value, n)
                 # Prove both shift bounds before the checked literal lowering below.
                 width, signed = self.backend.type(ty, n), ty.name.startswith("i")
                 instruction = self.PROVEN_OPS[n.value] + ("" if n.value == "<<" else "_s" if signed else "_u")
@@ -1587,8 +1603,14 @@ class FunctionEmitter:
             if n.value == "+" and id(n) in self.backend.call_count_sums():
                 # Counts completed calls (SPEC "Additions bounded by call count").
                 return self.expr(left) + self.expr(right) + OP["i64.add"]
-            if n.value in self.EXACT_OPS and (self.exact(n) or id(n) in self.backend.accumulator_operations()
+            exact = n.value in self.EXACT_OPS and self.exact(n)
+            if n.value in self.EXACT_OPS and (exact or id(n) in self.backend.accumulator_operations()
                                               or (self.backend.no_trap and proven_no_trap_operator(n, ty.name))):
+                if self.backend.audit_ir and (exact or id(n) not in self.backend.accumulator_operations()):
+                    from crank_lang.ir import arithmetic_audit
+                    if not hasattr(self, "_audit_ranges"):
+                        self._audit_ranges = arithmetic_audit.immutable_ranges(self.fn)
+                    arithmetic_audit.operator(self.fn.value, n, self._audit_ranges)
                 # The operand ranges keep the exact result inside the type,
                 # so the wrapping instruction cannot wrap.
                 width = self.backend.type(ty, n)

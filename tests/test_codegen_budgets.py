@@ -13,7 +13,8 @@ from tools.checks.codegen_budgets import (BudgetError, check_fixture, declared_l
                                           parse_budgets, wasm_body_metrics)
 
 
-FIXTURE = Path(__file__).parent / "fixtures" / "codegen-budgets" / "lookup.crk"
+BUDGETS = Path(__file__).parent / "fixtures" / "codegen-budgets"
+FIXTURE = BUDGETS / "lookup.crk"
 GENERIC = """
 fn lookup(comptime N: usize, items: [N]u8, index: usize) -> u8 {
     return items[index]
@@ -38,6 +39,21 @@ class CodegenBudgetTests(unittest.TestCase):
         with redirect_stdout(output), redirect_stderr(error):
             status = main([str(path)])
         return status, output.getvalue(), error.getvalue()
+
+    def test_all_codegen_budget_fixtures(self):
+        fixtures = sorted(BUDGETS.glob("*.crk"))
+        self.assertTrue(fixtures, f"No budget fixtures found in {BUDGETS}")
+        for path in fixtures:
+            with self.subTest(fixture=path.name):
+                rows = check_fixture(path)
+                self.assertTrue(rows, "No budget measurements")
+                for row in rows:
+                    self.assertTrue(row["passed"], row)
+
+    def test_fixture_without_assertions_is_an_error(self):
+        status, output, error = self.cli(self.fixture("fn main() {}"))
+        self.assertEqual((status, output), (2, ""))
+        self.assertIn("no codegen budgets", error)
 
     def test_passing_fixture_records_exact_metrics_targets_and_profile(self):
         status, output, error = self.cli(FIXTURE)

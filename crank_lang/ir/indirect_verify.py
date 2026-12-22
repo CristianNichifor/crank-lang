@@ -2,6 +2,7 @@
 from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
+from crank_lang.ir.origin_verify import returned_slice
 from crank_lang.ir.pass_verify import failure, nodes
 from crank_lang.semantics.ownership import affine
 
@@ -102,7 +103,58 @@ def indirect(ir, stage, fn, node, declared):
             failure(stage, name, node, "indirect result lost its receiver origin")
 
 
-def receiver(ir, stage, name, call, args, binding):
+def _receiver_roots(ir, place, bindings, states):
+    """Follow each reachable descriptor expression at its point of evaluation."""
+    pending = [(place, ())]
+    roots, visited = set(), set()
+    while pending:
+        place, fields = pending.pop()
+        key = id(place), fields
+        if key in visited:
+            continue
+        visited.add(key)
+        if place.kind in {"member", "index", "enum_borrow", "slice", "deref"}:
+            if place.kind == "member" and (fields or place.attrs.get("resolved", VOID).name in {"ref", "slice"}):
+                # Plain fields live in the enclosing record. Descriptor fields
+                # instead forward the storage of the selected initializer.
+                fields += (place.value,)
+            pending.append((place.children[0], fields))
+        elif place.kind == "record" and fields:
+            init = place.attrs["fields"].get(fields[-1])
+            if init is not None:
+                pending.append((init, fields[:-1]))
+        elif place.kind == "prefix" and place.value in {"ref", "mut", "move"}:
+            pending.append((place.children[0], fields))
+        elif place.kind == "call":
+            source, _ = returned_slice(ir, place)
+            if source is not None:
+                pending.append((source, fields))
+        elif place.kind == "name":
+            root = place.attrs.get("binding")
+            decl = bindings.get(root)
+            if decl is not None and not fields and decl.attrs["resolved"].name not in {"ref", "slice"}:
+                if not decl.attrs.get("borrow_alias") and not decl.attrs.get("alias_mutable"):
+                    roots.add(root)
+                    continue
+            sources = states.reaching(place)
+            if sources:
+                for source in sources:
+                    if source is None:
+                        roots.add(root)
+                    else:
+                        pending.append((source, fields))
+            elif decl is None:
+                info = ir.binding_info.get(root, {})
+                if info.get("kind") == "parameter" and not info.get("mutable"):
+                    roots.add(root)
+                if info.get("kind") == "local" and not info.get("origins"):
+                    roots.add(root)
+            elif not decl.attrs.get("mutable"):
+                pending.append((decl.children[0], fields))
+    return roots
+
+
+def receiver(ir, stage, name, call, args, binding, bindings, states):
     """Match the concrete receiver behind an erased code/environment pair."""
     if len(args) < 2 or args[0].kind != "function_ref" or not _borrowed_result(call.attrs.get("resolved", VOID)):
         return
@@ -128,12 +180,10 @@ def receiver(ir, stage, name, call, args, binding):
             or reads[0].children[1].attrs.get("binding") != target.attrs["params"][0].attrs.get("binding")):
         failure(stage, name, call, "borrowed dispatch receiver does not match the adapter")
 
-    # A directly bound reference to an unaliased local must retain that
-    # local. Projections and alias chains require a more general origins pass.
-    place = loan.children[0]
-    if binding is not None and place.kind == "name" and signature.elem.name == "ref":
-        root = place.attrs.get("binding")
-        info = ir.binding_info.get(root, {})
-        if (info.get("kind") == "local" and not info.get("origins")
-                and root not in ir.binding_info.get(binding, {}).get("origins", ())):
+    result = signature.elem
+    while result.name == "error":
+        result = result.elem
+    if binding is not None and result.name == "ref":
+        roots = _receiver_roots(ir, loan.children[0], bindings, states)
+        if roots.difference(ir.binding_info.get(binding, {}).get("origins", ())):
             failure(stage, name, call, "borrowed dispatch result omits the receiver origin")

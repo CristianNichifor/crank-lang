@@ -2495,6 +2495,7 @@ class Binding:
     literal_start: object = None
     # A local bound with let x = mut to a mut-result call.
     writable_result: bool = False
+    raw_extent: int | None = field(default=None, compare=False, repr=False)
     # Shared only by exact let copies of an immutable integer.
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
 
@@ -4136,7 +4137,11 @@ class Checker(ViewTypes):
             # Resolve the source before introducing a potentially shadowing name.
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
-            bound = self.scopes[-1][n.value] = Binding(want, n.attrs["mutable"], view_sources=sources)
+            bound = Binding(want, n.attrs["mutable"], view_sources=sources)
+            if self.unsafe_depth and want.name in RAW_POINTER_TYPES and not bound.mutable:
+                from crank_lang.frontend.unsafe_advice import extent
+                bound.raw_extent = extent(self, init)
+            self.scopes[-1][n.value] = bound
             if (source is not None and source.ty == want and not source.mutable and not source.borrowed_alias
                     and not source.loop_index and "loop_index" not in n.attrs):
                 if source.slice_symbol is None:
@@ -4463,7 +4468,11 @@ class Checker(ViewTypes):
             return check_lowered(self, n)
         if k == "call":
             from crank_lang.frontend.error_handlers import builtin_result
-            return builtin_result(self, n, self.call(n))
+            result = builtin_result(self, n, self.call(n))
+            if self.unsafe_depth and n.kind == "call" and len(n.children) > 2:
+                from crank_lang.frontend.unsafe_advice import arguments
+                arguments(self, n)
+            return result
         if k == "deref":
             # Not expr: a writable result name would be read through a second time.
             source = n.children[0].attrs["resolved"] = self._expr(n.children[0])
@@ -4899,6 +4908,8 @@ class Checker(ViewTypes):
         self.reject_token(count, args[1])
         if count.name not in NUMBERS or count.name.startswith("f"):
             self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
+        from crank_lang.frontend.unsafe_advice import offset
+        offset(self, *args)
         token, trap = n.token, {"raw_access_trap": "R031"}
         def word(child, **attrs):
             return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})

@@ -312,6 +312,26 @@ class PassVerificationTests(unittest.TestCase):
             later.assert_not_called()
             self.assertFalse(output.exists())
 
+    def test_proof_replay_preserves_fresh_and_previously_lowered_programs(self):
+        from pathlib import Path
+
+        from crank_lang.backends.c.backend import CBackend
+        from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+        from crank_lang.ir.pass_verify import verification
+        from tools.checks.conformance import checked
+
+        root = Path(__file__).parent
+        for fixture in ("pass/scoped-alias.crk", "pass/dyn-view.crk", "pass/range-loops.crk",
+                        "pass/normalized-guards.crk", "fixtures/guarded-subslices.crk"):
+            for target, backend in (("native", CBackend), ("direct-wasm", DirectWasmBackend)):
+                with self.subTest(fixture=fixture, target=target):
+                    path = root / fixture
+                    expected = backend(checked(path)).generate()
+                    reused = checked(path)
+                    with verification(target):
+                        self.assertEqual(backend(reused).generate(), expected)
+                        self.assertEqual(backend(checked(path)).generate(), expected)
+
     def test_cli_build_emits_identical_artifacts_with_verification(self):
         from pathlib import Path
         import subprocess

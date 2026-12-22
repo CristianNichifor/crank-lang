@@ -25,8 +25,9 @@ COUNTERS = (
 # Only braces outside C comments and string/character literals delimit blocks.
 C_TOKENS = re.compile(r'''/\*[\s\S]*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{}]''')
 RETURN = r"^ *return (?:UNI_[IE]PACK\([^,\n]+, )?u_v_\d+\)?;$"
-# Keep the debug stack watch when present and the hosted Windows byte-stream startup.
+# Preserve stack watch, allocation reporting and Windows byte-stream startup.
 ENTRY = (r"int main\(void\) \{ ((?:UNI_WATCH_MAIN\(0\); )?"
+         r"\n#ifdef UNI_ALLOC_PROFILE\n    if \(atexit\(uni_alloc_profile_dump\)\) return 1;\n#endif\n"
          r"\n#ifdef _WIN32\n    uni_binary_stdio\(\);\n#endif\n)return uni_run\(\); \}")
 # The backend marks private functions and unread parameters unused for -Wunused.
 UNUSED_ATTRIBUTE = r"__attribute__\(\(unused\)\)"

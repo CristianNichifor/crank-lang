@@ -1,7 +1,7 @@
 """A read-only lower bound on local storage origins and outstanding task loans.
 
 This replay checks independently derivable roots at lifetime boundaries.
-The producer handles disjoint places.
+The separate place verifier checks simultaneous subslice loans.
 """
 from collections import defaultdict, deque
 from copy import deepcopy
@@ -79,13 +79,137 @@ def imported_origins(ir, stage, *, lowered=False):
     return returned
 
 
+def _descriptor_flow(body, mutable, visit, after=None):
+    """Propagate descriptor values over reachable edges, including labelled jumps."""
+    loops = []
+
+    def join(left, right):
+        if left is None:
+            return right
+        if right is None:
+            return left
+        return {key: left[key] | right[key] for key in mutable}
+
+    def walk(statements, state):
+        for node in statements:
+            if state is None:
+                break
+            kind = node.kind
+            replacement = visit(node, state)
+            if kind == "if":
+                yes = walk(node.attrs["body"], state)
+                no = walk(node.attrs["else"], state)
+                state = join(yes, no)
+            elif kind in {"with", "unsafe"}:
+                state = walk(node.attrs["body"], state)
+            elif kind in {"while", "for"}:
+                # Entry includes the zero-trip path. Recompute the head
+                # until no new parameter can reach a later iteration.
+                head = state
+                jumps = {"continue": None, "break": None}
+                loops.append((node.attrs.get("label"), jumps))
+                while True:
+                    back = walk(node.attrs["body"], head)
+                    merged = join(head, join(back, jumps["continue"]))
+                    if merged == head:
+                        break
+                    head = merged
+                loops.pop()
+                if kind == "while" and head != state:
+                    # The condition runs again with each back edge.
+                    visit(node, head)
+                state = join(head, jumps["break"])
+            elif kind in {"break", "continue"}:
+                for label, jumps in reversed(loops):
+                    if node.value is None or label == node.value:
+                        jumps[kind] = join(jumps[kind], state)
+                        break
+                return None
+            elif kind in {"return", "fail"}:
+                return None
+            elif replacement is not None:
+                key, value = replacement
+                state = {**state, key: frozenset(value)}
+            if after is not None and state is not None:
+                after[id(node)] = state
+        return state
+
+    walk(body, {identity: frozenset({identity}) for identity in mutable})
+
+
+def returned_slice(ir, call):
+    """Match one transparent return without trusting result-origin metadata."""
+    if call.attrs.get("indirect"):
+        return None, None
+    callee, args = ir.call_parts(call)
+    if callee == "view" and len(args) == 1:
+        return args[0], None
+    fn = ir.functions.get(callee)
+    if fn is None or len(fn.children) != 1:
+        return None, None
+    stmt = fn.children[0]
+    if stmt.kind != "return" or not stmt.children:
+        return None, None
+    result = stmt.children[0]
+    crop = result if result.kind == "slice" else None
+    source = crop.children[0] if crop else result
+    if source.kind == "name" and "binding" in source.attrs:
+        for param, arg in zip(fn.attrs["params"], args):
+            if param.attrs.get("binding") == source.attrs["binding"] and param.attrs["type"].name == "slice":
+                return arg, crop
+    return None, None
+
+
+class DescriptorDefinitions:
+    """Reachable RHS expressions, snapshot before each assignment.
+
+    Use finite definition identities rather than growing offset expressions
+    around a back edge. Entry parameters have no defining expression.
+    """
+    def __init__(self, fn):
+        self.before, self.values = {}, {}
+        order = {}
+        keys = {p.attrs["binding"] for p in fn.attrs["params"]
+                if p.attrs.get("mutable") and p.attrs["type"].name == "slice" and "binding" in p.attrs}
+        for n in nodes(fn.children):
+            if n.kind == "bind" and n.children and n.attrs.get("mutable") and "binding" in n.attrs:
+                if n.children[0].kind == "record" or n.attrs["resolved"].name == "slice":
+                    keys.add(n.attrs["binding"])
+
+        def visit(node, state):
+            for child in nodes(expression_children(node)):
+                if child.kind == "name" and child.attrs.get("binding") in keys:
+                    self.before[id(child)] = state[child.attrs["binding"]]
+            if node.kind == "bind" and node.children:
+                key = node.attrs.get("binding")
+            elif node.kind == "assign" and node.children[0].kind == "name":
+                key = node.children[0].attrs.get("binding")
+            else:
+                return
+            if key in keys:
+                token = ("definition", order.setdefault(id(node), len(order)))
+                self.values[token] = node.children[-1]
+                return key, {token}
+
+        if keys:
+            _descriptor_flow(fn.children, keys, visit)
+
+    def reaching(self, name):
+        # Keep replay order independent of object addresses and hash seeds.
+        tokens = self.before.get(id(name), ())
+        ordered = sorted(tokens, key=lambda token: token[1] if token in self.values else -1)
+        return tuple(self.values.get(token) for token in ordered)
+
+
 class OriginEvidence:
     def __init__(self, ir, stage, *, verify_drops=False):
         self.ir, self.stage = ir, stage
         self.backing = {}
         self.view_origins = {}
-        self.aliases = set()
+        self.local_storage = set()
         self.loans_after = {}
+        self.before = {}
+        self.after = {}
         self.returned = imported_origins(ir, stage, lowered=True) if ir.imported else {}
         self.view_types = {}
         self.replay_view_results()
@@ -94,6 +218,11 @@ class OriginEvidence:
                 continue
             self.name = name
             self.parameters = {param.attrs["binding"]: param for param in function.attrs["params"]}
+            mutable = {key for key, p in self.parameters.items()
+                       if p.attrs.get("mutable") and p.attrs["type"].name == "slice"}
+            if mutable:
+                self.result_roots(function.children, mutable, capture=True)
+                self.view_origins.clear()
             self.handles = set()
             self.block(function.children, {})
             if verify_drops:
@@ -146,77 +275,35 @@ class OriginEvidence:
                 work.append(caller)
                 queued.add(caller)
 
-    def result_roots(self, body, mutable):
-        """Replay the sources of redirected slice descriptors at each return.
-
-        Immutable bindings have distinct IDs and are rebuilt when revisiting a
-        loop. Only the mutable parameter descriptors need a merge at each join.
-        None means no edge reaches this point, distinct from an empty root set.
-        """
+    def result_roots(self, body, mutable, *, capture=False):
+        """Replay the sources of redirected slice descriptors at each use."""
         roots = set()
-        loops = []
 
-        def join(left, right):
-            if left is None:
-                return right
-            if right is None:
-                return left
-            return {key: left[key] | right[key] for key in mutable}
+        def visit(node, state):
+            self.view_origins.update(state)
+            if capture:
+                self.before[id(node)] = state
+            if node.kind == "return" and node.children:
+                roots.update(self.view_roots(node.children[0]))
+            elif node.kind == "assign" and node.children[0].kind == "name":
+                identity = node.children[0].attrs["binding"]
+                if identity in mutable:
+                    replacement = self.view_roots(node.children[1])
+                    self.verify_roots(node, replacement, self.ir.binding_info[identity].get("origins", ()),
+                                      f"redirect of {node.children[0].value!r}")
+                    return identity, replacement
+            elif node.kind == "bind" and node.children:
+                identity = node.attrs["binding"]
+                ty = node.attrs["resolved"]
+                if node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable"):
+                    self.view_origins[identity] = self.place_roots(node.children[0])
+                elif self.carries_view(ty) or borrowed_type(ty):
+                    if not node.attrs.get("mutable"):
+                        self.view_origins[identity] = self.view_roots(node.children[0])
+                elif ty.name not in {"Arena", "Allocator"}:
+                    self.local_storage.add(identity)
 
-        def walk(statements, state):
-            for node in statements:
-                if state is None:
-                    break
-                kind = node.kind
-                if kind == "if":
-                    yes = walk(node.attrs["body"], state)
-                    no = walk(node.attrs["else"], state)
-                    state = join(yes, no)
-                elif kind in {"with", "unsafe"}:
-                    state = walk(node.attrs["body"], state)
-                elif kind in {"while", "for"}:
-                    # Entry includes the zero-trip path. Recompute the head
-                    # until no new parameter can reach a later iteration.
-                    head = state
-                    jumps = {"continue": None, "break": None}
-                    loops.append((node.attrs.get("label"), jumps))
-                    while True:
-                        back = walk(node.attrs["body"], head)
-                        merged = join(head, join(back, jumps["continue"]))
-                        if merged == head:
-                            break
-                        head = merged
-                    loops.pop()
-                    state = join(head, jumps["break"])
-                elif kind in {"break", "continue"}:
-                    for label, jumps in reversed(loops):
-                        if node.value is None or label == node.value:
-                            jumps[kind] = join(jumps[kind], state)
-                            break
-                    return None
-                elif kind == "return":
-                    if node.children:
-                        self.view_origins.update(state)
-                        roots.update(self.view_roots(node.children[0]))
-                    return None
-                elif kind == "assign" and node.children[0].kind == "name":
-                    identity = node.children[0].attrs["binding"]
-                    if identity in mutable:
-                        self.view_origins.update(state)
-                        # Replace, never union, on assignment. Even an unknown
-                        # right side invalidates the descriptor's former roots.
-                        replacement = self.view_roots(node.children[1])
-                        self.verify_roots(node, replacement, self.ir.binding_info[identity].get("origins", ()),
-                                          f"redirect of {node.children[0].value!r}")
-                        state = {**state, identity: replacement}
-                elif (kind == "bind" and node.children and self.carries_view(node.attrs["resolved"])
-                      and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias")
-                      and not node.attrs.get("alias_mutable")):
-                    self.view_origins.update(state)
-                    self.view_origins[node.attrs["binding"]] = self.view_roots(node.children[0])
-            return state
-
-        walk(body, {identity: {identity} for identity in mutable})
+        _descriptor_flow(body, mutable, visit, self.after if capture else None)
         return roots
 
     def check_drops(self, function):
@@ -239,6 +326,24 @@ class OriginEvidence:
             labels = ", ".join(sorted(repr(self.ir.binding_info[root]["name"]) for root in missing))
             failure(self.stage, self.name, node, f"{description} omits backing storage {labels}")
 
+    def place_roots(self, place):
+        """Replay a stable place without trusting binding_info's origin sets.
+
+        A reborrow keeps the address of the immediate alias live, but the
+        borrowed value forwards the original lenders, not the intervening
+        descriptors. Never guess a mutable descriptor's current backing.
+        """
+        owner = _place(place)
+        if owner in self.view_origins:
+            return self.view_origins[owner]
+        if owner in self.local_storage:
+            return {owner}
+        param = self.parameters.get(owner)
+        if param is not None and not (param.attrs.get("mutable") and
+                                      self.carries_view(param.attrs["type"])):
+            return {owner}
+        return set()
+
     def view_roots(self, expression):
         kind = expression.kind
         if kind == "name":
@@ -247,8 +352,6 @@ class OriginEvidence:
                 return set()
             if identity in self.view_origins:
                 return self.view_origins[identity]
-            if identity in self.aliases:
-                return set()
             param = self.parameters.get(identity)
             # A mutable slice parameter may have been redirected since entry.
             if param is not None and not param.attrs.get("mutable"):
@@ -268,6 +371,8 @@ class OriginEvidence:
             for child in expression.children:
                 if self.carries_view(child.attrs["resolved"]):
                     return self.view_roots(child)
+        elif kind in {"member", "index", "deref"} and _place(expression) in self.view_origins:
+            return self.place_roots(expression)
         elif kind in {"member", "enum_take"} and self.carries_view(expression.attrs["resolved"]):
             return self.view_roots(expression.children[0])
         elif kind == "slice":
@@ -275,7 +380,9 @@ class OriginEvidence:
             ty = base.attrs.get("resolved")
             if ty is not None and ty.name in {"array", "buffer", "slice"}:
                 return self.view_roots(base)
-        elif kind == "prefix" and expression.value in {"ref", "mut", "move", "try"}:
+        elif kind == "prefix" and expression.value == "ref":
+            return self.place_roots(expression) or self.view_roots(expression.children[0])
+        elif kind == "prefix" and expression.value in {"mut", "move", "try"}:
             return self.view_roots(expression.children[0])
         elif kind == "call" and not expression.attrs.get("indirect"):
             callee, args = self.ir.call_parts(expression)
@@ -325,14 +432,14 @@ class OriginEvidence:
         ty = node.attrs["resolved"]
         alias = node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable")
         if alias:
-            self.aliases.add(identity)
-            # This is a loan of the place itself, regardless of what a field
-            # stored there might also borrow.
             owner = _place(value)
-            roots = {owner} if owner is not None else set()
+            lenders = self.place_roots(value)
+            self.view_origins[identity] = lenders
+            roots = lenders | ({owner} if owner is not None else set())
         elif ty.name in {"Arena", "Allocator"} or self.carries_view(ty) or borrowed_type(ty):
             roots = self.view_roots(value)
         else:
+            self.local_storage.add(identity)
             return
         if roots:
             self.verify_roots(node, roots, self.ir.binding_info[identity].get("origins", ()),
@@ -365,6 +472,7 @@ class OriginEvidence:
         pending = incoming.copy()
         launched = set()
         for node in body:
+            self.view_origins.update(self.before.get(id(node), {}))
             if node.kind != "defer":
                 for child in expression_children(node):
                     self.expression(child, pending)
@@ -408,7 +516,12 @@ class OriginEvidence:
 
     def retained(self, node, live):
         """Close independently observed live bindings over their backing."""
-        return self.closure(set(live) | self.loans_after.get(id(node), set()))
+        live = set(live)
+        held = live | self.loans_after.get(id(node), set())
+        for key, roots in self.after.get(id(node), {}).items():
+            if key in live:
+                held.update(roots)
+        return self.closure(held)
 
     def closure(self, roots):
         found = set(roots)

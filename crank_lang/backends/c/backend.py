@@ -1218,6 +1218,8 @@ class CBackend(NativeBoundsFacts):
                 if fixed:
                     return f"{raw}[(uni_u64){idx}]"
                 checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(raw, self.ty(base))}{self.site_argument()})")
+                if self.audit_ir:
+                    self.index_sites[checked] = n
                 self.note_kept_check(n, base, index)
                 return f"{raw}[{checked}]"
             value = self.base_place(base)
@@ -1240,6 +1242,8 @@ class CBackend(NativeBoundsFacts):
                 return f"({value}).data[(uni_u64){idx}]"
             checked = self.temporary(Ty("usize"), f"uni_index((uni_i64){idx}, {self.length(value, self.ty(base))}{self.site_argument()})")
             self.note_checked_read(n, base, index)
+            if self.audit_ir:
+                self.index_sites[checked] = n
             self.note_kept_check(n, base, index)
             return f"({value}).data[{checked}]"
         if n.kind == "cast" and n.attrs.get("raw_mutable"):
@@ -1953,7 +1957,11 @@ class CBackend(NativeBoundsFacts):
                 # told Clang: without it sort's digit loop lost its trip bound.
                 self.line(f"UNI_ASSUME({a} >= {b});")
                 result = self.unchecked(n.value, a, b, ty)
-            elif self.no_trap and proven_no_trap_operator(n, ty.name): result = f"({a} {n.value} {b})"
+            elif self.no_trap and proven_no_trap_operator(n, ty.name):
+                if self.bounds_audit_function is not None:
+                    from crank_lang.ir import arithmetic_audit
+                    arithmetic_audit.operator(self.bounds_audit_function, n)
+                result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -2331,6 +2339,9 @@ class CBackend(NativeBoundsFacts):
         if name in {"int.floor_div", "int.floor_rem"}:
             x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
             proven = self.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if proven and self.bounds_audit_function is not None:
+                from crank_lang.ir import arithmetic_audit
+                arithmetic_audit.divisor(self.bounds_audit_function, args[1], floor_rem=name == "int.floor_rem")
             if not proven:
                 self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
             if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
@@ -3527,6 +3538,9 @@ class CBackend(NativeBoundsFacts):
         # A loop that only steps keeps its check, which Clang removes itself. Without one, Clang makes
         # `while c { i += 1 }` add 0 or 1 and test c twice.
         self.exact_step = n if self.steps_exactly(n) and n is not self.only_step else None
+        if self.exact_step is n and self.bounds_audit_function is not None:
+            from crank_lang.ir import loop_verify
+            loop_verify.increment(self.bounds_audit_function, n, self.proven)
         entry = self.proven
         stepped = self.stepped_facts(n)
         kept = self.drop_written_facts(n)
@@ -4042,6 +4056,10 @@ class CBackend(NativeBoundsFacts):
                 self.return_type=fn.attrs["return"]
                 if self.audit_ir:
                     self.cleanup_function = fn
+                    self.index_sites = {}
+                    if self.kept_checks is None:
+                        self.kept_checks = []
+                    first_check = len(self.kept_checks)
                 from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir)
                 self.reset_bounds_facts(fn)
@@ -4049,8 +4067,17 @@ class CBackend(NativeBoundsFacts):
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
+                if self.audit_ir and self.call_count_sums:
+                    from crank_lang.ir import call_count_audit
+                    call_count_audit.verify(self.ir.functions, self.call_count_sums, owner=fn)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
+                if self.audit_ir and self.accumulator_operations:
+                    from crank_lang.ir import accumulator_audit
+                    accumulator_audit.verify(self.ir, (fn,), self.accumulator_operations)
                 self.monotone_differences = monotone_offsets(fn)
+                if self.audit_ir and self.monotone_differences:
+                    from crank_lang.ir import loop_verify
+                    loop_verify.offsets((fn,), self.monotone_differences)
                 self.internal_result = (fn.value in self.typed_void_results
                                         or fn.value in self.typed_word_results)
                 self.owned_params=[(f"arg_{p.value}",p.attrs["type"]) for p in fn.attrs["params"] if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"],self.ir.records)]
@@ -4097,6 +4124,9 @@ class CBackend(NativeBoundsFacts):
             atomic = self.atomic_body(fn, signature)
             if atomic is not None:
                 body = self.lower_atomic(fn, body, atomic)
+            if self.audit_ir:
+                from crank_lang.tooling.bounds_report import verify_emitted_checks
+                verify_emitted_checks(fn, body, self.index_sites, self.kept_checks[first_check:])
             bodies.append(body)
             module = str(fn.token.file or "<memory>")
             native_modules.setdefault(module, []).append((fn, body, signature))
@@ -4137,6 +4167,8 @@ class CBackend(NativeBoundsFacts):
             bodies.append("int uni_run(void) { " + guard + entry + " }")
             startup = "UNI_WATCH_MAIN(0); " if self.watch_stack else ""
             if self.profile == "hosted":
+                # Register once in main, even when the workload allocates nothing.
+                startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
                 startup += "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
             if uses_os_host(bodies):
                 bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + startup + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")

@@ -35,11 +35,16 @@ def _sites(emitter):
     emitter.__class__ = Recorder
     emitter.kept_checks = []
     emitter.generate()
-    kept = {}
-    for node, reason, missing in emitter.kept_checks:
-        access = "write" if id(node) in written else "read"
-        kept.setdefault(_position(node), (f"{emitter.ty(node.children[0]).name} {access}", reason, missing))
+    kept = _retained_sites(emitter.kept_checks, written)
     return kept, len(seen - set(kept)), len(emitter.kept_checks)
+
+
+def _retained_sites(reports, written):
+    kept = {}
+    for node, reason, missing in reports:
+        access = "write" if id(node) in written else "read"
+        kept.setdefault(_position(node), (f"{node.children[0].attrs['resolved'].name} {access}", reason, missing))
+    return kept
 
 
 def _position(node):
@@ -121,3 +126,56 @@ def bounds_report(path, *, as_json=False, target="native", explain=False):
             print(f"  {row['suggestion']}")
     print(f"{len(rows)} bounds checks kept ({emitted} in the emitted C), {proven} removed")
     return 0
+
+
+def verify_emitted_checks(fn, body, sites, reports):
+    """Audit each concrete function before the CLI merges generic copies.
+
+    Match the C emitter's element-check declarations, excluding the runtime
+    helper and user string contents. The emitter supplies the mapping from
+    temporary to access independently of the explanation recorder.
+    """
+    from collections import Counter
+    import re
+    from crank_lang.ir.pass_verify import failure
+
+    def reject(node, message):
+        failure("C bounds explanations", fn.value, node, message)
+
+    emitted = re.findall(r"^[ \t]*(?:__attribute__\(\(unused\)\) )?uni_usize\s+(\w+)\s*=\s*uni_index\(",
+                         body, re.MULTILINE)
+    if Counter(emitted) != Counter(sites.keys()):
+        reject(fn, "emitted element checks differ from the mapped index sites")
+    if len(reports) != len(sites):
+        reject(fn, "expected one explanation per emitted element check")
+    expected = {}
+    for node, report in zip(sites.values(), reports):
+        if not isinstance(report, tuple) or len(report) != 3 or report[0] is not node:
+            reject(node, "element check explanation belongs to a different index")
+        _, reason, missing = report
+        if not isinstance(reason, str) or not _SUGGESTIONS.get(reason, "").strip():
+            reject(node, "element check lacks a recognized reason and suggestion")
+        if not isinstance(missing, str) or not missing.strip():
+            reject(node, "element check lacks a missing-fact description")
+        file, line, col = _position(node)
+        if not (isinstance(line, int) and isinstance(col, int) and line > 0 and col > 0):
+            reject(node, "element check lacks a source position")
+        expected.setdefault((file, line, col), report)
+    # Reuse the report's grouping and rendering without reading source files
+    # during a build. Read/write classification does not affect the explanation.
+    kept = _retained_sites(reports, set())
+    if kept.keys() != expected.keys():
+        reject(fn, "retained sites differ from the mapped index sites")
+    rows = list(_rows(kept, {}, "<memory>", True))
+    if len(rows) != len(expected):
+        reject(fn, "element check missing from the explanation report")
+    for position, row in zip(sorted(expected), rows):
+        node, reason, missing = expected[position]
+        file, line, col = position
+        span = row.get("span") or {}
+        if (row.get("file") != _shown(file or "<memory>")
+                or row.get("reason_id") != reason or row.get("missing") != missing
+                or row.get("suggestion") != _SUGGESTIONS[reason]
+                or span.get("start") != {"line": line, "column": col}
+                or span.get("end") != {"line": line, "column": col + 1}):
+            reject(node, "element check explanation lost its reason, advice or source span")
