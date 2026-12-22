@@ -406,6 +406,25 @@ the emitted guard, trap location, descriptor loads and address calculation
 against the selected operands. This check covers the access itself. It
 assumes its child expressions supply the validated operands.
 
+The following tests exercise failures at specific compiler boundaries.
+
+- [Scope](../../tests/test_binding_scope_verify.py) and [call checks](../../tests/test_concrete_call_verify.py)
+  reject a binding used before initialization, an inaccessible declaration,
+  or a call whose argument modes or typed errors disagree with the target.
+- [Consumption](../../tests/test_must_consume_verify.py) checks normal and
+  typed failure exits against retained marker classifications.
+  [Allocator replay](../../tests/test_allocator_pass_verify.py) checks the
+  provider, operation and operand order across lowering.
+- [Evaluation order](../../tests/test_sequence_verify.py) checks operand
+  order, staged ownership transfers and conditional execution. It covers
+  C short-circuit and catch plans and Direct Wasm boolean gates.
+- [Task replay](../../tests/test_task_verify.py) checks worker signatures
+  and spawn and join identities after pruning.
+  [Wasm output checks](../../tests/test_wasm_output_verify.py) validate
+  frame reservations, carrier signatures, serialized locals, instruction
+  bodies and source offsets. External toolchains and host execution remain
+  trusted.
+
 Two additional checks cover sums and differences. The
 [call-count audit](../../tests/test_call_count_audit.py) flattens each
 return expression, allowing completed recursive calls and at most one

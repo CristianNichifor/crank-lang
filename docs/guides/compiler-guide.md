@@ -278,6 +278,11 @@ Direct artifact reuse is bypassed so the current lowering and emission
 passes run. When a backend receives already-lowered IR, it checks that
 IR on entry as well.
 
+The corpus phase of `./crank verify` runs the same checks while lowering
+and building the positive and trap fixtures. Reproduce a failure with
+the reported fixture, target and `--verify-ir`. For example, run
+`./crank build tests/pass/dyn-loan.crk --target wasm --wasm-backend direct --verify-ir`.
+
 The checks cover concrete call signatures, task handle joins, planned
 last-use drops, slab-brand proofs and surviving function references.
 The verifier replays explicit moves and drops using concrete binding
@@ -294,7 +299,10 @@ Direct Wasm also checks instruction references and control nesting after
 inlining and each instruction rewrite, then checks final references and
 statement offsets. The mandatory structural and source safety checks
 continue to run in every build. Cleanup verification uses the owner's
-state at emission.
+state at emission. The verifier also checks lexical visibility and
+initialization, `MustConsume` obligations on exits, allocator operation
+rewrites and task signatures after pruning. Direct Wasm checks the
+serialized bodies, local types, stack frames and source offsets.
 
 The verifier follows mutable slice parameters through branches and loops.
 A saved view retains its original backing storage when a later assignment
