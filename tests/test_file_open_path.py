@@ -92,6 +92,8 @@ class FileOpenPathTests(unittest.TestCase):
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
+// Exercise Node's Windows fallback independently of the real host addon.
+delete process.env.CRANK_NODE_DIR_ADDON;
 Object.defineProperty(process, 'platform', {value: 'win32'});
 const {nodeFiles} = await import(process.argv[1]);
 for (const code of ['EPERM', 'EACCES']) {
@@ -134,6 +136,8 @@ for (const [name, expected] of [['dir/child', -4], ['file/child', -8], ['gone/ch
                 opened.assert_not_called()
             script = """
 import assert from 'node:assert/strict';
+// Exercise Node's Windows fallback independently of the real host addon.
+delete process.env.CRANK_NODE_DIR_ADDON;
 Object.defineProperty(process, 'platform', {value: 'win32'});
 const {nodeFiles} = await import(process.argv[1]);
 for (const suffix of [[255], [237, 160, 128], [192, 128]]) {

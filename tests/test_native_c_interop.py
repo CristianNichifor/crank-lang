@@ -31,6 +31,34 @@ FOREIGN = 'extern "C" fn foreign_value(x:i32)->i32;\n'
 DECL = 'import "base:mem"\nerror Error { include mem.Error }\n' + FOREIGN
 
 
+def windows_asan_directory(compiler):
+    def query(option):
+        return subprocess.run([compiler, option], capture_output=True, text=True,
+                              check=True, timeout=15).stdout.strip()
+
+    triple = query('-dumpmachine')
+    arch = triple.split('-')[0]
+    dll = f'clang_rt.asan_dynamic-{arch}.dll'
+    selected = Path(query('-print-file-name=' + dll))
+    if selected.is_absolute() and selected.is_file():
+        return selected.parent
+
+    # Clang 20 can report a target-specific runtime directory even when
+    # the installed DLLs are in the shared lib/windows resource folder.
+    resource = Path(query('-print-resource-dir'))
+    runtime = Path(query('--print-runtime-dir'))
+    folders = [runtime, resource / 'lib' / triple, resource / 'lib' / 'windows',
+               resource / 'bin', Path(compiler).parent]
+    for folder in folders:
+        if folder.is_absolute() and (folder / dll).is_file():
+            return folder
+    # Per-target packages can omit the architecture suffix.
+    for folder in (runtime, resource / 'lib' / triple):
+        if folder.is_absolute() and (folder / 'clang_rt.asan_dynamic.dll').is_file():
+            return folder
+    raise RuntimeError(f'Missing {dll} for {compiler} in {folders}')
+
+
 def sanitizer_environment(compiler, *, windows):
     # This focused unit exercises ASan/UBSan linkage. The conformance gate
     # separately requires leak detection outside ptrace on supported hosts.
@@ -39,28 +67,42 @@ def sanitizer_environment(compiler, *, windows):
     if windows:
         # Windows links ASan dynamically. The install's runtime folder may
         # be separate from clang.exe, which is the only folder CI adds to PATH.
-        runtime = subprocess.run([compiler, '--print-runtime-dir'], capture_output=True,
-                                 text=True, check=True, timeout=15).stdout.strip()
-        if not Path(runtime).is_absolute() or not Path(runtime).is_dir():
-            raise RuntimeError(f'Clang reported an invalid sanitizer runtime directory: {runtime!r}')
-        env['PATH'] = os.pathsep.join([runtime, env.get('PATH', '')])
+        env['PATH'] = os.pathsep.join([str(windows_asan_directory(compiler)), env.get('PATH', '')])
     return env
 
 
 class SanitizerEnvironmentTests(unittest.TestCase):
     def test_windows_uses_the_linking_compilers_runtime_only_for_the_guest(self):
-        with tempfile.TemporaryDirectory() as temp:
-            runtime = Path(temp).resolve() / 'Program Files' / 'LLVM' / 'lib' / 'clang' / '20' / 'lib' / 'windows'
-            runtime.mkdir(parents=True)
-            compiler = str(Path(temp) / 'clang.exe')
-            with patch.dict(os.environ, PATH='original'), patch('subprocess.run') as query:
-                query.return_value.stdout = str(runtime) + '\r\n'
-                env = sanitizer_environment(compiler, windows=True)
-                self.assertEqual(query.call_args.args[0], [compiler, '--print-runtime-dir'])
-                self.assertEqual(env['PATH'], str(runtime) + os.pathsep + 'original')
-                self.assertEqual(os.environ['PATH'], 'original')
-                self.assertEqual(env['ASAN_OPTIONS'], 'detect_leaks=0:halt_on_error=1')
-                self.assertEqual(env['UBSAN_OPTIONS'], 'halt_on_error=1')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / 'Program Files' / 'LLVM'
+        compiler = str(root / 'bin' / 'clang.exe')
+        resource = root / 'lib' / 'clang' / '20'
+        triple = 'x86_64-pc-windows-msvc'
+        dll = 'clang_rt.asan_dynamic-x86_64.dll'
+        target = resource / 'lib' / triple
+        shared = resource / 'lib' / 'windows'
+        shared.mkdir(parents=True)
+        replies = {'-dumpmachine': triple, '-print-file-name=' + dll: dll,
+                   '-print-resource-dir': resource, '--print-runtime-dir': target}
+
+        def query(command, **kwargs):
+            self.assertEqual(command[0], compiler)
+            return subprocess.CompletedProcess(command, 0, str(replies[command[1]]) + '\r\n')
+
+        with patch.dict(os.environ, PATH='original'), patch('subprocess.run', side_effect=query):
+            (shared / 'clang_rt.asan_dynamic-aarch64.dll').touch()
+            with self.assertRaisesRegex(RuntimeError, 'Missing clang_rt'):
+                sanitizer_environment(compiler, windows=True)
+            (shared / dll).touch()
+            env = sanitizer_environment(compiler, windows=True)
+            self.assertEqual(env['PATH'], str(shared) + os.pathsep + 'original')
+            self.assertEqual(os.environ['PATH'], 'original')
+            self.assertEqual(env['ASAN_OPTIONS'], 'detect_leaks=0:halt_on_error=1')
+            self.assertEqual(env['UBSAN_OPTIONS'], 'halt_on_error=1')
+            target.mkdir()
+            (target / dll).touch()
+            self.assertEqual(windows_asan_directory(compiler), target)
+            replies['-print-file-name=' + dll] = shared / dll
+            self.assertEqual(windows_asan_directory(compiler), shared)
 
 
 class ScalarCTestCase(unittest.TestCase):
