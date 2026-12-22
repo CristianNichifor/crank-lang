@@ -1,9 +1,15 @@
 // expect: E713
 
-error Error { Failed }
-
+error Error { Short }
 type Writer { out: mut []u8 }
 
-fn bad(out: mut []u8) -> Error!Writer { return Writer { out: out } }
+fn writer(out: mut []u8) -> Error!Writer {
+    if out.len == 0 { fail Error.Short }
+    return Writer { out }
+}
+
+fn invalid(out: mut []u8, other: mut Writer) -> Error!Writer {
+    return Writer { out }
+}
 
 fn main() {}

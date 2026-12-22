@@ -157,6 +157,9 @@ class Origins:
         return self.view_record(ty) and any(f.attrs["type"].name == "slice" and f.attrs["mutable"]
                                             for f in self.ir.records[ty.name].children)
 
+    def returns_mut_view_record(self, ty):
+        return self.mut_view_record(ty.elem if ty.name == "error" else ty)
+
     def writes_through(self, ty):
         """Whether a value of type ty can change what its views borrow."""
         seen, pending = set(), [ty]
@@ -258,7 +261,7 @@ class Origins:
         name, arguments = self.ir.call_parts(value)
         function = self.ir.functions.get(name)
         if function is None or identity in self.rebound_bindings(): return None
-        returned = self.summaries.get(name) if self.mut_view_record(function.attrs["return"]) else None
+        returned = self.summaries.get(name) if self.returns_mut_view_record(function.attrs["return"]) else None
         places = set()
         for index, (argument, parameter) in enumerate(zip(arguments, function.attrs["params"])):
             ty = parameter.attrs["type"]
@@ -433,7 +436,7 @@ class Origins:
             fields = {field.value: field.attrs for field in self.ir.records[value.attrs["resolved"].name].children}
             return {name: self.lending_place(held) for name, held in value.attrs["fields"].items()
                     if fields[name]["type"].name == "slice" and fields[name]["mutable"]}
-        if value.kind == "call" and self.mut_view_record(value.attrs["resolved"]):
+        if value.kind == "call" and self.returns_mut_view_record(value.attrs["resolved"]):
             name, arguments = self.ir.call_parts(value)
             if name in self.summaries:
                 # The call checked these arguments pairwise exclusive. A write through
@@ -939,7 +942,7 @@ class Origins:
         if info['kind'] == 'parameter' and info['mutable'] and info['type'].name == 'slice':
             # Only records with writable view fields may return mutable slice
             # origins. The caller pins the union across all return paths.
-            return self.mut_view_record(self.function.attrs["return"])
+            return self.returns_mut_view_record(self.function.attrs["return"])
         return (info['kind'] == 'parameter' and not info['mutable']
                 and (info['type'].name in {'slice', 'str'} or borrowed_type(info['type']) or root in self.readonly_parameters
                      or info['type'].name in self.ir.records and self.only_views(info['type'])

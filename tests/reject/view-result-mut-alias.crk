@@ -1,0 +1,18 @@
+// expect: E112
+
+error Error { Short }
+type Writer { out: mut []u8 }
+
+fn writer(out: mut []u8) -> Error!Writer {
+    if out.len == 0 { fail Error.Short }
+    return Writer { out }
+}
+
+fn use(out: mut []u8, w: mut Writer) {}
+
+fn invalid(out: mut []u8) -> Error!void {
+    mut w = try writer(mut out)
+    use(mut out, mut w)
+}
+
+fn main() {}

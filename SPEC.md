@@ -1345,10 +1345,14 @@ records (docs/reference/stored-views.md; #122, #129). `Cursor(T)` in a generic b
 ordinary view-carrying record. When its views are read-only it may be a `ref` parameter, a field, an
 enum payload and the value of an error union; it is stored in no array, buffer or view (E713).
 
-A function returning a record with a writable slice field must have at least
-one `mut` parameter and every `mut` parameter must be a slice (E713). Such
-a record cannot be the success value of an error union. Read-only fields
-may still borrow read-only slice parameters. The caller must prove exclusive
+A function returning a record with a writable slice field, directly or as
+the success value of `E!Record`, must have at least one `mut` parameter and
+every `mut` parameter must be a slice (E713). A pending result may be bound
+with `let` and pins all possible lenders. Taking the success value with
+`try` or `catch` preserves these loans and a fallback contributes its own
+possible lenders. The extracted record can be bound with `mut` to write
+through its writable fields. Read-only fields may still borrow read-only
+slice parameters. The caller must prove exclusive
 access for every mutable argument (E112), even one used only for scratch.
 Disjoint subslices of one root can satisfy this check. At construction, each
 writable field must be disjoint from every other view field (E172), taking

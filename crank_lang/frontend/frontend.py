@@ -2628,7 +2628,7 @@ class ViewTypes:
     def holds_view(self, ty):
         return holds_view(ty, self.value_declaration, self.value_fields, self.__dict__.setdefault("_views_held", {}))
     def mut_view_record(self, ty):
-        """A view-carrying record with a mut []T field: it cannot be returned."""
+        """A record with at least one writable slice field."""
         return self.view_record(ty) and any(held.name == "slice" and field.attrs.get("mutable") for field, held in self.value_fields(ty))
     def readonly_view_record(self, ty):
         """A view-carrying record with only read-only views: a ref to it borrows
@@ -2796,9 +2796,10 @@ class Checker(ViewTypes):
         if binding.borrowed_alias or binding.ty.name not in {"slice", "array"}: return None
         return n.value
     def view_result(self, ty):
-        """E![]T or E!Record whose record has only read-only view fields: the
-        success value borrows like the bare view or record (docs/reference/stored-views.md)."""
-        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and (self.readonly_view_record(ty.elem) or self.view_enum(ty.elem))
+        """Fallible views borrow the storage of their success value."""
+        return fallible_view(ty) or isinstance(ty, Ty) and ty.name == "error" and self.view_value(ty.elem)
+    def returns_mut_view_record(self, ty):
+        return self.mut_view_record(ty.elem if isinstance(ty, Ty) and ty.name == "error" else ty)
     def view_sources(self, n):
         """Parameters a view-carrying record value borrows from."""
         if n.kind == "record": return frozenset(n.attrs.get("view_sources", ()))
@@ -2806,7 +2807,7 @@ class Checker(ViewTypes):
             # A returned view-carrying value, or a variant, borrows from its arguments
             # and from what they borrow. A number lends nothing, and a read-only
             # view never comes from a mut argument (origins.returned_parameter).
-            readonly = not self.mut_view_record(n.attrs.get("resolved"))
+            readonly = not self.returns_mut_view_record(n.attrs.get("resolved"))
             def lends(a):
                 # A comptime type argument such as i64 names a type, not storage.
                 if "comptime_type" in a.attrs: return False
@@ -3099,9 +3100,6 @@ class Checker(ViewTypes):
         if ty.name in {"buffer", "slice", "array", "error"} and ty.elem is None:
             self.fail("E102", f"Unknown type {ty.name}", node)
         view_result = allow_fallible_view and self.view_result(ty)
-        if ty.name == "error" and allow_fallible_view and self.mut_view_record(ty.elem):
-            self.fail("E713", f"View-carrying record {ty.elem} has a mut view field and cannot be the value of an error union", node,
-                      "Return the record itself, or give it read-only view fields.")
         if ty.name in {"buffer", "slice", "array", "error"} and not view_result and self.view_value(ty.elem):
             self.fail("E713", f"View-carrying {'enum' if self.view_enum(ty.elem) else 'record'} {ty.elem} cannot be stored or returned", node, "Keep it in a local or pass it as a parameter.")
         if ty.name == "buffer":
@@ -3789,7 +3787,7 @@ class Checker(ViewTypes):
                     else: self.valid_type(self.ret, n, allow_slice=True, allow_fallible_view=True)
                     if self.index_sink is not None and n.kind == "fn":
                         self.index_sink.return_annotation(n.token, n.value, self.nominal_declarations(self.ret))
-                    if self.mut_view_record(self.ret):
+                    if self.returns_mut_view_record(self.ret):
                         # Calls must lend disjoint slices. The origin checker pins only those the result borrows.
                         mutable = [p for p in params if p.attrs["mutable"]]
                         if not mutable or any(p.attrs["type"].name != "slice" for p in mutable):
