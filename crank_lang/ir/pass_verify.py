@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 
-from crank_lang.frontend.frontend import Fault, Node, Token, expression_children
+from crank_lang.frontend.frontend import Fault, Node, Token, Ty, expression_children
 from crank_lang.ir.ir_verify import IRInvariantError
 
 
@@ -57,6 +57,32 @@ def _argument_type(want, got):
     return False
 
 
+def result_payload(ir, stage, name, node, result):
+    """Check each typed error tag even if the use and target agree."""
+    from crank_lang.frontend.error_handlers import TEST_RESULT
+    while isinstance(result, Ty) and result.name == "error":
+        error = result.size
+        if error is not None and result != TEST_RESULT:
+            if (not isinstance(error, Ty) or error != Ty(error.name)
+                    or error.name not in ir.records or not ir.records[error.name].attrs.get("error_enum")):
+                failure(stage, name, node, "call result has an invalid error type")
+        result = result.elem
+    if not isinstance(result, Ty):
+        failure(stage, name, node, "call lacks a concrete result type")
+    return result
+
+
+def _primitive(name):
+    from crank_lang.frontend.builtin_registry import BUILTINS
+    from crank_lang.frontend.c_interop import C_OPERATIONS
+    from crank_lang.frontend.frontend import PTR_OPERATIONS
+    from crank_lang.frontend.simd import OPERATIONS
+    return (name in BUILTINS and name not in {"Buffer", "Id", "Slab", "[]", "closure_in", "context"}
+            or name.startswith("@ptr.") and name[5:] in PTR_OPERATIONS
+            or name.startswith("@simd.") and name[6:] in OPERATIONS
+            or name.startswith("@c.") and name[3:] in C_OPERATIONS)
+
+
 def concrete_calls(ir, stage, source_functions=()):
     if ir.imported:
         from crank_lang.ir.origin_verify import imported_origins
@@ -82,21 +108,28 @@ def concrete_calls(ir, stage, source_functions=()):
                 indirect_verify.reference(ir, stage, name, node)
             if node.kind != "call":
                 continue
+            if (not node.children or node.children[0].kind != "name"
+                    or not isinstance(node.children[0].value, str) or node.children[0].children):
+                failure(stage, name, node, "invalid concrete call head")
             if "indirect" in node.attrs or str(node.attrs.get("callee", "")).startswith("fn value "):
                 if declared is None:
                     declared = indirect_verify.declarations(fn)
                 indirect_verify.indirect(ir, stage, fn, node, declared)
                 continue
             callee, args = ir.call_parts(node)
+            if node.attrs.get("callee") != callee:
+                failure(stage, name, node, "concrete call names a different callee")
             if states is None and args and args[0].kind == "function_ref":
                 from crank_lang.ir.origin_verify import DescriptorDefinitions
                 states = DescriptorDefinitions(fn, ir)
             indirect_verify.receiver(ir, stage, name, node, args, bound_calls.get(id(node)), bindings, states)
-            target = ir.functions.get(callee)
+            target = ir.functions.get(callee) or ir.foreign_functions.get(callee)
             if target is None:
-                if callee in source_functions and callee not in ir.foreign_functions and callee not in ir.imported:
+                if callee in source_functions or not _primitive(callee):
                     failure(stage, name, node, f"unresolved concrete instance of {callee}")
-                continue  # primitives and separately declared foreign or imported calls
+                continue
+            if target.value != callee:
+                failure(stage, name, node, "concrete call target disagrees with its declaration")
             if target.attrs.get("dyn_loan") == "caller":
                 dyn_dispatch_verify.borrowed_binding(ir, stage, fn, node, args, bound_calls.get(id(node)))
             if target.attrs.get("dyn_return"):
@@ -106,9 +139,12 @@ def concrete_calls(ir, stage, source_functions=()):
                 failure(stage, name, node, f"concrete call to {callee} has the wrong arity")
             if node.attrs.get("resolved") != target.attrs["return"]:
                 failure(stage, name, node, f"concrete call to {callee} disagrees with its result type")
+            result_payload(ir, stage, name, node, target.attrs["return"])
             for index, (arg, param) in enumerate(zip(args, params)):
                 mutable = arg.kind == "prefix" and arg.value == "mut"
-                if mutable != bool(param.attrs.get("mutable")):
+                readonly = param.attrs.get("readonly")
+                if (mutable != bool(param.attrs.get("mutable")) or mutable and (readonly or len(arg.children) != 1)
+                        or arg.kind == "prefix" and arg.value == "ref" and param.attrs["type"].name != "ref"):
                     failure(stage, name, arg, f"concrete operand for {callee} has the wrong borrow mode")
                 if mutable:
                     arg = arg.children[0]
@@ -116,6 +152,11 @@ def concrete_calls(ir, stage, source_functions=()):
                 injected = (mutable and want.name == "Allocator" and got is not None
                             and got.name in {"Arena", "Allocator", "NativeAllocator", "SystemAllocator"}
                             and node.attrs.get("allocator_injections", {}).get(index) == got)
+                place = arg.kind in {"name", "member", "index", "enum_borrow", "deref"}
+                if mutable and not (place or arg.kind == "slice" and want.name == "slice" or arg.attrs.get("raw_mutable")):
+                    failure(stage, name, arg, f"mutable operand for {callee} requires storage")
+                if (mutable or readonly and place) and not injected and want.name != "slice" and want != got:
+                    failure(stage, name, arg, f"borrowed operand for {callee} disagrees with storage type")
                 if not injected and not _argument_type(want, got):
                     failure(stage, name, arg, f"concrete operand for {callee} has type {got}, expected {want}")
 
