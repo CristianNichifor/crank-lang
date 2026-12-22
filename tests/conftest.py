@@ -85,10 +85,7 @@ PLATFORM_GAPS = {
             "requires creating file symlinks",
         # not yet traced
         "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
-        "tests/test_fix_permissions.py": WINDOWS_OTHER,
-        "tests/test_host_capabilities.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_permissions.py": WINDOWS_OTHER + "; also the native build, Linux-only os calls",
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # backslash paths
