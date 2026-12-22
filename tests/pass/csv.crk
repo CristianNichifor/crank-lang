@@ -1,0 +1,127 @@
+import "core:csv"
+
+fn main() -> csv.Error!void {
+    mut reader = csv.new()
+    mut scratch = [4]u8 { repeat 0 }
+    let event = try csv.feed(mut reader, 'a', mut scratch[0..])
+    assert(!event.ready)
+    let final = try csv.finish(mut reader)
+    assert(final.ready and final.last and final.size == 1)
+    assert_equal(scratch[0], 'a')
+}
+
+test "unterminated record" { try main() }
+
+fn chunk(reader: mut csv.Reader, part: []u8, scratch: mut []u8, count: mut usize) -> csv.Error!void {
+    for byte in part {
+        let event = try csv.feed(mut reader, byte, mut scratch)
+        if event.ready {
+            let field = scratch[0..event.size]
+            if count == 0 { assert(field == "a,\r\n\"b") }
+            else if count == 1 { assert(field == "") }
+            else if count == 2 { assert(field == " ") }
+            else if count == 3 { assert(field == "") }
+            else if count == 4 { assert(field == "x") }
+            else { assert(false) }
+            assert(event.last == (count == 2 or count == 3))
+            count += 1
+        }
+    }
+}
+
+test "all chunk boundaries including split doubled quotes and split CRLF" {
+    let source = "\"a,\r\n\"\"b\",\"\", \r\n\nx,"
+    for at in 0..source.len + 1 {
+        mut reader = csv.new()
+        mut scratch = [6]u8 { repeat 0 }
+        mut count: usize = 0
+        try chunk(mut reader, view(source)[0..at], mut scratch, mut count)
+        try chunk(mut reader, view(source)[at..source.len], mut scratch, mut count)
+        assert_equal(count, 5)
+        let final = try csv.finish(mut reader)
+        assert(final.ready and final.last and final.size == 0)
+    }
+}
+
+test "no phantom rows for an empty stream or after a newline" {
+    mut reader = csv.new()
+    let empty = try csv.finish(mut reader)
+    assert(!empty.ready)
+    mut next = csv.new()
+    mut scratch = [1]u8 { repeat 0 }
+    let blank = try csv.feed(mut next, 10, mut scratch[0..0])
+    assert(blank.ready and blank.last and blank.size == 0)
+    let done = try csv.finish(mut next)
+    assert(!done.ready)
+    let again = csv.finish(mut next) catch |why| {
+        assert(why == csv.Error.Inactive)
+        return
+    }
+    assert(false)
+}
+
+fn read_all(source: []u8) -> csv.Error!void {
+    mut reader = csv.new()
+    mut scratch = [3]u8 { repeat 0 }
+    for byte in source {
+        let event = try csv.feed(mut reader, byte, mut scratch)
+    }
+    let done = try csv.finish(mut reader)
+}
+
+fn malformed(source: []u8, expected: csv.Error) {
+    read_all(source) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "typed failures distinguish malformed fields and exhausted storage" {
+    malformed("a\"b", csv.Error.UnexpectedQuote)
+    malformed("\"a\" ", csv.Error.AfterQuote)
+    malformed("\"a\"\"", csv.Error.MissingQuote)
+    malformed("\"a", csv.Error.MissingQuote)
+    malformed("a\rb", csv.Error.MissingLF)
+    malformed("a\r", csv.Error.MissingLF)
+    malformed("abcd", csv.Error.FieldTooLong)
+    malformed("\"abc\"\"\"", csv.Error.FieldTooLong)
+}
+
+test "writer uses minimal quoting and an exact fit" {
+    mut output = [16]u8 { repeat 0 }
+    let first = try csv.write_field(mut output[0..2], "a", false)
+    let second = try csv.write_field(mut output[first..3], "", false)
+    let third = try csv.write_field(mut output[first + second..14], "a,\r\n\"b", true)
+    assert_equal(first + second + third, 14)
+    assert(output[0..14] == "a,,\"a,\r\n\"\"b\"\r\n")
+    assert_equal(try csv.write_field(mut output[14..], "", true), 2)
+    assert(output[14..] == "\r\n")
+}
+
+test "writer leaves a short buffer untouched" {
+    mut out = [5]u8 { repeat 65 }
+    for size in 0..out.len + 1 {
+        let n = csv.write_field(mut out[0..size], "\"", true) catch 0
+        assert_equal(n, 0)
+        assert(out[0..] == "AAAAA")
+    }
+}
+
+test "arbitrary bytes round trip without text conversion" {
+    let bytes = [5]u8 { 0, 255, 34, 128, 13 }
+    mut encoded = [10]u8 { repeat 0 }
+    assert_equal(try csv.write_field(mut encoded, view(bytes), true), 10)
+    mut reader = csv.new()
+    mut scratch = [5]u8 { repeat 0 }
+    for i in 0..encoded.len {
+        let event = try csv.feed(mut reader, encoded[i], mut scratch)
+        assert(event.ready == (i == 9))
+        if event.ready {
+            assert(event.last and event.size == bytes.len)
+            assert(scratch[0..] == view(bytes))
+        }
+    }
+    let done = try csv.finish(mut reader)
+    assert(!done.ready)
+}
