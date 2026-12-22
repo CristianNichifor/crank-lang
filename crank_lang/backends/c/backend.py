@@ -3261,8 +3261,8 @@ class CBackend(NativeBoundsFacts):
                 single = single_read(body, self)
         pipe_steps = ()
         if file_group is not None and self.parallel_io:
-            from crank_lang.semantics.task_io import io_operation, native_pipe_steps
-            pipe_steps = native_pipe_steps(io_operation(spawn, self.ir) for spawn in file_group[1:])
+            from crank_lang.semantics.task_io import native_io_operation, native_pipe_steps
+            pipe_steps = native_pipe_steps(native_io_operation(spawn, self.ir) for spawn in file_group[1:])
         group_context = (file_group, [], deadline, pipe_steps) if file_group is not None else None
         for i, n in enumerate(body):
             key = self.scalar_element_store(n)
@@ -3352,8 +3352,8 @@ class CBackend(NativeBoundsFacts):
         invoke = f"f->result = {forwarded};"
         suspending = False
         if file_executor is not None and self.parallel_io:
-            from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, io_operation
-            suspending = io_operation(n, self.ir) in (pipe_steps or NETWORK_GRANT_SUSPENDING)
+            from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, native_io_operation
+            suspending = native_io_operation(n, self.ir) in (pipe_steps or NETWORK_GRANT_SUSPENDING)
         if suspending:
             fields += " uni_grant_pause pause;"
             invoke = ("uni_grant_pause *previous = uni_grant_active; "
@@ -3464,8 +3464,8 @@ class CBackend(NativeBoundsFacts):
         network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
-            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, io_operation
-            operations = [io_operation(spawn, self.ir) for spawn in spawns]
+            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, native_io_operation
+            operations = [native_io_operation(spawn, self.ir) for spawn in spawns]
             resumable = pipe_steps or NETWORK_GRANT_SUSPENDING
             if any(operation in resumable for operation in operations):
                 grant_pauses = [f"&{frame}.pause" if operation in resumable else "0"
@@ -4269,10 +4269,13 @@ class CBackend(NativeBoundsFacts):
                 header += "\n#define UNI_NET_SUSPEND 1\n"
             grant_header = ("c_worker_grants.h" if getattr(self, "worker_network", False) == "slots"
                             else "c_network_grants.h")
-            header += "\n" + self.runtime_text(grant_header)
+            if getattr(self, "wasi_socket", False) != "grants":
+                header += "\n" + self.runtime_text(grant_header)
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
+                if self.wasi_socket == "grants":
+                    header += "\n" + self.runtime_text("c_wasi_grants.h")
             else:
                 network = self.runtime_text("c_network_runtime.h")
                 header += "\n" + network.replace('#include "c_network_windows.h"', self.runtime_text("c_network_windows.h"))
@@ -4857,7 +4860,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                 raise ValueError(f"E214 {flag} cannot share the WASI filesystem descriptor table")
             raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
         if not wasi_socket and getattr(emitter, "uses_network", False):
-            raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests or --wasi-batch")
+            raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests, --wasi-batch or --wasi-grants")
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
         if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source
@@ -5593,8 +5596,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      hardening=None):
     if emitter.component:
         # Before any compiler runs: E217 for an export that WIT cannot state.
-        from crank_lang.frontend.export_surface import world_wit
-        wit = world_wit(emitter.world)
+        world = emitter.world
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
@@ -5628,7 +5630,6 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         (output / "module_ctypes.py").write_text(python_module(emitter))
         artifacts.insert(3, output / "module_ctypes.py")
     if emitter.component:
-        (output / "module.wit").write_text(wit)
         artifacts.append(output / "module.wit")
     if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
@@ -5700,9 +5701,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
         if emitter.component:
-            from crank_lang.backends.shared.wasm_component import encode_component
+            from crank_lang.backends.shared.wasm_clock_component import build_component
             artifacts.append(output / "module.component.wasm")
-            artifacts[-1].write_bytes(encode_component(dest.read_bytes(), emitter.world.exports))
+            wrapped, wit = build_component(dest.read_bytes(), world)
+            artifacts[-1].write_bytes(wrapped)
+            (output / "module.wit").write_text(wit)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()
         if emitter.profile == "freestanding":

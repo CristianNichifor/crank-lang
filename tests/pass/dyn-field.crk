@@ -1,0 +1,25 @@
+trait Read { fn get(self: ref Self) -> i32 }
+type Counter { value: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+type Slot { item: ref dyn Read, tag: i32 }
+
+fn make(x: ref Counter) -> Slot {
+    return Slot { item: dyn(Read, ref x), tag: 1 }
+}
+
+fn read(s: ref dyn Read) -> i32 { return Read.get(s) }
+
+fn run() -> i32 {
+    mut first = Counter { value: 4 }
+    let slot = make(ref first)
+    let local = Slot { tag: 2, item: dyn(Read, ref first) }
+    let sum = Read.get(slot.item) + read(local.item) + slot.tag
+    first.value += 1
+    return sum + first.value
+}
+
+fn main() { print(run()) }
+
+test "shared trait field borrows through its last read" {
+    assert_equal(run(), 14)
+}

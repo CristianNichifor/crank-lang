@@ -2,8 +2,7 @@
 
 This reference host runs trusted Crank modules with Python Wasmtime 51.
 Use the bindings pinned in [the CI requirements](../../scripts/ci_requirements.txt).
-Both Wasm backends support a preconnected stream or one connection
-requested by the guest. Choose one mode at build time and give the
+Both Wasm backends support preconnected streams and guest requests. Choose one mode at build time and give the
 host a matching grant when running the command.
 
 ## Preconnected stream
@@ -82,6 +81,23 @@ grant. The guest closes each connection with `net.disconnect` before
 requesting another. One `--timeout` budget bounds all socket operations
 in the batch. A failed operation closes the batch immediately. Guest
 exit also releases any remaining sockets.
+
+## Independent preconnected sockets
+
+Build with `--wasi --wasi-grants` to use `net.take_grants`. A POSIX
+supervisor passes two to eight distinct blocking TCP sockets with
+`pass_fds`. Specify the first as `--connected-fd N --peer ADDRESS:PORT`
+and each additional one as `--grant-fd FD,ADDRESS:PORT`. Every peer must
+match before the guest starts. Close the supervisor's copies on handoff
+if the guest needs to signal EOF by closing a slot.
+
+The Python embedder can call `run(module, grants=[first, second])` with
+exclusive use of approved blocking TCP sockets. It retains its originals.
+The guest sees nonblocking slots in argument order and can poll all of
+them at once with `net.wait_grants`. This is a single-threaded adapter.
+A direct call waiting for one connection occupies the guest until it
+returns. Use readiness masks for multiple peers and supply deadlines for
+[resumable transfers](../../tests/fixtures/wasi-grants-resume.crk).
 
 ## Host limits
 

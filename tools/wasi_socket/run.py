@@ -1,5 +1,6 @@
 """Run a trusted Crank WASI command with explicitly granted TCP peers."""
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import sys
@@ -13,6 +14,8 @@ def main(argv=None):
     parser.add_argument("--peer", required=True, help="numeric ADDRESS:PORT or [IPv6]:PORT")
     parser.add_argument("--also-peer", action="append", default=[], metavar="PEER",
                         help="grant the next peer for a --wasi-batch command (up to seven)")
+    parser.add_argument("--grant-fd", action="append", default=[], metavar="FD,PEER",
+                        help="additional connected TCP socket for --wasi-grants (up to seven)")
     parser.add_argument("--timeout", type=float, default=10, help="socket setup or batch deadline in seconds (default 10)")
     transport = parser.add_mutually_exclusive_group(required=True)
     transport.add_argument("--connect", action="store_true", help="connect to the exact peer before starting")
@@ -26,6 +29,8 @@ def main(argv=None):
         parser.error("expected a WASI command module")
     try:
         request = args.guest_dial or args.guest_listen is not None
+        if args.grant_fd and (args.connected_fd is None or len(args.grant_fd) > 7):
+            parser.error("--grant-fd requires --connected-fd and up to seven additional sockets")
         if args.also_peer:
             if not request:
                 parser.error("--also-peer requires --guest-dial or --guest-listen")
@@ -37,7 +42,7 @@ def main(argv=None):
         else:
             endpoint(args.peer)
             fd = args.connected_fd
-            if os.name != "posix" or fd < 3 or not os.get_blocking(fd):
+            if os.name != "posix" or not 3 <= fd <= 2147483647 or not os.get_blocking(fd):
                 parser.error("--connected-fd requires a blocking POSIX socket descriptor >= 3")
             grant = granted_stream(fd, args.peer, None, timeout=args.timeout)
         import wasmtime
@@ -51,6 +56,18 @@ def main(argv=None):
             return run(args.module, batch=grant, timeout=args.timeout)
         if request:
             return run(args.module, peer=grant.peer, local=grant.local or None, timeout=args.timeout)
+        if args.grant_fd:
+            with ExitStack() as stack:
+                streams = [stack.enter_context(grant)]
+                seen = {args.connected_fd}
+                for item in args.grant_fd:
+                    raw, peer = item.split(",", 1)
+                    fd = int(raw)
+                    if fd in seen or not 3 <= fd <= 2147483647 or not os.get_blocking(fd):
+                        raise ValueError("expected distinct blocking socket descriptors >= 3")
+                    seen.add(fd)
+                    streams.append(stack.enter_context(granted_stream(fd, peer, None, args.timeout)))
+                return run(args.module, grants=streams, _consume_grants=True)
         with grant as stream:
             # Only change the mode of a connection created by this process.
             if args.connect:

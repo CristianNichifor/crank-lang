@@ -615,10 +615,11 @@ def _wit_type(ty):
     return _wit_label(ty.name)
 
 
-def world_wit(world):
+def world_wit(world, *, imports=()):
     """module.wit: the world as text."""
     from crank_lang.backends.shared.wasm_component import Record
     lines = [f"package crank:{world.package};", "", f"world {world.package} {{"]
+    lines.extend(f"  import {interface};" for interface in imports)
     for ty in world.types:
         if isinstance(ty, Record):
             lines += [f"  record {_wit_label(ty.name)} {{", *(f"    {_wit_label(label)}: {_wit_type(field)}," for label, field in ty.fields), "  }", ""]

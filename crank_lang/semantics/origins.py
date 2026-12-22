@@ -686,7 +686,7 @@ class Origins:
                 found = self.expression(value, borrowed | roots, exclusive)
                 mutable = fields[name]["type"].name == "slice" and fields[name]["mutable"]
                 if mutable: self.require_writable_redirect(value)
-                if fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
+                if fields[name].get("dyn_trait") or fields[name]["type"].name == "slice" or self.view_value(fields[name]["type"]):
                     others = {**written, **viewed} if mutable else written
                     self.check_fields(found, set().union(*(held for other, held in others.items() if (name, other) not in apart)), value)
                     roots |= found

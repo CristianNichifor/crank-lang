@@ -181,6 +181,11 @@ required scoped-team tests exactly once. Both Linux architectures must also
 pass the four WASI TCP batch tests. Platform corpus logs must show
 the ordered-results example on each assigned backend.
 
+For a grouped inventory, run
+`python3 scripts/review_release_exclusions.py evidence.json reports`.
+See [the #277 review](../status/exclusions-277.md) for a worked example
+with missing jobs and separate evidence for Windows directory tests.
+
 The first run fails if any test exclusions need review. Inspect `.issues`
 and save `jq '.skip_review' evidence.json > reviewed.json`. Check each test,
 subtest or fixture against its platform requirements. A missing required

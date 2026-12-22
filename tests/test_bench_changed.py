@@ -70,7 +70,7 @@ class MainWorkloadTests(unittest.TestCase):
         for path in ('sync-channel-tasks', 'sync-channel-records', 'sync-channel-blocks', 'sync-channel-multi',
                      'sync-channel-shared', 'sync-channel-shared-records', 'sync-channel-shared-blocks',
                      'sync-channel-multi-records', 'sync-channel-multi-blocks',
-                     'dyn-mutable', 'dyn-fallible', 'dyn-record-result', 'dyn-nested-record', 'dyn-nested-result',
+                     'dyn-field', 'dyn-return', 'dyn-mutable', 'dyn-fallible', 'dyn-record-result', 'dyn-nested-record', 'dyn-nested-result',
                      'owning-box', 'arena-transfer', 'error-trace', 'generic-data-bounds',
                      'traits-derived-generic-equal', 'traits-derived-generic-enum', 'support/derived_generic_enum',
                      'traits-derived-describe', 'traits-derived-generic-order', 'support/derived_generic_order'):

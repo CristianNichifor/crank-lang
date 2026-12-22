@@ -400,6 +400,8 @@ MAIN_WORKLOADS = (
     ('channel-shared-records', 'tests/pass/sync-channel-shared-records.crk', b'', b'42\n'),
     ('channel-shared-blocks', 'tests/pass/sync-channel-shared-blocks.crk', b'', b'42\n'),
     ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),
+    ('dyn-field', 'tests/pass/dyn-field.crk', b'', b'14\n'),
+    ('dyn-return', 'tests/pass/dyn-return.crk', b'', b'15\n'),
     ('dyn-mutable', 'tests/pass/dyn-mutable.crk', b'', b'42\n'),
     ('dyn-record-result', 'tests/pass/dyn-record-result.crk', b'', b'345\n5\n-2\n-3\n5 0\n'),
     ('dyn-nested-record', 'tests/pass/dyn-nested-record.crk', b'', b'73\n-1\n37 0\n'),

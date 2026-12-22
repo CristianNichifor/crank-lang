@@ -26,7 +26,7 @@ def report(ir, *, experimental_file_pairs=False, explain_file_pairs=False, deadl
     return sorted(found, key=lambda entry: (entry["line"], entry["function"]))
 
 
-def _file_condition(flag, rights, windows_files):
+def _file_condition(flag, rights, windows_files, *, require_worker=True):
     hosts = "Linux, macOS or Windows"
     identity = "device and inode"
     win_identity = "volume serial and 128-bit file ID on exclusive stable synchronous local binary files"
@@ -35,26 +35,32 @@ def _file_condition(flag, rights, windows_files):
     else:
         identity += " or, on Windows, " + win_identity
     return (f"{flag}, hosted {hosts} with at least two threads, enabled executor, no memory limit, "
-            f"{rights}, distinct regular held files verified by {identity}, available worker")
+            f"{rights}, distinct regular held files verified by {identity}" + (", available worker" if require_worker else ""))
 
 
 def _io_candidates(body, ir, windows_files):
     """Describe full groups using the same checked spawns as native lowering."""
-    from crank_lang.semantics.task_io import io_operation, native_io_groups
+    from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, native_io_operation, native_io_groups, native_pipe_steps
     candidates = {}
     for group in native_io_groups(body, ir, windows_files=windows_files).values():
         spawns = group[1:]
-        operations = [io_operation(node, ir) for node in spawns]
-        condition = _file_condition("--parallel-io", "required rights on each handle", windows_files)
+        operations = [native_io_operation(node, ir) for node in spawns]
+        parks = bool(native_pipe_steps(operations) or NETWORK_GRANT_SUSPENDING.intersection(operations))
+        condition = _file_condition("--parallel-io", "required rights on each handle", windows_files,
+                                    require_worker=not parks)
         transfers = sum(op.startswith("net.") for op in operations)
         if transfers:
             if all(op.startswith("net.") or op == "compute" for op in operations):
                 hosts = "Windows" if windows_files else "Linux, macOS or Windows"
                 condition = (f"--parallel-io, hosted {hosts} with at least two threads, "
-                             "enabled executor, no memory limit, available worker")
-            condition += ", first stream transfer on the caller"
-            if transfers > 1:
-                condition += ", additional transfers use available task threads"
+                             "enabled executor, no memory limit")
+                if not parks: condition += ", available worker"
+            if parks:
+                condition += ", pending transfers release their execution slot"
+            else:
+                condition += ", first stream transfer on the caller"
+                if transfers > 1:
+                    condition += ", additional transfers use available task threads"
         if any(op in ("write", "sync") for op in operations):
             condition += ", exclusive files, independent storage budgets, unobservable inter-file order"
         for spawn, op in zip(spawns, operations):

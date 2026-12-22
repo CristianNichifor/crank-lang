@@ -1,4 +1,4 @@
-"""An isolated WASI 0.2 resource proof; production components still reject imports."""
+"""An isolated WASI 0.2 resource proof; the generic component encoder still rejects imports."""
 import importlib.util
 import os
 import sys

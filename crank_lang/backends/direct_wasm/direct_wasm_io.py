@@ -143,7 +143,8 @@ def install_io_imports(backend):
                 needed.add(ordinary)
             else:
                 needed.update(("write_bytes", "write_error"))
-        elif name in HOST_NETWORK_GRANT_INTRINSICS and getattr(backend, "worker_network", False) == "slots":
+        elif name in HOST_NETWORK_GRANT_INTRINSICS and (getattr(backend, "worker_network", False) == "slots"
+                                                      or getattr(backend, "wasi_socket", False) == "grants"):
             needed.add(name[5:])
         elif name in FILE_IMPORTS:
             needed.add(FILE_IMPORTS[name])
@@ -649,7 +650,7 @@ def emit_io(emitter, node, into=None):
     if name in CANCEL_IMPORTS:
         return emit_cancel(emitter, name, args)
     if name in HOST_NETWORK_GRANT_INTRINSICS:
-        if getattr(backend, "worker_network", False) != "slots":
+        if getattr(backend, "worker_network", False) != "slots" and getattr(backend, "wasi_socket", False) != "grants":
             return const(-1, "i32")
         request = call(backend.io_imports[name[5:]])
         if name in {"host_net_grant_read", "host_net_grant_write"}:

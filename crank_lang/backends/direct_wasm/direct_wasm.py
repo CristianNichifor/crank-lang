@@ -1966,8 +1966,7 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     emitter.can_recompile = can_recompile
     if component:
         # Before the module is emitted: E217 for an export that WIT cannot state.
-        from crank_lang.frontend.export_surface import world_wit
-        wit = world_wit(emitter.world)
+        world = emitter.world
     from crank_lang.tooling.compiler_profile import phase
     with phase("Direct Wasm emission"):
         binary, manifest = emitter.generate()
@@ -2010,9 +2009,10 @@ def _build(checker, output, *, profile, wasm_memory_pages, fuse_try_push, _owned
     if uses_simd:
         artifacts.append(features)
     if component:
-        from crank_lang.backends.shared.wasm_component import encode_component
+        from crank_lang.backends.shared.wasm_clock_component import build_component
         artifacts.append(output / "module.component.wasm")
-        artifacts[-1].write_bytes(encode_component(binary, emitter.world.exports))
+        wrapped, wit = build_component(binary, world)
+        artifacts[-1].write_bytes(wrapped)
     if no_trap:
         artifacts.append(no_trap_wasm_evidence(output, binary))
     else:

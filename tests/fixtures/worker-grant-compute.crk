@@ -1,0 +1,52 @@
+import "base:atomic"
+import "core:host"
+import "core:net"
+
+fn checksum(runs: ref atomic.AtomicCell(u32), n: u32) -> u32 {
+    let previous = atomic.wrapping_add(ref runs, 1, atomic.MemoryOrder.relaxed)
+    mut sum = previous
+    for i in 0..n { sum += i }
+    return sum
+}
+
+fn transfer(executor: task.Executor, clock: time.Clock, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection) -> net.TransferError!bool {
+    let runs = atomic.cell(u32, 0)
+    let signal = net.cancel_signal()
+    let deadline = time.now(clock) + time.from_seconds(6)
+    mut a = [2]u8 { repeat 255 }
+    mut b = [8]u8 { repeat 255 }
+    mut count: usize = 0
+    mut eof: usize = 1
+    mut sum: u32 = 0
+    mut sent: usize = 0
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let one = try spawn group, net.read_exact_grant_suspending(mut first, mut a, mut count, ref signal, clock, deadline)
+        let calc = try spawn group, checksum(ref runs, 8)
+        let marker = try spawn group, net.write_grant_suspending(mut ready, view("!"), ref signal, clock, deadline)
+        let two = try spawn group, net.read_grant_suspending(mut second, mut b, ref signal, clock, deadline)
+        sum = try task.join(move calc)
+        try task.join(move one)
+        eof = try task.join(move two)
+        sent = try task.join(move marker)
+    }
+    if sum != 28 or atomic.load(ref runs, atomic.MemoryOrder.relaxed) != 1 { return false }
+    if count != 2 or eof != 0 or sent != 1 { return false }
+    if a[0] != 'a' or a[1] != 'b' or b[0] != 255 { return false }
+    return true
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 1
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 2
+    defer net.discard_grant(move second)
+    mut ready = net.claim_grant(mut grants, 2) catch return 3
+    defer net.discard_grant(move ready)
+
+    let ok = transfer(executor, clock, mut first, mut second, mut ready) catch return 4
+    if !ok { return 5 }
+    return 0
+}

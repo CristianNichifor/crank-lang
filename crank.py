@@ -670,6 +670,8 @@ def run_command(folders):
                          help="With --wasi, request one TCP dial or accept on descriptor 4")
     network.add_argument("--wasi-batch", dest="wasi_socket", action="store_const", const="batch", default=False,
                          help="With --wasi, request an ordered TCP batch on descriptor 5")
+    network.add_argument("--wasi-grants", dest="wasi_socket", action="store_const", const="grants", default=False,
+                         help="With --wasi, claim independent TCP streams on descriptors 6 through 13")
     network.add_argument("--wasi-socket", action="store_true",
                    help="With --wasi, let core:net claim a preconnected stream on descriptor 3")
     s.add_argument("--component", action="store_true",

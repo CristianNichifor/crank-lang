@@ -87,10 +87,16 @@ class _Socket:
         memory.write(caller, struct.pack('<Q', CLOCKS[clock]()), out)
         return 0
 
+    max_subscriptions = 2
+    probe_on_timeout = False
+
+    def poll_stream(self, fd):
+        return self.stream if self.valid(fd) and self.socket_active() else None
+
     def poll(self, caller, inputs, outputs, count, result):
         # The guest uses a clock alone for sleep or a clock and its granted
         # socket for a timed transfer. Sizes are bounds-checked before waiting.
-        if not 1 <= count <= 2:
+        if not 1 <= count <= self.max_subscriptions:
             return INVAL
         memory = caller.get('memory')
         inputs = _region(memory, caller, inputs, count * 48)
@@ -110,27 +116,31 @@ class _Socket:
                 clocks.append((user, now, deadline if flags else now() + deadline))
             elif kind in (1, 2):
                 fd, = struct.unpack_from('<I', sub, 16)
-                if not self.valid(fd) or not self.socket_active():
+                stream = self.poll_stream(fd)
+                if stream is None:
                     events.append((user, BADF, kind))
                 else:
-                    sockets.append((user, kind))
+                    sockets.append((user, kind, stream))
             else:
                 return INVAL
         try:
             while not events:
                 remaining = [deadline - now() for _, now, deadline in clocks]
-                if remaining and min(remaining) <= 0:
+                if remaining and min(remaining) <= 0 and not self.probe_on_timeout:
                     events.extend((user, 0, 0) for user, now, deadline in clocks if now() >= deadline)
                     continue
-                delay = min(3600, min(remaining) / 1e9) if remaining else None
+                delay = max(0, min(3600, min(remaining) / 1e9)) if remaining else None
                 if sockets:
-                    readers = [self.stream] if any(kind == 1 for _, kind in sockets) else []
-                    writers = [self.stream] if any(kind == 2 for _, kind in sockets) else []
+                    readers = [stream for _, kind, stream in sockets if kind == 1]
+                    writers = [stream for _, kind, stream in sockets if kind == 2]
                     read, write, _ = select.select(readers, writers, [], delay)
-                    events.extend((user, 0, kind) for user, kind in sockets if (read if kind == 1 else write))
-                else:
+                    events.extend((user, 0, kind) for user, kind, stream in sockets
+                                  if stream in (read if kind == 1 else write))
+                elif delay:
                     time.sleep(delay)
-        except OSError:
+                if not events:
+                    events.extend((user, 0, 0) for user, now, deadline in clocks if now() >= deadline)
+        except (OSError, ValueError):
             return IO
         for index, event in enumerate(events):
             memory.write(caller, struct.pack('<QHB21x', *event), outputs + index * 32)
@@ -401,14 +411,46 @@ class _Batch(_Socket):
         return data
 
 
+class _Slots(_Socket):
+    """Single-threaded Preview 1 instance with fixed nonblocking descriptors."""
+    max_subscriptions = 17
+    probe_on_timeout = True
+    nonblocking = True
+    rights = FD_READ | FD_WRITE | (1 << 27)
+
+    def __init__(self, streams):
+        self.table = dict(enumerate(streams, 6))
+
+    def valid(self, fd):
+        self.stream = self.table.get(fd)
+        return self.stream is not None and self.stream.fileno() >= 0
+
+    def set_flags(self, caller, fd, flags):
+        if not self.valid(fd):
+            return BADF
+        return 0 if flags == NONBLOCK else INVAL
+
+
+def _duplicate(stack, stream):
+    if (stream.family not in (socket.AF_INET, socket.AF_INET6)
+            or stream.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
+            or stream.gettimeout() is not None
+            or (os.name == 'posix' and not os.get_blocking(stream.fileno()))):
+        raise ValueError('expected a blocking TCP socket')
+    stream.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+    stream.getpeername()
+    return stack.enter_context(stream.dup())
+
+
 def run(module: Path, stream: socket.socket | None = None, *, peer: bytes | None = None,
-        local: bytes | None = None, batch=None, timeout: float = 15) -> int:
+        local: bytes | None = None, batch=None, grants=None, timeout: float = 15,
+        _consume_grants=False) -> int:
     """Run _start with inherited stdio. The caller retains its socket."""
     import wasmtime
 
     if local is not None and peer is None:
         raise ValueError('a listener requires an exact peer grant')
-    if sum(grant is not None for grant in (stream, peer, batch)) > 1:
+    if sum(grant is not None for grant in (stream, peer, batch, grants)) > 1:
         raise ValueError('expected at most one socket, request or batch grant')
     with ExitStack() as stack:
         engine = stack.enter_context(wasmtime.Engine())
@@ -421,15 +463,21 @@ def run(module: Path, stream: socket.socket | None = None, *, peer: bytes | None
         linker = stack.enter_context(wasmtime.Linker(engine))
         linker.define_wasi()
         if stream is not None:
-            if (stream.family not in (socket.AF_INET, socket.AF_INET6)
-                    or stream.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_STREAM
-                    or stream.gettimeout() is not None
-                    or (os.name == 'posix' and not os.get_blocking(stream.fileno()))):
-                raise ValueError('expected a blocking TCP socket')
-            stream.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
-            stream.getpeername()
-            duplicate = stack.enter_context(stream.dup())
-            _Socket(duplicate).install(store, linker)
+            _Socket(_duplicate(stack, stream)).install(store, linker)
+        elif grants is not None:
+            from tools.connected_stream.run import register_grant
+            if not 2 <= len(grants) <= 8:
+                raise ValueError('expected two to eight connected grants')
+            streams = [_duplicate(stack, sock) for sock in grants]
+            identities = set()
+            for sock in streams:
+                register_grant(sock, identities)
+            if _consume_grants:
+                # The CLI owns its inherited copies. Closing a guest slot must
+                # release that TCP connection even while other slots remain live.
+                for sock in grants:
+                    sock.close()
+            _Slots(streams).install(store, linker)
         elif peer is not None:
             resources = stack.enter_context(ExitStack())
             _Request(resources, peer, local, timeout).install(store, linker)
