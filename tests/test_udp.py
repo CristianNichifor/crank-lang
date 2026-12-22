@@ -22,20 +22,32 @@ def run_guest(path, peer, backend):
                           capture_output=True, timeout=60)
 
 
-def bound(stack):
-    sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-    sock.bind(('127.0.0.1', 0))
+def bound(stack, family=socket.AF_INET):
+    sock = stack.enter_context(socket.socket(family, socket.SOCK_DGRAM))
+    sock.bind(('::1' if family == socket.AF_INET6 else '127.0.0.1', 0))
     sock.settimeout(30)
     return sock
 
 
 class DatagramTests(unittest.TestCase):
     def test_guest(self):
+        self.exchange(socket.AF_INET, '127.0.0.1')
+
+    @unittest.skipUnless(socket.has_ipv6, 'IPv6 unavailable')
+    def test_ipv6_guest(self):
+        with ExitStack() as stack:
+            try:
+                bound(stack, socket.AF_INET6)
+            except OSError as exc:
+                self.skipTest(f'IPv6 loopback unavailable: {exc}')
+        self.exchange(socket.AF_INET6, '[::1]')
+
+    def exchange(self, family, host):
         for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
-            with self.subTest(backend=backend), ExitStack() as stack:
-                peer = bound(stack)
-                other = bound(stack)
-                address = f'127.0.0.1:{peer.getsockname()[1]}'
+            with self.subTest(backend=backend, host=host), ExitStack() as stack:
+                peer = bound(stack, family)
+                other = bound(stack, family)
+                address = f'{host}:{peer.getsockname()[1]}'
                 path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / 'main.crk'
                 path.write_text(GUEST.read_text().replace('127.0.0.1:8080', address))
                 pool = stack.enter_context(ThreadPoolExecutor(1))

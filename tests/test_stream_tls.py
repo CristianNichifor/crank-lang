@@ -58,16 +58,16 @@ class TLSLoopback(unittest.TestCase):
         cls.context.load_cert_chain(cls.cert, cls.cert.with_suffix('.key'))
 
     @contextmanager
-    def launch(self, *, ca=None, name='echo.test', timeout=10, named=False):
+    def launch(self, *, ca=None, name='echo.test', timeout=10, named=False, backend="interpreter"):
         with ExitStack() as stack:
             server, peer = bound(stack)
             server.listen(1)
-            server.settimeout(15)
+            server.settimeout(30)
             target = ['--connect', peer]
             if named:
                 target = ['--connect-name', 'ECHO.test:' + peer.split(':')[1], '--name-record', 'echo.test=' + peer]
             argv = [sys.executable, run.ROOT / 'crank-stream', run.ROOT / 'tests/fixtures/stream-net-exact.crk',
-                    '--backend', 'interpreter', '--network', *target, '--peer', peer,
+                    '--backend', backend, '--network', *target, '--peer', peer,
                     '--tls-ca', ca or self.cert, '--tls-server-name', name, '--timeout', str(timeout)]
             with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
@@ -79,8 +79,9 @@ class TLSLoopback(unittest.TestCase):
                         child.kill()
 
     def test_typed_binary_exchange_and_clean_shutdown(self):
-        for named in (False, True):
-            with self.subTest(named=named), self.launch(named=named) as (raw, child):
+        cases = [('interpreter', True)] + [(b, False) for b in ('interpreter', 'native', 'wasm', 'direct-wasm')]
+        for backend, named in cases:
+            with self.subTest(backend=backend, named=named), self.launch(named=named, backend=backend) as (raw, child):
                 with self.context.wrap_socket(raw, server_side=True) as peer:
                     peer.sendall(b'\x00')
                     peer.sendall(b'\xff\r\n')
