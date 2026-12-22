@@ -30,3 +30,24 @@ def work_owner(record, records):
     jobs = records.get(fields['jobs'].name)
     return (team is not None and source_name(team.value) == 'Team' and work_owner(team, records)
             and jobs is not None and work_batch(jobs, records))
+
+
+def check_io_workers(graph, functions):
+    """Bound each user worker to its own host family, including transitive calls."""
+    from crank_lang.semantics.function_effects import check_worker_host_effects, compute_function_effects
+    from crank_lang.semantics.host_uses import NAMES, UNKNOWN
+
+    if not functions:
+        return set()
+    forbidden = set(NAMES) | {UNKNOWN}
+    for family, roots in functions.items():
+        check_worker_host_effects(graph, roots, forbidden - {family, "clock"},
+                                  f"{family} worker reaches unrelated host operation")
+    roots = set().union(*functions.values())
+    summaries = compute_function_effects(graph.ir, roots=roots)
+    for name in sorted(roots):
+        for flag in ("may_unknown", "may_foreign", "may_allocate", "may_allocator_mutation", "may_release"):
+            if summaries[name][flag]:
+                origin = summaries[name]["origins"][flag]
+                raise ValueError(f"I/O worker {name} forbids {flag.removeprefix('may_')}: {origin['operation']}")
+    return graph.reachable(roots)
