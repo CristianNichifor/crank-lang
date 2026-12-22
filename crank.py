@@ -757,9 +757,15 @@ def run_command(folders):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
-    s = sub.add_parser("add", help="Pin a local or Git collection in this project", formatter_class=DeferredColorHelpFormatter)
+    s = sub.add_parser("publish", help="Publish a source package to a local registry", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("--registry", required=True, metavar="DIR")
+    s.add_argument("--version", required=True, metavar="X.Y.Z")
+    s.add_argument("--license", required=True, metavar="ID")
+    s = sub.add_parser("add", help="Pin a local, Git or registry collection in this project", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("name", metavar="NAME")
     source = s.add_mutually_exclusive_group(required=True)
+    source.add_argument("--registry", metavar="DIR", help="Local package registry")
+    s.add_argument("--version", metavar="RANGE", help="Version requirement for --registry")
     source.add_argument("--git", metavar="URL", help="Fetch a pinned HTTPS repository or read a local Git directory")
     s.add_argument("--rev", metavar="COMMIT", help="Full 40-hex commit ID for --git")
     source.add_argument("--path", metavar="DIR", help="Local directory relative to the current directory")
@@ -1010,14 +1016,22 @@ def run_command(folders):
                 args.line_table = True
             if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
                 raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
-        if args.command == "add":
+        if args.command in ("add", "publish"):
             from crank_lang.tooling.add_collection import add_command
             try:
+                if args.command == "publish":
+                    from crank_lang.tooling.registry import publish
+                    return publish(args.registry, args.version, args.license)
+                if args.version is not None and args.registry is None:
+                    raise ValueError("--version requires --registry")
                 if args.git is not None:
                     from crank_lang.tooling.git_collection import add_git
                     return add_git(args.name, args.git, args.rev, update=args.update)
                 if args.rev is not None:
                     raise ValueError("--rev requires --git")
+                if args.registry is not None:
+                    from crank_lang.tooling.registry import add_registry
+                    return add_registry(args.name, args.registry, args.version, update=args.update)
                 return add_command(args.name, args.path, update=args.update)
             except Fault as error:
                 return refused(f"error[{error.diagnostic.code}]: {error}")
