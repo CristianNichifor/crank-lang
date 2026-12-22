@@ -1,0 +1,31 @@
+trait Read { fn get(self: ref Self) -> i32 }
+type Counter { value: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+type Slot { item: ref dyn Read }
+
+fn check(v: ref dyn Read, expected: i32) {
+    let copy: ref dyn Read = v
+    assert_equal(Read.get(copy), expected)
+}
+
+fn run() -> i32 {
+    mut first = Counter { value: 17 }
+    let slot = Slot { item: dyn(Read, ref first) }
+    let a: ref dyn Read = slot.item
+    let b: ref dyn Read = a
+    let sum = Read.get(a) + Read.get(b)
+    first.value += 1
+    return sum + first.value
+}
+
+fn main() { print(run()) }
+
+test "shared trait copies follow the original lender" {
+    assert_equal(run(), 52)
+    let other = Counter { value: 8 }
+    let slot = Slot { item: dyn(Read, ref other) }
+    let item: ref dyn Read = slot.item
+    let copy: ref dyn Read = item
+    defer check(copy, 8)
+    check(item, 8)
+}

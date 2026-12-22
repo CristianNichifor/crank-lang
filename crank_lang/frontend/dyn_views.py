@@ -99,6 +99,14 @@ def local(checker, binding):
         checker.dyn_layouts = _Layouts(checker)
     _declare_view(checker, binding)
     init = binding.children[0]
+    if not binding.attrs.get("dyn_mut") and init.kind in {"name", "member"}:
+        # Each immutable descriptor carries the same caller storage. The
+        # origins pass keeps it borrowed through the last use of every copy.
+        source = checker.lookup(init.value, init).ty if init.kind == "name" else _field_type(checker, init)
+        if source != binding.attrs["type"]:
+            checker.fail("E171", "Copy only a matching shared trait view or a named record's shared field", init)
+        init.attrs["dyn_argument"] = True
+        return
     if init.kind != "call":
         mode = "mut" if binding.attrs.get("dyn_mut") else "ref"
         checker.fail("E171", f"Initialize a local trait view directly with dyn(Trait, {mode} value)", init)

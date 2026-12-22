@@ -61,13 +61,15 @@ def concrete_calls(ir, stage, source_functions=()):
     if ir.imported:
         from crank_lang.ir.origin_verify import imported_origins
         imported_origins(ir, stage)
-    from crank_lang.ir import dyn_return_verify, indirect_verify
+    from crank_lang.ir import dyn_rebind_verify, dyn_return_verify, indirect_verify
 
     for name, fn in ir.functions.items():
         declared = states = None
         bound_calls, bindings = {}, {}
         for node in nodes(fn.children):
             if node.kind == "bind" and node.children:
+                if node.attrs.get("dyn_trait") and not node.attrs.get("dyn_mut"):
+                    dyn_rebind_verify.rebound(ir, stage, name, node)
                 identity = node.attrs.get("binding")
                 if identity is not None:
                     bindings[identity] = node
