@@ -1,0 +1,29 @@
+import "core:fs"
+import "core:host" as core_host
+
+error Error { include task.Error, include fs.Error }
+
+fn at(file: mut core_host.FileAccess, dest: mut []u8) -> fs.Error!void {
+    try fs.read_at(mut file, mut dest, 1)
+}
+
+fn fetch(file: mut core_host.FileAccess, dest: mut []u8) -> fs.Error!void {
+    let count = try fs.read(mut file, mut dest)
+    if count > 0 { try at(mut file, mut dest) }
+}
+
+fn read_pair(host: ref Host) -> Error!i32 {
+    mut left = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(host.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, fetch(mut left, mut a)
+        let second = try spawn tasks, fetch(mut right, mut b)
+    }
+    return (a[0] as i32) + (b[0] as i32)
+}
+
+fn main(host: Host) -> i32 { return read_pair(ref host) catch -1 }

@@ -10,17 +10,26 @@ __declspec(dllimport) int __stdcall WriteFile(void *, const void *, unsigned lon
     unsigned long *, struct _OVERLAPPED *);
 __declspec(dllimport) unsigned long __stdcall GetLastError(void);
 
-static int uni_net_win_wait(uni_i64 deadline) {
+static int uni_net_win_wait(uni_i64 deadline, int mask) {
 #if defined(UNI_NET_SUSPEND) && UNI_THREADS
     if (uni_grant_active) return 0; /* The coordinator owns this wait. */
 #endif
     uni_i64 left = deadline - uni_monotonic_ns();
     if (left <= 0) return 0;
+#ifdef UNI_TASK_IO_FIBERS
+    int parked = uni_task_io_park(mask, left > 8000000 ? 8 : (int)((left + 999999) / 1000000));
+    if (parked) return parked;
+#else
+    (void)mask;
+#endif
     uni_sleep_ns(left < 8000000 ? left : 8000000);
     return 1;
 }
 
 static __attribute__((unused)) int uni_net_read_cancel(uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+#ifdef UNI_TASK_IO_FIBERS
+    if (uni_task_io_active() && (cancel < 5 || !(cancel & 1))) cancel = 0x7fffffffffffffffLL;
+#endif
     if (!len || cancel < 5 || !(cancel & 1)) return uni_net_read(data, len);
     if (uni_net_input < 0) return -1;
     uni_i64 deadline = cancel / 2 - 2;
@@ -33,12 +42,17 @@ static __attribute__((unused)) int uni_net_read_cancel(uni_u8 *data, uni_u64 len
         if (!ok) return error == 109 /* ERROR_BROKEN_PIPE */ ? 0 : -1;
         /* No second reader can consume the bytes between peek and read. */
         if (ready) return uni_net_read(data, len < ready ? len : ready);
-        if (!uni_net_win_wait(deadline)) break;
+        int ready_again = uni_net_win_wait(deadline, 1);
+        if (ready_again < 0) return -1;
+        if (!ready_again) break;
     }
     return -2;
 }
 
 static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+#ifdef UNI_TASK_IO_FIBERS
+    if (uni_task_io_active() && (cancel < 5 || !(cancel & 1))) cancel = 0x7fffffffffffffffLL;
+#endif
     if (!len || cancel < 5 || !(cancel & 1)) return uni_net_write(data, len);
     if (uni_net_output < 0) return -1;
     uni_i64 deadline = cancel / 2 - 2;
@@ -50,7 +64,8 @@ static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_
         if (SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) break;
         /* Pending output can prevent switching from wait to nowait mode. */
         if (GetLastError() != 231 /* ERROR_PIPE_BUSY */) return -1;
-        if (!uni_net_win_wait(deadline)) return -2;
+        int retry = uni_net_win_wait(deadline, 2);
+        if (retry <= 0) return retry < 0 ? -1 : -2;
     }
     unsigned long size = len > 65536 ? 65536 : (unsigned long)len;
     int result = -2;
@@ -63,7 +78,11 @@ static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_
         /* Try smaller chunks before waiting: the request can exceed the
            pipe's writable quota even when there is room for a prefix. */
         if (size > 1) size /= 2;
-        else if (!uni_net_win_wait(deadline)) break;
+        else {
+            int retry = uni_net_win_wait(deadline, 2);
+            if (retry < 0) result = -1;
+            if (retry <= 0) break;
+        }
     }
     mode = 0; /* PIPE_WAIT for ordinary writes */
     /* Accepted bytes always count, including a race with shutdown. */

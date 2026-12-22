@@ -19,7 +19,7 @@ from crank_lang.backends.direct_wasm.wasm_binary import (
     local_tee, memory_op,
 )
 from crank_lang.backends.direct_wasm.wasm_worker_stack import WorkerStacks
-from crank_lang.backends.shared.wasm_work import work_batch, work_owner
+from crank_lang.backends.shared.wasm_work import check_io_workers, work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import FLOAT_BITS_INTRINSICS, NUMBERS, TASK_EXECUTOR, Ty, core_module_path, expression_children
 from crank_lang.integer_types import INTEGER_TYPES
@@ -45,6 +45,7 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
         validate_worker_network(ir, live, network)
     groups = {}
     grouped_entries = Counter()
+    user_workers = {}
     io_spawns = set()
     if io or network:
         from crank_lang.semantics.task_io import require_worker_network_peers, worker_io_groups, worker_io_site
@@ -56,8 +57,15 @@ def validate_groups(ir, graph, *, io=False, network=False, workers=1, effect_ir=
             groups.update(selected)
             grouped_entries.update((name, spawn.token.line, spawn.value)
                                    for group in selected.values() for spawn in group[1:])
-        io_spawns.update(id(spawn.children[0]) for group in groups.values() for spawn in group[1:]
-                         if worker_io_site(spawn, ir)[0] != 'compute')
+        for group in groups.values():
+            for spawn in group[1:]:
+                operation = worker_io_site(spawn, ir)[0]
+                if operation == 'user_file' or operation.startswith('net.user_'):
+                    family = 'files' if operation == 'user_file' else 'network'
+                    user_workers.setdefault(family, set()).add(ir.call_parts(spawn.children[0])[0])
+                if operation != 'compute':
+                    io_spawns.add(id(spawn.children[0]))
+        check_io_workers(graph, user_workers)
     effects, spawned, compute = set(), [], []
     io_effects = {'files', 'anywhere', 'input', 'output', 'clock'} if io else set()
     if network:
@@ -311,7 +319,7 @@ class TaskEmitter(MemoryEmitter):
                 if right:
                     code += file + memory_op('i32.load', offset=layout.offset('f_rights'))
                     code += i32(right) + OP['i32.and']
-                    code += OP['i32.eqz'] + OP['i32.eqz'] + local_get(allowed) + OP['i32.and'] + local_set(allowed)
+                    code += i32(right) + OP['i32.eq'] + local_get(allowed) + OP['i32.and'] + local_set(allowed)
             code += local_get(allowed) + fds + i32(len(file_tasks)) + call(self.backend.file_group_safe) + OP['i32.and']
             if rounds:
                 # Check once before publication. A refusal keeps all rounds

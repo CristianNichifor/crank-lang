@@ -55,7 +55,7 @@ class TaskIOTests(unittest.TestCase):
                     path.write_text(source.replace('return net.read_half', prefix + 'return net.read_half'))
                     ir = checked(path)
                     body = ir.functions['main'].children
-                    self.assertEqual(bool(native_io_groups(body, ir)), not prefix)
+                    self.assertEqual(bool(native_io_groups(body, ir)), not prefix.startswith('print'))
                     self.assertIsNone(io_group(task_scope(body), ir))
                     if not prefix:
                         entry = report(ir, io_groups=True)[0]["conditional"]
@@ -91,11 +91,15 @@ class TaskIOTests(unittest.TestCase):
         for outer in ('if offset == 1', 'for pos in 0..offset', 'while offset == 1'):
             with self.subTest(outer=outer):
                 ir, body = program(READ, WRITE, outer=outer)
-                self.assertEqual(bool(native_io_groups(body, ir)), not outer.startswith('while'))
+                self.assertTrue(native_io_groups(body, ir))
+
+    def test_checked_user_file_helper(self):
+        ir, body = program(READ, 'sync(mut file1)')
+        group = native_io_groups(body, ir)[id(task_scope(body))]
+        self.assertEqual(io_right(group[-1], ir), 2)
 
     def test_reject_unsafe_capture_and_noncanonical_scopes(self):
         for calls, options in [
-            ((READ, 'sync(mut file1)'), {}),
             (('fs.read_at(mut file0, mut a, position())', WRITE), {}),
             ((READ, WRITE), {'executor': 'task.sequential()'}),
             ((READ, WRITE), {'between': 'print(42)'}),

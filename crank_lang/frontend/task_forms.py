@@ -123,7 +123,10 @@ def _nested(statement):
     kind = statement.kind
     if kind == "if": return [statement.attrs["body"], statement.attrs["else"]]
     if kind in {"while", "for", "unsafe", "with"}: return [statement.attrs["body"]]
-    if kind == "match": return [arm.children for arm in statement.attrs["arms"]]
+    if kind == "match":
+        branches = [arm.children for arm in statement.attrs["arms"]]
+        if statement.attrs.get("wildcard"): branches.append(statement.attrs["else"])
+        return branches
     return []
 
 

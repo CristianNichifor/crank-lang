@@ -9,7 +9,7 @@ import tempfile
 
 from crank_lang.backends.c.backend import CBackend
 from crank_lang.backends.shared.backend_arena import reached_program
-from crank_lang.backends.shared.wasm_work import work_batch, work_owner
+from crank_lang.backends.shared.wasm_work import check_io_workers, work_batch, work_owner
 from crank_lang.backends.shared.wasm_worker_launch import grant_arguments, run_granted
 from crank_lang.frontend.frontend import HOST_NETWORK_GRANT_INTRINSICS, FLOAT_BITS_INTRINSICS, NUMBERS, TASK_CANCEL, TIME_CLOCK, core_module_path, expression_children
 from crank_lang.frontend.traits import source_name
@@ -73,7 +73,7 @@ class WasmTaskBackend(CBackend):
                      for (frame, _, _), spawn in zip(frames, spawns, strict=True)
                      if (index := worker_io_site(spawn, self.ir)[1]) is not None]
             if files:
-                guards = [f"({file}->f_rights & {right}u)" for file, right in files if right]
+                guards = [f"(({file}->f_rights & {right}u) == {right}u)" for file, right in files if right]
                 handles = ", ".join(f"{file}->f_handle" for file, _ in files)
                 guards.append(f"uni_worker_file_group_safe((int[]){{{handles}}}, {len(files)})")
                 executor = "(" + " && ".join([executor, *guards]) + ")"
@@ -180,6 +180,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
         check_worker_host_effects(
             uses, ['main'], effects - allowed,
             'unsupported host effects: ' + ', '.join(sorted(effects - allowed)))
+    user_workers = {}
     io_calls = set()
     host_calls = set()
     counts = Counter()
@@ -195,7 +196,11 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                 for spawn in group[1:]:
                     identity = id(spawn.children[0])
                     io_calls.add(identity)
-                    if worker_io_site(spawn, ir)[0] != 'compute':
+                    operation = worker_io_site(spawn, ir)[0]
+                    if operation == 'user_file' or operation.startswith('net.user_'):
+                        family = 'files' if operation == 'user_file' else 'network'
+                        user_workers.setdefault(family, set()).add(ir.call_parts(spawn.children[0])[0])
+                    if operation != 'compute':
                         host_calls.add(identity)
                     grouped_report_entries[name, spawn.token.line, spawn.value] += 1
         if not extended and not io_calls:
@@ -223,6 +228,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
     except CycleError as error:
         raise ValueError('recursive calls are unsupported on the fixed worker stack') from error
 
+    io_functions = check_io_workers(uses, user_workers)
     check_compute_worker_effects(ir if effect_ir is None else effect_ir, compute)
     tasks = [entry for entry in report(ir) if entry['function'] in live]
     if not tasks or len(spawned) != len(tasks):
@@ -269,7 +275,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
             return
         if (cancellation or network) and ty in (TASK_CANCEL, TIME_CLOCK):
             return
-        if (file_io or streams) and ty.name == 'str':
+        if (file_io or streams or network) and ty.name == 'str':
             return
         if ty.name in {'error', 'array', 'slice', 'ref'}:
             check_type(ty.elem, worker)
@@ -333,7 +339,7 @@ def validate(ir, *, file_reads=False, file_writes=False, directory_ops=False,
                         and not builtin and not host_intrinsic and not owner_builtin and not clock_intrinsic
                         and not network_intrinsic):
                     raise ValueError(f'unsupported indirect call or intrinsic {target}')
-            if not (owner_io and node.kind in _KNOWN_NODES) and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
+            if not ((owner_io or name in io_functions) and node.kind in _KNOWN_NODES) and node.kind not in {'bind', 'assign', 'expr', 'return', 'if', 'while', 'break', 'continue',
                                  'literal', 'name', 'binary', 'prefix', 'deref', 'index', 'array', 'slice', 'member',
                                  'cast', 'call', 'enum_take', 'enum_is', 'record', 'variant', *({'defer', 'enum', 'enum_tag'} if file_io or streams or network else set())}:
                 raise ValueError(f'unsupported operation {node.kind} at line {node.token.line}')

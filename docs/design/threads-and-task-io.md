@@ -350,8 +350,9 @@ Use the [read deadline options](#file-read-deadlines) for timed reads.
 Existing permissions for `files` and `threads` still apply.
 
 **Writing a group.** Use `task.scope(task.parallel(host), task.Policy.join_all)`.
-Place only adjacent direct spawns of the following bundled functions
-inside the scope, then let the closing brace join them in spawn order.
+Place adjacent spawns of the following functions or
+[user-defined tasks](#user-defined-io-tasks) inside the scope, then
+let the closing brace join them in spawn order.
 You can repeat one operation or mix several. Use a distinct named mutable
 file binding for each spawn.
 
@@ -364,11 +365,15 @@ file binding for each spawn.
 
 The [compiler](../../crank_lang/semantics/task_io.py) checks all loans,
 including backing storage. Two writes can share an input slice. A read
-cannot change storage another task reads or writes. The same
-[placement rules as for read groups](#t3a-guarded-read-pairs) allow
-ordinary branches, by-value collection loops and checked range loops.
-Forwarding calls, computed arguments, intervening statements, explicit
-joins, `fail_fast`, cancellation and deadlines disqualify the scope.
+cannot change storage another task reads or writes. Independent I/O scopes
+may occur in branches, match arms, by-value collection loops, checked
+range loops and while loops. Each visit creates fresh frames. Intervening
+statements, aliasing loop captures and pending outer waits can prevent
+dispatch. Direct file-only groups require implicit joins and the parallel executor.
+Groups with user file functions can join explicitly after the final spawn.
+The [file and compute example](../../tests/fixtures/general-file-compute.crk)
+joins a read before collecting a calculation started earlier. Only the file
+frame contributes a handle to the identity and permission checks.
 Ineligible scopes retain ordinary scheduling. A larger group is never
 split to run a qualifying prefix.
 
@@ -388,6 +393,53 @@ spawn order. A failed write may leave a prefix. A failed sync does not
 undo a write. No operation is replayed. See the
 [task report](../reference/function-effects.md#parallel-file-io) for
 `io_candidate` and the `guarded_io` build facts.
+
+#### User-defined I/O tasks
+
+Use a normal function when an operation needs its own loop, protocol state
+or cleanup. [Reading two files](../../tests/fixtures/general-file-io.crk)
+shows cursor and positioned reads in one task. The
+[socket example](../../tests/fixtures/general-io.crk) branches on a short
+read, calls another function, retains a partial transfer and runs a defer.
+Use `./crank effects tests/fixtures/general-io.crk` to inspect admission.
+
+The [call graph check](../../crank_lang/semantics/task_io_functions.py)
+follows helper calls and cleanup. Each task has one mutable resource
+parameter anywhere in its signature. Other captures include byte slices,
+named scalar values, references to plain inline data, clocks, deadlines,
+cancellation signals and shared atomics. Borrow checks cover their backing
+storage. The runtime validates every file right needed on any path before
+dispatch. A branch that might write requires a write grant even if a
+particular invocation only reads. A refused group retains the ordinary
+per-operation permission checks.
+
+Keep setup, grant claims, closure of the resource, allocation, foreign
+calls and nested task scopes outside the scheduled body. Unknown targets
+and unrelated host effects prevent admission. A legal call may still
+run sequentially. Every protocol must tolerate that possibility or use
+bounded waits. A function may use ordinary checked arithmetic and indexing.
+The usual source-order error and debug-trap rules apply.
+
+The [native scheduler](../../runtime/c/c_task_io_fibers.h) preserves the
+call stack across network waits. It reserves up to 32 stacks of 8 MiB each
+before dispatch. POSIX reserves an additional 64 MiB inaccessible guard
+per stack. Windows uses OS fibers. These are virtual address reservations,
+separate from Crank allocator accounting. Failure during preparation
+releases prepared stacks and selects source order before any task starts.
+No stack migrates between threads. The coordinator visits runnable frames
+in spawn order and waits for combined interests in intervals of at most
+10 ms. A wake rechecks the task's own socket, signal and original deadline.
+Finite file and compute siblings use the existing bounded pool. If the pool
+is unavailable the coordinator runs them too. A regular disk operation
+or lengthy computation can delay a deadline check. There is no preemption
+of arbitrary host calls.
+
+The [rendezvous tests](../../tests/test_general_io.py) stall two peers
+until a third makes progress, check deferred cleanup and cover timeout
+and cancellation after a prefix. The [file tests](../../tests/test_general_file_io.py)
+check simultaneous entry and refusal on repeated identities and missing
+rights. [Worker execution](../reference/wasm-workers.md#independent-tcp-grants)
+uses separate Wasm stacks for general network functions.
 
 #### Mix a stream transfer with file or compute tasks
 
@@ -423,10 +475,10 @@ polls the private pipe ends on POSIX. On Windows it sleeps for up to
 alone if pool startup fails. A short transfer completes its frame, so
 retries never duplicate bytes. See the [duplex example](../../tests/support/parallel-duplex-steps.crk).
 
-In groups containing exact transfers the caller handles the first stream
-transfer and workers pick up file and compute work before a second transfer.
-If pool startup fails those groups run in source order. Every group retains
-its loans until all tasks finish and publishes results in spawn order.
+Groups with exact relay transfers or general network functions preserve
+each suspended call stack. Even if pool startup fails, the coordinator
+can run ready siblings. Every group retains its loans until all tasks
+finish and publishes results in spawn order.
 A disabled executor or failed file guard always selects source-order
 execution on the caller. Protocols must allow that fallback or use bounded
 waits.

@@ -3261,8 +3261,10 @@ class CBackend(NativeBoundsFacts):
                 single = single_read(body, self)
         pipe_steps = ()
         if file_group is not None and self.parallel_io:
-            from crank_lang.semantics.task_io import native_io_operation, native_pipe_steps
-            pipe_steps = native_pipe_steps(native_io_operation(spawn, self.ir) for spawn in file_group[1:])
+            from crank_lang.semantics.task_io import native_io_operation, native_pipe_steps, native_fiber_wait
+            operations = [native_io_operation(spawn, self.ir) for spawn in file_group[1:]]
+            # None selects stackful waits. No call in this group may be replayed.
+            pipe_steps = None if native_fiber_wait(operations) else native_pipe_steps(operations)
         group_context = (file_group, [], deadline, pipe_steps) if file_group is not None else None
         for i, n in enumerate(body):
             key = self.scalar_element_store(n)
@@ -3351,7 +3353,7 @@ class CBackend(NativeBoundsFacts):
         condition = "#if UNI_THREADS" if file_executor is None else "#if UNI_TASK_FILE_PAIR_ENABLED"
         invoke = f"f->result = {forwarded};"
         suspending = False
-        if file_executor is not None and self.parallel_io:
+        if file_executor is not None and self.parallel_io and pipe_steps is not None:
             from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, native_io_operation
             suspending = native_io_operation(n, self.ir) in (pipe_steps or NETWORK_GRANT_SUSPENDING)
         if suspending:
@@ -3460,13 +3462,15 @@ class CBackend(NativeBoundsFacts):
             self.indent += 1
         # The generated deadline gate prepends its captured expiry flag.
         argument = "a1" if deadline else "a0"
+        fiber_wait = None
         grant_pauses = []
         network_mask = 0
-        file_sites = list(zip(frames, spawns, strict=True))
+        file_sites = [(frame, spawn, argument) for frame, spawn in zip(frames, spawns, strict=True)]
         if self.parallel_io:
-            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, native_io_operation
+            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, native_io_operation, native_fiber_wait
             operations = [native_io_operation(spawn, self.ir) for spawn in spawns]
-            resumable = pipe_steps or NETWORK_GRANT_SUSPENDING
+            fiber_wait = native_fiber_wait(operations)
+            resumable = () if fiber_wait else pipe_steps or NETWORK_GRANT_SUSPENDING
             if any(operation in resumable for operation in operations):
                 grant_pauses = [f"&{frame}.pause" if operation in resumable else "0"
                                 for (frame, _, _), operation in zip(frames, operations, strict=True)]
@@ -3475,18 +3479,21 @@ class CBackend(NativeBoundsFacts):
             if not network_mask:
                 first_step = next((i for i, operation in enumerate(operations) if operation in NETWORK_GRANT_STEPS), None)
                 if first_step is not None: network_mask = 1 << first_step
-            file_sites = [site for site, operation in zip(file_sites, operations, strict=True)
+            from crank_lang.semantics.task_io_functions import user_file_index
+            file_sites = [(frame, spawn, f"a{user_file_index(spawn, self.ir)}" if operation == "user_file" else arg)
+                          for (frame, spawn, arg), operation in zip(file_sites, operations, strict=True)
                           if operation != "compute" and not operation.startswith("net.")]
         files = [self.temporary(Ty("i32"), f"{frame}.{argument}->f_handle")
-                 for (frame, _, _), _ in file_sites]
+                 for (frame, _, _), _, argument in file_sites]
         # Check all rights before a single identity query. On refusal each
         # bundled function still performs its own rights check in spawn order.
         if self.parallel_io:
             from crank_lang.semantics.task_io import io_right
             # A common bitwise mask would reject a legal mix of read-only
             # and write-only grants. Test each captured handle separately.
-            rights = " && ".join(f"({frame}.a0->f_rights & {io_right(spawn, self.ir)}u)"
-                                 for (frame, _, _), spawn in file_sites)
+            rights = " && ".join(f"(({frame}.{arg}->f_rights & {mask}u) == {mask}u)"
+                                 for (frame, _, _), spawn, arg in file_sites
+                                 for mask in (io_right(spawn, self.ir),))
             executor = f"({frames[0][2]} && {rights})" if rights else frames[0][2]
         else:
             rights = " & ".join(f"{frame}.{argument}->f_rights" for frame, _, _ in frames)
@@ -3502,7 +3509,7 @@ class CBackend(NativeBoundsFacts):
             executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
                         f"{clock}, {limit}, {scope_only})")
         # Windows uses the same all-or-caller guard for pairs and larger groups.
-        if count == 2 and not self.windows_files and not network_mask:
+        if count == len(files) == 2 and not self.windows_files and not network_mask:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
         else:
@@ -3510,12 +3517,18 @@ class CBackend(NativeBoundsFacts):
             tasks = ", ".join(f"&{frame}.task" for frame, _, _ in frames)
             self.line(f"uni_task *{group}[] = {{{tasks}}};")
             descriptors = f"(int[]){{{', '.join(files)}}}" if files else "0"
-            if grant_pauses:
+            if fiber_wait:
+                if files:
+                    executor = f"({executor} && uni_task_files_distinct({descriptors}, {len(files)}))"
+                self.line(f"uni_task_io_mixed({group}, {count}, {executor}, {fiber_wait}, {network_mask:#x}u);")
+            elif grant_pauses:
                 pauses = ", ".join(grant_pauses)
                 if files:
                     executor = f"({executor} && uni_task_files_distinct({descriptors}, {len(files)}))"
                 wait = "uni_net_pipe_wait" if pipe_steps else "uni_net_grant_wait"
                 self.line(f"uni_task_grant_group({group}, (uni_grant_pause *[]){{{pauses}}}, {count}, {executor}, {wait});")
+            elif not network_mask and len(files) < count:
+                self.line(f"uni_task_file_compute_group({group}, {descriptors}, {len(files)}, {count}, {executor});")
             elif not network_mask:
                 self.line(f"uni_task_file_group({group}, {descriptors}, {count}, {executor});")
             else:
@@ -3675,7 +3688,13 @@ class CBackend(NativeBoundsFacts):
                 from crank_lang.ir.exit_verify import return_steps
                 return_steps(steps, self.cleanup_function, n)
             self.sequence(steps, n.children, exit_site=n)
-        elif k == "expr": self.expr(n.children[0])
+        elif k == "expr":
+            expr = n.children[0]
+            value = self.expr(expr)
+            # A discarded short-circuit expression still assigns a join
+            # temporary in both branches. Acknowledge the final assignment.
+            if expr.kind == "binary" and expr.value in {"catch", "and", "or"} and self.ty(expr) != VOID:
+                self.line(f"(void){value};")
         elif k == "defer": self.scopes.current.defer(n.children[0], self.env, self.caps)
         elif k == "if" and n.attrs.get("match_scope"):
             latched = n.attrs.get("latched")
@@ -4247,6 +4266,18 @@ class CBackend(NativeBoundsFacts):
         if self.arena_enabled and not self.region_only:
             arena_read = self.runtime_text("c_arena_read_runtime.h")
             header += "\n" + (c_concurrent.concurrent_arena_read_runtime(arena_read) if self.concurrent else arena_read)
+        has_fibers = self.parallel_io and any(
+            re.search(r"(?m)^[ \t]*uni_task_io_mixed\(", body) for body in bodies)
+        if has_fibers:
+            marker = "/* A debug build reports the first trap in source order"
+            trap = "void uni_trap_turn(void) {"
+            if header.count(marker) != 1 or header.count(trap) != 1:
+                raise ValueError("missing native I/O scheduler hooks")
+            header = header.replace(marker, "#define UNI_TASK_IO_FIBERS 1\n" +
+                                    self.runtime_text("c_task_io_fibers.h") + "\n" + marker)
+            header = header.replace(trap, trap + "\n    uni_task_io_trap_turn();")
+            header = ("#if defined(__APPLE__)\n#define _DARWIN_C_SOURCE 1\n#define _XOPEN_SOURCE 700\n"
+                      "#elif defined(__linux__) && !defined(_GNU_SOURCE)\n#define _GNU_SOURCE 1\n#endif\n" + header)
         has_grant_group = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_grant_group\(", body) for body in bodies)
         if getattr(self, "uses_network", False):
@@ -4265,7 +4296,7 @@ class CBackend(NativeBoundsFacts):
                 header += f"\n#define UNI_NET_WIN_CONFIG {handle}ULL\n#define UNI_NET_WIN_COUNT {count}\n"
                 header += self.runtime_text("c_process_windows_prelude.h")
                 header += "\n" + self.runtime_text("c_network_grants_windows.h")
-            if has_grant_group:
+            if has_grant_group or has_fibers:
                 header += "\n#define UNI_NET_SUSPEND 1\n"
             grant_header = ("c_worker_grants.h" if getattr(self, "worker_network", False) == "slots"
                             else "c_network_grants.h")
@@ -4289,12 +4320,12 @@ class CBackend(NativeBoundsFacts):
             header += "\n" + self.runtime_text("c_files_runtime.h")
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
-        has_group = has_grant_group or (self.task_file_pair_experiment and any(
-            re.search(r"(?m)^[ \t]*uni_task_(?:file|mixed)_group\(", body) for body in bodies))
+        has_group = has_grant_group or has_fibers or (self.task_file_pair_experiment and any(
+            re.search(r"(?m)^[ \t]*uni_task_(?:file|file_compute|mixed)_group\(", body) for body in bodies))
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):
-            raise ValueError("--parallel-io requires 2 to 32 adjacent direct I/O operations "
+            raise ValueError("--parallel-io requires 2 to 32 adjacent independent I/O tasks "
                              "in a supported parallel join_all scope")
         if self.parallel_file_writes and not (has_pair or has_group):
             raise ValueError("--parallel-file-writes requires 2 to 8 adjacent direct fs.write literal spawns "

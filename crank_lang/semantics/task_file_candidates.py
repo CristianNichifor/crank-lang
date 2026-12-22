@@ -117,6 +117,20 @@ def native_file_read_groups(body, ir, *, deadline_group=None):
 
 def placed_file_groups(body, select):
     """Apply one complete-scope query only in branches or iterations with fresh frames."""
+    return _placed_groups(body, select, io=False)
+
+
+def placed_io_groups(body, select):
+    """Index scopes at their original execution sites, including repeated ones.
+
+    Each selected scope dispatches and joins before control leaves that arm
+    or iteration. A lowered match also uses an if-true wrapper, so distinguish
+    its hidden scrutinee from an enclosing task scope, even on refusal.
+    """
+    return _placed_groups(body, select, io=True)
+
+
+def _placed_groups(body, select, *, io):
     groups = {}
     def visit(statements):
         for node in statements:
@@ -124,10 +138,17 @@ def placed_file_groups(body, select):
                 continue
             if node.kind == "for" and not node.attrs.get("mutable") and not node.attrs.get("borrow_alias"):
                 visit(node.attrs.get("body", ()))
+            if io and node.kind == "while":
+                visit(node.attrs.get("body", ()))
             if node.kind != "if": continue
             if node.attrs.get("range_scope"):
                 visit(_range_iteration(node))
             elif node.attrs.get("match_scope"):
+                nested = node.attrs.get("body", ())
+                if (io and _file_scope(node) and nested and not nested[0].attrs.get("task_wait")
+                        and (node.attrs.get("literal_match") or nested[0].attrs.get("match_scrutinee"))):
+                    visit(nested)
+                    continue
                 group = select(node)
                 if group is not None: groups[id(node)] = group
             else:

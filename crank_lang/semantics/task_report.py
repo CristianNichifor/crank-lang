@@ -40,12 +40,12 @@ def _file_condition(flag, rights, windows_files, *, require_worker=True):
 
 def _io_candidates(body, ir, windows_files):
     """Describe full groups using the same checked spawns as native lowering."""
-    from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, native_io_operation, native_io_groups, native_pipe_steps
+    from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, native_io_operation, native_io_groups, native_pipe_steps, native_fiber_wait
     candidates = {}
     for group in native_io_groups(body, ir, windows_files=windows_files).values():
         spawns = group[1:]
         operations = [native_io_operation(node, ir) for node in spawns]
-        parks = bool(native_pipe_steps(operations) or NETWORK_GRANT_SUSPENDING.intersection(operations))
+        parks = bool(native_fiber_wait(operations) or native_pipe_steps(operations) or NETWORK_GRANT_SUSPENDING.intersection(operations))
         condition = _file_condition("--parallel-io", "required rights on each handle", windows_files,
                                     require_worker=not parks)
         transfers = sum(op.startswith("net.") for op in operations)
@@ -61,7 +61,7 @@ def _io_candidates(body, ir, windows_files):
                 condition += ", first stream transfer on the caller"
                 if transfers > 1:
                     condition += ", additional transfers use available task threads"
-        if any(op in ("write", "sync") for op in operations):
+        if any(op in ("write", "sync", "user_file") for op in operations):
             condition += ", exclusive files, independent storage budgets, unobservable inter-file order"
         for spawn, op in zip(spawns, operations):
             candidates[spawn.attrs["binding"]] = {
