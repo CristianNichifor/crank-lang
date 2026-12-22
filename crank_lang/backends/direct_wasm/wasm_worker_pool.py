@@ -467,7 +467,13 @@ class DirectTaskBackend(DirectWasmBackend):
         from crank_lang.backends.direct_wasm.wasm_binary import uleb
         name = b'crank.worker.static-pages'
         metadata = uleb(len(name)) + name + self.static_pages.to_bytes(4, 'little')
-        return self.module.encode() + b'\0' + uleb(len(metadata)) + metadata, self.manifest
+        data = self.module.encode() + b'\0' + uleb(len(metadata)) + metadata
+        if self.audit_ir:
+            from crank_lang.backends.direct_wasm import output_verify
+            from crank_lang.ir.pass_verify import wasm_module
+            wasm_module("Wasm worker entry assembly", self)
+            output_verify.encoded(self, data)
+        return data, self.manifest
 
     def define_entries(self):
         """No entry can reset an existing stack, reuse a trapped frame or run main twice."""

@@ -12,12 +12,12 @@
  * - The keys are sorted by qsort; the Crank program uses core:sort_by.
  * - Buffers grow to twice their size; standard input is read in blocks from 64 KiB.
  * - A complaint is one write to standard error, not one per part.
- * - Files are opened with O_NOFOLLOW, which refuses a link as the last name only;
+ * - Open refuses links at the final name (O_NOFOLLOW or a reparse point check);
  *   core:dir refuses a link at every name. The spare file of a replacement gets
  *   the first free number from 0, not one from a hash of the name and the bytes.
  * - Paths are checked by hand for the cases of core:path; a failure of the system
  *   that core:fs has no name for gives the same message of the operation.
- * - Linux and POSIX only; the Crank program also runs as WebAssembly.
+ * - Windows and POSIX hosts; the Crank program also runs as WebAssembly.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -27,7 +27,56 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <io.h>
+#ifndef __MINGW32__
+typedef SSIZE_T ssize_t;
+#endif
+#define read _read
+#define write _write
+#define close _close
+#define unlink _unlink
+#define fsync _commit
+
+/* Open the final component itself and reject reparse points. */
+static int store_open(const char *name, int flags, int mode) {
+    (void)mode;
+    DWORD access = flags & O_WRONLY ? GENERIC_WRITE : GENERIC_READ;
+    DWORD create = flags & O_EXCL ? CREATE_NEW : flags & O_CREAT ? OPEN_ALWAYS : OPEN_EXISTING;
+    HANDLE h = CreateFileA(name, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, create, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        switch (GetLastError()) {
+        case ERROR_FILE_EXISTS: case ERROR_ALREADY_EXISTS: errno = EEXIST; break;
+        case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: errno = ENOENT; break;
+        default: errno = EACCES; break;
+        }
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        CloseHandle(h);
+        errno = ELOOP;
+        return -1;
+    }
+    int fd = _open_osfhandle((intptr_t)h, (flags & (O_APPEND | O_WRONLY)) | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) CloseHandle(h);
+    return fd;
+}
+
+/* This single-threaded port scans a file before any positioned reads.
+ * Each such read sets its own offset and the scan never resumes. */
+static int read_at(int fd, void *data, size_t count, uint64_t offset) {
+    if (_lseeki64(fd, offset, SEEK_SET) < 0) return -1;
+    return _read(fd, data, (unsigned)count);
+}
+#else
 #include <unistd.h>
+#define store_open(name, flags, mode) open(name, (flags) | O_NOFOLLOW | O_CLOEXEC, mode)
+#define read_at pread
+#endif
 
 #define MAGIC "crank-kv 1\n"
 #define MAGIC_LEN 11
@@ -151,18 +200,18 @@ static uint32_t checksum(const uint8_t *data, size_t len) {
 }
 
 /* What data, which starts with a record or a part of one, holds. */
-enum found { RECORD, SHORT, BAD };
+enum found { RECORD, INCOMPLETE_RECORD, BAD };
 struct header { size_t key, value, need; int deleted; };
 
 static enum found record_read(const uint8_t *data, size_t len, struct header *h) {
-    if (len < HEADER) { h->need = HEADER; return SHORT; }
+    if (len < HEADER) { h->need = HEADER; return INCOMPLETE_RECORD; }
     if (checksum(data + 4, HEADER - 4) != read_u32(data)) return BAD;
     uint32_t first = read_u32(data + 4);
     h->key = first & LENGTH;
     h->value = read_u32(data + 8);
     if (h->key == 0 || h->key > LONGEST_KEY || h->value > LONGEST_VALUE) return BAD;
     size_t size = HEADER + h->key + h->value;
-    if (len < size) { h->need = size; return SHORT; }
+    if (len < size) { h->need = size; return INCOMPLETE_RECORD; }
     if (checksum(data + HEADER, size - HEADER) != read_u32(data + 12)) return BAD;
     h->deleted = (first & DELETED) != 0;
     return RECORD;
@@ -296,7 +345,7 @@ static const char *scan(struct store *store, int fd) {
             size_t size = HEADER + h.key + h.value;
             w.start += size;
             store->whole += size;
-        } else if (found == SHORT) {
+        } else if (found == INCOMPLETE_RECORD) {
             if ((got = reach(&w, fd, h.need)) < 0) return READ_FAILED;
             if (got) continue;
             store->unfinished = w.end > w.start;
@@ -314,7 +363,7 @@ static const char *scan(struct store *store, int fd) {
 static const char *read_whole(int fd, uint8_t *into, size_t len, uint64_t at) {
     size_t done = 0;
     while (done < len) {
-        ssize_t got = pread(fd, into + done, len - done, (off_t)(at + done));
+        ssize_t got = read_at(fd, into + done, len - done, at + done);
         if (got < 0 && errno == EINTR) continue;
         if (got <= 0) return READ_FAILED;
         done += (size_t)got;
@@ -436,9 +485,13 @@ static const char *keys_of(const struct store *store, struct keys *all) {
 
 /* Put a new file with these bytes in the place of name: all of them or the old file. */
 static const char *replace_file(const char *name, const uint8_t *bytes, size_t len) {
+    int mode = 0666;
+#ifndef _WIN32
     struct stat old;
     int exists = !lstat(name, &old);
     if (!exists && errno != ENOENT) return cause(OPEN_FAILED);
+    if (exists) mode = old.st_mode & 07777;
+#endif
     const char *slash = strrchr(name, '/');
     size_t folder = slash ? (size_t)(slash - name) + 1 : 0;
     char *spare = malloc(folder + 20), *above = malloc(folder + 2);
@@ -449,28 +502,36 @@ static const char *replace_file(const char *name, const uint8_t *bytes, size_t l
     for (unsigned number = 0; fd < 0; number++) {
         memcpy(spare, name, folder);
         snprintf(spare + folder, 20, ".crank-%08x.tmp", number);
-        fd = open(spare, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, exists ? old.st_mode & 07777 : 0666);
+        fd = store_open(spare, O_WRONLY | O_CREAT | O_EXCL, mode);
         if (fd < 0 && errno != EEXIST) return cause(OPEN_FAILED);
     }
     const char *why = 0;
-    if (exists && fchmod(fd, old.st_mode & 07777)) why = cause(OPEN_FAILED);
+#ifndef _WIN32
+    if (exists && fchmod(fd, mode)) why = cause(OPEN_FAILED);
+#endif
     if (!why) why = write_all(fd, bytes, len);
     if (!why && fsync(fd)) why = SYNC_FAILED;
     if (close(fd) && !why) why = "file close failed";
+#ifdef _WIN32
+    if (!why && !MoveFileExA(spare, name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) why = RENAME_FAILED;
+#else
     if (!why && rename(spare, name)) why = cause(RENAME_FAILED);
+#endif
     if (why) { unlink(spare); return why; }
+#ifndef _WIN32
     int names = open(above, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (names >= 0) {
         if (fsync(names)) why = SYNC_FAILED;
         close(names);
     }
+#endif
     free(spare);
     free(above);
     return why;
 }
 
-/* Write the store again with one record for each key, sorted by key. */
-static const char *compact(const struct store *store, int fd, const char *name) {
+/* Build a replacement with one record for each key, sorted by key. */
+static const char *compact(const struct store *store, int fd, struct bytes *image) {
     struct keys all;
     const char *why = keys_of(store, &all);
     if (why) return why;
@@ -485,16 +546,18 @@ static const char *compact(const struct store *store, int fd, const char *name) 
         if ((why = read_whole(fd, whole + to, next - to, all.rows[at].at))) return why;
         to = next;
     }
-    return replace_file(name, whole, size);
+    *image = (struct bytes){whole, size, size};
+    return 0;
 }
 
-/* Write the store again without the unfinished record at its end. */
-static const char *repair(const struct store *store, int fd, const char *name) {
+/* Copy the store without the unfinished record at its end. */
+static const char *repair(const struct store *store, int fd, struct bytes *image) {
     uint8_t *whole = calloc(store->whole, 1);
     const char *why;
     if (!whole) return NO_MEMORY;
     if ((why = read_whole(fd, whole, store->whole, 0))) return why;
-    return replace_file(name, whole, store->whole);
+    *image = (struct bytes){whole, store->whole, store->whole};
+    return 0;
 }
 
 static int valid_utf8(const uint8_t *text, size_t len) {
@@ -525,7 +588,7 @@ static const char *check_key(const uint8_t *key, size_t len) {
 }
 
 /* Views of the arguments or of the line. */
-enum verb { GET, SET, DELETE, LIST, COMPACT, BATCH };
+enum verb { GET, SET, ERASE, LIST, COMPACT, BATCH };
 struct command { enum verb verb; const uint8_t *key, *value; size_t key_len, value_len; };
 
 static const char *check(struct command *command) {
@@ -548,7 +611,7 @@ static const char *from_arguments(int count, char **words, struct command *comma
     command->key_len = strlen(words[2]);
     if (count == 3) {
         if (!strcmp(verb, "get")) command->verb = GET;
-        else if (!strcmp(verb, "delete")) command->verb = DELETE;
+        else if (!strcmp(verb, "delete")) command->verb = ERASE;
         else return USAGE;
         return check(command);
     }
@@ -561,7 +624,7 @@ static const char *from_arguments(int count, char **words, struct command *comma
 
 static const char *from_line(const uint8_t *line, size_t len, struct command *command) {
     if (len >= 4 && !memcmp(line, "get ", 4)) { command->verb = GET; command->key = line + 4; command->key_len = len - 4; return check(command); }
-    if (len >= 7 && !memcmp(line, "delete ", 7)) { command->verb = DELETE; command->key = line + 7; command->key_len = len - 7; return check(command); }
+    if (len >= 7 && !memcmp(line, "delete ", 7)) { command->verb = ERASE; command->key = line + 7; command->key_len = len - 7; return check(command); }
     if (len < 4 || memcmp(line, "set ", 4)) return BAD_LINE;
     const uint8_t *space = memchr(line + 4, ' ', len - 4);
     if (!space) return BAD_LINE;
@@ -577,7 +640,7 @@ static const char *check_path(const char *name) {
     if (name[0] == '/') return PATH_ESCAPES;
     if (!valid_utf8((const uint8_t *)name, strlen(name))) return INVALID_SEGMENT;
     for (const char *start = name;;) {
-        const char *end = strchrnul(start, '/');
+        const char *end = start + strcspn(start, "/");
         size_t len = (size_t)(end - start);
         if (len == 2 && start[0] == '.' && start[1] == '.') return PATH_ESCAPES;
         if (len == 0 || (len == 1 && start[0] == '.')) return INVALID_SEGMENT;
@@ -600,7 +663,7 @@ static const char *read_store(const char *name, const struct command *command) {
     struct store store;
     struct bytes output;
     const char *why;
-    int fd = open(name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = store_open(name, O_RDONLY, 0);
     if (fd < 0) return cause(OPEN_FAILED);
     if ((why = scan(&store, fd))) return why;
     if (store.damaged) return DAMAGED;
@@ -662,7 +725,7 @@ static const char *batch(const char *name, struct store *store, int fd, uint64_t
     struct arena scratch;
     const char *why;
     if ((why = read_input(&input))) return why;
-    int end = open(name, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0666);
+    int end = store_open(name, O_WRONLY | O_APPEND | O_CREAT, 0666);
     if (end < 0) return cause(OPEN_FAILED);
     if ((why = reserve(&output, OUTPUT_BYTES)) || (why = arena_new(&scratch, SCRATCH_BYTES))) return why;
     uint64_t number = 0;
@@ -694,7 +757,7 @@ static const char *batch(const char *name, struct store *store, int fd, uint64_t
 static const char *write_once(const char *name, const struct command *command, int *again, uint64_t *missing) {
     struct store store;
     const char *why;
-    int fd = open(name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = store_open(name, O_RDONLY, 0);
     *again = 1;
     if (fd < 0) {
         if (errno != ENOENT || (command->verb != SET && command->verb != BATCH)) return cause(OPEN_FAILED);
@@ -702,18 +765,24 @@ static const char *write_once(const char *name, const struct command *command, i
     }
     if ((why = scan(&store, fd))) { close(fd); return why; }
     if (store.damaged) { close(fd); return DAMAGED; }
-    if (store.unfinished) {
-        why = repair(&store, fd, name);
-        close(fd);
-        if (!why) complain(0, "dropped an unfinished write at the end of the store");
+    if (store.unfinished || command->verb == COMPACT) {
+        struct bytes image;
+        *again = store.unfinished;
+        why = store.unfinished ? repair(&store, fd, &image) : compact(&store, fd, &image);
+        /* Windows can refuse replacement while a reader still holds the old file.
+         * The writer lock stays held through the replacement and any retry. */
+        if (close(fd) && !why) why = "file close failed";
+        if (why) return why;
+        why = replace_file(name, image.at, image.len);
+        free(image.at);
+        if (!why && store.unfinished) complain(0, "dropped an unfinished write at the end of the store");
         return why;
     }
     *again = 0;
-    if (command->verb == COMPACT) why = compact(&store, fd, name);
-    else if (command->verb == BATCH) why = batch(name, &store, fd, missing);
-    else if (command->verb == DELETE && !store_has(&store, command->key, command->key_len)) why = NO_SUCH_KEY;
+    if (command->verb == BATCH) why = batch(name, &store, fd, missing);
+    else if (command->verb == ERASE && !store_has(&store, command->key, command->key_len)) why = NO_SUCH_KEY;
     else {
-        int end = open(name, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0666);
+        int end = store_open(name, O_WRONLY | O_APPEND | O_CREAT, 0666);
         if (end < 0) why = cause(OPEN_FAILED);
         else {
             why = command->verb == SET ? store_set(&store, end, command->key, command->key_len, command->value, command->value_len)
@@ -731,7 +800,7 @@ static const char *write_store(const char *name, const struct command *command, 
     if (!lock) return NO_MEMORY;
     strcpy(lock, name);
     strcat(lock, ".lock");
-    int made = open(lock, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+    int made = store_open(lock, O_WRONLY | O_CREAT | O_EXCL, 0666);
     if (made < 0) return errno == EEXIST ? LOCKED : cause(OPEN_FAILED);
     close(made);
     const char *why;
@@ -743,6 +812,9 @@ static const char *write_store(const char *name, const struct command *command, 
 
 /* 0 when all went well, 1 when a key was not there, 2 when the program stopped. */
 int main(int count, char **words) {
+#ifdef _WIN32
+    for (int fd = 0; fd < 3; fd++) _setmode(fd, _O_BINARY);
+#endif
     struct command command = { 0 };
     uint64_t missing = 0;
     const char *why = count < 2 ? USAGE : from_arguments(count - 1, words + 1, &command);

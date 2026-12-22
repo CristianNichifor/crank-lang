@@ -66,3 +66,34 @@ class ReviewExclusionsTests(unittest.TestCase):
         self.assertEqual(review.category("Windows", case), "required test blocked")
         case = {"test": "tests.test_a.C.test_a", "reason": "platform gap on win32: not yet traced"}
         self.assertEqual(review.category("Windows", case), "unexplained failure")
+
+    def test_operation_rows_distinguish_missing_and_excluded_hosts(self):
+        mac = "units and corpus 0/2 (macos-latest)"
+        test = review.OPERATIONS["file expiry with sibling"]
+        skip = {"job": self.windows, "test": "tests." + test, "reason": "needs POSIX file grants"}
+        rows = review.operation_review({test: [self.linux, mac, mac]}, [skip])
+        observed = {row["host"]: row for row in rows if row["test"] == test}
+        self.assertEqual(observed["Windows"]["status"], "excluded")
+        self.assertEqual(observed["Windows"]["exclusion_indices"], [0])
+        self.assertEqual(observed["Windows"]["passing_jobs"], [])
+        self.assertEqual(observed["Linux x64"]["status"], "passed")
+        self.assertEqual(observed["Linux x64"]["passing_jobs"], [self.linux])
+        self.assertEqual(observed["Linux arm64"]["status"], "missing")
+        self.assertEqual(observed["macOS"]["status"], "duplicate")
+        self.assertEqual(review.category("macOS", {"test": "test.A", "reason": "needs Windows directory grant refusal"}),
+                         "other host facilities")
+
+    def test_exclusion_cannot_be_cancelled_by_another_shard(self):
+        test = review.OPERATIONS["directory write"]
+        skip = {"job": self.windows, "test": "tests." + test, "reason": "no adapter"}
+        rows = review.operation_review({test: ["units 1/4 (windows-latest)"]}, [skip])
+        row, = [r for r in rows if r["test"] == test and r["host"] == "Windows"]
+        self.assertEqual(row["status"], "conflicting")
+        self.assertEqual(row["exclusion_indices"], [0])
+
+    def test_missing_platform_keeps_all_scoped_team_requirements_visible(self):
+        result = review.review(self.report, self.directory)
+        rows = [r for r in result["unit_operations"] if r["host"] == "macOS"]
+        self.assertTrue(all(r["status"] == "missing" for r in rows))
+        self.assertEqual({r["test"] for r in rows if r["operation"] == "scoped team"},
+                         {t.removeprefix("tests.") for t in review.TEAM_CASES})

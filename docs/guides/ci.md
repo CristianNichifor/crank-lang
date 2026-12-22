@@ -330,10 +330,11 @@ original document, including when Windows supplies an 8.3 path.
 The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
 `tests/conftest.py`. Known Windows gaps include the following.
 
-- Five test files import the POSIX `resource` module and one test sets
+- The file size, descriptor and core dump limits use POSIX `resource` and
   `preexec_fn`. Tests specific to POSIX fork and signal handling still
   require a host with `os.fork`.
-- The stack watch remains Linux-only. Windows runs native process and
+- Native tests on MSVC targets use a structured exception handler for stack
+  overflow. Windows runs native process and
   interpreter tests with a real child executable, including binary capture,
   path selection and explicit process permission. `tests/test_process.py`
   exercises argument rollback and closed standard streams on both platforms.
@@ -350,13 +351,15 @@ The unit suite records its remaining exclusions in `PLATFORM_GAPS` in
   target executable name for both builds and runs. The C reference ports
   use binary standard streams on Windows so byte comparisons include every
   line ending and embedded byte. The standard programs also run the Rust,
-  Go and Zig ports when their toolchains are installed. Other tests that
-  still use a literal `output/program` remain in the exclusions.
-- Some tests still expect forward slashes or LF output from a host tool.
-  On the Windows runner, `sh` and `make` start WSL and `gh` has no token.
+  Go and Zig ports when their toolchains are installed.
+- Windows foreign object tests exercise COFF and the MSVC binding layout.
+  LeakSanitizer and the GDB line table check require different hosts.
+  Windows directory probes use the Node adapter on the first unit shard.
+  The job requires each named case to pass, including the KV tests that
+  create and read a store on both Wasm backends.
+- On the Windows runner, `sh` and `make` start WSL and `gh` has no token.
   Some suites need Go and Zig. The native numeric intrinsics sanitizer test
   still relies on POSIX fork and signal handling.
-- Entries marked "not yet traced" still need a look.
 
 Git keeps tracked `.crk` files at LF on every platform. The SBOM and semantic
 dependency tests write LF and CRLF fixtures as explicit bytes. Both suites
@@ -366,8 +369,7 @@ from LF to CRLF changes the manifest key while preserving import positions.
 The `WINDOWS_*` names in `tests/conftest.py` hold these causes; the unit job
 runs as four shards (`PLATFORM_UNIT_SHARD`).
 
-Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
-"possible bug" still need a look):
+The macOS jobs cover the following cases and exclusions.
 
 - Native macOS builds accept matching arm64 or x86_64 Mach-O objects and
   regular archives. `tests/test_macho_objects.py` builds and runs a native
@@ -377,9 +379,11 @@ Known gaps on macOS, grouped by cause (reasons marked "not yet traced" or
 - Explicit `--native-lto thin` and `--native-lto full` use `ld64.lld` on macOS.
   Automatic release builds keep the system linker and compile one C unit.
   Tests specific to the ELF linker still need an ELF host.
-- Native binaries built in different folders can still differ. Staged links
-  now record published object paths in Mach-O debug maps, so a first build
-  and a rebuild in the same folder can use the same debug information.
+- Mach-O debug maps (`N_OSO`) name published objects for LLDB. The
+  [library install name](calling-crank.md) identifies the published dylib.
+  These paths change when the output moves. Compare native bytes and
+  output digests at the same destination. Staged link receipts use
+  published paths for both new and reused objects.
 - Both macOS jobs build the [Node directory adapter](../../HOST-ABI.md#node-directory-support-on-macos-and-windows)
   with Apple Clang and the headers from the selected Node installation.
   They load the binary before setting `CRANK_NODE_DIR_ADDON` for the

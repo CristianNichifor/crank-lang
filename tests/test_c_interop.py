@@ -13,7 +13,7 @@ import unittest
 from crank_lang.frontend.c_interop import c_record_layout, pointer_converts, nullability_violation
 from crank_lang.frontend.frontend import Node, Ty
 from tools.checks.conformance import checked
-
+from tests.test_c_exports import PIC, PROGRAM_EXE
 
 ROOT = Path(__file__).resolve().parents[1]
 CLANG = shutil.which('clang')
@@ -96,21 +96,25 @@ class NativeCallbackTest(unittest.TestCase):
         root = Path(temporary.name)
         (root / 'foreign.c').write_text(c_source)
         (root / 'main.crk').write_text(program)
-        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
-        subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
-                        '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.crk'],
-                       check=True, capture_output=True, text=True)
+        subprocess.run([CLANG, '-std=c11', *PIC, '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
+        try:
+            subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
+                            '--foreign-object', root / 'foreign.o', '-o', root / 'out', root / 'main.crk'],
+                           check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as exc:
+            exc.add_note(exc.stdout + exc.stderr)
+            raise
         return root / 'out'
 
     def test_a_record_needs_no_imported_function(self):
         out = self.build('', 'extern "C" type Point { x: i32, y: i32 }\nfn main() {\n'
                              '    let p = Point { x: 3, y: -4 }\n    print(p.x + p.y)\n}\n')
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual((result.returncode, result.stdout), (0, '-1\n'), result.stderr)
 
     def test_callback_struct_and_null_cross_the_boundary(self):
         out = self.build(C_SOURCE)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split(), ['42', '25.0', '1'])
         header = (out / 'module.imports.h').read_text()
@@ -119,35 +123,50 @@ class NativeCallbackTest(unittest.TestCase):
 
     def test_callback_entered_outside_a_foreign_call_traps(self):
         out = self.build(CALLBACK_OUTSIDE_FOREIGN_CALL)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
 
     def test_callback_from_another_thread_traps(self):
         # The foreign call raises the depth on the calling thread only.
         out = self.build(CALLBACK_FROM_OTHER_THREAD)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
 
     def test_retained_callback_runs_inside_a_later_foreign_call(self):
         # INTEROP-DESIGN 1.5 item 4: the later call is inside another foreign call.
         out = self.build(CALLBACK_RETAINED)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.split()[:2], ['40', '2.0'])
 
 
 CALLBACK_FROM_OTHER_THREAD = r'''
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 #include <stdint.h>
 static int32_t (*callback)(int32_t);
 static int32_t seen;
-static void *other(void *unused) { (void)unused; seen = callback(1); return 0; }
+#ifdef _WIN32
+static DWORD WINAPI other(void *unused)
+#else
+static void *other(void *unused)
+#endif
+{ (void)unused; seen = callback(1); return 0; }
 int32_t call_twice(int32_t (*f)(int32_t), int32_t x) {
-    pthread_t thread;
     callback = f;
+#ifdef _WIN32
+    HANDLE thread = CreateThread(NULL, 0, other, NULL, 0, NULL);
+    if (!thread || WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0) return 0;
+    CloseHandle(thread);
+#else
+    pthread_t thread;
     pthread_create(&thread, 0, other, 0);
     pthread_join(thread, 0);
+#endif
     return seen + x;
 }
 double point_norm2(void) { return 0; }
@@ -201,7 +220,7 @@ class NativeNonNullTest(unittest.TestCase):
 
     def test_try_non_null_fails_on_the_null_line(self):
         out = self.build(NON_NULL_C, NON_NULL_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['7', '-1'])
 
     def test_a_null_pointer_is_the_variant_of_the_module_enum(self):
@@ -212,7 +231,7 @@ class NativeNonNullTest(unittest.TestCase):
         return
     }''') + 'error Failure { Own, include c.Error }\n'
         out = self.build(NON_NULL_C, program)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout, 'Failure.Null c.non_null: null pointer true\n')
 
 
@@ -249,7 +268,7 @@ class NativeSliceTest(unittest.TestCase):
 
     def test_record_and_scalar_slices_cross_as_pointer_and_count(self):
         out = self.build(SLICE_C, SLICE_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['4.0', '6'])
 
 
@@ -284,7 +303,7 @@ class NativeQsortTest(unittest.TestCase):
 
     def test_libc_qsort_calls_a_crank_comparator_in_place(self):
         out = self.build('int uni_test_unused(void) { return 0; }\n', QSORT_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['1', '5'])
 
 
@@ -324,7 +343,7 @@ class NativeWriteTest(unittest.TestCase):
 
     def test_callback_writes_through_a_c_pointer_with_i64_arguments(self):
         out = self.build(WRITE_C, WRITE_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['20', '20'])
 
 
@@ -360,7 +379,7 @@ class NativeErrnoTest(unittest.TestCase):
 
     def test_errno_on_the_failure_branch_reads_the_call_status(self):
         out = self.build(ERRNO_C, ERRNO_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['13'])
 
 
@@ -388,7 +407,7 @@ class NativeRecordResultTest(unittest.TestCase):
 
     def test_c_layout_record_returns_by_value(self):
         out = self.build(RECORD_RESULT_C, RECORD_RESULT_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['3.0'])
 
 
@@ -473,18 +492,18 @@ class NativeSliceFromTest(unittest.TestCase):
 
     def test_slice_from_views_c_memory_with_bounds(self):
         out = self.build(SLICE_FROM_C, SLICE_FROM_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['100', '30'])
 
     def test_mut_slice_from_writes_c_memory(self):
         out = self.build(SLICE_FROM_C, MUT_SLICE_FROM_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['31'])
 
     def test_literal_arithmetic_takes_the_type_of_the_count(self):
         # An unsuffixed sum is an i32 on its own: the u64 count and the i64 offset have to type it.
         out = self.build(SLICE_FROM_C, LITERAL_COUNT_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['40', '30'])
 
     def test_a_later_variable_is_not_a_slice_from_view(self):
@@ -536,7 +555,7 @@ class NativePointerStorageTest(unittest.TestCase):
 
     def test_cfn_and_null_pointer_bind_to_locals(self):
         out = self.build(STORAGE_C, STORAGE_PROGRAM)
-        result = subprocess.run([out / 'program'], capture_output=True, text=True, timeout=30)
+        result = subprocess.run([out / PROGRAM_EXE], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['42', '1'])
 
 
@@ -555,7 +574,7 @@ class ForeignHeaderProbeTest(unittest.TestCase):
         (root / 'foreign.c').write_text(HEADER_PROBE_C)
         (root / 'main.crk').write_text(RECORD_RESULT_PROGRAM)
         (root / 'point.h').write_text(header)
-        subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
+        subprocess.run([CLANG, '-std=c11', *PIC, '-c', root / 'foreign.c', '-o', root / 'foreign.o'], check=True)
         return subprocess.run([sys.executable, ROOT / 'crank', 'build', '--target', 'native',
                                '--foreign-object', root / 'foreign.o', '--foreign-header', root / 'point.h',
                                '-o', root / 'out', root / 'main.crk'], capture_output=True, text=True)

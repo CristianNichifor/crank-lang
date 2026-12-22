@@ -4,11 +4,48 @@ from crank_lang.integer_types import INTEGER_TYPES
 from crank_lang.ir import pass_verify
 
 
+def _scope(node):
+    return (node.kind == "if" and node.attrs.get("match_scope") and node.attrs.get("range_scope")
+            and not node.attrs.get("else") and len(node.children) == 1
+            and node.children[0].kind == "literal" and node.children[0].value is True
+            and node.children[0].attrs.get("resolved") == BOOL)
+
+
+def _body_evidence(loop, limit, reject):
+    """A range evaluates both endpoints once, even when the body mutates a source."""
+    # Specialization materializes integer parameters as typed literals.
+    if limit.kind == "cast" and len(limit.children) == 1 and limit.children[0].kind == "literal":
+        limit = limit.children[0]
+    if limit.kind == "member" and limit.value == "len" and len(limit.children) == 1:
+        limit = limit.children[0]
+    if limit.kind not in ("name", "literal"):
+        reject(limit, "unstable limit must be evaluated before the loop")
+    binding = limit.attrs.get("binding")
+    if limit.kind == "name" and binding is None:
+        reject(limit, "missing limit binding")
+    pending = [(node, False) for node in loop.attrs["body"]]
+    while pending:
+        node, nested = pending.pop()
+        if node.kind == "continue":
+            targets_loop = not nested if node.value is None else node.value == loop.attrs.get("label")
+            if targets_loop and not loop.attrs["body"][0].attrs.get("latched"):
+                reject(node, "continue bypasses the index step")
+        if binding is not None and (node.kind == "assign" or node.kind == "prefix" and node.value in ("mut", "move")):
+            place = node.children[0]
+            if place.kind == "name" and place.attrs.get("binding") == binding:
+                reject(node, "loop body can change the range limit")
+        nested = nested or node.kind == "while"
+        for key in ("body", "else"):
+            pending.extend((child, nested) for child in node.attrs.get(key, ()))
+        pending.extend((child, nested) for child in node.children)
+
+
 def ranges(fn, stage):
     """A range proof belongs to one final step under a strict typed guard."""
     all_nodes = tuple(pass_verify.nodes(fn.children))
     candidates = {id(n): n for n in all_nodes
-                  if "range_step" in n.attrs or "step_proof" in n.attrs or "index_floor" in n.attrs}
+                  if "range_step" in n.attrs or "step_proof" in n.attrs or "index_floor" in n.attrs
+                  or n.attrs.get("loop_index") or n.attrs.get("latched")}
     if not candidates:
         return
 
@@ -35,12 +72,15 @@ def ranges(fn, stage):
         if not body or not loop.children:
             continue
         guard, step = loop.children[0], body[-1]
-        if id(guard) not in candidates and id(step) not in candidates:
-            continue
         declarations = [n for n in block[:-1] if n.kind == "bind" and n.attrs.get("loop_index")]
+        if not declarations and id(guard) not in candidates and id(step) not in candidates:
+            continue
+        if not _scope(scope) or len(loop.children) != 1:
+            reject(scope, "range scope must execute unconditionally")
         if len(declarations) != 1:
             reject(step, "missing unique index declaration")
         decl, = declarations
+        candidates.pop(id(decl), None)
         binding = decl.attrs.get("binding")
         ty = decl.attrs.get("resolved")
         if (binding is None or getattr(ty, 'name', None) not in INTEGER_TYPES or ty.elem is not None
@@ -55,7 +95,13 @@ def ranges(fn, stage):
         latched = len(body) == 2 and body[0].attrs.get("latched") is True
         if ("range_step" in step.attrs) != latched:
             reject(step, "step and continue latch disagree")
+        if latched:
+            latch = body[0]
+            if not _scope(latch) or latch.attrs.get("label") != loop.attrs.get("label") or step.attrs["range_step"] is not True:
+                reject(latch, "invalid continue target")
+            candidates.pop(id(latch), None)
         index, end = guard.children
+        _body_evidence(loop, end, reject)
         if end.kind == "literal" and (type(end.value) is not int
                                      or not INTEGER_TYPES[ty.name].low <= end.value <= INTEGER_TYPES[ty.name].high):
             reject(guard, "loop limit outside the induction type")

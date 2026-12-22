@@ -455,7 +455,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                         name = "ld64.lld" if host_target() == MACHO else "lld-link"
                         selected = run([command[0], f"-print-prog-name={name}"], check=True,
                                        capture_output=True, text=True, timeout=60).stdout.strip()
-                        linker = Path(shutil.which(selected) or selected)
+                        linker = _driver_linker_path(selected)
                     else:
                         linker = Path(option.split("=", 1)[1])
                     link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
@@ -616,10 +616,17 @@ def foreign_object_inputs(paths):
     import sys
     if paths and sys.platform == "darwin":
         return _macho_object_inputs(paths, platform.machine())
+    if paths and sys.platform == "win32":
+        from crank_lang.backends.c.coff_objects import validate
+        arch = platform.machine().lower()
+        machines = {"amd64": 0x8664, "x86_64": 0x8664, "arm64": 0xaa64, "aarch64": 0xaa64}
+        if arch not in machines:
+            raise ValueError(f"Unsupported COFF target: {arch}")
+        return _object_inputs(paths, machines[arch], validate)
     machines = {"x86_64": (2, 62), "aarch64": (2, 183), "i386": (1, 3),
                 "i686": (1, 3), "armv7l": (1, 40), "riscv64": (2, 243)}
     if paths and (not sys.platform.startswith("linux") or platform.machine() not in machines):
-        raise ValueError("Foreign objects require a supported Linux native ELF or macOS Mach-O target")
+        raise ValueError("Foreign objects require a supported Linux ELF, Windows COFF or macOS Mach-O target")
     return _object_inputs(paths, machines.get(platform.machine()), _validate_native_elf)
 
 
@@ -945,14 +952,25 @@ def verify_foreign_inputs(inputs):
             raise ValueError(f"Foreign object changed during build: {item['path']}")
 
 
-def link_tool_identity(command):
+def _driver_linker_path(executable):
+    """Resolve Clang's linker spelling without redirecting an absolute path to PATH."""
+    path = Path(executable)
+    if not path.is_absolute():
+        path = Path(shutil.which(executable) or executable)
+    # Clang can omit the implicit .exe even in an absolute -### trace.
+    if host_target() == COFF and not path.suffix and not path.is_file():
+        path = path.with_suffix(".exe")
+    return path
+
+
+def link_tool_identity(command, *, cwd=None):
     """Record the actual linker selected by the native compiler driver."""
-    trace = run([*command, "-###"], check=True, capture_output=True, text=True, timeout=60)
+    trace = run([*command, "-###"], cwd=cwd, check=True, capture_output=True, text=True, timeout=60)
     for line in reversed(trace.stderr.splitlines()):
         if not line.lstrip().startswith('"'):
             continue
         executable = shlex.split(line)[0]
-        selected = Path(executable if os.path.isabs(executable) else shutil.which(executable) or executable)
+        selected = _driver_linker_path(executable)
         resolved = selected.resolve(strict=True)
         return {"path": str(selected), "resolved_path": str(resolved), "binary": digest_file(resolved)}
     raise ValueError("Native compiler did not identify its linker")

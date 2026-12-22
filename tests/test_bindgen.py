@@ -6,6 +6,11 @@ import sys
 import tempfile
 import unittest
 
+WINDOWS = sys.platform == 'win32'
+PROGRAM = 'out/program.exe' if WINDOWS else 'out/program'
+MODE = 'i32' if WINDOWS else 'u32'
+FILE_TAG = '_iobuf' if WINDOWS else '_IO_FILE'
+
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / 'tests/fixtures/bindgen/demo.h'
 LAYOUT = HEADER.with_name('layout.h')
@@ -25,8 +30,8 @@ class BindgenTest(unittest.TestCase):
             'import "base:c"',
             'type demo_flags = u32',
             'type demo_real = f64',
-            'const DEMO_SMALL: u32 = 4',
-            'const DEMO_LAST: u32 = 5',
+            f'const DEMO_SMALL: {MODE} = 4',
+            f'const DEMO_LAST: {MODE} = 5',
             'const DEMO_NEG: i32 = -1',
             'extern "C" type demo_point {\n    x: i32,\n    y: i32,\n}\ntype DemoPoint = demo_point',
             'extern "C" type demo_shape {\n    origin: demo_point,\n    scale: [3]f32,\n    visible: bool,\n    label: NullablePtr(c.Char),\n}',
@@ -41,8 +46,8 @@ class BindgenTest(unittest.TestCase):
             'extern "C" fn demo_read(stream: NullableMutPtr(demo_stream), bytes: NullableMutPtr(u8), count: usize) -> usize;',
             'extern "C" fn demo_move(p: demo_point, dx: i32, dy: i64) -> demo_point;',
             'extern "C" fn demo_wide(v: c.UnsignedLongLong) -> c.LongLong;',
-            'extern "C" type _IO_FILE;',
-            'extern "C" fn demo_dump(out: NullableMutPtr(_IO_FILE), mode: u32) -> i32;',
+            f'extern "C" type {FILE_TAG};',
+            f'extern "C" fn demo_dump(out: NullableMutPtr({FILE_TAG}), mode: {MODE}) -> i32;',
         ):
             self.assertIn(line, done.stdout)
 
@@ -108,13 +113,13 @@ class BindgenTest(unittest.TestCase):
             self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 1)
 
     def test_header_path_is_relative_to_the_generated_file(self):
-        self.assertIn('// header: tests/fixtures/bindgen/demo.h sha256 ', crank('bindgen', str(HEADER)).stdout)
+        self.assertIn(f'// header: {HEADER.relative_to(ROOT)} sha256 ', crank('bindgen', str(HEADER)).stdout)
         with tempfile.TemporaryDirectory() as folder:
             header, out = Path(folder) / 'include/demo.h', Path(folder) / 'vendor/demo/demo.crk'
             header.parent.mkdir(); out.parent.mkdir(parents=True)
             header.write_text(HEADER.read_text())
             self.assertEqual(crank('bindgen', str(header), '-o', str(out)).returncode, 0)
-            self.assertIn('// header: ../../include/demo.h sha256 ', out.read_text())
+            self.assertIn(f'// header: {Path("../../include/demo.h")} sha256 ', out.read_text())
             self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 0)  # run from another folder
             header.write_text(HEADER.read_text() + 'int demo_added(int x);\n')
             self.assertEqual(crank('bindgen', '--check', str(out)).returncode, 1)
@@ -139,14 +144,14 @@ fn main() -> i32 {
             built = crank('build', str(folder / 'main.crk'), '--target', 'native', '--foreign-object', str(folder / 'demo.o'),
                           '--foreign-header', str(HEADER), '-o', str(folder / 'out'))
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True)
+            ran = subprocess.run([str(folder / PROGRAM)], capture_output=True, text=True)
             self.assertEqual((ran.returncode, ran.stdout), (0, '42\n26\n42\n'))
 
     def test_struct_with_no_tag_is_compared_under_its_typedef_name(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
-            (folder / 'pair.h').write_text('typedef struct { int a; long b; } Pair;\nlong pair_sum(Pair p);\n')
-            (folder / 'pair.c').write_text('#include "pair.h"\nlong pair_sum(Pair p) { return p.a + p.b; }\n')
+            (folder / 'pair.h').write_text('typedef struct { int a; __INT64_TYPE__ b; } Pair;\n__INT64_TYPE__ pair_sum(Pair p);\n')
+            (folder / 'pair.c').write_text('#include "pair.h"\n__INT64_TYPE__ pair_sum(Pair p) { return p.a + p.b; }\n')
             subprocess.run(['clang', '-c', str(folder / 'pair.c'), '-o', str(folder / 'pair.o')], check=True)
             main = 'fn main() -> i32 {\n    unsafe { print(pair_sum(Pair { a: 40, b: 2 })) }\n    return 0\n}\n'
             for field, problem in (('i64', None), ('i32', 'Pair.b type differs from the header'), (None, 'struct Other is not defined in the header')):
@@ -157,7 +162,7 @@ fn main() -> i32 {
                 with self.subTest(field=field):
                     if problem is None:
                         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-                        self.assertEqual(subprocess.run([str(folder / 'out/program')], capture_output=True, text=True).stdout, '42\n')
+                        self.assertEqual(subprocess.run([str(folder / PROGRAM)], capture_output=True, text=True).stdout, '42\n')
                     else:
                         self.assertNotEqual(built.returncode, 0)
                         self.assertIn('E213', built.stdout + built.stderr)
@@ -182,7 +187,7 @@ fn main() -> i32 {
             built = crank('build', str(source), '--target', 'native', '--foreign-object', str(obj),
                           '--foreign-header', str(PROMOTION), '-o', str(folder / 'out'))
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True, check=True)
+            ran = subprocess.run([str(folder / PROGRAM)], capture_output=True, text=True, check=True)
             self.assertEqual(ran.stdout, '42\n')
 
     def test_aligned_record_builds_and_passes_by_value(self):
@@ -207,7 +212,7 @@ fn main() -> i32 {
                      '--foreign-header', str(LAYOUT), '-o', str(folder / 'out'))
             built = crank(*build)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True, check=True)
+            ran = subprocess.run([str(folder / PROGRAM)], capture_output=True, text=True, check=True)
             self.assertEqual(ran.stdout, '42\n')
 
             source.write_text(bound.stdout.replace('align(32) count:', 'count:') + main)
@@ -225,20 +230,25 @@ fn main() -> i32 {
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             header = folder / 'wide.h'
-            header.write_text('''enum flags { Low = 1u, High = 1ULL << 40, Next };
+            header.write_text('''#ifdef _WIN32
+enum flags : unsigned long long { Low = 1u, High = 1ULL << 40, Next };
+enum sign : long long { Minimum = -(1LL << 42), Zero = 0 };
+#else
+enum flags { Low = 1u, High = 1ULL << 40, Next };
 enum sign { Minimum = -(1LL << 42), Zero = 0 };
 enum flags;
+#endif
 enum flags echo(enum flags value);
 enum sign shift(enum sign value);
 struct pair { enum sign s; enum flags f; };
-unsigned long inspect(struct pair p);
+__UINT64_TYPE__ inspect(struct pair p);
 ''')
             (folder / 'wide.c').write_text('''#include "wide.h"
-_Static_assert(__builtin_types_compatible_p(enum flags, unsigned long), "flags");
-_Static_assert(__builtin_types_compatible_p(enum sign, long), "sign");
+_Static_assert(__builtin_types_compatible_p(enum flags, __UINT64_TYPE__), "flags");
+_Static_assert(__builtin_types_compatible_p(enum sign, __INT64_TYPE__), "sign");
 enum flags echo(enum flags value) { return value; }
 enum sign shift(enum sign value) { return value; }
-unsigned long inspect(struct pair p) { return p.s == Minimum ? p.f : 0; }
+__UINT64_TYPE__ inspect(struct pair p) { return p.s == Minimum ? p.f : 0; }
 ''')
             subprocess.run(['clang', '-c', str(folder / 'wide.c'), '-o', str(folder / 'wide.o')], check=True)
             selected = crank('bindgen', str(header), '--match', '^Low$')
@@ -261,7 +271,7 @@ fn main() -> i32 {
             built = crank('build', str(folder / 'main.crk'), '--target', 'native', '--foreign-object', str(folder / 'wide.o'),
                           '--foreign-header', str(header), '-o', str(folder / 'out'))
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
-            ran = subprocess.run([str(folder / 'out/program')], capture_output=True, text=True, check=True)
+            ran = subprocess.run([str(folder / PROGRAM)], capture_output=True, text=True, check=True)
             self.assertEqual(ran.stdout.splitlines(), ['1099511627776', '-4398046511104', '1099511627777'])
 
     def test_unrepresentable_enums_and_dependent_functions_are_skipped(self):

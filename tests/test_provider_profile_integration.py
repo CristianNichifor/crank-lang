@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import CBackend, build
+from crank_lang.backends.c.native_build import COFF, host_target
 from crank_lang.tooling.compiler_profile import CompilerProfiler
 from crank_lang.ir.ir import lower
 from crank_lang.frontend.modules import compile_path
@@ -18,6 +19,11 @@ CLANG = shutil.which('clang')
 PROVIDER = r'''
 #include "uni_allocator_provider.h"
 #include <stdlib.h>
+#ifdef _WIN32
+#include <malloc.h>
+#define aligned_alloc(alignment, bytes) _aligned_malloc(bytes, alignment)
+#define free(base) _aligned_free(base)
+#endif
 static int provider_open(void **state) { *state = NULL; return 0; }
 static void *provider_allocate(void *state, size_t bytes, size_t alignment) {
     (void)state; return aligned_alloc(alignment, bytes);
@@ -60,7 +66,7 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
             provider = directory / 'provider.c'
             provider.write_text(PROVIDER)
             foreign_object = directory / 'provider.o'
-            subprocess.run([CLANG, '-std=c11', '-fPIC', '-I', str(ROOT / 'runtime/c'),
+            subprocess.run([CLANG, '-std=c11', *([] if host_target() == COFF else ['-fPIC']), '-I', str(ROOT / 'runtime/c'),
                             '-c', str(provider), '-o', str(foreign_object)],
                            check=True, capture_output=True, text=True)
             output = directory / 'out'
@@ -74,9 +80,9 @@ class ProviderProfileIntegrationTests(unittest.TestCase):
                                     foreign_objects=[foreign_object])
                 artifacts = {name: (output / name).read_bytes() for name in (
                     'module.c', 'module.h', 'module.imports.h', 'uni_allocator_provider.h',
-                    'module.json', 'module.ir.json', 'module.layouts.json', 'program')}
+                    'module.json', 'module.ir.json', 'module.layouts.json', host_target().program_name)}
                 receipt = json.loads((output / 'module.native.json').read_text())
-                result = subprocess.run([str(output / 'program')],
+                result = subprocess.run([str(output / host_target().program_name)],
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return ir.dump(), emitted, manifest, artifacts, receipt['key'], result.stdout

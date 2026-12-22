@@ -104,7 +104,7 @@ def sources():
              ROOT/'crank_lang/backends/c/native_build.py', ROOT/'tests/test_native_incremental.py', ROOT/'docs/internals/native-incremental.md',
              ROOT/'tests/test_readonly_owners.py', ROOT/'tests/test_owning_key_policies.py',
              ROOT/'examples/owning-key-policies.crk']
-    return {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in sorted(set(paths))}
+    return {p.relative_to(ROOT).as_posix(): sha(p.read_bytes()) for p in sorted(set(paths))}
 
 
 def inventory(dest, keys):

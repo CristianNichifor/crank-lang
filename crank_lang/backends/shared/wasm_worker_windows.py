@@ -53,6 +53,20 @@ def _nonblocking_output(resources, fd, kernel):
     return True
 
 
+def _retire_request(request):
+    # Windows can expose .done before Node releases its directory handle.
+    # Retry the same cleanup even if rmtree already removed some entries.
+    # Returning to the publisher could treat an empty request as a new read.
+    for attempt in range(6):
+        try:
+            shutil.rmtree(request)
+            return
+        except OSError as error:
+            if getattr(error, 'winerror', None) != 32 or attempt == 5:
+                raise
+            time.sleep(0.001 * (2 ** attempt))
+
+
 def _publish_readiness(handle, directory):
     import _winapi
 
@@ -60,7 +74,7 @@ def _publish_readiness(handle, directory):
         try:
             entries = {entry.name for entry in request.iterdir()}
             if '.done' in entries:
-                shutil.rmtree(request)
+                _retire_request(request)
                 continue
             if entries:
                 continue

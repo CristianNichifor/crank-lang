@@ -18,6 +18,24 @@ WINDOWS = sys.platform == 'win32'
 TRAP_CODES = (0xC000001D, 0x80000003) if WINDOWS else (-signal.SIGILL, -signal.SIGTRAP)
 HOST_EXE = 'host.exe' if WINDOWS else 'host'
 
+PIC = () if WINDOWS else ('-fPIC',)
+HOST_LIBS = () if WINDOWS else ('-lm', '-pthread')
+PROGRAM_EXE = 'program.exe' if WINDOWS else 'program'
+
+
+def windows_import_library(dll, root, filename, symbols):
+    # Crank publishes a DLL without an import library. Give each DLL a
+    # distinct loader name when a host consumes two module.so files.
+    machine = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+    definition = root / (filename + '.def')
+    definition.write_text('LIBRARY ' + filename + '\nEXPORTS\n' + '\n'.join(symbols) + '\n')
+    lib = root / (filename + '.lib')
+    subprocess.run(['lld-link', '/lib', '/machine:' + machine, '/def:' + definition.name,
+                    '/out:' + lib.name], cwd=root, check=True, timeout=60)
+    shutil.copyfile(dll, root / filename)
+    return lib
+
+
 CHECKSUM = '''export extern "C" fn checksum(data: []u8) -> u32 {
     mut low: u32 = 1
     mut high: u32 = 0
@@ -152,15 +170,7 @@ class CExportTestCase(unittest.TestCase):
         dll = self.out / 'module.so'
         if not WINDOWS:
             return dll, f'-Wl,-rpath,{self.out}'
-        # Crank publishes the DLL without an import library. Build one from
-        # the caller's expected API, so the loader still checks each symbol.
-        machine = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
-        self.source('LIBRARY module.so\nEXPORTS\n' + '\n'.join(symbols) + '\n', 'module.def')
-        lib = self.root / 'module.lib'
-        result = self.run_tool('lld-link', '/lib', '/machine:' + machine, '/def:module.def', '/out:module.lib')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        shutil.copyfile(dll, self.root / dll.name)
-        return (lib,)
+        return (windows_import_library(dll, self.root, 'module.so', symbols),)
 
     def rejected(self, text, code, message):
         found = self.crank('check', self.source(text), status=1)
@@ -300,16 +310,8 @@ export extern "C" fn swap(p: Pair, other: []usize) -> Pair {
 export extern "C" fn twice(n: i32) -> i32 { return n * 2 }
 export extern "C" fn enter(n: i32) -> i32 { unsafe { return outside(n) } }
 '''
-        if WINDOWS:
-            # --foreign-object requires ELF. Link the same two translation
-            # units as a DLL, then exercise the actual re-entry guard.
-            self.build(source, '--emit', 'c')
-            linked = self.run_tool('clang', '-std=c11', '-shared', '-fuse-ld=lld', self.out / 'module.c',
-                                   'outside.c', '-Wl,/export:enter', '-Wl,/export:twice', '-o', self.out / 'module.so')
-            self.assertEqual(linked.returncode, 0, linked.stderr)
-        else:
-            self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'outside.c').returncode, 0)
-            self.build(source, '--foreign-object', self.root / 'outside.o')
+        self.assertEqual(self.run_tool('clang', *PIC, '-c', 'outside.c', '-o', 'outside.o').returncode, 0)
+        self.build(source, '--foreign-object', self.root / 'outside.o')
         host = '#include "module.h"\nint main(void) { return enter(%d) + twice(4) - 8; }\n'
         self.assertEqual(self.compile_host(host % 0, 'enter', 'twice').returncode, 0)
         self.assertIn(self.compile_host(host % 1, 'enter', 'twice').returncode, TRAP_CODES)

@@ -31,6 +31,80 @@ FOREIGN = 'extern "C" fn foreign_value(x:i32)->i32;\n'
 DECL = 'import "base:mem"\nerror Error { include mem.Error }\n' + FOREIGN
 
 
+def windows_asan_directory(compiler):
+    def query(option):
+        return subprocess.run([compiler, option], capture_output=True, text=True,
+                              check=True, timeout=15).stdout.strip()
+
+    triple = query('-dumpmachine')
+    arch = triple.split('-')[0]
+    dll = f'clang_rt.asan_dynamic-{arch}.dll'
+    selected = Path(query('-print-file-name=' + dll))
+    if selected.is_absolute() and selected.is_file():
+        return selected.parent
+
+    # Clang 20 can report a target-specific runtime directory even when
+    # the installed DLLs are in the shared lib/windows resource folder.
+    resource = Path(query('-print-resource-dir'))
+    runtime = Path(query('--print-runtime-dir'))
+    folders = [runtime, resource / 'lib' / triple, resource / 'lib' / 'windows',
+               resource / 'bin', Path(compiler).parent]
+    for folder in folders:
+        if folder.is_absolute() and (folder / dll).is_file():
+            return folder
+    # Per-target packages can omit the architecture suffix.
+    for folder in (runtime, resource / 'lib' / triple):
+        if folder.is_absolute() and (folder / 'clang_rt.asan_dynamic.dll').is_file():
+            return folder
+    raise RuntimeError(f'Missing {dll} for {compiler} in {folders}')
+
+
+def sanitizer_environment(compiler, *, windows):
+    # This focused unit exercises ASan/UBSan linkage. The conformance gate
+    # separately requires leak detection outside ptrace on supported hosts.
+    env = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1',
+           'UBSAN_OPTIONS': 'halt_on_error=1'}
+    if windows:
+        # Windows links ASan dynamically. The install's runtime folder may
+        # be separate from clang.exe, which is the only folder CI adds to PATH.
+        env['PATH'] = os.pathsep.join([str(windows_asan_directory(compiler)), env.get('PATH', '')])
+    return env
+
+
+class SanitizerEnvironmentTests(unittest.TestCase):
+    def test_windows_uses_the_linking_compilers_runtime_only_for_the_guest(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / 'Program Files' / 'LLVM'
+        compiler = str(root / 'bin' / 'clang.exe')
+        resource = root / 'lib' / 'clang' / '20'
+        triple = 'x86_64-pc-windows-msvc'
+        dll = 'clang_rt.asan_dynamic-x86_64.dll'
+        target = resource / 'lib' / triple
+        shared = resource / 'lib' / 'windows'
+        shared.mkdir(parents=True)
+        replies = {'-dumpmachine': triple, '-print-file-name=' + dll: dll,
+                   '-print-resource-dir': resource, '--print-runtime-dir': target}
+
+        def query(command, **kwargs):
+            self.assertEqual(command[0], compiler)
+            return subprocess.CompletedProcess(command, 0, str(replies[command[1]]) + '\r\n')
+
+        with patch.dict(os.environ, PATH='original'), patch('subprocess.run', side_effect=query):
+            (shared / 'clang_rt.asan_dynamic-aarch64.dll').touch()
+            with self.assertRaisesRegex(RuntimeError, 'Missing clang_rt'):
+                sanitizer_environment(compiler, windows=True)
+            (shared / dll).touch()
+            env = sanitizer_environment(compiler, windows=True)
+            self.assertEqual(env['PATH'], str(shared) + os.pathsep + 'original')
+            self.assertEqual(os.environ['PATH'], 'original')
+            self.assertEqual(env['ASAN_OPTIONS'], 'detect_leaks=0:halt_on_error=1')
+            self.assertEqual(env['UBSAN_OPTIONS'], 'halt_on_error=1')
+            target.mkdir()
+            (target / dll).touch()
+            self.assertEqual(windows_asan_directory(compiler), target)
+            replies['-print-file-name=' + dll] = shared / dll
+            self.assertEqual(windows_asan_directory(compiler), shared)
+
+
 class ScalarCTestCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -261,21 +335,6 @@ class NativeScalarCTests(ScalarCTestCase):
 
     def native(self, source, objects=(), **options):
         ir = self.compile(source)
-        if WINDOWS and objects:
-            # The hosted compiler accepts ELF objects only. Exercise the same
-            # guest and separately compiled C through the external linker API.
-            _, manifest = build(ir, self.output, target='native', emit='c', **options)
-            emitter = CBackend(ir)
-            emitter.generate()
-            (self.output / 'module.imports.h').write_text(emitter.foreign_header())
-            (self.output / 'module.json').write_text(json.dumps(manifest))
-            command = [CLANG, '-std=c11', '-O2' if options.get('optimize') else '-O0',
-                       self.output / 'module.c', *objects, *host_target().link_options()]
-            subprocess.run([*command, '-o', self.output / host_target().program_name], check=True, timeout=60)
-            if 'probe' in manifest:
-                subprocess.run([*command, '-shared', '-Wl,/noimplib', '-Wl,/export:' + manifest['probe']['symbol'],
-                                '-o', self.output / 'module.so'], check=True, timeout=60)
-            return ir
         with patch('crank_lang.backends.c.native_build.run', wraps=subprocess.run) as compiler:
             build(ir, self.output, target='native', foreign_objects=objects, **options)
         self.commands = [c.args[0] for c in compiler.call_args_list]
@@ -501,6 +560,30 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
                     build(ir, self.output, target='native', foreign_objects=[path])
                 self.assertIsNone(self.snapshot())
 
+    @unittest.skipUnless(shutil.which('lld-link'), 'requires lld-link')
+    def test_foreign_coff_links_preserve_image_and_pdb_across_staging_folders(self):
+        from crank_lang.backends.c.backend import _coff_foreign_link_inputs, _link_reusing
+        from crank_lang.backends.c.native_build import COFF
+        driver = [CLANG, '--target=x86_64-pc-windows-msvc']
+        guest, foreign = self.root / 'entry.o', self.root / 'foreign.o'
+        for path, code in ((guest, 'int value(void); int entry(void) {return value();}'),
+                           (foreign, 'int value(void) {return 7;}')):
+            subprocess.run([*driver, '-g', '-x', 'c', '-', '-c', '-o', path],
+                           input=code, text=True, check=True, timeout=30)
+        artifacts = []
+        for name in ('first', 'second longer build'):
+            stage = self.root / name
+            staged = stage / 'foreign-objects' / 'foreign.o'
+            staged.parent.mkdir(parents=True)
+            shutil.copyfile(foreign, staged)
+            command = [*driver, *COFF.link_options(), '-g', '-Wl,/pdbsourcepath:.',
+                       '-Wl,/nodefaultlib,/entry:entry,/subsystem:console',
+                       *_coff_foreign_link_inputs([guest], [staged], stage), '-o', COFF.program_name]
+            with patch('crank_lang.backends.c.native_build.host_target', return_value=COFF):
+                _link_reusing(command, stage, reusable=False, link_cwd=stage)
+            artifacts.append(((stage / COFF.program_name).read_bytes(), (stage / 'program.pdb').read_bytes()))
+        self.assertEqual(*artifacts)
+
     def test_link_receipt_records_order_and_exact_immutable_staged_bytes(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
         other = self.object('int32_t unused(int32_t x) {return x;}', 'other')
@@ -508,7 +591,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         real_run = subprocess.run
         def inspect_link(command, **kwargs):
             if '-o' in command and '-c' not in command and '-###' not in command and any('foreign-objects' in str(a) for a in command):
-                staged = [Path(a) for a in command if 'foreign-objects' in str(a)]
+                staged = [Path(kwargs.get('cwd') or '.') / a for a in command if 'foreign-objects' in str(a)]
                 self.assertEqual(len(staged), 2)
                 for original, copy_path in zip((obj, other), staged):
                     self.assertNotEqual(original.resolve(), copy_path.resolve())
@@ -525,7 +608,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         # order is not fixed; the receipt keeps the declared link order.
         self.assertCountEqual(receipt['commands'], seen)
         self.assertIn('-shared', receipt['commands'][0])
-        self.assertEqual(Path(receipt['commands'][1][-1]).name, 'program')
+        self.assertEqual(Path(receipt['commands'][1][-1]).name, host_target().program_name)
         self.assertEqual([item['resolved_path'] for item in receipt['foreign_objects']],
                          [str(obj.resolve()), str(other.resolve())])
         self.assertEqual([item['sha256'] for item in receipt['foreign_objects']],
@@ -546,6 +629,23 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
                 self.native(source, [obj])
         self.assertEqual(self.snapshot(), before)
         self.execute(12)
+
+    def test_foreign_publication_checks_exact_bytes_for_crlf_sources(self):
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        path = self.root / 'main.crk'
+        path.write_bytes(source.replace('\n', '\r\n').encode())
+        _, checker, diagnostics, sources = compile_path(path)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(sources[str(path.resolve())], source)
+        ir = lower(checker)
+        build(ir, self.output, target='native', foreign_objects=[obj], source_inputs=sources)
+        self.execute(12)
+        before = self.snapshot()
+        path.write_bytes(source.encode())
+        with self.assertRaisesRegex(ValueError, 'Source changed'):
+            build(ir, self.output, target='native', foreign_objects=[obj])
+        self.assertEqual(self.snapshot(), before)
 
     def test_source_mutation_after_check_or_during_link_aborts_publication(self):
         source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
@@ -601,7 +701,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         self.assertFalse([c for c in self.commands if '-c' in c and '-###' not in c])
         self.execute(23)
 
-    @unittest.skipUnless(shutil.which('ld.lld'), 'LLD required for native LTO')
+    @unittest.skipUnless(shutil.which('lld-link' if WINDOWS else 'ld.lld'), 'LLD required for native LTO')
     def test_uninstrumented_c_objects_link_with_thin_and_full_lto(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
         source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
@@ -632,16 +732,14 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         }
         fn main()->i32 {let result=work() catch -1
             assert_equal(result,4) assert_equal(live_allocations(),0) return 0}''', [obj])
-        sanitized = self.root / 'sanitized'
+        sanitized = self.root / ('sanitized.exe' if WINDOWS else 'sanitized')
         subprocess.run([CLANG, '-std=c11', '-g', '-O1',
             '-fsanitize=address,undefined', '-fsanitize-address-use-after-scope',
-            '-fno-omit-frame-pointer', self.output / 'module.c', obj, '-lm', '-o', sanitized],
+            '-fno-omit-frame-pointer', self.output / 'module.c', obj,
+            *host_target().link_options(), *host_target().math_library(), '-o', sanitized],
             check=True, capture_output=True, timeout=60)
         result = subprocess.run([sanitized], capture_output=True, text=True, timeout=15,
-            # The full conformance gate separately requires detect_leaks=1
-            # outside ptrace; this focused unit covers ASan/UBSan linkage.
-            env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1',
-                 'UBSAN_OPTIONS': 'halt_on_error=1'})
+                                env=sanitizer_environment(CLANG, windows=WINDOWS))
         self.assertEqual((result.returncode, result.stderr), (0, ''))
 
     def test_permanent_gate_builds_fixture_and_requires_leak_detection(self):

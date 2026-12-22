@@ -74,6 +74,23 @@ def claim(folder, source, wait=False):
         if not wait and folder.exists(): return None
 
 
+def _remove_locked(folder, handle):
+    """Remove contents under the lock, then retire the Windows lock file."""
+    try:
+        shutil.rmtree(folder, ignore_errors=True)
+    finally:
+        os.close(handle)
+    if os.name == "nt":
+        # The CRT denies deletion while .lock is open. If a new claimant
+        # has already opened it, leave both the file and its folder alone.
+        # Never recursively remove anything after releasing the lock.
+        try:
+            (folder / ".lock").unlink()
+            folder.rmdir()
+        except OSError:
+            pass
+
+
 def remove_unused(parent, kept=None):
     """Remove the folders of sources that are gone, those left by a run that was killed
     and, beyond the kept ones used last, the oldest. A folder in use stays."""
@@ -85,8 +102,7 @@ def remove_unused(parent, kept=None):
         found.append((bool(name["extra"]) or not Path(source).is_file(), -used, folder))
     for place, (unused, _, folder) in enumerate(sorted(found)):
         if (unused or kept is not None and place >= kept) and (handle := lock(folder)) is not None:
-            try: shutil.rmtree(folder, ignore_errors=True)
-            finally: os.close(handle)
+            _remove_locked(folder, handle)
 
 
 def trim_objects(folder):
@@ -114,8 +130,8 @@ def run_folder(source, kind="", parent=None):
         trim_objects(folder)
         yield folder
     finally:
-        if extra: shutil.rmtree(folder, ignore_errors=True)
-        os.close(handle)
+        if extra: _remove_locked(folder, handle)
+        else: os.close(handle)
 
 
 def build_path(source, parent=None):

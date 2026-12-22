@@ -1,0 +1,41 @@
+import "core:host"
+import "core:fs"
+
+fn cancelled_token() -> task.Error!task.Cancel {
+    mut token = task.never_cancelled()
+    try task_scope stopping = task.scope(task.sequential(), task.Policy.join_all) {
+        task.request_cancel(stopping)
+        let cancel = task.cancel_token(stopping)
+        token = cancel
+    }
+    return token
+}
+
+fn transfer(system: ref Host, left: mut host.FileAccess, right: mut host.FileAccess,
+    a: mut []u8, b: mut []u8, token: task.Cancel) -> fs.TransferError!void {
+    try task_scope group = task.scope(task.parallel(system), task.Policy.join_all) {
+        let first = try spawn group, fs.read_cancellable(mut left, mut a, token)
+        let second = try spawn group, fs.read_at_cancellable(mut right, mut b, 1, token)
+    }
+}
+
+fn read_pair(system: ref Host) -> fs.TransferError!i32 {
+    mut left = try fs.open_path(system.anywhere, "left")
+    defer fs.discard(move left)
+    mut right = try fs.open_path(system.anywhere, "right")
+    defer fs.discard(move right)
+    mut a = [1]u8 { 0 }
+    mut b = [1]u8 { 0 }
+    let stopped = try cancelled_token()
+    transfer(ref system, mut left, mut right, mut a, mut b, stopped) catch |why| {
+        if why != fs.TransferError.Cancelled or a[0] != 0 or b[0] != 0 { return -1 }
+        let live = task.never_cancelled()
+        try transfer(ref system, mut left, mut right, mut a, mut b, live)
+        if a[0] != 'A' or b[0] != 'B' { return -2 }
+        let count = try fs.read(mut right, mut b)
+        if count == 1 and b[0] == 'x' { return 42 }
+    }
+    return -4
+}
+
+fn main(system: Host) -> i32 { return read_pair(ref system) catch -3 }

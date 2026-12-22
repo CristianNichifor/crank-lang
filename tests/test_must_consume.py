@@ -2,7 +2,6 @@
 
 Host handles (core.host File and DirectoryAccess) are covered by the host-file-* and host-dir-* fixtures."""
 from pathlib import Path
-import resource
 import shutil
 import subprocess
 import sys
@@ -59,8 +58,10 @@ class MustConsumeTests(unittest.TestCase):
         self.assertEqual(results["interpreter"]["output"].decode().split(), ["3", "3", "-1", "0", "1", "4"])
 
     @unittest.skipUnless(shutil.which("node") and shutil.which("clang"), "Node and Clang are required")
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX RLIMIT_NOFILE in a child process")
     def test_every_exit_releases_a_host_handle_on_four_backends(self):
         """200 rounds of success and failure, at least 8 opens each, under 128 descriptors."""
+        import resource
         limit = lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (128, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
         for backend in ("interpreter", "native", "wasm", "direct-wasm"):
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:

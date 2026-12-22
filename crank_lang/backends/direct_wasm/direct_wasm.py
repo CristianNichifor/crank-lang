@@ -739,6 +739,9 @@ class DirectWasmBackend:
         if self.memory and self.elide_frames:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir, self.graph)
+        if self.audit_ir:
+            from crank_lang.backends.direct_wasm import output_verify
+            expected_layout = {}
         emitted, debug_frames = {}, {}
         for name, fn in self.ir.functions.items():
             if self.left_out is not None and name not in self.left_out: continue
@@ -751,6 +754,8 @@ class DirectWasmBackend:
                 # what turns unbounded recursion into a checked trap.
                 emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
+                if self.audit_ir:
+                    output_verify.frame(emitter, code)
                 if emitter.debug_frame:
                     debug_frames[name] = emitter.frame
                 if emitter.frameless:
@@ -817,6 +822,7 @@ class DirectWasmBackend:
                 name = names[index]
                 pass_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
                                       len(function.params) + len(locals_), self.module, lines=lines)
+                expected_layout[name] = locals_, output_verify.sites(code, lines)
             if self.line_ids or self.location_marks:
                 self.module.define_function(index, locals_, code, lines=lines)
             else:
@@ -865,7 +871,11 @@ class DirectWasmBackend:
             self.set_debug_data()
         if self.audit_ir:
             pass_verify.wasm_module("Wasm module assembly", self)
-        return self.module.encode(), self.manifest
+            output_verify.declarations(self, expected_layout)
+        data = self.module.encode()
+        if self.audit_ir:
+            output_verify.encoded(self, data)
+        return data, self.manifest
 
     def report_path(self, file):
         """report_path() of a source file, once per file."""
@@ -1513,14 +1523,20 @@ class FunctionEmitter:
         The recipe order is the operand order, so the Wasm stack already holds
         each value in the position its consumer expects; a void operand
         contributes its effects and no value."""
-        return b"".join([self.expr(operands[step.index])
-                         for step in plan_eager(n.attrs["resolved"] for n in operands)])
+        return b"".join([self.expr(operands[step.index]) for step in self.eager_steps(operands)])
+
+    def eager_steps(self, operands):
+        steps = plan_eager(n.attrs["resolved"] for n in operands)
+        if self.backend.audit_ir:
+            from crank_lang.ir import sequence_verify
+            sequence_verify.eager(self.fn.value, operands, steps)
+        return steps
 
     def eager_slots(self, operands):
         """Evaluate as eager() does, but into locals, for a consumer that
         interleaves other code between its uses of the values."""
         code, slots = b"", []
-        for step in plan_eager(n.attrs["resolved"] for n in operands):
+        for step in self.eager_steps(operands):
             code += self.expr(operands[step.index])
             if step.source_type != VOID:
                 slot = self.local(step.source_type)
@@ -1534,6 +1550,17 @@ class FunctionEmitter:
             try: value = struct.unpack("<f", struct.pack("<f", value))[0]
             except OverflowError: value = math.copysign(math.inf, value)
         return const(value, self.backend.type(ty, node))
+
+    def boolean_branch(self, n, lhs, rhs):
+        code = lhs + OP["if"] + VALTYPE["i32"]
+        if n.value == "and":
+            code += rhs + OP["else"] + const(0, "i32") + OP["end"]
+        else:
+            code += const(1, "i32") + OP["else"] + rhs + OP["end"]
+        if self.backend.audit_ir:
+            from crank_lang.ir import sequence_verify
+            sequence_verify.wasm_boolean(self.fn.value, n, code, lhs, rhs)
+        return code
 
     def expr(self, n):
         ty = n.attrs["resolved"]
@@ -1574,12 +1601,11 @@ class FunctionEmitter:
         if n.kind == "binary":
             left, right = n.children
             if n.value in {"and", "or"}:
-                code = self.expr(left) + OP["if"] + VALTYPE["i32"]
+                lhs = self.expr(left)
                 self.labels.append(None)
-                if n.value == "and": code += self.expr(right) + OP["else"] + const(0, "i32")
-                else: code += const(1, "i32") + OP["else"] + self.expr(right)
+                rhs = self.expr(right)
                 self.labels.pop()
-                return code + OP["end"]
+                return self.boolean_branch(n, lhs, rhs)
             if self.backend.no_trap and n.value in self.PROVEN_OPS and proven_no_trap_operator(n, ty.name):
                 if self.backend.audit_ir:
                     from crank_lang.ir import arithmetic_audit

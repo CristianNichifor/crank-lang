@@ -446,7 +446,7 @@ def _define_path_open(imports, base, names, open_path, start, define):
 
 
 def define_dir_list(backend):
-    """dir_list(dir, out, capacity) -> full length or -1. fd_readdir fills a buffer with 24-byte
+    """dir_list(dir, out, capacity) -> full length or a negative status. fd_readdir fills a buffer with 24-byte
     records (next cookie, inode, name length, type), each before its name, and cuts the last one
     short. Wasmtime looks at every entry of the directory in each call, so a buffer that fills
     grows and the listing starts again: one call that holds it all. Only when there is no memory
@@ -490,7 +490,11 @@ def define_dir_list(backend):
     code += when(local_get(dir_) + local_get(buffer) + local_get(size) + local_get(cookie) + i32(base + _DONE)
                  + call(imports["fd_readdir"]) + local_tee(i),
                  when(equal(i, NOENT) + local_get(tries) + i32(1) + OP["i32.add"] + local_tee(tries) + i32(TRIES)
-                      + OP["i32.lt_u"] + OP["i32.and"], OP["br"] + b"\x03") + finish(i32(-1)))
+                      + OP["i32.lt_u"] + OP["i32.and"], OP["br"] + b"\x03")
+                 + finish(either(equal(i, 52) + equal(i, 58) + OP["i32.or"], i32(UNAVAILABLE),
+                                 either(equal(i, 2) + equal(i, 63) + OP["i32.or"]
+                                        + equal(i, 69) + OP["i32.or"] + equal(i, 76) + OP["i32.or"],
+                                        i32(DENIED), i32(FAILED)))))
     code += i32(base + _DONE) + memory_op("i32.load") + local_set(used) + i32(0) + local_set(at)
     code += when(local_get(used) + local_get(size) + OP["i32.eq"] + local_get(cookie) + OP["i64.eqz"] + OP["i32.and"],
                  when(local_get(size) + OP["i64.extend_i32_u"] + const(_GROWTH, "i64") + OP["i64.mul"] + call(alloc.allocate)

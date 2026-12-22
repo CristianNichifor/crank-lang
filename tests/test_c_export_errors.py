@@ -1,8 +1,10 @@
 """Typed errors through export extern "C" fn: a code, the value through out, and the message of a code."""
 import importlib.util
 import json
+import os
 import shutil
 import struct
+import sys
 import unittest
 
 from tests.test_c_exports import CLANG, HOST_EXE, ROOT, TRAP_CODES, BorderTests, CExportTestCase
@@ -148,6 +150,12 @@ try { e.parse_number(...put('1'), 0); line('no trap'); } catch (error) { line(er
 
 
 class WasmErrorTests(CExportTestCase):
+    def setUp(self):
+        super().setUp()
+        if os.environ.get("CRANK_WASMTIME_BINDINGS"):
+            self.assertEqual(BACKENDS, ("direct", "clang"))
+            self.assertIsNotNone(shutil.which("wasm-ld"))
+
     def wasm(self, text, backend):
         self.crank('build', self.source(text), '--target', 'wasm', *(['--wasm-backend', 'direct'] if backend == 'direct' else []),
                    '-o', self.out)
@@ -164,8 +172,24 @@ class WasmErrorTests(CExportTestCase):
                 self.assertEqual(''.join(lines), EXPECTED)
                 self.assertIn('error[R012]: the pointer for the result is null', trap)
 
-    @unittest.skipUnless(importlib.util.find_spec('wasmtime'), 'needs the wasmtime Python bindings')
     def test_wasmtime(self):
+        # The Windows runner installs its pinned wheel outside site-packages.
+        # Keep that dependency local to this host, even under pytest-xdist.
+        bindings = os.environ.get("CRANK_WASMTIME_BINDINGS")
+        if bindings:
+            host = """import sys
+sys.path[:0] = sys.argv[1:]
+from tests.test_c_export_errors import WasmErrorTests
+WasmErrorTests("check_wasmtime").debug()
+"""
+            done = self.run_tool(sys.executable, "-I", "-S", "-c", host, bindings, ROOT)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return
+        if not importlib.util.find_spec("wasmtime"):
+            self.skipTest("needs the wasmtime Python bindings")
+        self.check_wasmtime()
+
+    def check_wasmtime(self):
         import wasmtime
         for backend in BACKENDS:
             with self.subTest(backend=backend):

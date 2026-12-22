@@ -1,0 +1,4 @@
+# https://pypi.org/pypi/wasmtime/51.0.0/json
+# wasmtime-51.0.0-py3-none-win_amd64.whl for the Windows x64 C export tests.
+wasmtime==51.0.0 \
+    --hash=sha256:ee0f1c5da515e1b8caaeb755102421a610704777830771d06290fb1e37a9cc49

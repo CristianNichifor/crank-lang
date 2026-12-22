@@ -20,15 +20,32 @@ NODE = shutil.which('node')
 BACKENDS = ('wasm', 'direct-wasm') if shutil.which('clang') and shutil.which('wasm-ld') else ('direct-wasm',)
 
 
-def command(backend, peer, *grants, source=SOURCE, workers=2):
+def command(backend, peer, *grants, source=SOURCE, workers=2, stream=None):
+    if stream is None:
+        transport = ["--connect", peer]
+    elif os.name == "nt":
+        transport = ["--shared-socket", "nonblocking"]
+    else:
+        transport = ["--fd", str(stream.fileno())]
     return [sys.executable, run.ROOT / 'crank-stream', source, '--backend', backend,
-            '--workers', str(workers), '--connect', peer, '--peer', peer, '--timeout', '15', *grants]
+            '--workers', str(workers), *transport, '--peer', peer, '--timeout', '15', *grants]
 
 
 @contextmanager
-def worker_host(cmd, *, cwd=None, env=None):
-    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as host:
+def worker_host(cmd, *, cwd=None, env=None, stream=None):
+    options = {}
+    if stream is not None:
+        options = dict(stdin=subprocess.PIPE) if os.name == 'nt' else dict(pass_fds=(stream.fileno(),))
+    with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options) as host:
         try:
+            if stream is not None:
+                if os.name == 'nt':
+                    host.stdin.write(stream.share(host.pid))
+                    host.stdin.close()
+                    host.stdin = None
+                # Only the launcher may retain the connected endpoint. A
+                # leaked duplicate would prevent the peer from observing EOF.
+                stream.close()
             yield host
         except Exception as exc:
             # Early EOF can mask an error raised by the guest launcher.
@@ -120,8 +137,16 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                     self.assertEqual((host.returncode, out, err), (0, b'', b''))
 
     def test_file_read_rendezvous_while_network_read_is_stalled(self):
+        self.check_rendezvous((b'p', b's', b'c'), handoff=False)
+
+    def test_shared_socket_cancel_and_resume(self):
+        if os.name == 'nt':
+            self.assertEqual(set(BACKENDS), {'wasm', 'direct-wasm'})
+        self.check_rendezvous((b'c',), handoff=True)
+
+    def check_rendezvous(self, modes, *, handoff):
         for backend in BACKENDS:
-            for mode in (b'p', b's', b'c'):
+            for mode in modes:
                 parallel = mode != b's'
                 with self.subTest(backend=backend, mode=mode), ExitStack() as stack:
                     folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -132,6 +157,7 @@ class WasmWorkerNetworkTests(unittest.TestCase):
                     probe.write_text("""
 import fs from 'node:fs';
 import {basename} from 'node:path';
+import {threadId} from 'node:worker_threads';
 import {syncBuiltinESMExports} from 'node:module';
 
 const file = fs.statSync('payload', {bigint: true});
@@ -175,10 +201,15 @@ fs.readSync = function (fd, buffer, ...args) {
             announceWait();
         throw error;
     }
-    if (payload && count > 0) fs.appendFileSync('transfers', 'f');
+    if (payload && count > 0) {
+        fs.writeFileSync('lane-f', String(threadId));
+        fs.appendFileSync('transfers', 'f');
+    }
     const network = process.platform === 'win32' ? fd === 0 : stat.isFIFO();
-    if (count > 0 && network && [prefixEnd, suffixEnd].includes(buffer[count - 1]))
+    if (count > 0 && network && [prefixEnd, suffixEnd].includes(buffer[count - 1])) {
+        fs.writeFileSync('lane-' + String.fromCharCode(buffer[count - 1]), String(threadId));
         fs.appendFileSync('transfers', Buffer.from([buffer[count - 1]]));
+    }
     return count;
 };
 syncBuiltinESMExports();
@@ -188,10 +219,14 @@ syncBuiltinESMExports();
                     server, peer = bound(stack)
                     server.listen(1)
                     server.settimeout(35)
+                    stream = None
+                    if handoff:
+                        stream = stack.enter_context(socket.create_connection(server.getsockname(), timeout=15))
+                        stream.setblocking(False)
                     cmd = command(backend, peer, '--network', '--clock', '--read-file', 'payload',
                                   source=SOURCE.with_name('wasm-worker-network-overlap.crk'),
-                                  workers=1 if mode == b'c' else 2)
-                    with worker_host(cmd, cwd=folder, env=env) as host:
+                                  workers=1 if mode == b'c' else 2, stream=stream)
+                    with worker_host(cmd, cwd=folder, env=env, stream=stream) as host:
                         with server.accept()[0] as client:
                             client.settimeout(15)
                             client.sendall(mode + b'ab')
@@ -213,6 +248,12 @@ syncBuiltinESMExports();
                             self.assertEqual(client.recv(1), b'')
                         out, err = host.communicate(timeout=15)
                         self.assertEqual((host.returncode, out, err), (0, b'', b''))
+                    if handoff:
+                        # The worker must receive the prefix. The caller
+                        # completes the file read and resumes after the join.
+                        self.assertGreater(int((folder / 'lane-b').read_text()), 0)
+                        self.assertEqual(int((folder / 'lane-f').read_text()), 0)
+                        self.assertEqual(int((folder / 'lane-d').read_text()), 0)
                     order = trace.read_bytes()
                     self.assertEqual(sorted(order), sorted(b'bwdf'))
                     self.assertLess(order.index(b'w'), order.index(b'f'))

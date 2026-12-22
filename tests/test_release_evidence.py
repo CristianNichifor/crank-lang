@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import check_release_evidence as evidence
 
@@ -41,6 +42,14 @@ class ReleaseEvidenceTests(unittest.TestCase):
         cls.different = git("rev-parse", "HEAD")
 
     def setUp(self):
+        def fixtures(index, total):
+            names = ("work-team-results", "other")
+            return [evidence.ci_platform_corpus.ROOT / "tests/pass" / (name + ".crk")
+                    for name in names[index::total]]
+
+        mock = patch.object(evidence.ci_platform_corpus, "files_with_tests", side_effect=fixtures)
+        mock.start()
+        self.addCleanup(mock.stop)
         runs = {name: str(i) for i, name in enumerate(sorted({w for w, _ in evidence.PR_REQUIRED}), 100)}
         self.pr = {
             "headRefOid": self.promotion,
@@ -191,7 +200,8 @@ class ReleaseEvidenceTests(unittest.TestCase):
                         suite = ET.SubElement(root, "testsuite", errors="0", failures="0")
                         cases = ["tests.optional.host_test"]
                         if shard == 0:
-                            cases.extend(sorted(evidence.TEAM_CASES - {omit}))
+                            required = evidence.WINDOWS_REQUIRED if host == "Windows" else evidence.TEAM_CASES
+                            cases.extend(sorted(required - {omit}))
                             if duplicate:
                                 cases.append(duplicate)
                         for case in cases:
@@ -204,12 +214,19 @@ class ReleaseEvidenceTests(unittest.TestCase):
                         report.writestr("junit.xml", ET.tostring(root))
                     if corpus or host == "macOS":
                         backends = ("all", "direct-wasm") if host == "macOS" else ("interpreter", "native", "wasm", "direct-wasm")
-                        path = "other" if shard else "work-team-results"
-                        lines = [f"ok   tests/pass/{path}.crk [{b}] 0.1 s" for b in backends]
+                        paths = ("work-team-results", "other")
+                        if host == "macOS":
+                            paths = paths[shard::2]
+                        lines = [f"ok   tests/pass/{path}.crk [{b}] 0.1 s" for path in paths for b in backends]
                         lines.append(f"{len(lines)} of {len(lines)} runs passed; 0 file runs skipped by named backend gaps")
                         report.writestr("corpus.log", "\n".join(lines))
                 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+                addon = ""
+                if host == "Windows" and job["name"].startswith("units 0/"):
+                    addon = "".join(f"PASS Windows Node directory adapter {probe}\n"
+                                    for probe in evidence.ADDON_PROBES)
                 (directory / f"{job_id}.log").write_text(
+                    addon +
                     f"{self.promotion}\nHomebrew clang version 23.1.7\nLLD 23.1.7\nv24.11.1\nPython 3.14.0\n"
                     f"SHA256 digest of uploaded artifact zip is {digest}\n"
                     f"Artifact platform-{prefix}-{run_id}-2.zip successfully finalized. Artifact ID {artifact}\n")
@@ -235,6 +252,52 @@ class ReleaseEvidenceTests(unittest.TestCase):
                 report = self.audit(self.reports(**{failure: case}))
                 self.assertFalse(report["ok"])
                 self.assertIn(case, str(report["issues"]))
+
+    def test_windows_io_and_wasm_exports_need_actual_passing_cases(self):
+        for case in sorted(evidence.WINDOWS_REQUIRED - evidence.TEAM_CASES):
+            for failure in ("omit", "skipped", "duplicate"):
+                with self.subTest(case=case, failure=failure):
+                    report = self.audit(self.reports(**{failure: case}))
+                    self.assertFalse(report["ok"])
+                    self.assertIn(case, str(report["issues"]))
+
+    def test_windows_directory_step_must_run_each_adapter_probe_once(self):
+        directory = self.reports()
+        job = next(j for j in self.platforms["Windows"]["jobs"] if j["name"].startswith("units 0/"))
+        log = directory / f"{job['databaseId']}.log"
+        original = log.read_text()
+        line = f"PASS Windows Node directory adapter {evidence.ADDON_PROBES[0]}\n"
+        for changed in (original.replace(line, ""), original + line):
+            log.write_text(changed)
+            report = self.audit(directory)
+            self.assertFalse(report["ok"])
+            self.assertIn("directory adapter evidence", str(report["issues"]))
+
+    def test_incomplete_platform_corpus_fails_even_with_matching_totals(self):
+        directory = self.reports()
+        extra = evidence.ci_platform_corpus.ROOT / "tests/pass/missing.crk"
+        with patch.object(evidence.ci_platform_corpus, "files_with_tests", return_value=[extra]):
+            report = self.audit(directory)
+        self.assertFalse(report["ok"])
+        self.assertIn("wrong platform corpus inventory", str(report["issues"]))
+
+    def test_costs_are_bound_to_the_candidate_tree(self):
+        report = self.check()
+        evidence.check_costs(report, None, self.repo)
+        self.assertFalse(report["ok"])
+        with tempfile.TemporaryDirectory() as folder:
+            costs = Path(folder) / "costs.json"
+            costs.write_text("{}")
+            report = self.check()
+            with patch("scripts.check_team_costs.team_costs", return_value={"passed": True}) as validate:
+                evidence.check_costs(report, costs, self.repo)
+            validate.assert_called_once_with({}, report["revisions"]["nightly"]["tree"], root=self.repo)
+            self.assertTrue(report["ok"])
+            self.assertEqual(report["team_costs"], {"passed": True})
+            with patch("scripts.check_team_costs.team_costs", side_effect=ValueError("wrong tree")):
+                evidence.check_costs(report, costs, self.repo)
+            self.assertFalse(report["ok"])
+            self.assertIn("wrong tree", str(report["issues"]))
 
     def test_stale_log_missing_version_and_replaced_archive_fail(self):
         directory = self.reports()
@@ -308,6 +371,18 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.assertFalse(audit({**review, "exclusions": review["exclusions"][:1]})["ok"])
         review["exclusions"][0]["reason"] = "different skip"
         self.assertFalse(audit(review)["ok"])
+
+    def test_linux_architectures_must_use_one_run_attempt(self):
+        def validated_job(directory, target, row, checkouts, prefix, stems, machine, cases):
+            if prefix.startswith("units-job-0-"):
+                cases.update(evidence.LINUX_REQUIRED)
+            return (self.nightly, "101", "1" if machine == "x86_64" else "2"), {}
+
+        with patch.object(evidence, "linux_job", side_effect=validated_job), \
+                patch("scripts.ci_aggregate.validate"):
+            report = self.check()
+            evidence.check_linux(report, self.repo, self.pr, self.checkouts)
+        self.assertEqual(report["issues"], ["Linux architectures used different checkouts, runs or attempts"])
 
     def test_green_linux_jobs_without_artifacts_cannot_pass(self):
         report = self.check()

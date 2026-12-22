@@ -89,3 +89,25 @@ class SimdStructuralTests(unittest.TestCase):
                           b'\xfd\x1d\x02', b'\xfd\x22', b'\xfd\xff\x01'):
             with self.subTest(malformed=malformed), self.assertRaises(Unsupported):
                 decode_structure(malformed)
+
+    def test_mask_and_float_verification(self):
+        from crank_lang.ir.pass_verify import verification
+        for fixture in ("simd-mask.crk", "simd-float.crk"):
+            with self.subTest(fixture=fixture), tempfile.TemporaryDirectory() as folder:
+                _, checker, diagnostics, _ = compile_path(Path(__file__).parent / "pass" / fixture, target="wasm")
+                self.assertEqual(diagnostics, [])
+                output = Path(folder) / "module.wasm"
+                build(checker, folder)
+                ordinary = output.read_bytes()
+                self.assertIn(b"simd128", ordinary)
+                with verification("direct-wasm"):
+                    build(checker, folder)
+                self.assertEqual(output.read_bytes(), ordinary)
+
+    def test_mask_constant_payload_and_splat_alignment(self):
+        constant = b'\xfd\x0c' + call(2) * 8
+        code = constant + b'\xfd\x09\x02\x00' + call(7)
+        self.assertEqual([op for op, _, _ in decode_structure(code)], [0xfd0c, 0xfd09, 0x10])
+        for malformed in (constant[:-1], b'\xfd\x09\x03\x00', b'\xfd\x09\x02'):
+            with self.subTest(malformed=malformed), self.assertRaises(Unsupported):
+                decode_structure(malformed)

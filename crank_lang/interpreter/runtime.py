@@ -1560,6 +1560,7 @@ class Interpreter:
             handle = self.expr(args[0]); into = self.expr(args[1].children[0])
             try: raw = os_dirs.listing(handle)
             except OSError: return -1
+            if isinstance(raw, int): return raw
             for index in range(min(len(raw), len(into))): into[index] = raw[index]
             return len(raw)
         if name == "host_random_fill":

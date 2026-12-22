@@ -24,47 +24,26 @@ if sys.platform == "darwin":
 # test class or a single test is skipped. pytest prints each entry with its
 # reason at the end.
 # The causes of the Windows entries.
-WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
-WINDOWS_SEP = "reports paths with backslashes where the test expects /"
-WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
-WINDOWS_OTHER = "fails on Windows (not yet traced)"
-WINDOWS_FOREIGN = "foreign object publication validates Linux ELF inputs only"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
+WINDOWS_NODE_DIR = "descriptor-relative directory operations need the opt-in Windows Node addon"
 MACOS_NODE_DIR = "descriptor-relative directory operations need the opt-in macOS Node addon"
 PLATFORM_GAPS = {
     "win32": {
         # imports a POSIX-only module or forks
         "tests/test_ci_reuse_tested_inputs.py": "fakes gh with a POSIX shell script on a ':'-separated PATH; the script runs only on Linux runners",
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
-        "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_failed_foreign_link_preserves_every_previous_artifact_and_cache": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_link_receipt_records_order_and_exact_immutable_staged_bytes": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_object_byte_change_relinks_without_recompiling_guest_units": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_object_mutation_during_link_aborts_publication": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_permanent_gate_builds_fixture_and_requires_leak_detection": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_sanitized_guest_accepts_uninstrumented_foreign_object": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_source_mutation_after_check_or_during_link_aborts_publication": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_uninstrumented_c_objects_link_with_thin_and_full_lto": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_workspace_output_publication_works_across_temp_filesystems": WINDOWS_FOREIGN,
-        "tests/test_provider_profile_integration.py::ProviderProfileIntegrationTests::test_imported_provider_artifacts_and_cache_are_profile_independent": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_permanent_gate_builds_fixture_and_requires_leak_detection":
+            "LeakSanitizer is unavailable on Windows",
         "tests/test_debug_lines.py::DebugLineTests::test_a_debugger_stops_at_a_source_line":
             "GDB cannot read the PDB line tables emitted by Clang for Windows",
         "tests/test_compiler_workload.py::CompilerWorkloadTests::test_native_sanitizers_and_leaks":
             "this test requires LeakSanitizer, which does not support Windows",
         # Remaining native build gaps
-        "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
-        "tests/test_c_export_errors.py::WasmErrorTests": "requires Windows Wasm toolchain verification",
-        "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_kv_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":
             "uses a shell compiler wrapper and /proc to check child lifetime",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers":
@@ -75,35 +54,35 @@ PLATFORM_GAPS = {
             "links a sanitized ELF executable with libm",
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
-        "tests/test_os_host.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_task_scope.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
-        "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
         # The Windows runner may lack permission to create symlinks.
         "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
             "requires creating file symlinks",
         "tests/test_session_eviction.py::SemanticSessionEvictionTests::test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate":
             "requires creating file symlinks",
-        # not yet traced
-        "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
-        "tests/test_fix_permissions.py": WINDOWS_OTHER,
-        "tests/test_host_capabilities.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_permissions.py": WINDOWS_OTHER + "; also the native build, Linux-only os calls",
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
-        # backslash paths
-        "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
+        # Directory-backed showcase smoke tests run with the Windows addon on shard 0.
+        **({} if os.environ.get("CRANK_NODE_DIR_ADDON") else {
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_walk_hidden_files_and_nested_directories": WINDOWS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": WINDOWS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": WINDOWS_NODE_DIR,
+            "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": WINDOWS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_the_sample": WINDOWS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_unit_tests_pass_on_every_backend": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_one_writer_at_a_time_and_readers_at_any": WINDOWS_NODE_DIR,
+        }),
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
-        # bindgen: 1 entries, 9 failing tests
-        "tests/test_bindgen.py": WINDOWS_BINDGEN + "; also the native build, not yet traced",
         # gh without a token: 1 entries, 9 failing tests
         "tests/test_ci_reuse_tested_tree.py": WINDOWS_GH,
-        # Linux-only os calls: 4 entries, 4 failing tests
+        # Linux-only os calls
         "tests/test_bench_changed.py::CompilerThroughputTests::test_fallback_hands_valgrind_the_compiler_and_not_a_wrapper":
             WINDOWS_POSIX,
-        "tests/test_dir_capabilities.py": WINDOWS_POSIX,
         "tests/test_native_instruction_profile.py::GateTests::test_a_gated_run_without_native_counts_fails_unless_told":
             WINDOWS_POSIX,
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable":
@@ -112,23 +91,6 @@ PLATFORM_GAPS = {
             "the sanitizer harness forks to catch native traps using POSIX signals",
         # go and zig: 1 entries, 2 failing tests
         "tests/test_config_benchmarks.py": WINDOWS_TOOL,
-        # shards 2 and 3 of run 50260339071
-        # remaining native build gaps
-        "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
-        # not yet traced: 6 entries, 22 failing tests
-        "tests/test_config_program.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_fs_metadata.py": WINDOWS_OTHER,
-        "tests/test_parse.py": WINDOWS_OTHER,
-        "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
-        "tests/test_wasi.py": WINDOWS_OTHER,
-        # backslash paths
-        "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
-        "tests/test_kv.py": WINDOWS_SEP,
-        # Linux-only os calls: 3 entries, 9 failing tests
-        "tests/test_library_trap_reports.py": WINDOWS_POSIX + "; also the native build, 8.3 short temp path",
-        "tests/test_search.py": WINDOWS_POSIX,
-        "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
     "darwin": {
         # Mach-O debug/reproducibility checks
@@ -137,6 +99,7 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_thin_lto": "Mach-O debug maps include build paths",
         # Enable these when testing with the macOS Node directory addon.
         **({} if os.environ.get("CRANK_NODE_DIR_ADDON") else {
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_walk_hidden_files_and_nested_directories": MACOS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_a_walk_agrees_on_all_backends": MACOS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": MACOS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_and_escapes_agree_on_all_backends": MACOS_NODE_DIR,
@@ -159,17 +122,13 @@ PLATFORM_GAPS = {
             "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
         }),
-        # bindgen knows integer sizes only for 64-bit Linux: 9 tests
-        "tests/test_bindgen.py::BindgenTest": "bindgen knows integer sizes only for 64-bit Linux",
-        # native executables differ between two builds on macOS (ld64 output, not yet traced): 8 tests
-        "tests/test_build_facts.py::BuildFactsTests::test_two_builds_in_two_folders_write_the_same_bytes": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_recipes.py::RecipeTests::test_cmake": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_recipes.py::RecipeTests::test_make": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_debug_files_name_the_source_folder_only": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
-        "tests/test_scalability_benchmark.py::ScalabilityBenchmarkTests::test_same_path_rebuild_matches_every_verified_executable": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
+        # Darwin bindgen requires explicit experimental opt-in (test_bindgen_macos.py).
+        "tests/test_bindgen.py::BindgenTest": "Darwin bindings require explicit experimental opt-in",
+        # Mach-O contains published paths by design. Same-path rebuilds run here.
+        "tests/test_build_facts.py::BuildFactsTests::test_two_builds_in_two_folders_write_the_same_bytes": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
+        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_debug_files_name_the_source_folder_only": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
+        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_one_unit": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
+        "tests/test_reproducible_builds.py::ReproducibleBuilds::test_units_without_reports": "Mach-O N_OSO names published debug objects and LC_ID_DYLIB names the published library",
         # go and zig are not installed on the macOS runner: 2 tests
         "tests/test_config_benchmarks.py::ConfigBenchmarkTests": "go and zig are not installed on the macOS runner",
         # gcc on macOS is Apple clang: 2 tests

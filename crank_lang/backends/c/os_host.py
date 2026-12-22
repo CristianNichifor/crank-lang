@@ -18,6 +18,60 @@ extern int uni_host_env(const uni_u8 *, uni_u32, uni_u8 *, uni_u32);
 """
 
 OS_HOST_C = OS_HOST_IMPORTS + """UNI_RUNTIME_STORAGE int uni_os_argc UNI_RUNTIME_INIT(= 0);
+#if defined(_WIN32) && defined(_MSC_VER)
+/* The narrow CRT arguments and environment use the active ANSI code page.
+   Match names and collect values as UTF-8 directly from wmain's UTF-16. */
+UNI_RUNTIME_STORAGE unsigned short **uni_os_argv UNI_RUNTIME_INIT(= 0);
+UNI_RUNTIME_STORAGE unsigned short **uni_os_envp UNI_RUNTIME_INIT(= 0);
+static int uni_os_wide(const unsigned short *text, const uni_u8 *key, uni_u32 count,
+                       uni_u8 *out, uni_u32 capacity, uni_u64 *total) {
+    for (; *text; ++text) {
+        if (key && *text == '=') {
+            if (!count || *total != count) return -1;
+            *total = 0;
+            key = 0;
+            continue;
+        }
+        uni_u32 c = *text;
+        if (c >= 0xd800 && c <= 0xdfff) {
+            if (c >= 0xdc00 || text[1] < 0xdc00 || text[1] > 0xdfff) return key ? -1 : -2;
+            c = 0x10000 + ((c - 0xd800) << 10) + (*++text - 0xdc00);
+        }
+        unsigned n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        uni_u8 bytes[4];
+        for (unsigned j = n - 1; j; --j) {
+            bytes[j] = (uni_u8)(0x80 | (c & 63));
+            c >>= 6;
+        }
+        bytes[0] = (uni_u8)(c | (n == 1 ? 0 : n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0));
+        for (unsigned j = 0; j < n; ++j) {
+            if (key) {
+                if (*total >= count || key[*total] != bytes[j]) return -1;
+            } else if (*total < capacity) out[*total] = bytes[j];
+            ++*total;
+        }
+    }
+    return key ? -1 : 0;
+}
+static int uni_host_args(uni_u8 *out, uni_u32 capacity) {
+    uni_u64 total = 0;
+    for (int i = 1; i < uni_os_argc; ++i) {
+        if (uni_os_wide(uni_os_argv[i], 0, 0, out, capacity, &total)) return -2;
+        if (total < capacity) out[total] = 0;
+        ++total;
+    }
+    return total > 0x7fffffffULL ? -2 : (int)total;
+}
+static int uni_host_env(const uni_u8 *name, uni_u32 count, uni_u8 *out, uni_u32 capacity) {
+    for (unsigned short **entry = uni_os_envp; entry && *entry; ++entry) {
+        uni_u64 total = 0;
+        int status = uni_os_wide(*entry, name, count, out, capacity, &total);
+        if (status == -1) continue;
+        return status || total > 0x7fffffffULL ? -2 : (int)total;
+    }
+    return -1;
+}
+#else
 UNI_RUNTIME_STORAGE char **uni_os_argv UNI_RUNTIME_INIT(= 0);
 #ifndef UNI_MSVC
 extern char **environ;
@@ -43,6 +97,7 @@ static int uni_host_env(const uni_u8 *name, uni_u32 count, uni_u8 *out, uni_u32 
     }
     return -1;
 }
+#endif
 #endif
 /* A host answer that changes between sizing and filling is asked again, at most
    three times, as in the Direct Wasm collect helper. */

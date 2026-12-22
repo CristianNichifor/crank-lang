@@ -1,4 +1,5 @@
 """applications/kv: a key-value store in one file that survives a cut at every byte."""
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -20,6 +21,7 @@ from crank_lang.ir.ir import lower  # noqa: E402
 
 APPLICATION = ROOT / "applications/kv"
 BACKENDS = ("clang", "direct")
+PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 MAGIC = b"crank-kv 1\n"
 DROPPED = "kv: dropped an unfinished write at the end of the store\n"
 DAMAGED = "kv: the store is damaged; nothing was changed\n"
@@ -62,7 +64,7 @@ class StoreTests(unittest.TestCase):
     ALL = ("interpreter", "native", *BACKENDS, *(f"{b}-wasi" for b in BACKENDS))
 
     def command(self, way, words):
-        if way == "native": return [self.folder / "native/program", *words]
+        if way == "native": return [self.folder / "native" / PROGRAM, *words]
         if way == "interpreter":
             return [sys.executable, ROOT / "crank", "run", "--steps", "20000000", APPLICATION / "main.crk", "--", *words]
         if way.endswith("-wasi"): return wasi_command(self.folder / way / "module.wasm", list(words), folder=self.root)
@@ -93,6 +95,11 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(self.kv(way, "batch", given=lines), (1, "1\nyellow\n", "kv: line 5: no such key\n"))
                 self.assertEqual(self.kv(way, "compact"), (0, "", ""))
                 self.assertEqual(self.store.read_bytes(), MAGIC + record(b"a", b"1") + record(b"b", b"two words") + record(b"e"))
+                # Repair must release its reader before replacing the store, too.
+                compacted = self.store.read_bytes()
+                self.store.write_bytes(compacted + record(b"cut", b"off")[:-1])
+                self.assertEqual(self.kv(way, "set", "next", "ok"), (0, "", DROPPED))
+                self.assertEqual(self.store.read_bytes(), compacted + record(b"next", b"ok"))
                 self.assertEqual([path.name for path in self.root.iterdir()], ["s.kv"])
 
     def test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone(self):
@@ -146,6 +153,23 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(self.kv(way, "get", "a"), (0, "1\n", ""))
         (self.root / "s.kv.lock").unlink()
 
+    @unittest.skipUnless(sys.platform == "win32", "requires Windows pending deletion")
+    def test_pending_lock_deletion_keeps_the_name_busy(self):
+        from crank_lang.interpreter import os_dirs as fs
+        root = fs.open_path(str(self.root).encode(), True)
+        self.assertGreaterEqual(root, 0)
+        self.addCleanup(os.close, root)
+        name = b"s.kv.lock"
+        fd = fs.create(root, name, fs.ONLY_NEW)
+        self.assertGreaterEqual(fd, 0)
+        try:
+            self.assertEqual(fs.change(root, name, 1), 0)
+            self.assertEqual(self.kv("native", "set", "a", "1"), (2, "", LOCKED))
+            self.assertFalse(self.store.exists())
+        finally:
+            os.close(fd)
+        self.assertEqual(self.kv("native", "set", "a", "1"), (0, "", ""))
+
     def test_writers_at_the_same_time_lose_nothing_that_was_answered(self):
         runs = [(number, subprocess.Popen([str(word) for word in self.command("native", ("s.kv", "set", f"k{number:03d}", "v" * number))],
                                           cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
@@ -181,6 +205,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(self.kv("native", "set", "after", "1")[0], 0)
             self.assertEqual(self.kv("native", "get", "after"), (0, "1\n", ""))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX directory and file mode bits")
     def test_a_compaction_that_stops_changes_nothing(self):
         self.assertEqual(self.kv("native", "batch", given=b"set b 1\nset a 2\nset b 3\n")[0], 0)
         before = self.store.read_bytes()
@@ -197,7 +222,13 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
 
     def test_limits(self):
-        self.assertEqual(self.kv("native", "set", "k" * 255, "x" * 100_000), (0, "", ""))
+        # A Windows command line cannot hold 100,000 bytes. Keep the same
+        # key and payload and feed that record through the batch reader.
+        if sys.platform == "win32":
+            line = b"set " + b"k" * 255 + b" " + b"x" * 100_000 + b"\n"
+            self.assertEqual(self.kv("native", "batch", given=line), (0, "", ""))
+        else:
+            self.assertEqual(self.kv("native", "set", "k" * 255, "x" * 100_000), (0, "", ""))
         self.assertEqual(self.kv("native", "get", "k" * 255), (0, "x" * 100_000 + "\n", ""))
         bad = "kv: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n"
         for key in ("k" * 256, "", "a b", "a\nb"): self.assertEqual(self.kv("native", "set", key, "1"), (2, "", bad))

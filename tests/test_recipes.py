@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -58,10 +59,17 @@ class RecipeTests(Workspace):
 
     def rebuilds(self, commands):
         """A module that checksum.crk starts to import is a dependency from then on."""
+        # Apple's /usr/bin/make compares whole seconds. A script editing
+        # inputs immediately after generation can fall in the same tick.
+        def next_edit():
+            if sys.platform == 'darwin':
+                time.sleep(1.01)
         source = self.root / 'checksum.crk'
+        next_edit()
         self.write({'prime.crk': 'pub const PRIME: u32 = 65521\n'})
         source.write_text('import prime.{PRIME}\n\n' + source.read_text().replace('65521', 'PRIME'))
         self.assertEqual(self.shell(commands).splitlines()[-1], '11e60398')
+        next_edit()
         self.write({'prime.crk': 'pub const PRIME: u32 = 251\n'})
         self.assertNotEqual(self.shell(commands).splitlines()[-1], '11e60398')
 

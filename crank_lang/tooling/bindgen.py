@@ -69,7 +69,8 @@ def _layout_attributes(decl, label, *, field=False):
 
 
 class Header:
-    def __init__(self, tree, main_file, *, macos=False):
+    def __init__(self, tree, main_file, *, macos=False, windows=False):
+        self.windows = windows
         self.macos = macos
         self.records, self.typedefs, self.enums, self.order = {}, {}, {}, []
         self.published = {}
@@ -152,6 +153,8 @@ class Header:
             if by_pointer: return "c.Char"
             raise Unmapped("plain char is neither i8 nor u8; only a pointer to it maps")
         normal = self.normal(text)
+        if self.windows and normal in ("long", "unsigned long"):
+            raise Unmapped(f"Windows {normal} is distinct from its 32-bit fixed-width counterpart")
         if self.macos:
             # Darwin uses long long for int64_t. Its unsigned long is
             # size_t, but Crank has no C spelling for signed long there.
@@ -175,6 +178,8 @@ class Header:
                     raise Unmapped(f"'{text}' is an unnamed union or type that has no Crank form")
                 # C has no tag for it; --foreign-header compares such a record under its typedef name.
                 return self.record(text, by_pointer, record)
+            if self.windows and text in ("int64_t", "uint64_t") and decl["type"]["qualType"] in LONG_LONG:
+                return LONG_LONG[decl["type"]["qualType"]][1]
             if text == "size_t": return "usize"
             crank = self.type(decl["type"]["qualType"], position, by_pointer)
             if not decl["_main"] or not self.aliased(text, crank): return crank
@@ -244,9 +249,11 @@ class Header:
             raise Unmapped("a packed enum has no verified integer representation")
         values = [value for _, value in self.constants(decl)]
         if not values: raise Unmapped("an incomplete enum has no verified integer representation")
-        signed = any(value < 0 for value in values)
+        signed = self.windows or any(value < 0 for value in values)
         narrow = INTEGER_TYPES[fixed_width(32, signed)]
         if all(narrow.low <= value <= narrow.high for value in values): return narrow.name
+        if self.windows:
+            raise Unmapped("a Windows enum without an explicit underlying type must fit in int")
         # Clang gives every enumerator of a wide enum its chosen underlying
         # type. Check that the entire range fits that LP64 type before using
         # it in a record, a prototype or even a filtered set of constants.
@@ -414,15 +421,18 @@ def _target(clang, flags, experimental_macos):
     triple = done.stdout.strip()
     macos = bool(re.fullmatch(
         r"(x86_64|arm64|aarch64)-apple-(darwin|macosx?)(?:[0-9]+(?:\.[0-9]+){0,2})?", triple))
-    if not (experimental_macos and macos) and not re.match(r"(x86_64|aarch64)-[^-]+-linux", triple):
-        raise Unmapped(f"target {triple} is not a supported 64-bit Linux target")
+    windows = bool(re.fullmatch(r"(x86_64|aarch64)-[^-]+-windows-msvc[0-9.]*", triple))
+    if not windows and not (experimental_macos and macos) and not re.match(r"(x86_64|aarch64)-[^-]+-linux", triple):
+        raise Unmapped(f"target {triple} is not a supported 64-bit Linux or Windows MSVC target")
 
     # A triple alone does not establish LP64 (e.g. Linux x32). Ask
     # Clang to verify the C spellings too, without needing a target SDK.
-    wide = "long long" if macos else "long"
+    wide = "long long" if macos or windows else "long"
+    size = "unsigned long long" if windows else "unsigned long"
+    positive = "int" if windows else "unsigned int"
     probe = f"""
 typedef char check_widths[__CHAR_BIT__ == 8 && sizeof(short) == 2 && sizeof(int) == 4 &&
-    sizeof(long) == 8 && sizeof(long long) == 8 && sizeof(void *) == 8 &&
+    sizeof(long) == {4 if windows else 8} && sizeof(long long) == 8 && sizeof(void *) == 8 &&
     sizeof(float) == 4 && sizeof(double) == 8 && sizeof(_Bool) == 1 ? 1 : -1];
 struct bindgen_layout {{ char first; long long second; }};
 typedef char check_layout[__builtin_offsetof(struct bindgen_layout, second) == 8 ? 1 : -1];
@@ -430,11 +440,11 @@ struct bindgen_aligned_layout {{ char first; char second __attribute__((__aligne
 typedef char check_field_alignment[
     __builtin_offsetof(struct bindgen_aligned_layout, second) == {MAX_FIELD_ALIGNMENT} &&
     __alignof__(struct bindgen_aligned_layout) == {MAX_FIELD_ALIGNMENT} ? 1 : -1];
-typedef char check_size[__builtin_types_compatible_p(__SIZE_TYPE__, unsigned long) ? 1 : -1];
+typedef char check_size[__builtin_types_compatible_p(__SIZE_TYPE__, {size}) ? 1 : -1];
 typedef char check_signed[__builtin_types_compatible_p(__INT64_TYPE__, {wide}) ? 1 : -1];
 typedef char check_unsigned[__builtin_types_compatible_p(__UINT64_TYPE__, unsigned {wide}) ? 1 : -1];
 enum bindgen_positive {{ bindgen_zero }};
-typedef char check_enum[__builtin_types_compatible_p(enum bindgen_positive, unsigned int) ? 1 : -1];
+typedef char check_enum[__builtin_types_compatible_p(enum bindgen_positive, {positive}) ? 1 : -1];
 """
     if macos:
         probe += """
@@ -447,16 +457,16 @@ typedef char check_wide[__builtin_types_compatible_p(enum bindgen_wide, unsigned
     done = subprocess.run([clang, *flags, "-fsyntax-only", "-x", "c", "-"], input=probe,
                           capture_output=True, text=True)
     if done.returncode:
-        raise Unmapped(f"cannot verify the LP64 ABI for {triple}: {done.stderr.strip()}")
-    return triple, macos
+        raise Unmapped(f"cannot verify the {'LLP64' if windows else 'LP64'} ABI for {triple}: {done.stderr.strip()}")
+    return triple, macos, windows
 
 
 def generate(header, pattern=".", clang="clang", flags=(), base=".", *, experimental_macos=False):
     """The text of the binding file and the list of what was left out; base is the folder the file goes to."""
     header = Path(header)
     version = subprocess.run([clang, "--version"], capture_output=True, text=True).stdout.splitlines()
-    triple, macos = _target(clang, flags, experimental_macos)
-    bindings = Header(clang_tree(header, clang, list(flags)), str(header), macos=macos)
+    triple, macos, windows = _target(clang, flags, experimental_macos)
+    bindings = Header(clang_tree(header, clang, list(flags)), str(header), macos=macos, windows=windows)
     lines = bindings.generate(pattern)
     macros, unbound = constants(header, pattern, clang, list(flags),
                                 {line.split()[1].rstrip(":") for line in lines if line.startswith(("const ", "type "))})

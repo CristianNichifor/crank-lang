@@ -96,16 +96,11 @@ error Error { include mem.Error }
         self.assertIn('uint32_t byte_sum(const uint8_t *, size_t, uint32_t);', imports)
         self.assertIn('void byte_set_first(uint8_t *, size_t, uint32_t);', imports)
         program = self.output / host_target().program_name
-        if host_target() == COFF:
-            # --foreign-object currently validates ELF inputs only.
-            build(ir, self.output, target='native', emit='c')
-            subprocess.run([CLANG, '-std=c11', self.output / 'module.c', fixture, *COFF.link_options(),
-                            '-o', program], check=True, capture_output=True, timeout=30)
-        else:
-            obj = self.root / 'bytes.o'
-            subprocess.run([CLANG, '-std=c11', '-fPIC', '-c', fixture, '-o', obj],
-                           check=True, capture_output=True, timeout=30)
-            build(ir, self.output, target='native', foreign_objects=(obj,))
+        obj = self.root / 'bytes.o'
+        pic = () if host_target() == COFF else ('-fPIC',)
+        subprocess.run([CLANG, '-std=c11', *pic, '-c', fixture, '-o', obj],
+                       check=True, capture_output=True, timeout=30)
+        build(ir, self.output, target='native', foreign_objects=(obj,))
         result = subprocess.run([program], capture_output=True,
                                 text=True, timeout=15)
         self.assertEqual((result.returncode, result.stdout), (0, '11\n12\n14\n102\n7\n'),

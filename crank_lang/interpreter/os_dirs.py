@@ -126,6 +126,9 @@ def open_path(path, directory):
     if os.name == "nt":
         try:
             path = path.decode("utf-8")
+            if directory:
+                from . import windows_dirs
+                return windows_dirs.open_directory(path)
         except UnicodeDecodeError:
             return INVALID_PATH
     try:
@@ -209,6 +212,9 @@ def checked(handle, empty=False, *, regular_only=True):
 
 def open_beneath(root, path, directory):
     """Open path beneath root for reading. An empty path is root itself, opened afresh."""
+    if os.name == "nt":
+        from . import windows_dirs
+        return windows_dirs.open_beneath(root, path, directory)
     if not path and directory and SUPPORTED:
         return open_name(None if root < 0 else root, b".", os.O_RDONLY | os.O_DIRECTORY)
     if directory:
@@ -222,6 +228,9 @@ EMPTY, ONLY_NEW, APPEND, MODE = 0, 1, 2, 512
 def create(root, path, how):
     """A file for writing. EMPTY empties what is there, once it is open and known to be a regular file; APPEND writes
     at its end, ONLY_NEW refuses it, and MODE plus permission bits does too and gives the new file exactly those."""
+    if os.name == "nt":
+        from . import windows_dirs
+        return windows_dirs.create(root, path, how)
     if not SUPPORTED:
         return UNAVAILABLE
     flags = os.O_WRONLY | os.O_CREAT
@@ -249,6 +258,9 @@ def create(root, path, how):
 
 def mode(root, path):
     """The permission bits of the regular file at path, or why there is none."""
+    if os.name == "nt":
+        from . import windows_dirs
+        return windows_dirs.mode(root, path)
     def look(folder, name):
         try:
             found = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
@@ -261,6 +273,9 @@ def mode(root, path):
 
 def change(root, path, kind):
     """0 makes a directory, 1 deletes a file, 2 an empty directory. A link in the last place is never followed."""
+    if os.name == "nt":
+        from . import windows_dirs
+        return windows_dirs.change(root, path, kind)
     def act(folder, name):
         try:
             (os.mkdir, os.unlink, os.rmdir)[kind](name, dir_fd=folder)
@@ -274,6 +289,9 @@ def change(root, path, kind):
 
 
 def rename(root, old, new):
+    if os.name == "nt":
+        from . import windows_dirs
+        return windows_dirs.rename(root, old, new)
     def act(source, name, target, new_name):
         try:
             os.rename(name, new_name, src_dir_fd=source, dst_dir_fd=target)
@@ -301,6 +319,8 @@ def write(handle, data):
 
 def sync(handle):
     try:
+        if os.name == "nt" and stat.S_ISDIR(file_stat(handle).st_mode):
+            return -13  # UNI_FILE_NO_SYNC
         if hasattr(fcntl, "F_FULLFSYNC"):
             try:
                 fcntl.fcntl(handle, fcntl.F_FULLFSYNC)
@@ -322,6 +342,9 @@ def has_type(name, folder, kind):
 
 def listing(handle):
     """One kind byte, the name and a NUL per entry, in host order."""
+    if os.name == "nt":
+        from . import windows_dirs
+        return windows_dirs.listing(handle)
     parts = []
     with os.scandir(handle) as entries:
         for entry in entries:

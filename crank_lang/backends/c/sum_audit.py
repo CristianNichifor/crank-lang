@@ -1,0 +1,77 @@
+"""Replay the entry guard of each C slice reduction using concrete IR."""
+from crank_lang.integer_types import INTEGER_TYPES
+from crank_lang.ir.pass_verify import failure, nodes
+
+
+def _reject(function, node, reason):
+    failure("slice sum validation", function, node, reason)
+
+
+def magnitude(function, loop, decision):
+    """The wide first pass may replace only a single same-width summation."""
+    name, ty = decision
+    body = loop.attrs["body"]
+    source = loop.children[0].attrs["resolved"]
+    if (source.name != "slice" or source.elem != ty or ty.name not in {"u32", "i32"}
+            or len(body) != 1 or body[0].kind != "assign" or body[0].value != "+="):
+        _reject(function, loop, "invalid magnitude reduction")
+    lhs, rhs = body[0].children
+    if (lhs.kind != "name" or lhs.value != name or lhs.attrs["resolved"] != ty
+            or lhs.attrs["binding"] == loop.attrs["binding"] or rhs.kind != "name"
+            or rhs.attrs["binding"] != loop.attrs["binding"] or rhs.attrs["resolved"] != ty):
+        _reject(function, body[0], "reduction must add the current slice element")
+
+
+def _amount(function, update, row, rhs):
+    if not row.signed and rhs.kind == "literal" and type(rhs.value) is int and 0 < rhs.value <= row.high:
+        return rhs.value
+    if rhs.kind == "cast" and rhs.children[0].kind == "name":
+        part = INTEGER_TYPES.get(rhs.children[0].attrs["resolved"].name)
+        if part and part.bits < row.bits and row.low <= part.low and part.high <= row.high:
+            return max(-part.low, part.high)
+    _reject(function, update, "unbounded contribution to slice sum")
+
+
+def bounded_updates(function, loop, decisions):
+    """Charge every update once per trip, even across mutually exclusive arms."""
+    if loop.children[0].attrs["resolved"].name != "slice":
+        _reject(function, loop, "missing fixed slice trip count")
+    body = list(nodes(loop.attrs["body"]))
+    repeated = {id(child) for n in body if n.kind in {"while", "for"} for child in nodes(n.attrs["body"])}
+    updates = {id(n): n for n in body if n.kind == "assign" and n.value == "+=" and id(n) not in repeated}
+    for key, (limit, step, sites) in decisions.items():
+        charged = 0
+        writes = set()
+        binding = None
+        for site in sites:
+            update = updates.pop(site, None)
+            if update is None:
+                _reject(function, loop, "missing, repeated or nested update")
+            lhs, rhs = update.children
+            row = INTEGER_TYPES.get(lhs.attrs["resolved"].name)
+            if (not row or row.bits not in (32, 64) or lhs.attrs["resolved"] != rhs.attrs["resolved"]
+                    or limit != (row.low // 2 if row.signed else row.high)):
+                _reject(function, update, "wrong accumulator range")
+            if lhs.kind == "index":
+                base, index = lhs.children
+                if (key != ("element", base.value, base.attrs.get("binding")) or row.signed
+                        or base.attrs["resolved"].name != "array" or rhs.kind != "literal"
+                        or any(n.kind not in {"name", "literal", "cast", "binary"} or n.value == "+"
+                               for n in nodes([index]))):
+                    _reject(function, update, "invalid counter array or unchecked index")
+            else:
+                base = lhs
+                if key != base.value:
+                    _reject(function, update, "wrong accumulator name")
+            root = base.attrs.get("binding")
+            if (base.kind != "name" or root is None or root == loop.attrs["binding"]
+                    or binding is not None and binding != root):
+                _reject(function, update, "unstable accumulator binding")
+            binding = root
+            writes.add(id(base))
+            charged += _amount(function, update, row, rhs)
+        if not writes or charged != step or step >= 1 << 64 or 0 < limit < step:
+            _reject(function, loop, "entry guard does not cover the accumulated step")
+        for n in body:
+            if n.kind == "name" and n.attrs.get("binding") == binding and id(n) not in writes:
+                _reject(function, n, "unaccounted use of a guarded accumulator")

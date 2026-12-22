@@ -1,6 +1,6 @@
 struct aligned_payload {
     unsigned char marker;
-    _Alignas(8) _Alignas(1 << 5) unsigned long count;
+    _Alignas(8) _Alignas(1 << 5) __UINT64_TYPE__ count;
     unsigned int tail __attribute__((aligned(16)));
     _Alignas(0) unsigned char end;
 };
@@ -48,7 +48,7 @@ struct TypedefField {
 typedef struct { unsigned char marker; } AlignedAlias __attribute__((aligned(32)));
 
 int rejected(struct aligned_payload payload, struct Packed packed);
-unsigned long read_aligned(struct aligned_payload payload);
+__UINT64_TYPE__ read_aligned(struct aligned_payload payload);
 int rejected_pragma(struct PragmaPacked packed);
 int rejected_field(struct FieldPacked packed);
 int rejected_record(struct RecordAligned record);
