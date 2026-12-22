@@ -1,0 +1,72 @@
+module core.priority_queue
+
+import "base:iter"
+import "base:mem"
+import "core:sort"
+
+// A fixed-capacity binary min-heap. Only the initialized prefix holds items.
+pub type Queue(comptime T: Type) {
+    private items: Buffer(T)
+}
+
+pub error Error {
+    include mem.Error,
+    Full = "priority queue full",
+}
+
+export fn new(comptime T: Type, allocator: mut Allocator, limit: usize) -> mem.Error!Queue(T) {
+    let items = try buffer.reserve(T, mut allocator, limit)
+    return Queue(T) { items: move items }
+}
+
+export fn len(comptime T: Type, queue: ref Queue(T)) -> usize {
+    return queue.items.len
+}
+
+export fn capacity(comptime T: Type, queue: ref Queue(T)) -> usize {
+    return buffer.capacity(queue.items)
+}
+
+export fn peek(comptime T: Type, queue: ref Queue(T)) -> mem.PopError!ref T {
+    if queue.items.len == 0 { fail mem.PopError.BufferEmpty }
+    return ref queue.items[0]
+}
+
+// A full queue stays unchanged and drops the offered item.
+export fn push(comptime T: Type, queue: mut Queue(T), item: T) -> Error!void where T: sort.Ordered {
+    mut child = queue.items.len
+    if child == buffer.capacity(queue.items) { fail Error.Full }
+    try buffer.push(mut queue.items, move item)
+    while child > 0 {
+        let parent = (child - 1) / 2
+        if !sort.Ordered.less(queue.items[child], queue.items[parent]) { return }
+        buffer.swap(mut queue.items, child, parent)
+        child = parent
+    }
+}
+
+export fn pop(comptime T: Type, queue: mut Queue(T)) -> mem.PopError!T where T: sort.Ordered {
+    if queue.items.len == 0 { fail mem.PopError.BufferEmpty }
+    let first = buffer.swap_remove(mut queue.items, 0)
+    let count = queue.items.len
+    mut root: usize = 0
+    // Check for a child before doubling the index.
+    while root < count / 2 {
+        mut child = 2 * root + 1
+        if child + 1 < count and sort.Ordered.less(queue.items[child + 1], queue.items[child]) {
+            child += 1
+        }
+        if !sort.Ordered.less(queue.items[child], queue.items[root]) { break }
+        buffer.swap(mut queue.items, root, child)
+        root = child
+    }
+    return move first
+}
+
+// Read-only heap order. Mutating a priority could invalidate the heap.
+impl(comptime T: Type) iter.Iterable for Queue(T) {
+    fn start(self: ref Queue(T)) -> usize { return 0 }
+    fn has_item(self: ref Queue(T), cursor: usize) -> bool { return cursor < self.items.len }
+    fn item(self: ref Queue(T), cursor: usize) -> ref T { return ref self.items[cursor] }
+    fn advance(self: ref Queue(T), cursor: usize) -> usize { return cursor + 1 }
+}
