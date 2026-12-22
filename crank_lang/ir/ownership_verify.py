@@ -22,17 +22,53 @@ def verify_moves(ir, stage):
 
     affine_bindings = {identity for identity, binding in ir.binding_info.items() if affine_type(binding["type"])}
     owners = {identity for identity in affine_bindings if owns(ir.binding_info[identity]["type"], ir.records)}
+    # A Cleanup implementation must run exactly once. Unlike buffers, these
+    # owners cannot use an empty descriptor to represent a conditional move.
+    # Propagate the obligation through concrete containers and record fields.
+    cleanup_types = {name for name, record in ir.records.items() if record.attrs.get("drop")}
+
+    def contained_record(ty):
+        while ty and ty.name not in {"slice", "ref"} and ty.size != "id":
+            if ty.name in ir.records:
+                return ty.name
+            ty = ty.elem
+        return None
+
+    cleanup = set()
+    if cleanup_types:
+        parents = {}
+        for name, record in ir.records.items():
+            for field in record.children:
+                child = contained_record(field.attrs.get("type"))
+                if child is not None:
+                    parents.setdefault(child, set()).add(name)
+        pending = list(cleanup_types)
+        while pending:
+            for parent in parents.get(pending.pop(), ()):
+                if parent not in cleanup_types:
+                    pending.append(parent)
+                    cleanup_types.add(parent)
+        cleanup = {key for key in owners if contained_record(ir.binding_info[key]["type"]) in cleanup_types}
     for name, function in ir.functions.items():
         if name in ir.imported:
             continue
-        Replay(ir, stage, name, affine_type, affine_bindings, owners).function(function)
+        Replay(ir, stage, name, affine_type, affine_bindings, owners, cleanup).function(function)
 
 
 class Replay:
-    def __init__(self, ir, stage, name, affine_type, affine_bindings, owners):
+    def __init__(self, ir, stage, name, affine_type, affine_bindings, owners, cleanup):
         self.ir, self.stage, self.name = ir, stage, name
         self.affine_type, self.affine, self.owners = affine_type, affine_bindings, owners
         self.borrowed = set()
+        self.protected = set()
+        self.cleanup = cleanup
+        self.transferred = set()
+
+    def check_join(self, node, other, visible):
+        # Keep explicit transfers separate from last-use drops. A drop in
+        # only one arm may otherwise hide a one-sided move in the other.
+        if (self.transferred ^ other) & visible:
+            self.reject(node, "Cleanup owner moved on only one path")
 
     def affine_value(self, node):
         return node.attrs.get("binding") in self.affine if node.kind == "name" else self.affine_type(node.attrs.get("resolved"))
@@ -78,12 +114,19 @@ class Replay:
             self.expression(left, unavailable, deferred, repeated, consume=catch and self.affine_value(left))
             conditional = unavailable.copy()
             self.expression(right, conditional, deferred, repeated, consume=catch and self.affine_value(right))
+            if (conditional - unavailable) & self.cleanup:
+                self.reject(node, "Cleanup owner moved only in a conditional operand")
             unavailable.update(conditional)
             return
         if kind == "call":
             name, args = self.ir.call_parts(node)
+            previous = self.protected
+            self.protected = previous.copy()
             for child, takes_ownership in self.call_operands(node, name, args):
                 self.expression(child, unavailable, deferred, repeated, consume=takes_ownership)
+                self.protected.update(n.attrs.get("binding") for n in nodes([child])
+                                      if n.kind == "name" and n.attrs.get("binding") in self.affine)
+            self.protected = previous
             if name in _CLOSE_INTRINSICS:
                 # These reserved primitives receive the descriptor projection,
                 # but the checker considers the enclosing handle consumed.
@@ -114,6 +157,10 @@ class Replay:
             self.reject(operand, f"{operation} invalidates a deferred use of {operand.value!r}")
         if identity in repeated:
             self.reject(operand, f"{operation} consumes outer affine binding {operand.value!r} in a loop")
+        if identity in self.protected:
+            self.reject(operand, f"{operation} invalidates an earlier argument using {operand.value!r}")
+        if identity in self.cleanup:
+            self.transferred.add(identity)
         unavailable.add(identity)
 
     def call_operands(self, node, name, args):
@@ -196,6 +243,7 @@ class Replay:
                                 if binding.attrs.get("binding") in self.affine)
             elif kind in {"with", "unsafe", "if"}:
                 visible = outer | declared
+                before = self.transferred.copy()
                 yes = self.block(node.attrs["body"], unavailable, deferred, repeated, visible)
                 unconditional = kind != "if" or node.attrs.get("match_scope") and not node.attrs.get("range_scope")
                 if unconditional:
@@ -203,7 +251,12 @@ class Replay:
                         return None
                     unavailable = yes
                     continue
+                yes_transfers = self.transferred
+                self.transferred = before
                 no = self.block(node.attrs["else"], unavailable, deferred, repeated, visible)
+                # Compare even a returning arm. The emitters track Cleanup
+                # state statically, including edges ending in early returns.
+                self.check_join(node, yes_transfers, visible)
                 if yes is None and no is None:
                     return None
                 unavailable = (yes or set()) | (no or set())

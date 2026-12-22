@@ -48,6 +48,14 @@ def exit_actions(scheduler, depth, pending_first, function, site, edge, *, targe
         reject("pending temporary policy disagrees with the exit kind")
     stack = tuple(scheduler.scopes)
     scopes = stack[depth:]
+    # A duplicated registration corrupts both the scheduler and the order
+    # derived from its scopes. Check identity before trusting either list.
+    seen = set()
+    for scope in scopes:
+        for action in (*scope.owners, *scope.defers):
+            if id(action) in seen:
+                reject(f"duplicate registration of {_describe(action)}")
+            seen.add(id(action))
     actual = iter(scheduler.unwind(depth, pending_first))
     sentinel = object()
     for expected in _expected(scopes, propagating):
