@@ -293,8 +293,15 @@ def argument(checker, param, arg, args, params):
     record = checker.records.get(concrete.name)
     # Distinct types are represented as hidden records until erasure. Their
     # bases need not be records and cannot determine receiver eligibility.
-    if not record or record.kind != "type" or record.attrs.get("distinct") or not checker.plain_value(concrete):
-        checker.fail("E228", "A borrowed trait argument requires a plain record", place)
+    # A shared maker only takes the address of the original binding. For
+    # owners require a complete, stable, view-free record. No ownership
+    # passes through an erased argument, result or field projection.
+    if (not record or record.kind != "type" or record.attrs.get("distinct")
+            or not (checker.plain_value(concrete) or
+                    (not exclusive and place.kind == "name" and checker.owns_value(concrete)
+                     and checker.buffer_element_kind(concrete) == "owning"
+                     and not checker.capability_type(concrete) and not checker.view_value(concrete)))):
+        checker.fail("E228", "A trait receiver requires a plain record or a shared named owner without views", place)
     try:
         table = checker.dyn_layouts.table(trait, concrete)
         for slot in table.slots:
