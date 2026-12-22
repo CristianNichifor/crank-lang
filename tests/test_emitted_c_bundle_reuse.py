@@ -292,10 +292,11 @@ class BundleReuseTests(unittest.TestCase):
             session = CEmissionSession()
             session.emit(entry)
 
-            def digests(stat=os.stat, fstat=os.fstat):
+            # On Windows path stat and handle fstat can report different
+            # ctimes. Perturb only the handle used by the executable guard.
+            def digests(fstat=os.fstat):
                 with patch.object(semantic_dependencies, 'file_digest',
                                   wraps=semantic_dependencies.file_digest) as digest, \\
-                     patch.object(semantic_dependencies.os, 'stat', stat), \\
                      patch.object(semantic_dependencies.os, 'fstat', fstat):
                     result = session.emit(entry)
                 assert result.bundle_reused and bundle(result) == fresh()
@@ -313,9 +314,12 @@ class BundleReuseTests(unittest.TestCase):
                     self.st_ctime_ns = status.st_ctime_ns + 1
                 def __getattr__(self, name):
                     return getattr(self.status, name)
-            real_stat, real_fstat = os.stat, os.fstat
-            assert digests(lambda *a, **k: retouched(real_stat(*a, **k)),
-                           lambda *a: retouched(real_fstat(*a))) == 1
+            real_fstat = os.fstat
+            def changed(fd):
+                return retouched(real_fstat(fd))
+            assert digests(changed) == 1
+            assert digests(changed) == 0
+            assert digests() == 1
             session.close()
         ''')
 

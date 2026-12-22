@@ -85,11 +85,7 @@ PLATFORM_GAPS = {
         "tests/test_session_eviction.py::SemanticSessionEvictionTests::test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate":
             "requires creating file symlinks",
         # not yet traced
-        "tests/test_backend_feature_walk.py::ReachedRuntimeTests::test_the_typed_program_lists_functions_left_out":
-            WINDOWS_OTHER,
         "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
-        "tests/test_emitted_c_bundle_reuse.py::BundleReuseTests::test_environment_strict_rehash_and_metadata_changes_rehash_on_a_hit":
-            WINDOWS_OTHER,
         "tests/test_fix_permissions.py": WINDOWS_OTHER,
         "tests/test_host_capabilities.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",

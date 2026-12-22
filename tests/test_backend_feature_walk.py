@@ -164,7 +164,11 @@ class ReachedRuntimeTests(unittest.TestCase):
             ran = subprocess.run([sys.executable, str(ROOT / "crank"), "build", str(path), "-o", str(output), *options],
                                  capture_output=True, text=True, timeout=300)
             if ran.returncode:
-                return re.search(r"\[(\w+)\]", ran.stderr)[1], ran.stderr
+                # Toolchain failures such as unsupported Clang flags have no
+                # Crank diagnostic code. Preserve their output for platform CI.
+                match = re.search(r"\[(\w+)\]", ran.stderr)
+                self.assertIsNotNone(match, f"build exited {ran.returncode}: {ran.stdout}{ran.stderr}")
+                return match[1], ran.stderr
             return None, {fn["value"] for fn in json.loads((output / "module.ir.json").read_text())["functions"]}
 
     def test_functions_left_out_are_still_checked(self):
