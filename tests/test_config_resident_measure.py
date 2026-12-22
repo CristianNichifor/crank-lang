@@ -129,16 +129,19 @@ class ResidentMeasurementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
             dest=Path(temporary)
             mocks=self.fixture(stack,dest)
-            original=Path.open
-            def race(path, *args, **kwargs):
-                if path==dest/"measurement.started" and args==("x",):
-                    with original(path,"x") as output: output.write("other attempt")
-                    raise FileExistsError("other attempt owns marker")
-                return original(path,*args,**kwargs)
-            with patch.object(Path,"open",race):
-                with self.assertRaises(FileExistsError): resident.measure(dest,quiet_clearance=True)
+            # Compete after the existence check, using the verifier's resolved
+            # path. A Windows temp directory can have a short-name alias.
+            def race(directory):
+                with (directory/"measurement.started").open("x") as output:
+                    output.write("other attempt")
+                return mocks["assert_verified"].return_value
+            mocks["assert_verified"].side_effect=race
+            with self.assertRaises(FileExistsError):
+                resident.measure(dest,quiet_clearance=True)
+            mocks["assert_verified"].assert_called_once()
             self.assertEqual((dest/"measurement.started").read_text(),"other attempt")
-            self.assertFalse((dest/"raw.json").exists())
+            for name in ("raw.json", "report.md", "measurement.partial.json"):
+                self.assertFalse((dest/name).exists())
             mocks["runner"].assert_not_called()
             mocks["prepare_rss"].assert_not_called()
 
