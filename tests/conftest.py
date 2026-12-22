@@ -25,7 +25,6 @@ if sys.platform == "darwin":
 # reason at the end.
 # The causes of the Windows entries.
 WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
-WINDOWS_SEP = "reports paths with backslashes where the test expects /"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
@@ -118,8 +117,6 @@ PLATFORM_GAPS = {
         "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_parse.py": WINDOWS_OTHER,
-        # backslash paths
-        "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
         # Linux-only os calls
         "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
