@@ -1,4 +1,5 @@
 """Poll a granted directory and a file without retaining open handles."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,11 @@ class WatchTests(unittest.TestCase):
                 run = subprocess.run(
                     [sys.executable, ROOT / 'crank', 'run', '--backend', backend, FIXTURE],
                     cwd=folder, capture_output=True, timeout=90)
-                self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
-                self.assertEqual(run.stdout, b'4\n')
+                if (sys.platform == 'win32' and backend.endswith('wasm')
+                        and not os.environ.get('CRANK_NODE_DIR_ADDON')):
+                    self.assertEqual(run.returncode, 1, run.stderr)
+                    self.assertEqual(run.stdout, b'the host gives the program no file access\n')
+                else:
+                    self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
+                    self.assertEqual(run.stdout, b'4\n')
                 self.assertEqual(list(Path(folder).iterdir()), [])
