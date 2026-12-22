@@ -121,6 +121,11 @@ static int uni_net_transfer_until(int fd, uni_u8 *into, const uni_u8 *from,
         remaining = deadline - uni_monotonic_ns();
         if (remaining <= 0) { result = -2; break; }
         uni_i64 ms = (remaining + 999999) / 1000000;
+#ifdef UNI_TASK_IO_FIBERS
+        int parked = uni_task_io_park(into ? 1 : 2, ms > 10 ? 10 : (int)ms);
+        if (parked < 0) break;
+        if (parked) continue;
+#endif
         int ready = poll(&wait, 1, ms > 2147483647 ? 2147483647 : (int)ms);
         if (ready < 0 && errno != EINTR) break;
         /* Retry on HUP too, so buffered bytes precede EOF. */
@@ -130,11 +135,17 @@ static int uni_net_transfer_until(int fd, uni_u8 *into, const uni_u8 *from,
 }
 
 static __attribute__((unused)) int uni_net_read_cancel(uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+#ifdef UNI_TASK_IO_FIBERS
+    if (uni_task_io_active() && (cancel < 5 || !(cancel & 1))) cancel = 0x7fffffffffffffffLL;
+#endif
     if (cancel < 5 || !(cancel & 1)) return uni_net_read(data, len);
     return uni_net_transfer_until(uni_net_input, data, 0, len, cancel / 2 - 2);
 }
 
 static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_u64 len, uni_i64 cancel) {
+#ifdef UNI_TASK_IO_FIBERS
+    if (uni_task_io_active() && (cancel < 5 || !(cancel & 1))) cancel = 0x7fffffffffffffffLL;
+#endif
     if (cancel < 5 || !(cancel & 1)) return uni_net_write(data, len);
     return uni_net_transfer_until(uni_net_output, 0, data, len, cancel / 2 - 2);
 }
@@ -145,6 +156,9 @@ static __attribute__((unused)) int uni_net_write_cancel(const uni_u8 *data, uni_
    ordinary entry points below still block outside those frames. A parked
    return is private to the frame and overwritten before any join. */
 static __attribute__((unused)) int uni_net_step_read(uni_u8 *data, uni_u64 len) {
+#ifdef UNI_TASK_IO_FIBERS
+    if (uni_task_io_active()) return uni_net_read_cancel(data, len, 0x7fffffffffffffffLL);
+#endif
     if (!uni_grant_active || !len) return uni_net_read(data, len);
     if (uni_grant_active->mask == -2) return -1;
     int n = uni_net_read_cancel(data, len, 0x7fffffffffffffffLL);
@@ -152,6 +166,9 @@ static __attribute__((unused)) int uni_net_step_read(uni_u8 *data, uni_u64 len) 
     return n;
 }
 static __attribute__((unused)) int uni_net_step_write(const uni_u8 *data, uni_u64 len) {
+#ifdef UNI_TASK_IO_FIBERS
+    if (uni_task_io_active()) return uni_net_write_cancel(data, len, 0x7fffffffffffffffLL);
+#endif
     if (!uni_grant_active || !len) return uni_net_write(data, len);
     if (uni_grant_active->mask == -2) return -1;
     int n = uni_net_write_cancel(data, len, 0x7fffffffffffffffLL);

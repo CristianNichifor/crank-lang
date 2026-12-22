@@ -81,7 +81,11 @@ static __attribute__((unused)) int uni_net_grant_write(int slot, const unsigned 
     return uni_net_grant_transfer(slot, 0, from, len);
 }
 
+#ifdef UNI_TASK_IO_FIBERS
+static int uni_net_grant_probe(int interests, int timeout_ms) {
+#else
 static __attribute__((unused)) int uni_net_grant_wait(int interests, int timeout_ms) {
+#endif
 #if defined(UNI_NET_WIN_CONFIG)
 #if defined(UNI_NET_SUSPEND) && UNI_THREADS
     if (uni_grant_active && interests) {
@@ -133,3 +137,22 @@ static __attribute__((unused)) int uni_net_grant_wait(int interests, int timeout
     return -1;
 #endif
 }
+
+#ifdef UNI_TASK_IO_FIBERS
+/* The coordinator waits on the union of interests. A wake for a sibling
+   cannot end this wait early or restart its timeout. Probe the caller's own
+   set before parking and after every wake, including the final one. */
+static __attribute__((unused)) int uni_net_grant_wait(int interests, int timeout_ms) {
+    if (!interests || timeout_ms <= 0 || !uni_task_io_active())
+        return uni_net_grant_probe(interests, timeout_ms);
+    uni_i64 start = uni_monotonic_ns();
+    for (;;) {
+        int ready = uni_net_grant_probe(interests, 0);
+        if (ready) return ready;
+        uni_i64 left = (uni_i64)timeout_ms * 1000000 - (uni_monotonic_ns() - start);
+        if (left <= 0) return 0;
+        int ms = (int)((left + 999999) / 1000000);
+        if (uni_task_io_park(interests, ms) < 0) return -1;
+    }
+}
+#endif
