@@ -138,26 +138,45 @@ def _descriptor_flow(body, mutable, visit, after=None):
 
 
 def returned_slice(ir, call):
-    """Match one transparent return without trusting result-origin metadata."""
+    """Recover the argument and ordered subslices of a straight-line helper."""
     if call.attrs.get("indirect"):
-        return None, None
+        return None, ()
     callee, args = ir.call_parts(call)
     if callee == "view" and len(args) == 1:
-        return args[0], None
+        return args[0], ()
     fn = ir.functions.get(callee)
-    if fn is None or len(fn.children) != 1:
-        return None, None
-    stmt = fn.children[0]
+    if fn is None or not fn.children or len(fn.children) > 128:
+        return None, ()
+    stmt = fn.children[-1]
     if stmt.kind != "return" or not stmt.children:
-        return None, None
-    result = stmt.children[0]
-    crop = result if result.kind == "slice" else None
-    source = crop.children[0] if crop else result
+        return None, ()
+
+    # Only immutable view definitions can be substituted without replaying
+    # branches or writes. Walk backwards so each binding is consumed once.
+    source = stmt.children[0]
+    crops = []
+    definitions = reversed(fn.children[:-1])
+    while True:
+        while source.kind == "slice":
+            if len(crops) >= 128:
+                return None, ()
+            crops.append(source)
+            source = source.children[0]
+        definition = next(definitions, None)
+        if definition is None:
+            break
+        if (definition.kind != "bind" or definition.attrs.get("mutable")
+                or definition.attrs.get("alias_mutable") or not definition.children
+                or definition.attrs["resolved"].name != "slice"):
+            return None, ()
+        if (source.kind == "name" and "binding" in source.attrs
+                and source.attrs["binding"] == definition.attrs.get("binding")):
+            source = definition.children[0]
     if source.kind == "name" and "binding" in source.attrs:
         for param, arg in zip(fn.attrs["params"], args):
             if param.attrs.get("binding") == source.attrs["binding"] and param.attrs["type"].name == "slice":
-                return arg, crop
-    return None, None
+                return arg, tuple(reversed(crops))
+    return None, ()
 
 
 class DescriptorDefinitions:
