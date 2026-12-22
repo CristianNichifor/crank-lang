@@ -1,0 +1,87 @@
+module core.udp
+
+import "base:cleanup"
+import "core:host"
+import "core:net"
+import "core:net_address"
+
+pub error Error {
+    include net.Error,
+    TooLarge = "datagram exceeds packet or destination limit",
+}
+
+pub type Socket { private control: net.Connection }
+impl cleanup.MustConsume for Socket {}
+
+/// Maximum payload accepted by the adapter for either address family.
+export fn max_payload() -> usize { return 65507 }
+
+/// Consume one UDP grant. Only the exact numeric peer may be requested.
+export fn connect(system: host.Host, peer: net_address.Endpoint) -> Error!Socket {
+    mut control = try net.datagram_channel(move system)
+    negotiate(mut control, peer) catch |why| {
+        net.discard(move control)
+        fail why
+    }
+    return Socket { control: move control }
+}
+
+fn negotiate(control: mut net.Connection, peer: net_address.Endpoint) -> Error!void {
+    mut frame = [19]u8 { repeat 0 }
+    let size = net_address.encode_endpoint(peer, mut frame[1..]) catch 0
+    frame[0] = size as u8
+    mut count: usize = 0
+    try net.write_all(mut control, frame, mut count)
+    try status(mut control, Error.OpenFailed)
+}
+
+fn status(control: mut net.Connection, failure: Error) -> Error!void {
+    mut reply = [1]u8 { 0 }
+    mut count: usize = 0
+    try net.read_exact(mut control, mut reply, mut count)
+    if reply[0] == 1 { fail Error.NotGranted }
+    if reply[0] == 2 { fail Error.TimedOut }
+    if reply[0] == 3 { fail Error.TooLarge }
+    if reply[0] != 0 { fail failure }
+}
+
+fn command(socket: mut Socket, operation: u8, size: usize) -> Error!void {
+    let header = [3]u8 { operation, (size / 256) as u8, (size % 256) as u8 }
+    mut count: usize = 0
+    try net.write_all(mut socket.control, header, mut count)
+}
+
+/// Submit one whole packet, even for an empty slice.
+export fn send(socket: mut Socket, data: []u8) -> Error!void {
+    if data.len > max_payload() { fail Error.TooLarge }
+    try command(mut socket, 1, data.len)
+    mut count: usize = 0
+    try net.write_all(mut socket.control, data, mut count)
+    try status(mut socket.control, Error.WriteFailed)
+}
+
+/// Consume one packet. TooLarge discards it and leaves the destination unchanged.
+export fn receive(socket: mut Socket, into: mut []u8) -> Error!usize {
+    mut capacity = into.len
+    if capacity > max_payload() { capacity = max_payload() }
+    try command(mut socket, 2, capacity)
+    try status(mut socket.control, Error.ReadFailed)
+    mut length = [2]u8 { 0, 0 }
+    mut count: usize = 0
+    try net.read_exact(mut socket.control, mut length, mut count)
+    let size = (length[0] as usize) * 256 + length[1] as usize
+    if size > capacity { fail Error.ReadFailed }
+    try net.read_exact(mut socket.control, mut into[0..size], mut count)
+    return size
+}
+
+/// Release the channel. The launcher closes the socket on channel EOF.
+export fn close(socket: Socket) -> Error!void {
+    let Socket { control } = move socket
+    try net.close(move control)
+}
+
+export fn discard(socket: Socket) {
+    let Socket { control } = move socket
+    net.discard(move control)
+}

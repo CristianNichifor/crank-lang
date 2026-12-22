@@ -44,3 +44,37 @@ including the final blank line and the body each have a 4096-byte limit.
 Transfer-Encoding, Expect, upgrades, duplicate lengths, folded headers,
 and unsupported connection options cause a 400 response and close.
 There is no TLS, compression, authentication or persistent database.
+
+## Two concurrent connections
+
+[concurrent.crk](concurrent.crk) is a separate native health service. It
+runs two tasks in one guest, each handling one request on its own TCP
+connection. Run the [loopback fixture](../../tests/test_crank_http_concurrent.py)
+from the checkout root.
+
+```sh
+python3 -m unittest discover -s tests -p test_crank_http_concurrent.py -v
+./crank test applications/crank_http/concurrent.crk --backend all
+```
+
+The Python fixture opens both connections on 127.0.0.1 and passes the
+[connected socket grants](../../docs/reference/net.md#independent-native-grants)
+to `crank-stream` with `--backend native --network --clock --parallel-io
+--threads 2`. It withholds the last byte of the first request until it
+receives `200 OK` with body `ok` on the second connection. Finishing the
+first request then produces the same reply. Both sockets close after the
+tasks join. The four-engine command checks routing only.
+
+The launcher must reserve slot 1 for a trusted supervisor. Either slot
+accepts `GET /health`. Only slot 1 can issue `POST /stop` with
+`Content-Length: 0`. That request returns 202, signals cancellation to
+a pending reader and lets an accepted response finish within the original
+deadline. The guest exits 0 on graceful shutdown. The same request on
+slot 0 returns 403. A mismatched peer grant fails before guest execution
+with launcher status 1 and `endpoint not granted`.
+
+Each reader has a 4096-byte header buffer. An unterminated head at that
+limit or a positive body length returns 400. Both tasks share a two-second
+monotonic deadline including writes. A stalled partial head yields guest
+status 124, independent of the launcher's ten-second session timeout.
+There is no keep-alive or listener loop in this variant.

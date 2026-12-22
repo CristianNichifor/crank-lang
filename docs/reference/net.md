@@ -54,6 +54,8 @@ host returns the guest exit code when the guest handles an error.
 
 ## Ordered batches
 
+For repeated connections to one peer, see [Reconnecting a TCP client](tcp-client.md).
+
 [One guest on POSIX or Windows](../../tools/connected_stream/README.md#several-connections-in-one-guest)
 and a WASI Preview 1 command built with `--wasi-batch` can claim an ordered
 batch of two to eight grants using

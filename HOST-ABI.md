@@ -146,7 +146,7 @@ program order. `print` retains its existing capability-free diagnostic behavior;
 
 Both hosted Wasm backends use synchronous `env` imports for
 [`core:net`](docs/reference/net.md). The host supplies one channel per
-instance and retains the TCP socket. An instance without a grant gets
+instance and retains control of any sockets. An instance without a grant gets
 `net.Error.NotGranted`. The library needs the `network` permission when a
 permissions table is present. Freestanding Wasm and component builds
 reject the import with E209. WASI Preview 1 uses the separate
@@ -154,7 +154,7 @@ reject the import with E209. WASI Preview 1 uses the separate
 
 | Import | Core signature | Result |
 | --- | --- | --- |
-| `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
+| `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint or resolver request, 2 for an ordered batch, 3 for a [UDP channel](docs/reference/udp.md) |
 | `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or `-1` on failure |
 | `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or `-1` on failure |
 | `net_read_cancel` | `(i32 pointer, i32 capacity, i64 cancel) -> i32` | As for `net_read`, plus `-2` on deadline expiry |
@@ -167,6 +167,14 @@ close the channel and report `NotGranted`. Modes 1 and 2 use the
 [launcher protocol](core/net.crk) for endpoint negotiation. The host
 must validate the requested direction and exact numeric endpoints before
 opening a socket. Only mode 0 starts with application bytes.
+
+The dedicated [resolver](docs/reference/dns.md) also uses mode 1.
+Operation 3 selects a 256-byte lookup request in place of a TCP request.
+The resolver checks the exact granted name and family before lookup.
+A TCP host must reject operation 3. A resolver must reject dial and
+accept requests. Neither host may switch operations on a failed request.
+Mode 3 uses a separate [datagram protocol](docs/reference/udp.md).
+A zero-length datagram still transfers a frame over the channel.
 
 In Node worker mode, all instances in one invocation share the claim.
 The launcher supplies only a mode 0 channel. Workers use synchronous

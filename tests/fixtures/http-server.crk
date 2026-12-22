@@ -1,0 +1,32 @@
+import "core:http_exchange"
+import "core:net"
+
+fn serve(conn: mut net.Connection) -> http_exchange.Error!void {
+    mut head = [128]u8 { repeat 0 }
+    mut body = [4]u8 { repeat 0 }
+    for i in 0..2 {
+        let req = try http_exchange.read_request(mut conn, mut head, mut body)
+        let head_only = head[0..req.method_end] == view("HEAD")
+        if head[req.method_end + 1..req.target_end] != view("/echo") { fail http_exchange.Error.Invalid }
+        let close = req.close or i == 1
+        if head_only {
+            try http_exchange.write_response(mut conn, 200, "OK", "abcd", true, close, mut head)
+        } else {
+            try http_exchange.write_response(mut conn, 200, "OK", body[0..req.length], false, close, mut head)
+        }
+        if close { break }
+    }
+}
+
+fn main(system: Host) -> i32 {
+    mut conn = net.take(move system) catch |why| { return 77 }
+    defer net.discard(move conn)
+    serve(mut conn) catch |why| {
+        if why == http_exchange.Error.HeadLimit { return 11 }
+        if why == http_exchange.Error.BodyLimit { return 12 }
+        if why == http_exchange.Error.Invalid { return 13 }
+        if why == http_exchange.Error.UnexpectedEof { return 14 }
+        return 15
+    }
+    return 0
+}

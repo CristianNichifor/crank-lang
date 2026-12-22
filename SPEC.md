@@ -1930,6 +1930,21 @@ insufficient read/write rights gives `NotGranted`. Combining any socket
 adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
+Hosted launchers grant each of the following operations separately.
+
+- [DNS](docs/reference/dns.md) consumes a Host for one lookup of an
+  authorized name and address family. Returned addresses carry no authority.
+- [UDP](docs/reference/udp.md) binds a guest socket to one numeric peer.
+  Each send or receive operates on a single datagram, including empty ones.
+- [TCP reconnects](docs/reference/tcp-client.md) consume ordered grants.
+  The launcher can retry a refused dial within the same grant and deadline.
+- [HTTP exchanges](docs/reference/http-exchange.md) use a borrowed connection
+  and caller buffers. HTTP headers cannot grant access to another peer.
+  A POSIX host can wrap an outbound connection in [TLS](tools/connected_stream/tls.md)
+  with a supplied CA bundle and verified server name.
+
+The following operations use TCP streams.
+
 - `net.take(move system)` claims a preconnected stream from the
   [launcher](tools/connected_stream/README.md). A POSIX inherited listener
   or Windows shared listener can serve an ordered list of grants. Every

@@ -367,7 +367,7 @@ export async function instantiate(bytes, write = text => console.log(text), io =
       if (!provider || !['take', 'read', 'write', 'close'].every(name => typeof provider[name] === 'function'))
         return -1;
       const mode = status(provider.take());
-      if (mode < -1 || mode > 2) throw new TypeError('Invalid network grant mode');
+      if (mode < -1 || mode > 3) throw new TypeError('Invalid network grant mode');
       if (mode >= 0) network = provider;
       return mode;
     },

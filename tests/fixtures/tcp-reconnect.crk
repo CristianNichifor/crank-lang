@@ -1,0 +1,27 @@
+import "core:tcp"
+import "core:net"
+import "core:net_address"
+
+fn exchange(client: mut tcp.Client) -> net.Error!void {
+    mut data = [2]u8 { repeat 0 }
+    mut count: usize = 99
+    try tcp.read_exact(mut client, mut data, mut count)
+    try tcp.write_all(mut client, data, mut count)
+    try tcp.reconnect(mut client)
+    tcp.read_exact(mut client, mut data, mut count) catch |why| {
+        if why != net.Error.UnexpectedEof or count != 1 { fail why }
+        try tcp.write_all(mut client, data[0..count], mut count)
+        return
+    }
+    fail net.Error.ReadFailed
+}
+
+fn main(system: Host) -> net.Error!void {
+    let peer = net_address.parse_endpoint("127.0.0.1:8001") catch return
+    mut client = try tcp.connect(move system, peer)
+    exchange(mut client) catch |why| {
+        tcp.discard(move client)
+        fail why
+    }
+    try tcp.close(move client)
+}

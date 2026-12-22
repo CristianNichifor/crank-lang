@@ -1,0 +1,56 @@
+module core.tcp
+
+import "base:cleanup"
+import "core:host"
+import "core:net"
+import "core:net_address"
+
+/// One fixed peer, with a separate ordered grant for every connection.
+pub type Client { private group: net.Batch, private peer: net_address.Endpoint }
+impl cleanup.MustConsume for Client {}
+
+export fn connect(system: host.Host, peer: net_address.Endpoint) -> net.Error!Client {
+    mut group = try net.batch(move system)
+    net.dial_next(mut group, peer) catch |why| {
+        net.discard_batch(move group)
+        fail why
+    }
+    return Client { group: move group, peer }
+}
+
+/// Retire the current stream before using the next grant. Never replay data.
+export fn reconnect(client: mut Client) -> net.Error!void {
+    try net.disconnect(mut client.group)
+    let peer = client.peer
+    try net.dial_next(mut client.group, peer)
+}
+
+export fn read_exact(client: mut Client, into: mut []u8, received: mut usize) -> net.Error!void {
+    received = 0
+    while received < into.len {
+        let n = try net.receive(mut client.group, mut into[received..])
+        if n == 0 { fail net.Error.UnexpectedEof }
+        received += n
+    }
+}
+
+export fn write_all(client: mut Client, data: []u8, sent: mut usize) -> net.Error!void {
+    sent = 0
+    while sent < data.len {
+        sent += try net.send(mut client.group, data[sent..])
+    }
+}
+
+/// Wait for a disconnect acknowledgement and release the remaining grants.
+export fn close(client: Client) -> net.Error!void {
+    let Client { group, peer } = move client
+    mut batch = move group
+    defer net.discard_batch(move batch)
+    try net.disconnect(mut batch)
+}
+
+/// Release the channel even when a failed operation has ended the batch.
+export fn discard(client: Client) {
+    let Client { group, peer } = move client
+    net.discard_batch(move group)
+}
