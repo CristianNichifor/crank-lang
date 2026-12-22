@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from crank_lang.backends.c.backend import CBackend
+from crank_lang.backends.c.backend import CBackend, build
 from crank_lang.frontend.frontend import compile_source
 from crank_lang.frontend.modules import compile_path
 
@@ -40,12 +40,38 @@ class LengthAndSumFacts(unittest.TestCase):
         self.assertEqual(checks, {'axpy': 0, 'scaled': 0, 'returned': 0, 'four': 0, 'through': 1, 'longer': 1, 'either': 1,
                                   'unequal': 1, 'four_more': 1, 'rebound': 1})
 
-    @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
-    def test_windows_indirect_slice_arguments_keep_the_loop_bound(self):
+    def test_windows_slice_snapshot_beside_a_split_buffer(self):
+        _, _, checker, diagnostics = compile_source("""fn copy(out: mut []i32, src: ref Buffer(i32)) {
+    assert(out.len == src.len)
+    for i in 0..out.len { out[i] = src[i] }
+}
+fn main() {}
+""")
+        self.assertEqual(diagnostics, [])
+        with patch.object(sys, 'platform', 'win32'):
+            source, _ = CBackend(checker, whole=True).generate()
+        self.assertEqual(source.count('= incoming_out;'), 1)
+        self.assertEqual(source.count('{.data=data_src, .len=len_src};'), 1)
+        self.assertNotIn('incoming_src', source)
+
+    def scaled_kernel(self):
         # Compile just the fixture's kernel without a Windows SDK or CRT.
         kernel = re.search(r'fn scaled\(.*?\n\}', FIXTURE.read_text(), re.S)[0]
         _, _, checker, diagnostics = compile_source('export extern "C" ' + kernel)
         self.assertEqual(diagnostics, [])
+        return checker
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+    def test_wasm_does_not_use_windows_argument_snapshots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            build(self.scaled_kernel(), Path(folder), target='wasm', profile='freestanding')
+            source = (Path(folder) / 'module.c').read_text()
+            self.assertIn('arg_out', source)
+            self.assertNotIn('incoming_out', source)
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+    def test_windows_indirect_slice_arguments_keep_the_loop_bound(self):
+        checker = self.scaled_kernel()
         with patch.object(sys, 'platform', 'win32'):
             source, _ = CBackend(checker, profile='freestanding').generate()
         done = subprocess.run(['clang', '--target=x86_64-pc-windows-msvc', '-O3', '-S', '-emit-llvm',
