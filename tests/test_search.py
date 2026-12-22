@@ -22,6 +22,7 @@ APPLICATION = ROOT / "applications/search"
 SAMPLE = APPLICATION / "sample"
 EXPECTED = (APPLICATION / "sample.txt").read_text()
 BACKENDS = ("clang", "direct")
+PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 CALLS = {"fd_write", "fd_read", "fd_readdir", "path_open", "path_filestat_get", "fd_filestat_get", "fd_prestat_get",
          "fd_prestat_dir_name", "fd_close", "args_get", "args_sizes_get", "proc_exit"}
 USAGE = "search: usage: search [--count] [--name PATTERN] TEXT [FOLDER or FILE]\n"
@@ -60,20 +61,28 @@ class SearchTests(unittest.TestCase):
         run = [sys.executable, ROOT / "crank", "run", "--steps", "2000000", APPLICATION / "main.crk", "--", *words]
         for name, command in {
                 **({"interpreter": run} if interpreted else {}),
-                "native": [self.folder / "native/program", *words],
+                "native": [self.folder / "native" / PROGRAM, *words],
                 **{b: ["node", call, self.folder / b, "__run", *words] for b in BACKENDS},
                 **{f"{b}-wasi": self.wasi(b, words, root) for b in BACKENDS}}.items():
             with self.subTest(name, words=words):
                 self.assertEqual(self.run_in(root, command), expected)
 
     def test_the_sample(self):
-        self.assert_answer(SAMPLE, ["pump"], 0, EXPECTED, "")
-        self.assert_answer(SAMPLE, ["--count", "pump"], 0, "README.md:1\nlog/monday.txt:2\nlog/tuesday.csv:1\n", "")
-        self.assert_answer(SAMPLE, ["-n", "*.csv", "pump"], 0, EXPECTED.splitlines(True)[-1], "")
-        self.assert_answer(SAMPLE, ["no such text"], 1, "", "")
-        self.assert_answer(SAMPLE, ["--lines", "pump"], 2, "", USAGE)
+        # Search preserves the source bytes, including CR before LF. Use
+        # the same input even with a Git checkout configured for CRLF.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        sample = shutil.copytree(SAMPLE, Path(scratch.name) / "sample")
+        for path in sample.rglob("*"):
+            if path.suffix in {".txt", ".md", ".csv"}:
+                path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+        self.assert_answer(sample, ["pump"], 0, EXPECTED, "")
+        self.assert_answer(sample, ["--count", "pump"], 0, "README.md:1\nlog/monday.txt:2\nlog/tuesday.csv:1\n", "")
+        self.assert_answer(sample, ["-n", "*.csv", "pump"], 0, EXPECTED.splitlines(True)[-1], "")
+        self.assert_answer(sample, ["no such text"], 1, "", "")
+        self.assert_answer(sample, ["--lines", "pump"], 2, "", USAGE)
 
-    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0, "requires unprivileged POSIX permission checks")
     def test_a_tree_with_unreadable_and_odd_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "given"
@@ -100,6 +109,7 @@ class SearchTests(unittest.TestCase):
             (root / "na:me").unlink()
             self.assert_answer(root, ["étext"], 0, lines[2], "")
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX path names and chmod denials")
     def test_a_place_that_the_user_names(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "here").mkdir()
@@ -110,7 +120,7 @@ class SearchTests(unittest.TestCase):
             for place, shown in ((there, f"{there}/a.txt"), ("../there", "../there/a.txt"), ("../there/", "../there/a.txt"), (there / "a.txt", there / "a.txt")):
                 for name, command in {
                         "interpreter": [sys.executable, ROOT / "crank", "run", APPLICATION / "main.crk", "--", "text", place],
-                        "native": [self.folder / "native/program", "text", place],
+                        "native": [self.folder / "native" / PROGRAM, "text", place],
                         **{b: ["node", call, self.folder / b, "__run", "text", place] for b in BACKENDS}}.items():
                     with self.subTest(name, place=place):
                         self.assertEqual(self.run_in(here, command), (0, f"{shown}:2:1: text\n", ""))
@@ -119,7 +129,7 @@ class SearchTests(unittest.TestCase):
             for place, why in (("../nothing", "no such file or directory"), ("../there/a.txt/b", "path is not a directory"), ("../there/closed", "permission denied")):
                 if place.endswith("closed") and os.geteuid() == 0: continue
                 with self.subTest("refused", place=place):
-                    found = self.run_in(here, [self.folder / "native/program", "text", place])
+                    found = self.run_in(here, [self.folder / "native" / PROGRAM, "text", place])
                     self.assertEqual(found, (2, "", f"search: {place}: {why}\n"))
             (there / "closed").unlink()
             for backend in BACKENDS:
@@ -132,8 +142,8 @@ class SearchTests(unittest.TestCase):
     def test_output_larger_than_one_piece(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "a").write_text("-" * 200000 + "text\n")
-            (root / "b").write_text("text\n" * 20000)
+            (root / "a").write_bytes(b"-" * 200000 + b"text\n")
+            (root / "b").write_bytes(b"text\n" * 20000)
             (root / "c").write_text("last text")
             lines = [f"a:1:200001: {'-' * 200000}text\n", *(f"b:{n}:1: text\n" for n in range(1, 20001)), "c:1:6: last text\n"]
             self.assert_answer(root, ["text"], 0, "".join(lines), "", interpreted=False)

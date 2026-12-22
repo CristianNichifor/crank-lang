@@ -33,6 +33,7 @@ WINDOWS_GH = "calls gh, which has no token in this job"
 WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_FOREIGN = "foreign object publication validates Linux ELF inputs only"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
+WINDOWS_NODE_DIR = "descriptor-relative directory operations need the opt-in Windows Node addon"
 MACOS_NODE_DIR = "descriptor-relative directory operations need the opt-in macOS Node addon"
 PLATFORM_GAPS = {
     "win32": {
@@ -86,8 +87,17 @@ PLATFORM_GAPS = {
         "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
-        # backslash paths
-        "tests/test_link_check.py": WINDOWS_SEP + "; also not yet traced, CRLF checkout digests",
+        # Directory-backed showcase smoke tests run with the Windows addon on shard 0.
+        **({} if os.environ.get("CRANK_NODE_DIR_ADDON") else {
+            "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": WINDOWS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_the_sample": WINDOWS_NODE_DIR,
+            "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_one_writer_at_a_time_and_readers_at_any": WINDOWS_NODE_DIR,
+        }),
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
         # bindgen: 1 entries, 9 failing tests
@@ -113,10 +123,8 @@ PLATFORM_GAPS = {
         "tests/test_parse.py": WINDOWS_OTHER,
         # backslash paths
         "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
-        "tests/test_kv.py": WINDOWS_SEP,
-        # Linux-only os calls: 3 entries, 9 failing tests
+        # Linux-only os calls
         "tests/test_library_trap_reports.py": WINDOWS_POSIX + "; also the native build, 8.3 short temp path",
-        "tests/test_search.py": WINDOWS_POSIX,
         "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
     "darwin": {
