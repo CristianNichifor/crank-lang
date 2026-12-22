@@ -125,7 +125,9 @@ def structural(ir, stage):
         failure(stage, name, error.node, reason)
     if enabled() and ir.binding_info:
         from crank_lang.ir.origin_verify import OriginEvidence
+        from crank_lang.ir.place_verify import verify_places
 
+        verify_places(ir, stage)
         OriginEvidence(ir, stage, verify_drops=True)
 
 
