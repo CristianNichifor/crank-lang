@@ -147,9 +147,15 @@ def returned_slices(ir, call):
     collapse alternatives by parameter: two arms can return different parts
     of the same input. A foreign result supplies no independent evidence.
     """
-    if call.attrs.get("indirect"):
+    yield from _returned_slices(ir, call, frozenset(), iter(range(1024)))
+
+
+def _returned_slices(ir, call, active, budget):
+    if call.attrs.get("indirect") or len(active) >= 32:
         return
     callee, args = ir.call_parts(call)
+    if callee in active:
+        return
     if callee == "view" and len(args) == 1:
         yield args[0], ()
         return
@@ -179,15 +185,19 @@ def returned_slices(ir, call):
     pending = [(value, (), frozenset()) for value in returns]
     # Distinct reaches through a loop may revisit a descriptor at a different
     # offset. Do not assume one iteration describes all later iterations.
-    for _ in range(1024):
-        if not pending:
-            break
+    while pending and next(budget, None) is not None:
         source, crops, seen = pending.pop()
         if id(source) in seen or len(seen) >= 128:
             continue
         seen = seen | {id(source)}
         if source.kind == "slice":
             pending.append((source.children[0], (source,) + crops, seen))
+        elif source.kind == "call":
+            # Resolve the nested return in its own scope, then resume at
+            # its actual argument in this scope. Keep projections in order.
+            for argument, inner in _returned_slices(ir, source, active | {callee}, budget):
+                if len(inner) + len(crops) <= 128:
+                    pending.append((argument, inner + crops, seen))
         elif source.kind == "name":
             key = source.attrs.get("binding")
             values = definitions.reaching(source) if definitions is not None else ()

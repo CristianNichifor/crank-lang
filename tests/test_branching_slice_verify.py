@@ -52,6 +52,14 @@ fn joined(a: mut []u8, b: mut []u8, spare: mut []u8, flag: bool) {
     let chosen = redirect(mut tmp, a, b, flag)
     read_parts(mut spare[0..1], chosen)
 }
+fn forward(a: []u8, b: []u8, flag: bool) -> []u8 {
+    let chosen = pick(b, a, flag, true)
+    return chosen[1..]
+}
+fn nested(a: mut []u8, b: mut []u8, spare: mut []u8, flag: bool) {
+    let part = forward(a, b, flag)
+    read_parts(mut spare[0..1], part)
+}
 fn main() {}
 """
 
@@ -84,6 +92,20 @@ class BranchingSliceTests(unittest.TestCase):
                 writer = calls["read_parts"].children[1].children[0]
                 argument = calls["redirect"].children[index + 1]
                 writer.children[0] = deepcopy(argument)
+                writer.children[2].value = end
+                structural(ir, "reused IR")
+                writer.children[2].value += 1
+                with self.assertRaisesRegex(IRInvariantError, "cannot rederive disjoint descriptor loans"):
+                    structural(ir, "reused IR")
+
+    def test_nested_call_maps_reordered_arguments_and_applies_outer_crop_last(self):
+        for index, end in ((1, 4), (2, 3)):
+            with self.subTest(index=index), verification("native"):
+                ir = deepcopy(self.ir)
+                fn = ir.functions["nested"]
+                calls = {n.children[0].value: n for n in nodes(fn.children) if n.kind == "call"}
+                writer = calls["read_parts"].children[1].children[0]
+                writer.children[0] = deepcopy(calls["forward"].children[index])
                 writer.children[2].value = end
                 structural(ir, "reused IR")
                 writer.children[2].value += 1
