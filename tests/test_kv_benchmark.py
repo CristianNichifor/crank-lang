@@ -54,6 +54,20 @@ class WorkloadTests(unittest.TestCase):
                     run = bench.run_case([bench.artifact(self.folder, key)], case)
                     self.assertEqual((run.returncode, run.stdout), (case.status, case.stdout), run.stderr[-400:])
 
+    def test_repair_replaces_the_file_then_retries_the_write(self):
+        kept = bench.kv_oracle.store({b'old': b'1'})
+        partial = bench.kv_oracle.record(b'cut', b'off')[:-1]
+        for key in ENGINES:
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 's.kv'
+                path.write_bytes(kept + partial)
+                run = bench.subprocess.run([bench.artifact(self.folder, key), path.name, 'set', 'new', '2'],
+                                           cwd=folder, input=b'', capture_output=True, timeout=60)
+                self.assertEqual((run.returncode, run.stdout, run.stderr),
+                                 (0, b'', b'kv: dropped an unfinished write at the end of the store\n'))
+                self.assertEqual(path.read_bytes(), kept + bench.kv_oracle.record(b'new', b'2'))
+                self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_both_programs_leave_the_same_store_and_say_the_same(self):
         script = b'set a 1\nget a\nget none\ndelete a\nset b two words\nset c \ndelete none\nlist\nget b\n'
         left = {}

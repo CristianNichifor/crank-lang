@@ -40,8 +40,7 @@ typedef SSIZE_T ssize_t;
 #define unlink _unlink
 #define fsync _commit
 
-/* Open the final component itself, reject reparse points, and permit
- * replacement while this process holds the old file open for reading. */
+/* Open the final component itself and reject reparse points. */
 static int store_open(const char *name, int flags, int mode) {
     (void)mode;
     DWORD access = flags & O_WRONLY ? GENERIC_WRITE : GENERIC_READ;
@@ -531,8 +530,8 @@ static const char *replace_file(const char *name, const uint8_t *bytes, size_t l
     return why;
 }
 
-/* Write the store again with one record for each key, sorted by key. */
-static const char *compact(const struct store *store, int fd, const char *name) {
+/* Build a replacement with one record for each key, sorted by key. */
+static const char *compact(const struct store *store, int fd, struct bytes *image) {
     struct keys all;
     const char *why = keys_of(store, &all);
     if (why) return why;
@@ -547,16 +546,18 @@ static const char *compact(const struct store *store, int fd, const char *name) 
         if ((why = read_whole(fd, whole + to, next - to, all.rows[at].at))) return why;
         to = next;
     }
-    return replace_file(name, whole, size);
+    *image = (struct bytes){whole, size, size};
+    return 0;
 }
 
-/* Write the store again without the unfinished record at its end. */
-static const char *repair(const struct store *store, int fd, const char *name) {
+/* Copy the store without the unfinished record at its end. */
+static const char *repair(const struct store *store, int fd, struct bytes *image) {
     uint8_t *whole = calloc(store->whole, 1);
     const char *why;
     if (!whole) return NO_MEMORY;
     if ((why = read_whole(fd, whole, store->whole, 0))) return why;
-    return replace_file(name, whole, store->whole);
+    *image = (struct bytes){whole, store->whole, store->whole};
+    return 0;
 }
 
 static int valid_utf8(const uint8_t *text, size_t len) {
@@ -764,15 +765,21 @@ static const char *write_once(const char *name, const struct command *command, i
     }
     if ((why = scan(&store, fd))) { close(fd); return why; }
     if (store.damaged) { close(fd); return DAMAGED; }
-    if (store.unfinished) {
-        why = repair(&store, fd, name);
-        close(fd);
-        if (!why) complain(0, "dropped an unfinished write at the end of the store");
+    if (store.unfinished || command->verb == COMPACT) {
+        struct bytes image;
+        *again = store.unfinished;
+        why = store.unfinished ? repair(&store, fd, &image) : compact(&store, fd, &image);
+        /* Windows can refuse replacement while a reader still holds the old file.
+         * The writer lock stays held through the replacement and any retry. */
+        if (close(fd) && !why) why = "file close failed";
+        if (why) return why;
+        why = replace_file(name, image.at, image.len);
+        free(image.at);
+        if (!why && store.unfinished) complain(0, "dropped an unfinished write at the end of the store");
         return why;
     }
     *again = 0;
-    if (command->verb == COMPACT) why = compact(&store, fd, name);
-    else if (command->verb == BATCH) why = batch(name, &store, fd, missing);
+    if (command->verb == BATCH) why = batch(name, &store, fd, missing);
     else if (command->verb == ERASE && !store_has(&store, command->key, command->key_len)) why = NO_SUCH_KEY;
     else {
         int end = store_open(name, O_WRONLY | O_APPEND | O_CREAT, 0666);
