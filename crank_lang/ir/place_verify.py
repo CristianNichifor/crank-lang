@@ -176,14 +176,16 @@ def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
     if value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
         return _spans(value.children[0], descriptors, stable, states, seen, budget)
     if value.kind == "call":
-        argument, crop = returned_slice(ir, value)
+        argument, crops = returned_slice(ir, value)
         if argument is None:
             return ()
         spans = _spans(argument, descriptors, stable, states, seen, budget)
-        if crop is None:
-            return spans
-        # The callee's scalar bindings are unrelated to the caller's.
-        return tuple(_subspan(crop, {}, _place(crop.children[0]), *span) for span in spans)
+        # Each .len refers to the previous view. Never interpret callee
+        # scalar binding IDs as the caller's immutable variables.
+        for crop in crops:
+            base = _place(crop.children[0])
+            spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
+        return spans
     if value.kind == "slice":
         base = _place(value.children[0])
         spans = _spans(value.children[0], descriptors, stable, states, seen, budget)
