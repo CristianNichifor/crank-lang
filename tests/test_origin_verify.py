@@ -77,7 +77,9 @@ fn redirects(first: mut []u8, second: mut []u8, third: mut []u8, turns: usize, f
     first = third
     let final = first[0..]
     print(final[0])
-    while count(first) > 0 {
+    mut again = true
+    while count(first) > 0 and again {
+        again = false
         first = second
     }
 }

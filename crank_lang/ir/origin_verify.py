@@ -137,11 +137,12 @@ def _descriptor_flow(body, mutable, visit, after=None):
     walk(body, {identity: frozenset({identity}) for identity in mutable})
 
 
-def descriptor_states(fn):
+def descriptor_states(fn, *, whole_only=False):
     """Map statement and operand IDs to independently replayed slice lenders.
 
     Only direct descriptor copies and named array/buffer storage are known
-    here. More complex expressions need the function summaries in OriginEvidence.
+    here. Offset-sensitive users can restrict replay to whole copies.
+    More complex expressions need the function summaries in OriginEvidence.
     """
     mutable = {p.attrs["binding"] for p in fn.attrs["params"] if p.attrs.get("mutable")
                and p.attrs["type"].name == "slice" and "binding" in p.attrs}
@@ -156,6 +157,8 @@ def descriptor_states(fn):
         for child in nodes(expression_children(node)):
             states[id(child)] = state
         if node.kind == "bind" and (node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable")):
+            if whole_only and node.children[0].kind != "name":
+                return
             source = _place(node.children[0])
             direct = {source} if source is not None else set()
             aliases[node.attrs["binding"]] = state.get(source, aliases.get(source, direct))
@@ -163,7 +166,7 @@ def descriptor_states(fn):
             target = node.children[0].attrs["binding"]
             if target in mutable:
                 rhs = node.children[1]
-                while rhs.kind == "slice":
+                while not whole_only and rhs.kind == "slice":
                     rhs = rhs.children[0]
                 if (rhs.kind == "call" and not rhs.attrs.get("indirect")
                         and rhs.children[0].value == "view" and len(rhs.children) == 2):

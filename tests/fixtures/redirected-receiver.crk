@@ -1,0 +1,31 @@
+type Counter { value: i32 }
+type Window { items: []Counter }
+
+trait Read {
+    fn current(self: ref Self) -> ref i32
+}
+impl Read for Counter {
+    fn current(self: ref Self) -> ref i32 { return ref self.value }
+}
+
+fn read(cursor: mut []Counter, next: mut []Counter, choose: bool, at: usize) -> i32 {
+    if choose { cursor = next }
+    let copy = cursor[0..]
+    let window = Window { items: copy }
+    let selected = Read.current(window.items[at])
+    return selected
+}
+
+fn main() {
+    mut first = [2]Counter { Counter { value: 1 }, Counter { value: 2 } }
+    mut second = [2]Counter { Counter { value: 5 }, Counter { value: 6 } }
+    print(read(mut first, mut second, false, 1))
+    print(read(mut first, mut second, true, 0))
+}
+
+test "an indexed receiver keeps the selected storage through a copied view" {
+    mut first = [2]Counter { Counter { value: 1 }, Counter { value: 2 } }
+    mut second = [2]Counter { Counter { value: 5 }, Counter { value: 6 } }
+    assert_equal(read(mut first, mut second, false, 1), 2)
+    assert_equal(read(mut first, mut second, true, 0), 5)
+}

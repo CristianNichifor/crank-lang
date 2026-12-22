@@ -8,6 +8,7 @@ from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
+from crank_lang.ir.origin_verify import descriptor_states
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -162,16 +163,29 @@ def _check_arguments(ir, stage, name, call):
         seen.append((root, fields, mutable, part))
 
 
-def _span(value, descriptors, stable):
+def _spans(value, descriptors, stable, states):
     """Express a reborrow in its original storage coordinates, including its own .len."""
     sliced = value.kind == "slice"
     base = _place(value.children[0] if sliced else value)
-    if base is None or any(not isinstance(field, str) for field in base[1]):
-        return None
-    root, start, end = descriptors.get(base, (base, {}, {"len": 1}))
+    if base is None:
+        return ()
+    # Wildcard indices may denote different elements. Never equate the
+    # lengths of descriptors stored in those elements.
+    length = {"len": 1}
+    if _INDEX in base[1]:
+        ty = (value.children[0] if sliced else value).attrs["resolved"]
+        length = {None: ty.size} if ty.name == "array" and type(ty.size) is int else None
+    origins = states.get(id(value), {}).get(base[0])
+    if origins is None:
+        spans = descriptors.get(base, ((base, {}, length),))
+    else:
+        spans = tuple(((root, base[1]), {}, length) for root in origins)
     if not sliced:
-        return root, start, end
+        return spans
+    return tuple(_subspan(value, stable, base, *span) for span in spans)
 
+
+def _subspan(value, stable, base, root, start, end):
     def absolute(bound):
         delta = _form(bound, stable, base)
         if delta is None:
@@ -184,54 +198,48 @@ def _span(value, descriptors, stable):
     return root, absolute(value.children[1]), absolute(value.children[2])
 
 
-def _remember_descriptors(node, descriptors, stable, redirected):
+def _remember_descriptors(node, descriptors, stable, redirected, states):
     key = node.attrs["binding"]
     if key in redirected:
         return
     value = node.children[0]
     if node.attrs.get("borrow_alias") or node.attrs["resolved"].name == "slice":
-        span = _span(value, descriptors, stable)
-        if span is not None and span[0][0] not in redirected:
-            descriptors[key, ()] = span
+        descriptors[key, ()] = _spans(value, descriptors, stable, states)
     elif value.kind == "record":
         for field, init in value.attrs.get("fields", {}).items():
             if init.attrs["resolved"].name == "slice":
-                span = _span(init, descriptors, stable)
-                if span is not None and span[0][0] not in redirected:
-                    descriptors[key, (field,)] = span
+                descriptors[key, (field,)] = _spans(init, descriptors, stable, states)
 
 
-def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards):
+def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, states):
     """Different descriptors may carry overlapping parts of one allocation."""
-    if len(loans) < 2 or not descriptors:
+    if len(loans) < 2 or not (descriptors or states):
         return
     edges = None
     spans = []
     for value, mutable in loans:
-        span = _span(value, descriptors, stable)
-        if span is None:
-            continue
-        root, lo, hi = span
-        base = _place(value.children[0] if value.kind == "slice" else value)
-        for previous, other, start, end, exclusive in spans:
-            if base == previous or root != other or not (mutable or exclusive):
-                continue
-            if edges is None:
-                edges = [e for cond, truth in guards for e in _guards(cond, truth, stable)]
-            if not (_ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)):
-                failure(stage, name, value, "cannot rederive disjoint descriptor loans")
-        spans.append((base, root, lo, hi, mutable))
+        for root, lo, hi in _spans(value, descriptors, stable, states):
+            base = _place(value.children[0] if value.kind == "slice" else value)
+            for previous, other, start, end, exclusive in spans:
+                if base == previous or root != other or not (mutable or exclusive):
+                    continue
+                if edges is None:
+                    edges = [e for cond, truth in guards for e in _guards(cond, truth, stable)]
+                if not (_ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)):
+                    failure(stage, name, value, "cannot rederive disjoint descriptor loans")
+            spans.append((base, root, lo, hi, mutable))
 
 
 def verify_places(ir, stage):
     for name, fn in ir.functions.items():
-        # A reassignment can change the origin or offset of a descriptor.
-        # Only propagate coordinates through bindings with one definition.
+        # Whole redirects keep the offset. Snapshot alternatives at each
+        # definition so subsequent assignments cannot change earlier views.
         redirected = {
             path[0] for stmt in nodes(fn.children)
             if stmt.kind == "assign" and stmt.children[0].kind in ("name", "member")
             and (path := _place(stmt.children[0])) is not None
         }
+        states = descriptor_states(fn, whole_only=True) if redirected else {}
         descriptors = {}
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
 
@@ -256,7 +264,7 @@ def verify_places(ir, stage):
             if node.kind in ("bind", "for"):
                 remember(node)
             if node.kind == "bind" and node.children and node.attrs.get("binding") is not None:
-                _remember_descriptors(node, descriptors, stable, redirected)
+                _remember_descriptors(node, descriptors, stable, redirected, states)
             if node.kind == "destructure":
                 for binding in node.attrs["bindings"]:
                     remember(binding)
@@ -283,7 +291,7 @@ def verify_places(ir, stage):
                                 views.append((value, field.attrs.get("mutable")))
                             if value and value.kind == "slice":
                                 loans.append((value, field.attrs.get("mutable")))
-                _check_descriptors(stage, name, views, descriptors, stable, ranges, guards)
+                _check_descriptors(stage, name, views, descriptors, stable, ranges, guards, states)
                 edges = None
                 for (a, writes_a), (b, writes_b) in combinations(loans, 2):
                     if not (writes_a or writes_b):
