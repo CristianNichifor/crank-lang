@@ -53,7 +53,7 @@ def returned(checker, value):
             checker.fail("E171", "Return a direct dyn borrow of a shared parameter", value)
         result = Node("result", fn.token, attrs={"dyn_trait": trait, "type": fn.attrs["return"]})
         argument(checker, result, value, [value], [result])
-        place = value.children[1]
+        place, _ = _receiver_place(checker, value.children[1])
     if (place.kind != "name" or not any(p.value == place.value and _shared_lender(p, trait)
             and bool(p.attrs.get("dyn_trait")) == (place is value) for p in fn.attrs["params"])
             or checker.lookup(place.value, place) is not checker.scopes[0][place.value]):
@@ -129,7 +129,7 @@ def local(checker, binding):
                 if not _scalar_argument(place):
                     checker.fail("E171", "Bind scalar arguments before borrowing a trait result", place)
                 continue
-            if place.kind != "name" or checker.lookup(place.value, place).ty != param.attrs["type"]:
+            if _receiver_place(checker, place)[1] != param.attrs["type"]:
                 checker.fail("E171", "A returned trait view requires matching named lenders", place)
     else:
         argument(checker, binding, init, [init], [binding])
@@ -356,7 +356,7 @@ def _return_exclusive(checker, fn, value):
         result = Node("result", fn.token, attrs={"dyn_trait": fn.attrs["dyn_return"],
                                                "dyn_mut": True, "type": fn.attrs["return"]})
         argument(checker, result, value, [value], [result])
-        place = value.children[1].children[0]
+        place, _ = _receiver_place(checker, value.children[1].children[0])
     if (place.kind != "name" or place.value != param.value
             or checker.lookup(place.value, place) is not checker.scopes[0][param.value]):
         checker.fail("E713", "An exclusive trait result must borrow the caller's mutable parameter", value)
@@ -371,5 +371,5 @@ def _exclusive_result_call(checker, target, init):
         place = arg
     else:
         checker.fail("E171", "Pass a named mutable lender with mut", init)
-    if place.kind != "name" or checker.lookup(place.value, place).ty != target.attrs["params"][0].attrs["type"]:
+    if _receiver_place(checker, place)[1] != target.attrs["params"][0].attrs["type"]:
         checker.fail("E171", "An exclusive trait result requires a named lender of the exact parameter type", place)

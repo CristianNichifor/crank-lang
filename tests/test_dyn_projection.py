@@ -6,7 +6,8 @@ import unittest
 from crank_lang.frontend.frontend import Fault
 from crank_lang.frontend.modules import compile_path
 from crank_lang.ir.ir import lower
-from crank_lang.ir.pass_verify import verification
+from crank_lang.ir.ir_verify import IRInvariantError
+from crank_lang.ir.pass_verify import concrete_calls, verification
 
 SOURCE = Path(__file__).parent / "pass" / "dyn-projection.crk"
 API = SOURCE.read_text().split("fn run")[0] + "fn show(v: ref dyn Read) { print(get(v)) }\n"
@@ -56,6 +57,42 @@ fn borrow(s: ref Owner) -> i32 { return get(dyn(Read, ref s.row.counter)) }
 fn main() {}
 """)
             self.assertEqual(compile_path(path)[2][0].code, "E171")
+
+    def test_returned_projection_lives_through_last_use(self):
+        for call in ("shared(s)", "lend(s.row.counter)"):
+            with self.subTest(call=call):
+                self.reject("E172", f"let v: ref dyn Read = {call} defer show(v) change(mut s)")
+        for call in ("exclusive(mut s)", "lend_mut(mut s.row.counter)"):
+            with self.subTest(call=call):
+                self.reject("E172", f"let v: mut dyn Update = {call} defer add(mut v, 2) print(s.tag)")
+
+    def test_projection_of_a_local_cannot_escape(self):
+        for mode, trait in (("ref", "Read"), ("mut", "Update")):
+            with self.subTest(mode=mode), TemporaryDirectory() as work:
+                path = Path(work) / "main.crk"
+                path.write_text(API + f"""
+fn bad(s: {mode} State) -> {mode} dyn {trait} {{
+    mut local = {VALUE}
+    return dyn({trait}, {mode} local.row.counter)
+}}
+fn main() {{}}
+""")
+                self.assertEqual(compile_path(path)[2][0].code, "E713")
+
+    def test_lender_replay_rejects_bad_fields_and_redirected_roots(self):
+        for name in ("shared", "exclusive"):
+            for defect in ("field", "root"):
+                with self.subTest(name=name, defect=defect), verification("native"):
+                    ir = lower(compile_path(SOURCE)[1])
+                    place = ir.functions[name].children[0].children[0].children[1]
+                    if name == "exclusive":
+                        place = place.children[0]
+                    if defect == "field":
+                        place.value = "missing"
+                    else:
+                        place.children[0].children[0].attrs["binding"] = -1
+                    with self.assertRaisesRegex(IRInvariantError, "lender"):
+                        concrete_calls(ir, "replay")
 
     def test_projection_survives_ir_verification(self):
         with verification("native"):

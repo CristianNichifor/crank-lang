@@ -17,6 +17,11 @@ fn change(s: mut State) {
     Update.add(mut v, 2)
 }
 
+fn shared(state: ref State) -> ref dyn Read { return dyn(Read, ref state.row.counter) }
+fn exclusive(state: mut State) -> mut dyn Update { return dyn(Update, mut state.row.counter) }
+fn lend(c: ref Counter) -> ref dyn Read { return dyn(Read, ref c) }
+fn lend_mut(c: mut Counter) -> mut dyn Update { return dyn(Update, mut c) }
+
 fn run() -> i32 {
     mut state = State { tag: 1, row: Row { counter: Counter { value: 7 } } }
     let before: ref dyn Read = dyn(Read, ref state.row.counter)
@@ -30,4 +35,17 @@ fn main() { print(run()) }
 
 test "dynamic views borrow nested fields through deferred updates" {
     assert_equal(run(), 24)
+}
+
+test "projected result and argument borrow original storage" {
+    mut state = State { tag: 1, row: Row { counter: Counter { value: 7 } } }
+    let one: ref dyn Read = shared(state)
+    assert_equal(Read.get(one), 7)
+    let two: mut dyn Update = exclusive(mut state)
+    Update.add(mut two, 2)
+    let three: ref dyn Read = lend(state.row.counter)
+    assert_equal(Read.get(three), 9)
+    let four: mut dyn Update = lend_mut(mut state.row.counter)
+    Update.add(mut four, 4)
+    assert_equal(state.row.counter.value, 13)
 }
