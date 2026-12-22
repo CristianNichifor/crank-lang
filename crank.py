@@ -747,6 +747,10 @@ def run_command(folders):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
+    s = sub.add_parser("add", help="Pin a local collection in this project", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("name", metavar="NAME")
+    s.add_argument("--path", required=True, metavar="DIR", help="Local directory relative to the current directory")
+    s.add_argument("--update", action="store_true", help="Refresh this collection's existing pin at the same path")
     s = sub.add_parser("lock", help="Write crank.lock: the SHA-256 of every source file under each named root", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("path", nargs="?", default=".", help="The project folder, or a source file in it (default: the current folder)")
     s.add_argument("--check", action="store_true", help="Write nothing; exit 1 when crank.lock is missing or would change")
@@ -987,6 +991,12 @@ def run_command(folders):
                 args.line_table = True
             if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
                 raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
+        if args.command == "add":
+            from crank_lang.tooling.add_collection import add_command
+            try:
+                return add_command(args.name, args.path, update=args.update)
+            except Fault as error:
+                return refused(f"error[{error.diagnostic.code}]: {error}")
         if args.collection:
             from crank_lang.frontend.modules import set_cli_collections
             set_cli_collections(args.collection)

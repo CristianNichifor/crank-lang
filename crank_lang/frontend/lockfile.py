@@ -1,6 +1,6 @@
 """crank.lock: the SHA-256 of every source file a build may read from a named root.
 
-Section 3 of docs/design/tooling-design.md. "crank lock" is the only writer. A
+Section 3 of docs/design/tooling-design.md. "crank lock" and "crank add" write pins. A
 build checks each file it read from a named root against the lock (E802) and
 refuses unsafe or extern in a root that [package] allow-unsafe does not list
 (E805). project: is not pinned: version control tracks it. base: and core: ship

@@ -225,7 +225,8 @@ manifest = "sha256:<hex of vendor.toml>"
 
 Rules:
 
-1. `crank lock` is the only writer. It hashes every `.crk` file under each
+1. `crank lock` refreshes all roots. [`crank add`](../guides/local-dependencies.md)
+   can pin one local root. The lock hashes every `.crk` file under each
    named root and each used vendor binding's `vendor.toml`. Output is sorted
    by name then path, with `
 ` line ends, so the file is byte-stable.
