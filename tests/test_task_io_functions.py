@@ -3,8 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from crank_lang.frontend.frontend import Ty
 from crank_lang.semantics.drop_calls import _nodes
-from crank_lang.semantics.task_io_functions import user_file_right, user_io_spawn
+from crank_lang.semantics.task_io_functions import user_file_index, user_file_right, user_io_spawn
 from tools.checks.conformance import checked
 
 
@@ -95,3 +96,32 @@ class UserIOFunctions(unittest.TestCase):
         _, ir = inspect(SOURCE)
         direct = next(n for n in _nodes(ir.functions['run']) if n.kind == 'bind' and n.value == 'two')
         self.assertIsNone(user_io_spawn(direct, ir))
+
+    def test_file_can_follow_plain_record_and_array_captures(self):
+        source = SOURCE.replace('fn done', 'type Header { tail: [2]u8 }\ntype Packet { offset: u32, header: Header }\nfn done')
+        source = source.replace('fn transfer(file:', 'fn transfer(plan: ref Packet, result: mut [2]u8, file:')
+        source = source.replace('defer done(mut flag)', 'defer done(mut flag) result[0] = plan.header.tail[1]')
+        source = source.replace('fn run(host:', 'fn run(plan: ref Packet, result: mut [2]u8, host:')
+        source = source.replace('transfer(mut left', 'transfer(ref plan, mut result, mut left')
+        spawn, ir = inspect(source)
+        _, _, exclusive, shared = user_io_spawn(spawn, ir)
+        self.assertEqual(user_file_index(spawn, ir), 2)
+        self.assertEqual(user_file_right(spawn, ir), 3)
+        self.assertEqual((len(exclusive), len(shared)), (4, 2))
+        # A nested slice would require checking another backing loan.
+        ir.records["Header"].children[0].attrs["type"] = Ty("slice", Ty("u8"))
+        self.assertIsNone(user_io_spawn(spawn, ir))
+        with self.assertRaises(ValueError):
+            user_file_index(spawn, ir)
+
+    def test_infallible_scalar_and_void_helpers_keep_their_file_index(self):
+        for result, body in [(' -> usize', 'return fs.read(mut file, mut dest) catch 0'),
+                             ('', 'let count = fs.read(mut file, mut dest) catch 0 flag = count > 0')]:
+            with self.subTest(result=result):
+                source = SOURCE[:SOURCE.index('fn transfer')] + (
+                    f'fn transfer(save: bool, dest: mut []u8, flag: mut bool, file: mut system.FileAccess){result} {{ {body} }}\n'
+                    + SOURCE[SOURCE.index('fn run'):])
+                spawn, ir = inspect(source.replace('transfer(mut left, mut dest, mut flag, save)',
+                                                   'transfer(save, mut dest, mut flag, mut left)'))
+                self.assertEqual(user_file_index(spawn, ir), 3)
+                self.assertEqual(user_file_right(spawn, ir), 1)

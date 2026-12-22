@@ -78,11 +78,27 @@ def _effects(root, ir):
     return kinds.pop(), rights
 
 
+def _plain_data(ty, ir):
+    """Only inline scalar fields. A copied address must never hide another loan."""
+    pending, seen = [ty], set()
+    while pending:
+        item = pending.pop()
+        while item.name == 'array': item = item.elem
+        if item.name in _SCALARS or item.name in seen: continue
+        decl = ir.records.get(item.name)
+        if (decl is None or decl.kind != 'type' or not decl.children or
+                any(decl.attrs.get(key) for key in ('capability', 'base_atomic', 'drop', 'intrinsic'))):
+            return False
+        seen.add(item.name)
+        pending.extend(field.attrs['type'] for field in decl.children)
+    return True
+
+
 def _captures(params, args, ir, operation):
     from crank_lang.semantics.task_io import _capture_roots
 
     exclusive, shared, held = set(), set(), set()
-    resources = 0
+    resource = None
     for i, (param, arg) in enumerate(zip(params, args, strict=True)):
         ty = param.attrs['type']
         mutable, readonly = param.attrs['mutable'], param.attrs.get('readonly')
@@ -91,10 +107,12 @@ def _captures(params, args, ir, operation):
         name = source_name(record.value) if record is not None else None
         if module == 'net' and name in _SOCKETS:
             if not mutable or _SOCKETS[name] != operation: return None
-            resources += 1
+            if resource is not None: return None
+            resource = i
         elif module == 'host' and name == 'FileAccess':
-            if i or not mutable or operation != 'user_file' or not native_file_parameter(param, ir): return None
-            resources += 1
+            if not mutable or operation != 'user_file' or not native_file_parameter(param, ir): return None
+            if resource is not None: return None
+            resource = i
         elif record is not None and record.attrs.get('base_atomic') and readonly:
             pass
         elif module == 'net' and name == 'CancelSignal' and readonly:
@@ -109,7 +127,7 @@ def _captures(params, args, ir, operation):
                 shared.add(arg.attrs['binding'])
                 continue
         elif ty not in (TIME_CLOCK, TIME_DURATION, TIME_INSTANT, TASK_CANCEL) and ty.name not in _SCALARS:
-            return None
+            if not (mutable or readonly) or not _plain_data(ty, ir): return None
         mode = 'mut' if mutable else 'ref' if readonly else None
         roots = _capture_roots(arg, ir, mode)
         if roots is None: return None
@@ -119,8 +137,8 @@ def _captures(params, args, ir, operation):
             exclusive.update(roots)
         else:
             shared.update(roots)
-    if resources != 1 or exclusive & shared: return None
-    return exclusive, shared, held
+    if resource is None or exclusive & shared: return None
+    return exclusive, shared, held, resource
 
 
 def _inspect(spawn, ir):
@@ -134,7 +152,8 @@ def _inspect(spawn, ir):
     if fn is None or core_module_path(fn.token) in {'fs', 'net'}: return None
     params = fn.attrs['params']
     result = fn.attrs['return']
-    if (len(params) != len(args) or result.name != 'error' or result.elem.name not in _SCALARS | {'void'}
+    value = result.elem if result.name == 'error' else result
+    if (len(params) != len(args) or value.name not in _SCALARS | {'void'}
             or result != call.attrs.get('resolved') or result != spawn.attrs.get('resolved')):
         return None
     effects = _effects(target, ir)
@@ -142,12 +161,12 @@ def _inspect(spawn, ir):
     operation, rights = effects
     captures = _captures(params, args, ir, operation)
     if captures is None: return None
-    exclusive, shared, held = captures
+    exclusive, shared, held, resource = captures
     handle = ir.binding_info.get(spawn.attrs.get('binding'))
     if (handle is None or held != set(call.attrs.get('task_holds') or ())
             or held != set(handle.get('origins') or ())):
         return None
-    return (operation, meta[1], exclusive, shared), rights
+    return (operation, meta[1], exclusive, shared), rights, resource
 
 
 def user_io_spawn(spawn, ir):
@@ -161,3 +180,10 @@ def user_file_right(spawn, ir):
     info = _inspect(spawn, ir)
     if not info or not info[1]: raise ValueError('expected a user file task')
     return info[1]
+
+
+def user_file_index(spawn, ir):
+    """Position of the checked file loan in the actual frame, including helper arguments."""
+    info = _inspect(spawn, ir)
+    if not info or not info[1]: raise ValueError('expected a user file task')
+    return info[2]
