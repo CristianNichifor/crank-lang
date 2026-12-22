@@ -2267,6 +2267,15 @@ away while it is open stays open and takes the program along.
   ignores the host's status. An unclosed one is E331, as for a `FileAccess`. Borrowed from
   `host`, `Host.files` is closed by no one.
 
+[Cooperative writer locks](docs/reference/file-lock.md). `core:file_lock`
+uses a dedicated marker beneath a writable directory. Both `acquire` and
+`release` take `(ref DirectoryAccess, ref path.Path)` and return `fs.Error!void`.
+Acquisition creates the marker exclusively and closes the handle without
+waiting for another writer. An occupied name gives `AlreadyExists`.
+Only the successful writer should release the marker, once, by deleting it.
+`discard` takes the same arguments and ignores release errors for use with
+`defer`. No ownership check or automatic crash recovery occurs.
+
 The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails
 with `SymbolicLink`. Every directory on the way must be

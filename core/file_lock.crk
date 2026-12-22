@@ -1,0 +1,25 @@
+module core.file_lock
+
+import "core:dir"
+import "core:fs"
+import "core:host"
+import "core:path"
+
+/// Claim a dedicated marker path without waiting. AlreadyExists means busy.
+/// After success, defer discard with the same directory and path, or release
+/// explicitly. A killed writer leaves its marker for manual recovery.
+export fn acquire(folder: ref host.DirectoryAccess, marker: ref path.Path) -> fs.Error!void {
+    let file = try dir.create_new(folder, marker)
+    // The directory entry holds the lock. No data needs flushing.
+    fs.discard(move file)
+}
+
+/// Delete the caller's marker. Only the successful writer may release it, once.
+export fn release(folder: ref host.DirectoryAccess, marker: ref path.Path) -> fs.Error!void {
+    try dir.delete_file(folder, marker)
+}
+
+/// Release at scope exit when cleanup errors cannot be reported.
+export fn discard(folder: ref host.DirectoryAccess, marker: ref path.Path) {
+    release(folder, marker) catch return
+}
