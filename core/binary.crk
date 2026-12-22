@@ -1,0 +1,114 @@
+module core.binary
+
+pub enum Endian { Little, Big }
+impl Equal for Endian from fields
+
+pub error Error {
+    Truncated = "incomplete binary integer",
+    NoRoom = "binary output too short",
+}
+
+// Validate the whole field before computing any index or writing a byte.
+fn fits(length: usize, offset: usize, width: usize) -> bool {
+    return offset <= length and width <= length - offset
+}
+
+// Byte i counts from the least significant end.
+fn position(width: usize, i: usize, order: Endian) -> usize {
+    if order == Endian.Little { return i }
+    return width - 1 - i
+}
+
+fn read(data: []u8, offset: usize, width: usize, order: Endian) -> Error!u64 {
+    if !fits(data.len, offset, width) { fail Error.Truncated }
+    mut value: u64 = 0
+    mut count = width
+    while count > 0 {
+        count -= 1
+        let byte = data[offset + position(width, count, order)]
+        value = (value << 8) | (byte as u64)
+    }
+    return value
+}
+
+fn write(out: mut []u8, offset: usize, width: usize, value: u64, order: Endian) -> Error!usize {
+    if !fits(out.len, offset, width) { fail Error.NoRoom }
+    mut rest = value
+    for i in 0..width {
+        out[offset + position(width, i, order)] = int.truncate(u8, rest)
+        rest = rest >> 8
+    }
+    return offset + width
+}
+
+pub fn read_u8(data: []u8, offset: usize) -> Error!u8 {
+    return int.truncate(u8, try read(data, offset, 1, Endian.Little))
+}
+
+pub fn write_u8(out: mut []u8, offset: usize, value: u8) -> Error!usize {
+    return try write(mut out, offset, 1, value as u64, Endian.Little)
+}
+
+pub fn read_i8(data: []u8, offset: usize) -> Error!i8 {
+    return int.truncate(i8, try read(data, offset, 1, Endian.Little))
+}
+
+pub fn write_i8(out: mut []u8, offset: usize, value: i8) -> Error!usize {
+    return try write(mut out, offset, 1, int.truncate(u8, value) as u64, Endian.Little)
+}
+
+pub fn read_u16(data: []u8, offset: usize, order: Endian) -> Error!u16 {
+    return int.truncate(u16, try read(data, offset, 2, order))
+}
+
+pub fn write_u16(out: mut []u8, offset: usize, value: u16, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 2, value as u64, order)
+}
+
+pub fn read_i16(data: []u8, offset: usize, order: Endian) -> Error!i16 {
+    return int.truncate(i16, try read(data, offset, 2, order))
+}
+
+pub fn write_i16(out: mut []u8, offset: usize, value: i16, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 2, int.truncate(u16, value) as u64, order)
+}
+
+pub fn read_u32(data: []u8, offset: usize, order: Endian) -> Error!u32 {
+    return int.truncate(u32, try read(data, offset, 4, order))
+}
+
+pub fn write_u32(out: mut []u8, offset: usize, value: u32, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 4, value as u64, order)
+}
+
+pub fn read_i32(data: []u8, offset: usize, order: Endian) -> Error!i32 {
+    return int.truncate(i32, try read(data, offset, 4, order))
+}
+
+pub fn write_i32(out: mut []u8, offset: usize, value: i32, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 4, int.truncate(u32, value) as u64, order)
+}
+
+pub fn read_u64(data: []u8, offset: usize, order: Endian) -> Error!u64 {
+    return try read(data, offset, 8, order)
+}
+
+pub fn write_u64(out: mut []u8, offset: usize, value: u64, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 8, value, order)
+}
+
+pub fn read_i64(data: []u8, offset: usize, order: Endian) -> Error!i64 {
+    return int.truncate(i64, try read(data, offset, 8, order))
+}
+
+pub fn write_i64(out: mut []u8, offset: usize, value: i64, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 8, int.truncate(u64, value), order)
+}
+
+pub fn read_usize(data: []u8, offset: usize, order: Endian) -> Error!usize {
+    return int.truncate(usize, try read(data, offset, 8, order))
+}
+
+pub fn write_usize(out: mut []u8, offset: usize, value: usize, order: Endian) -> Error!usize {
+    return try write(mut out, offset, 8, value as u64, order)
+}
