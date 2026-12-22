@@ -296,13 +296,16 @@ statement offsets. The mandatory structural and source safety checks
 continue to run in every build. Cleanup verification uses the owner's
 state at emission.
 
-The verifier also follows projected receivers and stable reborrows,
-reconstructs the separation of simultaneous subslices on a common path,
-and checks range induction and selected integer check omissions. See the
-[verification table](../design/full-language-spec.md#ir-semantics-and-verification)
-for examples and limits. Full origin replay across mutable redirects,
-separation across distinct descriptors and verification of optimized
-machine cleanup code remain open.
+The verifier follows mutable slice parameters through branches and loops.
+A saved view retains its original backing storage when a later assignment
+redirects the parameter. For simultaneous loans through different descriptors,
+the verifier compares ranges relative to the backing storage and assumes
+dynamic indices can coincide. A redirect that changes the offset can leave
+the verifier without a comparable range.
+
+The verifier also checks range induction and selected integer check omissions.
+See the [verification table](../design/full-language-spec.md#ir-semantics-and-verification)
+for examples and limits. Cleanup checks stop before optimized machine code.
 
 ### Debug a native program
 
