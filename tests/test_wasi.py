@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from check_wasi import STDIN, wasi_command  # noqa: E402
+from crank_lang.backends.c.native_build import host_target  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend  # noqa: E402
 from crank_lang.backends.direct_wasm.direct_wasm_io import IMPORTS  # noqa: E402
 from crank_lang.backends.direct_wasm.wasi_files import import_wasi_files  # noqa: E402
@@ -30,7 +31,8 @@ class WasiTarget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             scratch = Path(scratch)
             self.assertEqual(build(example, scratch / "native", "--target", "native").returncode, 0)
-            native = subprocess.run([str(scratch / "native" / "program")], input=STDIN, capture_output=True)
+            native = subprocess.run([str(scratch / "native" / host_target().program_name)], input=STDIN, capture_output=True, timeout=60)
+            self.assertEqual(native.returncode, 0, native.stderr)
             for backend in ("clang", "direct"):
                 with self.subTest(backend=backend):
                     out = scratch / backend
@@ -71,7 +73,8 @@ fn main() {
             source.write_text("fn main() {\n    let x: f32 = 0.1\n"
                               "    print(1.5, 0.1 + 0.2, 1e300, -0.0, x, 5e-324, 123456.789)\n}\n")
             self.assertEqual(build(source, scratch / "native", "--target", "native").returncode, 0)
-            native = subprocess.run([str(scratch / "native" / "program")], capture_output=True)
+            native = subprocess.run([str(scratch / "native" / host_target().program_name)], capture_output=True, timeout=60)
+            self.assertEqual(native.returncode, 0, native.stderr)
             for backend in ("clang", "direct"):
                 with self.subTest(backend=backend):
                     result = build(source, scratch / backend, "--target", "wasm", "--wasi", "--wasm-backend", backend)
@@ -134,7 +137,9 @@ fn main(host: core_host.Host) -> i32 {
             for name in ("task-deadline", "task-deadline-live", "task-errors", "time-wall-sleep"):
                 source = ROOT / "tests" / "pass" / f"{name}.crk"
                 self.assertEqual(build(source, scratch / name, "--target", "native").returncode, 0)
-                programs[source] = subprocess.run([str(scratch / name / "program")], capture_output=True).stdout
+                native = subprocess.run([scratch / name / host_target().program_name], capture_output=True, timeout=60)
+                self.assertEqual(native.returncode, 0, native.stderr)
+                programs[source] = native.stdout
             for source, expected in programs.items():
                 for backend in ("clang", "direct"):
                     with self.subTest(source=source.stem, backend=backend):
