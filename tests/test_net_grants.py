@@ -117,7 +117,7 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     if host.poll() is None:
                         host.kill()
 
-    def test_two_suspended_read_frames_release_the_two_slots(self):
+    def test_suspended_read_helper_and_direct_read_release_both_slots(self):
         source = SOURCE.with_name('stream-native-grants-suspend.crk')
         options = ('--clock', '--parallel-io', '--threads', '2')
         with ExitStack() as stack:
@@ -139,7 +139,7 @@ class NativeNetworkGrantTests(unittest.TestCase):
                     if host.poll() is None:
                         host.kill()
 
-    def test_full_output_suspends_and_resumes_from_cancelled_prefix(self):
+    def test_full_output_helper_suspends_and_resumes_from_cancelled_prefix(self):
         source = SOURCE.with_name('stream-native-grants-suspend.crk')
         options = ('--clock', '--parallel-io', '--threads', '2')
         with ExitStack() as stack:

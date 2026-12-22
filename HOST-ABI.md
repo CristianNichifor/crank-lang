@@ -284,7 +284,16 @@ of "C exports", never both, and write two files beside `module.wasm`:
 and `module.component.wasm`, a component that instantiates the core module and
 lifts each export under the names of `module.wit`. Both files and the entry
 points come from one description of the exports, and both backends write the
-same `module.wit`. The core module must import nothing.
+same `module.wit`.
+
+A hosted component may use the monotonic clock through a leading `Host`
+parameter. The component links the core import `env.monotonic_ns` to
+`wasi:clocks/monotonic-clock@0.2.3`'s `now`. An instant beyond the signed
+64-bit domain traps. For `env.sleep_ns`, the component also imports
+`wasi:io/poll@0.2.3`. Each positive duration acquires a timer with
+`subscribe-duration`, borrows it for `pollable.block` and drops it before
+returning. Other core imports are rejected. The host supplies the named
+interfaces when it instantiates the component.
 
 | Crank | WIT | Core values |
 |---|---|---|
@@ -673,6 +682,18 @@ holds at most one open TCP stream. Replies stay within the command channel.
 Each transfer carries up to 65,535 bytes. Denial, expiry or socket failure
 ends the batch and closes its sockets. A single monotonic deadline bounds
 all socket operations in the batch.
+
+Build with `--wasi --wasi-grants` for two to eight simultaneous preconnected
+streams. Slot `i` maps to descriptor `6 + i`. The host must bind each to a
+distinct approved TCP connection. Each descriptor must report `SOCKET_STREAM`,
+`NONBLOCK`, `FD_READ` and `FD_WRITE` and support polling. Claims and close
+are per slot. A retired slot cannot be reclaimed. Transfers use one iovec
+of at most 65,536 bytes and map `AGAIN` to `WouldBlock`. A readiness wait
+submits one relative monotonic clock and up to sixteen read/write
+subscriptions to `poll_oneoff`. Their userdata values are zero for the clock
+and one bit per interest, bits 0–7 for reads and 8–15 for writes. A zero
+timeout probes the requested sockets once. A host must return ready sockets
+even when the relative timeout is zero for this probe.
 
 ### WASI files
 

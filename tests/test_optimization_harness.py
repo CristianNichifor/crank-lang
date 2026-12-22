@@ -157,7 +157,7 @@ class OptimizationHarnessTests(unittest.TestCase):
         self.assertIn("not confidence intervals", rendered)
 
     def test_baseline_archive_records_full_commit_and_rejects_workload_changes(self):
-        for changed in (False, True):
+        for changed in (None, "core/library.crk", "examples/config-arena-report.crk"):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary) / "source"
                 dest = Path(temporary) / "results"
@@ -175,7 +175,7 @@ class OptimizationHarnessTests(unittest.TestCase):
                     self.assertEqual(command[-1], "a" * 40)
                     with tarfile.open(command[command.index("--output") + 1], "w") as stream:
                         for name, content in contents.items():
-                            if changed and name.startswith("core/"): content += b"changed"
+                            if name == changed: content += b"changed"
                             info = tarfile.TarInfo(name)
                             info.size = len(content)
                             stream.addfile(info, io.BytesIO(content))
@@ -189,6 +189,8 @@ class OptimizationHarnessTests(unittest.TestCase):
                         self.assertEqual(record["baseline"]["commit"], "a" * 40)
                         self.assertEqual(len(record["baseline"]["archive_sha256"]), 64)
                         self.assertEqual(record["baseline"]["sources"], record["candidate"]["sources"])
+                        self.assertEqual(record["candidate"]["sources"], before["sources"])
+                        self.assertEqual(record["unchanged_workload"], sorted(contents))
 
 
 if __name__ == "__main__":

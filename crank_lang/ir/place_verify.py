@@ -4,11 +4,12 @@ Use concrete binding identities, never frontend span / apart annotations.
 A checked expression is interpreted over mathematical integers: if evaluating
 it traps, the simultaneous loans are never formed.
 """
+from dataclasses import dataclass
 from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.ir.origin_verify import DescriptorDefinitions, returned_slice
+from crank_lang.ir.origin_verify import DescriptorDefinitions, returned_slices
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -163,29 +164,57 @@ def _check_arguments(ir, stage, name, call):
         seen.append((root, fields, mutable, part))
 
 
-def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
+@dataclass(frozen=True)
+class _LoopRoot:
+    place: tuple
+
+
+def _spans(value, descriptors, stable, states, seen=None, budget=None):
     """Track offsets through assignments, snapshots and direct slice results."""
-    ir, definitions = states
-    # Branches can reconverge repeatedly. Bound total traversal as well
-    # as recursion depth and stop on loop-carried definition cycles.
-    if budget is None:
+    if seen is None:
+        seen = {}
         budget = iter(range(1024))
-    if id(value) in seen or len(seen) >= 128 or next(budget, None) is None:
+    key = id(value)
+    if key in seen:
+        seen[key] = True
         return ()
-    seen = seen | {id(value)}
+    if len(seen) >= 128 or next(budget, None) is None:
+        return ()
+    seen[key] = False
+    spans = _replay(value, descriptors, stable, states, seen, budget)
+    if not seen.pop(key):
+        return spans
+
+    # Along a cycle every copy or checked subslice is contained in its
+    # predecessor. Widen the first visit to an enclosing interval for all
+    # subsequent visits. A loop-local scalar can change between visits.
+    ir, _ = states
+
+    def invariant(bound):
+        if bound is not None and all(sym in (None, "len") or ir.binding_info[sym].get("kind") == "parameter"
+                                     for sym in bound):
+            return bound
+        return None
+
+    return tuple((root if isinstance(root, _LoopRoot) else _LoopRoot(root),
+                  invariant(start), invariant(end)) for root, start, end in spans)
+
+
+def _replay(value, descriptors, stable, states, seen, budget):
+    ir, definitions = states
     if value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
         return _spans(value.children[0], descriptors, stable, states, seen, budget)
     if value.kind == "call":
-        argument, crops = returned_slice(ir, value)
-        if argument is None:
-            return ()
-        spans = _spans(argument, descriptors, stable, states, seen, budget)
-        # Each .len refers to the previous view. Never interpret callee
-        # scalar binding IDs as the caller's immutable variables.
-        for crop in crops:
-            base = _place(crop.children[0])
-            spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
-        return spans
+        alternatives = []
+        for argument, crops in returned_slices(ir, value):
+            spans = _spans(argument, descriptors, stable, states, seen, budget)
+            # Each .len refers to the previous view of this particular arm.
+            # Never interpret callee scalar bindings as caller variables.
+            for crop in crops:
+                base = _place(crop.children[0])
+                spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
+            alternatives.extend(spans)
+        return tuple(alternatives)
     if value.kind == "slice":
         base = _place(value.children[0])
         spans = _spans(value.children[0], descriptors, stable, states, seen, budget)
@@ -196,18 +225,21 @@ def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
     name = value
     while name.kind in {"index", "member"}:
         name = name.children[0]
-    sources = definitions.reaching(name)
-    if sources and _INDEX not in base[1]:
+    if base[1] and _INDEX not in base[1] and value.attrs["resolved"].name == "slice":
+        spans = []
+        for source, fields in definitions.projected(name, base[1]):
+            if fields:
+                spans.append(((source.attrs["binding"], fields), {}, {"len": 1}))
+            else:
+                spans.extend(_spans(source, descriptors, stable, states, seen, budget))
+        return tuple(spans)
+    sources = definitions.reaching(name) if not base[1] else ()
+    if sources:
         spans = []
         for source in sources:
             if source is None:
                 spans.append((base, {}, {"len": 1}))
-                continue
-            for field in base[1]:
-                source = source.attrs.get("fields", {}).get(field)
-                if source is None:
-                    break
-            if source is not None:
+            else:
                 spans.extend(_spans(source, descriptors, stable, states, seen, budget))
         return tuple(spans)
     # Wildcard indices may denote different elements. Never equate the
@@ -220,6 +252,11 @@ def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
 
 
 def _subspan(value, stable, base, root, start, end):
+    if isinstance(root, _LoopRoot):
+        # The true start may advance on every iteration. Cropping from
+        # the first start would under-approximate later fixed-size views.
+        return root, start, end
+
     def absolute(bound):
         delta = _form(bound, stable, base)
         if delta is None:
@@ -239,10 +276,6 @@ def _remember_descriptors(node, descriptors, stable, redirected, states):
     value = node.children[0]
     if node.attrs.get("borrow_alias") or node.attrs["resolved"].name == "slice":
         descriptors[key, ()] = _spans(value, descriptors, stable, states)
-    elif value.kind == "record":
-        for field, init in value.attrs.get("fields", {}).items():
-            if init.attrs["resolved"].name == "slice":
-                descriptors[key, (field,)] = _spans(init, descriptors, stable, states)
 
 
 def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, states):
@@ -253,6 +286,8 @@ def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, 
     spans = []
     for value, mutable in loans:
         for root, lo, hi in _spans(value, descriptors, stable, states):
+            if isinstance(root, _LoopRoot):
+                root = root.place
             base = _place(value.children[0] if value.kind == "slice" else value) or id(value)
             for previous, other, start, end, exclusive in spans:
                 if base == previous or root != other or not (mutable or exclusive):
@@ -272,7 +307,7 @@ def verify_places(ir, stage):
             if stmt.kind == "assign" and stmt.children[0].kind in ("name", "member")
             and (path := _place(stmt.children[0])) is not None
         }
-        states = ir, DescriptorDefinitions(fn)
+        states = ir, DescriptorDefinitions(fn, ir)
         descriptors = {}
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
 

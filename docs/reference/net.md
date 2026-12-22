@@ -16,6 +16,7 @@ or an embedder implementing the [descriptor contract](../../HOST-ABI.md#wasi-soc
 | `--wasi-requests` | `net.dial` | `--guest-dial --peer PEER` |
 | `--wasi-requests` | `net.accept_once` | `--guest-listen LOCAL --peer PEER` |
 | `--wasi-batch` | `net.batch` | `--guest-dial` or `--guest-listen LOCAL`, plus `--peer FIRST --also-peer NEXT` |
+| `--wasi-grants` | `net.take_grants` | `--connected-fd N --peer FIRST` plus one to seven `--grant-fd FD,PEER` arguments on POSIX |
 
 Ordinary `--wasi` builds still reject `core:net` with E209.
 
@@ -290,8 +291,13 @@ with their original signals and deadlines. The task scope supplies bounded
 frames, and each transfer borrows caller-owned buffers and counters until
 join. The dispatcher allocates no heap storage.
 
-Use adjacent direct spawns with disjoint connection and mutable buffer
-loans. A group can also contain independent nonblocking grant transfers
+Use adjacent spawns with disjoint connection and mutable buffer loans.
+A native spawn can call the operation directly or through a chain of
+helpers whose only statement returns the call with all parameters unchanged
+and in order. Each signature must preserve the types and loan modes.
+This keeps the original cancellation signal, deadline and progress counter
+across retries. See the [transfer helpers](../../tests/fixtures/stream-native-grants-suspend.crk).
+A group can also contain independent nonblocking grant transfers
 and eligible compute spawns. Outside such a group each call uses the
 calling execution slot for its bounded waits. This suspension applies
 only to the four grant operations described here.

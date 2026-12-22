@@ -1901,11 +1901,14 @@ Hosted WASI commands select one [socket adapter](HOST-ABI.md#wasi-socket).
 `--wasi-socket` enables one `net.take` claim on a preconnected stream
 at descriptor 3. `--wasi-requests` enables one `net.dial` or
 `net.accept_once` request through a dedicated host channel at descriptor 4.
-The host must match the requested operation and endpoints to its exact
-grant before making contact. A claim of the wrong kind, including a batch
-claim, fails with `NotGranted`. Missing, nonblocking, non-stream or
-insufficiently authorized descriptors also give `NotGranted`.
-Combining either adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
+`--wasi-batch` enables ordered requests through descriptor 5.
+`--wasi-grants` enables `net.take_grants` with independent nonblocking
+streams at descriptors 6 through 13. The first three adapters use blocking
+descriptors at claim time. The host must match requests to the exact
+grants before making contact and validate preconnected sockets before
+launch. A wrong claim kind, missing socket, wrong blocking mode or
+insufficient read/write rights gives `NotGranted`. Combining any socket
+adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the
@@ -3388,6 +3391,12 @@ instead of the ones above.
   parameters and a list under `--profile freestanding` have no component form
   yet: **E217**, before any file is written.
 
+A leading `Host` on an exported entry permits `time.now` and `time.sleep`
+on the host monotonic clock in hosted components. The generated world
+declares the WASI 0.2.3 monotonic clock interface when needed and also
+declares the poll interface for sleep. Timer resources stay inside the
+adapter. Other host imports, including the wall clock, remain unsupported.
+
 [HOST-ABI.md](HOST-ABI.md), "Component exports", has the core signatures.
 
 ### base:c types, pointers and callbacks
@@ -3469,11 +3478,14 @@ pointer operation below is **E212** on every other target, with or without an
   **W370**.
 - **W378** advises on `ptr.offset` and `c.offset` unless the count is
   literal zero or a literal within a known fixed extent. The checker
-  follows direct array addresses and immutable pointer copies. It can warn
+  follows direct fixed storage addresses, immutable pointer copies, literal
+  offsets and `c.cast` in bytes. It also warns on a scalar read, write or
+  literal-length raw view extending past a known allocation. It can warn
   on valid guarded offsets and on legal one-past pointers.
 - **W379** advises when a call takes simultaneous slice arguments including
   a raw-derived view and a writable loan. It recognizes direct raw views
-  and local bindings. A direct literal zero-length raw view is ignored.
+  and immutable local copies. It skips literal zero-length raw views and
+  ranges shown separate by storage identity or byte offsets.
   Neither warning establishes allocation validity or disjointness.
 - On source files, `check`, `build`, `run` and `test` accept `--strict-unsafe`
   to reject these sites as **E378** and **E379**. Ordinary errors stay
@@ -4569,7 +4581,10 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   A group with at least one of these transfers may also include direct
   `fs.read` or `fs.read_at` on explicitly granted regular files. Each
   file read finishes in one synchronous turn and may outlast a socket
-  deadline. Completed operations are never repeated. If file identity
+  deadline. Independent compute tasks that satisfy the worker effect
+  and loan checks may also run in these rounds. Each must finish without
+  waiting for a sibling. A long computation can delay a deadline check.
+  Completed operations are never repeated. If file identity
   checks refuse parallel execution, the caller runs the rounds alone.
   Other independent grant groups require one lane per task including
   the caller.
@@ -4579,6 +4594,12 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   waiting for readiness. Each returns the byte count of the first successful
   transfer, including a short transfer. The exact variants retain caller
   progress across steps. A parked frame keeps its loans until join.
+- Native scheduling also recognizes helpers that return one of these four
+  suspending grant operations or a single relay read or write. Each helper
+  in the chain must contain just the return call, forward every parameter
+  unchanged in declaration order and preserve parameter and result types
+  and loan modes. The same group and capture checks apply at the spawn.
+  No helper statement can run twice as a side effect of resuming a transfer.
 - On hosted Windows, the file options require exclusive, stable, synchronous
   local disk files opened in binary mode. Windows compares the volume
   serial and full 128-bit file ID of each held file. Missing or uncertain
@@ -5156,8 +5177,8 @@ body, including for inherited methods. A generic implementation is
 specialized for the concrete receiver.
 
 An immutable local may borrow a named record in a non-generic function
-with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
-constructor are required. The shared loan prevents writes and exclusive
+with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation is required. A shared view may also come from a
+function returning a shared trait view. The shared loan prevents writes and exclusive
 borrows of `c` through the last use of `s`, including deferred uses (E172).
 For each exit, deferred uses count in the order the deferred statements
 run. A deferred write can follow the final deferred read if no other live
@@ -5165,9 +5186,33 @@ loan prevents the write. A returned reference remains live during cleanup.
 A local declared with `let s: mut dyn Shape = dyn(Shape, mut c)` holds
 an exclusive loan of the writable record through the last use of `s`,
 including deferred uses. Until then, access to the record must go through
-`s` (E172). The binding itself stays immutable. Neither kind of view
-can be copied into another binding, stored in a container, returned,
-captured or sent to a task (E171).
+`s` (E172). The binding itself stays immutable. A local view cannot be copied into another binding,
+captured or sent to a task (E171). An exclusive view cannot be stored
+or returned.
+
+A non-generic record can declare a shared field such as
+`type Slot { item: ref dyn Read }`. Initialize it directly with
+`Slot { item: dyn(Read, ref counter) }`. Use the field of a named record
+as a qualified method receiver or pass it to a matching shared parameter.
+The erased descriptor cannot be extracted into a standalone value (E171).
+The record follows stored-view rules. Its copies borrow the same storage
+through their last uses, including deferred reads (E715). The record may
+be returned when the receiver is a caller-owned `ref` parameter. A local
+receiver or by-value parameter cannot back a returned record (E713).
+
+A non-generic ordinary function may return a shared trait view tied to
+its sole shared parameter. With a plain record parameter, every return
+must construct the view directly from that parameter, as in
+`fn lend(c: ref Circle) -> ref dyn Shape { return dyn(Shape, ref c) }`.
+With a matching shared view parameter, return the parameter itself, as in
+`fn forward(s: ref dyn Shape) -> ref dyn Shape { return s }`.
+A local or shadowing binding cannot supply the returned loan (E713).
+Bind the result to an annotated immutable local using a named lender of
+the exact parameter type, as in `let s: ref dyn Shape = lend(c)`.
+Forwarding the result retains the same storage through the last use of
+every resulting view, including deferred reads. An unannotated binding,
+temporary lender or nested result call is rejected (E171). Exclusive
+views cannot be returned.
 
 A view contains two words. The first is the borrowed
 address. For a single method the second word is its typed function reference.

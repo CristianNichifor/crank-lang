@@ -32,24 +32,40 @@ class SlotTests(unittest.TestCase):
                 'net.write_grant_suspending(mut ready, view("!"), ref signal, clock, deadline)',
                 'net.try_write_grant(mut ready, view("!"))').replace(
                 'sent = try task.join(move marker)', 'sent = task.join(move marker) catch 0'))
-            for backend in BACKENDS:
-                with self.subTest(backend=backend), ExitStack() as stack:
-                    sockets = [stack.enter_context(pair()) for _ in range(3)]
-                    with launch_grants(sockets[0], sockets[1:], backend=backend, source=source,
-                                       options=('--workers', '1', '--clock')) as host:
-                        out, err = host.communicate(timeout=15)
-                        self.assertNotEqual(host.returncode, 0)
-                        self.assertEqual(out, b'')
-                        self.assertIn(b'requires at least 2 Wasm workers', err)
+            self.check_refusal(source, b'requires at least 2 Wasm workers')
 
     def test_single_worker_rotates_stalled_grants(self):
+        self.check_rotation('worker-grant-rounds.crk')
+
+    def test_compute_runs_once_between_stalled_grants(self):
+        self.check_rotation('worker-grant-compute.crk')
+
+    def test_compute_in_a_grant_round_still_rejects_allocation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'allocation.crk'
+            source.write_text(SOURCE.with_name('worker-grant-compute.crk').read_text().replace(
+                'let previous =', 'let heap = system_allocator() let previous ='))
+            self.check_refusal(source, b'compute-only worker forbids allocate')
+
+    def check_refusal(self, source, expected):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend), ExitStack() as stack:
+                sockets = [stack.enter_context(pair()) for _ in range(3)]
+                with launch_grants(sockets[0], sockets[1:], backend=backend, source=source,
+                                   options=('--workers', '1', '--clock')) as host:
+                    out, err = host.communicate(timeout=15)
+                    self.assertNotEqual(host.returncode, 0)
+                    self.assertEqual(out, b'')
+                    self.assertIn(expected, err)
+
+    def check_rotation(self, fixture):
         for backend in BACKENDS:
             with self.subTest(backend=backend), ExitStack() as stack:
                 sockets = [stack.enter_context(pair()) for _ in range(3)]
                 # The caller and its peer start the outer reads. The middle
                 # write sits behind them and must release both peers.
                 sockets[0][1].sendall(b'a')
-                source = SOURCE.with_name('worker-grant-rounds.crk')
+                source = SOURCE.with_name(fixture)
                 with launch_grants(sockets[0], sockets[1:], backend=backend, source=source,
                                    options=('--workers', '1', '--clock')) as host:
                     try:

@@ -1,0 +1,68 @@
+"""Exclusion triage is separate from signed-off release evidence."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+from scripts import review_release_exclusions as review
+
+
+class ReviewExclusionsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.windows = "units 0/4 (windows-latest)"
+        self.linux = "units (x64 shards 0 4 8) / phase"
+        skip = {"test": "tests.test_a.C.test_a", "reason": "unknown fixture"}
+        self.report = {"revisions": {"nightly": {"tree": "tree"}},
+                       "issues": ["macOS cancelled"],
+                       "skip_review": {"tree": "tree", "exclusions": [
+                           {"job": self.windows, **skip, "justification": ""}]},
+                       "platform_reports": {self.windows: self.bundle(1, "junit.xml",
+                           b'<testsuite><testcase classname="tests.test_a.C" name="test_b"/></testsuite>', [skip])},
+                       "linux_reports": {}}
+
+    def bundle(self, index, filename, data, skips):
+        path = self.directory / f"{index}.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr(filename, data)
+        return {"artifact": index, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "job": index + 10, "skips": skips}
+
+    def test_exact_test_identity_and_complete_pass_only(self):
+        for name, subs, copies, expected in (
+                ("test_a.C.test_a", [], 1, [self.linux]),
+                ("test_b.C.test_a", [], 1, []),
+                ("test_a.C.test_a", [{"outcome": "skipped"}], 1, []),
+                ("test_a.C.test_a", [], 2, [])):
+            with self.subTest(name=name, subs=subs, copies=copies):
+                unit = {"id": name, "outcome": "ok", "subtests": subs}
+                data = json.dumps({"unit_inventory": {"outcomes": [unit] * copies}})
+                self.report["linux_reports"][self.linux] = self.bundle(2, "ci/units-shard-0.json", data, [])
+                result = review.review(self.report, self.directory)
+                self.assertEqual(result["issues"], ["macOS cancelled"])
+                self.assertNotIn("skip_review", result)
+                group, = result["groups"]
+                self.assertEqual(group["category"], "unexplained skip")
+                self.assertEqual(group["cases"][0]["other_host_passes"], expected)
+
+    def test_detects_mismatched_review_and_artifact(self):
+        self.report["skip_review"]["tree"] = "other"
+        with self.assertRaisesRegex(ValueError, "tree mismatch"):
+            review.review(self.report, self.directory)
+        self.report["skip_review"]["tree"] = "tree"
+        self.report["skip_review"]["exclusions"].clear()
+        with self.assertRaisesRegex(ValueError, "inventory mismatch"):
+            review.review(self.report, self.directory)
+        (self.directory / "1.zip").write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "digest differs"):
+            review.review(self.report, self.directory)
+
+    def test_required_and_untraced_cases_take_precedence(self):
+        case = {"test": sorted(review.TEAM_CASES)[0], "reason": "needs Wasmtime Python bindings"}
+        self.assertEqual(review.category("Windows", case), "required test blocked")
+        case = {"test": "tests.test_a.C.test_a", "reason": "platform gap on win32: not yet traced"}
+        self.assertEqual(review.category("Windows", case), "unexplained failure")

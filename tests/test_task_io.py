@@ -5,6 +5,7 @@ import unittest
 
 from crank_lang.semantics.task_file_writes import write_group
 from crank_lang.semantics.task_io import io_group, io_operation, io_right, native_io_groups
+from crank_lang.semantics.task_report import report
 from tools.checks.conformance import checked
 
 
@@ -45,6 +46,23 @@ def task_scope(body):
 
 
 class TaskIOTests(unittest.TestCase):
+    def test_native_forwarding_chain_excludes_replayed_work(self):
+        source = (Path(__file__).parent / 'support/parallel-duplex-steps.crk').read_text()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'program.crk'
+            for prefix in ('', 'print(42) ', 'bytes[0] = 9 '):
+                with self.subTest(prefix=prefix):
+                    path.write_text(source.replace('return net.read_half', prefix + 'return net.read_half'))
+                    ir = checked(path)
+                    body = ir.functions['main'].children
+                    self.assertEqual(bool(native_io_groups(body, ir)), not prefix)
+                    self.assertIsNone(io_group(task_scope(body), ir))
+                    if not prefix:
+                        entry = report(ir, io_groups=True)[0]["conditional"]
+                        self.assertEqual(entry["operation"], "net.read_half")
+                        self.assertIn("release their execution slot", entry["condition"])
+                        self.assertNotIn("available worker", entry["condition"])
+
     def test_rights_and_order_without_mutating_checked_ir(self):
         ir, body = program(READ, WRITE, 'fs.sync(mut file2)', 'fs.read_at(mut file3, mut c, offset)')
         before = ir.dump()

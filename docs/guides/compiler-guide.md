@@ -301,9 +301,11 @@ A saved view retains its original backing storage when a later assignment
 redirects the parameter. For simultaneous loans through different descriptors,
 the verifier compares ranges relative to the backing storage and assumes
 dynamic indices can coincide. It can replay an offset-changing assignment or a
-helper that copies and narrows a slice through immutable local bindings.
-Each subrange uses the length of the view it slices. Repeated loop-carried
-offsets and branches inside a helper can leave it without a comparable range.
+helper that narrows a slice on different return paths. Nested calls map each
+argument back to the caller, even if a helper reorders the arguments.
+Each subrange uses the length of the view it slices. A loop that repeatedly
+narrows the same view can leave only an enclosing range. Two disjoint
+windows inside that range may still need a separate proof.
 
 The verifier also checks range induction and selected integer check omissions.
 See the [verification table](../design/full-language-spec.md#ir-semantics-and-verification)

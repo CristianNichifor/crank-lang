@@ -36,7 +36,8 @@ def state():
 
 
 def pins(directory):
-    return {str(path.relative_to(directory)): arena.sha(path.read_bytes())
+    # Snapshot keys must match git paths and the workload prefixes on every host.
+    return {path.relative_to(directory).as_posix(): arena.sha(path.read_bytes())
             for path in sorted(directory.rglob("*")) if path.is_file()
             and "__pycache__" not in path.parts}
 

@@ -18,13 +18,21 @@ fn interrupt(arrivals: ref atomic.AtomicCell(u32), signal: ref net.CancelSignal)
     return true
 }
 
+fn receive(connection: mut net.GrantedConnection, into: mut []u8, received: mut usize, signal: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant) -> net.TransferError!void {
+    return net.read_exact_grant_suspending(mut connection, mut into, mut received, ref signal, clock, deadline)
+}
+
+fn send(connection: mut net.GrantedConnection, data: []u8, sent: mut usize, signal: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant) -> net.TransferError!void {
+    return net.write_all_grant_suspending(mut connection, data, mut sent, ref signal, clock, deadline)
+}
+
 fn transfer(executor: task.Executor, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection, first_bytes: mut []u8, second_bytes: mut []u8, received_first: mut usize, received_second: mut usize, met: mut bool, clock: time.Clock) -> Error!void {
     let stop = net.cancel_signal()
     let keep = net.cancel_signal()
     let arrivals = atomic.cell(u32, 0)
     let deadline = time.now(clock) + time.from_seconds(6)
     try task_scope group = task.scope(executor, task.Policy.join_all) {
-        let a = try spawn group, net.read_exact_grant_suspending(mut first, mut first_bytes, mut received_first, ref stop, clock, deadline)
+        let a = try spawn group, receive(mut first, mut first_bytes, mut received_first, ref stop, clock, deadline)
         let b = try spawn group, net.read_exact_grant_suspending(mut second, mut second_bytes, mut received_second, ref keep, clock, deadline)
         let marker = try spawn group, net.try_write_grant(mut ready, view("!"))
         let one = try spawn group, meet(ref arrivals)
@@ -41,7 +49,7 @@ fn transfer_output(executor: task.Executor, first: mut net.GrantedConnection, se
     let arrivals = atomic.cell(u32, 0)
     let deadline = time.now(clock) + time.from_seconds(6)
     try task_scope group = task.scope(executor, task.Policy.join_all) {
-        let a = try spawn group, net.write_all_grant_suspending(mut first, output, mut sent, ref stop, clock, deadline)
+        let a = try spawn group, send(mut first, output, mut sent, ref stop, clock, deadline)
         let b = try spawn group, net.read_exact_grant_suspending(mut second, mut second_bytes, mut received_second, ref keep, clock, deadline)
         let marker = try spawn group, net.try_write_grant(mut ready, view("!"))
         let one = try spawn group, meet(ref arrivals)

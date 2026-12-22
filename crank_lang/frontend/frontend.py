@@ -1834,8 +1834,21 @@ class Parser:
                     alignment = parse_field_alignment(self, t.text)
                 f = self.ident(); self.expect(":")
                 mutable = bool(self.accept("mut"))
-                fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable,
-                                                              "private": private is not None}))
+                if mutable and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id":
+                    raise Fault("E171", "An exclusive trait view cannot be stored in a record", f)
+                if self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn":
+                    from crank_lang.frontend.traits import trait_path
+                    if mutable or t.text != "type" or attrs.get("type_params"):
+                        raise Fault("E171", "Shared trait fields require an ordinary record", f)
+                    self.take()
+                    self.take()
+                    trait = trait_path(self)
+                    fields.append(Node("field", f, f.text, attrs={"type": Ty("dyn$" + trait), "mutable": False,
+                                                                  "private": private is not None, "dyn_trait": trait}))
+                    attrs["dyn_fields"] = True
+                else:
+                    fields.append(Node("field", f, f.text, attrs={"type": self.typ(), "mutable": mutable,
+                                                                  "private": private is not None}))
                 if alignment is not None: fields[-1].attrs["align"] = alignment
                 self.accept(","); self.accept(";")
             self.expect("}")
@@ -1886,7 +1899,19 @@ class Parser:
             arrow = bool(self.accept("->"))
             mut_return = arrow and bool(self.accept("mut"))
             self.result_position, self.mut_result_parsed = arrow and not mut_return, False
-            ret = self.typ() if arrow else VOID
+            dyn_return = None
+            if (self.result_position and self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn"
+                    and self.tokens[self.pos + 2].kind == "id"):
+                from crank_lang.frontend.traits import trait_path
+                if foreign or getattr(self, "in_trait", False):
+                    raise Fault("E228", "Borrowed trait returns require an ordinary function", self.t)
+                self.take()
+                self.take()
+                dyn_return = trait_path(self)
+                dyn_params = True
+                ret = Ty("dyn$" + dyn_return)
+            else:
+                ret = self.typ() if arrow else VOID
             self.result_position = False
             using = self.ident().text if self.accept("using") else None
             constraints, bounds = [], {}
@@ -1900,6 +1925,7 @@ class Parser:
                     if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if dyn_params: attrs["dyn_params"] = True
+            if dyn_return: attrs["dyn_return"] = dyn_return
             if bounds: attrs["bounds"] = bounds
             if mut_return: attrs["mut_return"] = True
             if self.mut_result_parsed: attrs["mut_result"] = True
@@ -2495,7 +2521,7 @@ class Binding:
     literal_start: object = None
     # A local bound with let x = mut to a mut-result call.
     writable_result: bool = False
-    raw_extent: int | None = field(default=None, compare=False, repr=False)
+    raw_span: object = field(default=None, compare=False, repr=False)
     # Shared only by exact let copies of an immutable integer.
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
 
@@ -2512,7 +2538,7 @@ def entry_result(ty):
     return (ty.elem if ty.name == "error" else ty) in {VOID, Ty("i32")}
 
 def holds_view(root, declaration_of, fields_of, known):
-    """Whether the record or enum root reaches a []T field or payload, through
+    """Whether a record or enum reaches a slice or borrowed trait field, through
     records and enums at any depth. A container is not entered: it stores no view.
     known keeps the answers per type; one that met a name without a declaration
     (a type parameter, an instance still to come) is not kept. The walk has its own
@@ -2527,8 +2553,8 @@ def holds_view(root, declaration_of, fields_of, known):
             found, declaration = False, declaration_of(ty)
             if declaration is None: complete = False
             elif declaration.kind in {"type", "enum"}:
-                for _, held in fields_of(ty):
-                    if held.name == "slice": found = True
+                for field, held in fields_of(ty):
+                    if held.name == "slice" or field.attrs.get("dyn_trait"): found = True
                     elif (held.elem is None and held not in parents and held.name not in TYPES
                           and held.name not in RAW_POINTER_TYPES):
                         parents[held] = ty
@@ -2623,6 +2649,7 @@ class Checker(ViewTypes):
         # Bindings that hold a c.slice_from view, by Binding identity (E371). It keeps them
         # alive: the id of a freed one can become that of a variable in a later function.
         self.raw_slice_bindings = {}
+        self.raw_offsets = {}  # Checker-only addresses before ptr.offset lowers to arithmetic.
         self.pointer_operand = 0
         # True while a callback's C signature is checked (c_interop).
         self.c_boundary = False
@@ -3474,7 +3501,8 @@ class Checker(ViewTypes):
             distinct_types.index(self)
         from crank_lang.frontend.traits import index
         index(self)
-        if any(fn.attrs.get("dyn_params") for fn in self.functions.values()):
+        if (any(fn.attrs.get("dyn_params") for fn in self.functions.values())
+                or any(r.attrs.get("dyn_fields") for r in self.records.values())):
             from crank_lang.frontend.dyn_views import declare
             try: declare(self)
             except Fault as error:
@@ -4138,9 +4166,12 @@ class Checker(ViewTypes):
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
             bound = Binding(want, n.attrs["mutable"], view_sources=sources)
-            if self.unsafe_depth and want.name in RAW_POINTER_TYPES and not bound.mutable:
-                from crank_lang.frontend.unsafe_advice import extent
-                bound.raw_extent = extent(self, init)
+            if not bound.mutable and want.name in RAW_POINTER_TYPES:
+                from crank_lang.frontend.unsafe_advice import address
+                bound.raw_span = address(self, init)
+            elif self.unsafe_depth and not bound.mutable and want.name == "slice" and self.raw_derived_slice(init):
+                from crank_lang.frontend.unsafe_advice import view_span
+                bound.raw_span = view_span(self, init)
             self.scopes[-1][n.value] = bound
             if (source is not None and source.ty == want and not source.mutable and not source.borrowed_alias
                     and not source.loop_index and "loop_index" not in n.attrs):
@@ -4200,6 +4231,9 @@ class Checker(ViewTypes):
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
             if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
+            if n.children and self.current is not None and self.current.attrs.get("dyn_return"):
+                from crank_lang.frontend.dyn_views import returned
+                returned(self, n.children[0])
             if n.children: self.expect_data(self.ret, n.children[0])
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
                    or self.expr(n.children[0], readonly_slice=self.ret.name == "slice" or fallible_view(self.ret))) if n.children else VOID
@@ -4564,6 +4598,14 @@ class Checker(ViewTypes):
             expected = {f.value for f in decl.children}
             if set(fields) != expected: self.fail("E103", f"Expected fields {', '.join(sorted(expected))}", n)
             for f in decl.children:
+                if f.attrs.get("dyn_trait"):
+                    from crank_lang.frontend.dyn_views import argument
+                    init = fields[f.value]
+                    if not init.attrs.get("dyn_made") and (init.kind != "call" or init.children[0].kind != "name"
+                                                         or init.children[0].value != "dyn"):
+                        self.fail("E171", "Initialize a shared trait field with dyn(Trait, ref value)", init)
+                    argument(self, f, init, [init], [f])
+                    init.attrs["dyn_local"] = True
                 self.expect_data(f.attrs["type"], fields[f.value])
                 self.check_as(f.attrs["type"], fields[f.value])
             if self.index_sink is not None:
@@ -4572,6 +4614,8 @@ class Checker(ViewTypes):
             for f in decl.children:
                 if decl.kind != "type": continue
                 value = fields[f.value]
+                if f.attrs.get("dyn_trait"):
+                    sources.add(value.children[1].value)
                 if self.view_value(f.attrs["type"]): sources |= self.view_sources(value)
                 if f.attrs["type"].name != "slice": continue
                 source = self.view_source(value)
@@ -4612,6 +4656,8 @@ class Checker(ViewTypes):
                 if declaration.kind == "enum": self.fail("E190", "Access enum payloads through an exhaustive match",n)
                 f = next((f for f in declaration.children if f.value == n.value), None)
                 if f:
+                    if f.attrs.get("dyn_trait") and not n.attrs.get("dyn_argument"):
+                        self.fail("E171", "Use a borrowed trait field as a method receiver or forward it", n)
                     if f.attrs.get("private") and not self.same_module(declaration):
                         self.fail(self.private_code(declaration), f"Field {n.value} of {self.display(declaration)} is private to its module", n,
                                   "Use the module's exported functions instead.")
@@ -4909,7 +4955,7 @@ class Checker(ViewTypes):
         if count.name not in NUMBERS or count.name.startswith("f"):
             self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
         from crank_lang.frontend.unsafe_advice import offset
-        offset(self, *args)
+        offset(self, n, *args)
         token, trap = n.token, {"raw_access_trap": "R031"}
         def word(child, **attrs):
             return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})
@@ -5059,6 +5105,8 @@ class Checker(ViewTypes):
                       "Reads and writes access plain scalars; Opaque has no size.")
         if operation == "write":
             self.check_as(pointee, args[1])
+        from crank_lang.frontend.unsafe_advice import check_size
+        check_size(self, args[0])
         token = n.token
         address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
         one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
@@ -5730,6 +5778,8 @@ class Checker(ViewTypes):
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
+        if fn.attrs.get("dyn_return") and not n.attrs.get("dyn_local"):
+            self.fail("E171", "Bind a borrowed trait result to an annotated ref dyn local", n)
         if fn.attrs.get("instance_checked"):
             from crank_lang.frontend.traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)

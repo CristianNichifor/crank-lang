@@ -13,8 +13,14 @@ from crank_lang.backends.shared.resource_profile import memory_limit_pages, pars
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
-BACKENDS = ["interpreter"] + (["native", "wasm"] if shutil.which("clang") and shutil.which("node") else []) \
-    + (["direct-wasm"] if shutil.which("node") else [])
+BACKENDS = ["interpreter"]
+if shutil.which("clang"):
+    BACKENDS.append("native")
+if shutil.which("node"):
+    if "native" in BACKENDS:
+        BACKENDS.append("wasm")
+    BACKENDS.append("direct-wasm")
+
 # (fixture, limit) -> output; each fixture runs below, at and above its exact limit.
 EXPECTED = {
     # 4080 + 16 live bytes.
@@ -55,6 +61,8 @@ EXPECTED = {
 STDIN_EXPECTED = {
     (b"abcdefghij", "4095"): ["read -1"],
     (b"abcdefghij", "4096"): ["read 10"],
+    # Windows text mode would collapse CRLF and stop at Ctrl-Z.
+    (b"a\r\nb\x1ac", "4096"): ["read 6"],
     (b"", "4095"): ["read -1"],
     (b"", "4096"): ["read 0"],
     (b"\0" * 5000, "12287"): ["read -1"],
@@ -66,10 +74,16 @@ def run(fixture, backend, limit, stdin=b""):
     command = [sys.executable, str(ROOT / "crank"), "run", str(FIXTURES / fixture), "--backend", backend]
     if limit is not None:
         command += ["--memory-limit", limit]
-    result = subprocess.run(command, capture_output=True, input=stdin, timeout=120, cwd=ROOT)
-    result.stdout = result.stdout.decode()
-    lines = [line for line in result.stdout.splitlines() if not line.startswith("[")]
-    return result.returncode, lines
+    # Let the CLI resolve the native executable (program.exe on Windows).
+    # Inherit a binary file rather than filling a pipe before an intentional
+    # low-memory refusal that may consume only part of the input.
+    with tempfile.TemporaryFile(mode="w+b") as stream:
+        stream.write(stdin)
+        stream.seek(0)
+        result = subprocess.run(command, capture_output=True, stdin=stream, timeout=120, cwd=ROOT)
+    if result.returncode:
+        raise AssertionError(f"{backend} exited {result.returncode}: {result.stderr.decode(errors='replace')}")
+    return result.stdout.decode().splitlines()
 
 
 class MemoryLimitParse(unittest.TestCase):
@@ -90,13 +104,13 @@ class MemoryLimitDifferential(unittest.TestCase):
         for (fixture, limit), expected in EXPECTED.items():
             for backend in BACKENDS:
                 with self.subTest(fixture=fixture, limit=limit, backend=backend):
-                    self.assertEqual(run(fixture, backend, limit), (0, expected))
+                    self.assertEqual(run(fixture, backend, limit), expected)
 
     def test_read_stdin_charges_alike_on_every_backend(self):
         for (data, limit), expected in STDIN_EXPECTED.items():
             for backend in BACKENDS:
                 with self.subTest(size=len(data), limit=limit, backend=backend):
-                    self.assertEqual(run("memory-limit-stdin.crk", backend, limit, data), (0, expected))
+                    self.assertEqual(run("memory-limit-stdin.crk", backend, limit, data), expected)
 
 
 class MemoryLimitRuntimeText(unittest.TestCase):
