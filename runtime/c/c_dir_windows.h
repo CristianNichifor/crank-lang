@@ -1,7 +1,6 @@
 /* Each native lookup takes one UTF-16 component under a retained directory
    handle. OPEN_REPARSE_POINT opens the entry itself. Reject reparse points
    before using an entry as a directory or a data file. */
-#include <stddef.h>
 #include <winternl.h>
 
 typedef NTSTATUS (NTAPI *uni_dir_nt_create)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
@@ -222,7 +221,7 @@ typedef struct {
     BOOLEAN replace;
     HANDLE root;
     ULONG length;
-    wchar_t name[UNI_DIR_NAME];
+    wchar_t name[UNI_DIR_NAME+1]; /* Include the native header's WCHAR[1]. */
 } uni_dir_rename_info;
 
 static int uni_host_dir_rename(int dir, const uni_u8 *from, uni_u32 from_length,
@@ -241,9 +240,9 @@ static int uni_host_dir_rename(int dir, const uni_u8 *from, uni_u32 from_length,
             uni_dir_rename_info rename={TRUE,target.handle,target.length,{0}};
             memcpy(rename.name,target.name,target.length);
             IO_STATUS_BLOCK result;
-            NTSTATUS changed=set(opened,&result,&rename,
-                                 (ULONG)(offsetof(uni_dir_rename_info,name)+target.length),
-                                 (FILE_INFORMATION_CLASS)10);
+            /* Pass the full buffer. For a single UTF-16 unit, the name
+               ends before the padded FILE_RENAME_INFORMATION size on x64. */
+            NTSTATUS changed=set(opened,&result,&rename,sizeof(rename),(FILE_INFORMATION_CLASS)10);
             if (changed<0) status=uni_dir_error(changed);
             CloseHandle(opened);
         }
