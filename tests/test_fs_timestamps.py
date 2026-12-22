@@ -1,4 +1,4 @@
-"""Private timestamp adapter probes; no Crank API or Wasm import is exposed."""
+"""Timestamp adapters and guest queries of held regular files."""
 import errno
 import os
 import stat
@@ -28,6 +28,70 @@ def held_file(folder, requested):
 
 
 class FileTimestampTests(unittest.TestCase):
+    def test_guest_signed_metadata_and_position(self):
+        for backend in ('interpreter', 'native', 'wasm', 'direct-wasm'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                requested = -123456789 if sys.platform == 'linux' else 1234567890125000000
+                path, expected = held_file(Path(folder), requested)
+                output = self.run_ok([sys.executable, ROOT / 'crank', 'run', '--backend', backend,
+                                      ROOT / 'tests/fixtures/fs-modified.crk'], folder)
+                self.assertEqual(output, f'3 {expected}\n'.encode())
+                self.assertEqual(path.read_bytes(), b'abc')
+
+    def test_guest_wasi_preopen_and_no_grant(self):
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder) / 'out'
+                self.run_ok([sys.executable, ROOT / 'crank', 'build', ROOT / 'tests/fixtures/fs-modified.crk',
+                             '--target', 'wasm', '--wasm-backend', backend, '--wasi', '-o', out], folder)
+                _, expected = held_file(Path(folder), 1234567890125000000)
+                runner = ['node', ROOT / 'tools/wasi-run.mjs']
+                module = out / 'module.wasm'
+                self.assertEqual(self.run_ok([*runner, f'--dir={folder}::.', module], folder),
+                                 f'3 {expected}\n'.encode())
+                denied = subprocess.run([*runner, module], cwd=folder, capture_output=True, timeout=60)
+                self.assertEqual(denied.returncode, 1)
+                self.assertIn(b'no access to this path', denied.stdout)
+
+    def test_guest_provider_errors_and_endpoints(self):
+        script = """
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const {instantiate} = await import(process.argv[1]);
+const module = readFileSync(process.argv[2]);
+const limit = 1n << 63n;
+for (const [result, expected] of [
+    [undefined, 'Error.Unavailable'],
+    [{status: -5}, 'Error.PermissionDenied'],
+    [{status: -1}, 'Error.ReadFailed'],
+    [{status: 0, nanos: limit}, 'Error.Unavailable'],
+    [{status: 0, nanos: -limit - 1n}, 'Error.Unavailable'],
+    [{status: 0, nanos: -limit}, '3 -9223372036854775808'],
+    [{status: 0, nanos: limit - 1n}, '3 9223372036854775807'],
+    [{status: 0, nanos: -1n}, '3 -1'],
+]) {
+    let output = '', closed = 0;
+    const files = {
+        openPath() { return 73; },
+        read(fd, into) { into[0] = 98; return 1; },
+        size(fd) { assert.equal(fd, 73); return 3n; },
+        close(fd) { assert.equal(fd, 73); ++closed; return 0; },
+    };
+    if (result) files.modifiedNs = fd => { assert.equal(fd, 73); return result; };
+    const instance = await instantiate(module, text => { output += text; }, {files});
+    assert.equal(instance.exports.uni_run(), 0);
+    assert.equal(output.trim(), expected);
+    assert.equal(closed, 1);
+}
+"""
+        for backend in ('clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder) / 'out'
+                self.run_ok([sys.executable, ROOT / 'crank', 'build', ROOT / 'tests/fixtures/fs-modified.crk',
+                             '--target', 'wasm', '--wasm-backend', backend, '-o', out], folder)
+                self.run_ok(['node', '--input-type=module', '-e', script,
+                             (NODE_FILES.parent / 'wasm-runtime.mjs').as_uri(), out / 'module.wasm'], folder)
+
     def run_ok(self, command, folder):
         run = subprocess.run(command, cwd=folder, stdin=subprocess.DEVNULL,
                              capture_output=True, timeout=60)

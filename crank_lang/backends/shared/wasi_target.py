@@ -24,7 +24,7 @@ POLL_IMPORT = ("poll_oneoff", ("i32", "i32", "i32", "i32"), "i32")
 RANDOM_IMPORT = ("random_get", ("i32", "i32"), "i32")
 # The private host functions that WASI calls can serve.
 SERVED = frozenset({"write", "integer", "read", "write_bytes", "write_error", "monotonic_ns", "wall_ns", "sleep_ns", "args", "env",
-                    "path_open", "file_read", "file_read_at", "file_write", "file_close", "file_sync", "file_size", "file_kind", "file_truncate",
+                    "path_open", "file_read", "file_read_at", "file_write", "file_close", "file_sync", "file_modified_ns", "file_size", "file_kind", "file_truncate",
                     "dir_open", "dir_list", "dir_create", "dir_change", "dir_rename", "dir_mode", "random_fill"})
 
 
@@ -222,6 +222,8 @@ __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
 __attribute__((import_module("env"), import_name("file_sync")))
 extern int uni_host_file_sync(int);
+__attribute__((import_module("env"), import_name("file_modified_ns")))
+extern int uni_host_file_modified_ns(int, uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_size")))
 extern uni_i64 uni_host_file_size(int);
 __attribute__((import_module("env"), import_name("file_kind")))

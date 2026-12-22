@@ -423,8 +423,8 @@ HOST_CANCELLABLE_IO = {
 }
 HOST_NETWORK_GRANT_INTRINSICS = frozenset({'host_net_grant_claim', 'host_net_grant_read', 'host_net_grant_write', 'host_net_grant_close', 'host_net_grant_wait'})
 HOST_FILE_INTRINSICS = frozenset({"host_net_read_cancel", "host_net_write_cancel", "host_net_take", "host_net_read", "host_net_write", "host_net_close",
-                                  "host_path_open", "host_file_sync", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
-                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_run", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
+                                  "host_path_open", "host_file_sync", "host_file_modified_ns", "host_file_size", "host_file_kind", "host_file_truncate", "host_dir_create", "host_dir_change", "host_dir_rename", "host_dir_mode", "host_file_read", "host_file_read_at", "host_file_write", "host_file_close", "host_stdin_read", "host_random_fill",
+                                  "host_dir_open", "host_dir_open_file", "host_dir_list", "host_process_pipeline", "host_process_run", "host_process_read", "host_process_close"}) | frozenset(HOST_CANCELLABLE_IO)
 HOST_LEAVES = {"stdin", "stdout", "stderr", "files", "anywhere", "process"}
 def is_host(declaration):
     """Whether this is the Host record of core.host: the capability type with these fields."""
@@ -6044,6 +6044,11 @@ class Checker(ViewTypes):
             self.host_file_call(HOST_CANCELLABLE_IO[name], args[:-1], n)
             self.check_as(TASK_CANCEL, args[-1])
             return Ty("i32")
+        if name == "host_process_pipeline":
+            if len(args) != 4: self.fail("E108", f"{name} expects 4 arguments", n)
+            for arg in args[:3]:
+                self.expect_type(Ty("slice", Ty("u8")), self.expr(arg, readonly_slice=True), arg)
+            return self.read_into_view(name, args[3])
         arity = {"host_net_take": 0, "host_net_close": 1, "host_net_read": 1, "host_net_write": 1,
                  "host_file_close": 1, "host_process_close": 1, "host_file_sync": 1, "host_file_size": 1, "host_file_kind": 1, "host_stdin_read": 1, "host_random_fill": 1, "host_dir_create": 3, "host_dir_change": 3,
                  "host_dir_rename": 3, "host_file_read_at": 3}.get(name, 2)
@@ -6060,7 +6065,7 @@ class Checker(ViewTypes):
         if name == "host_process_run":
             self.expect_type(Ty("slice", Ty("u8")), self.expr(args[0], readonly_slice=True), args[0])
             return self.read_into_view(name, args[1])
-        if name in {"host_file_read", "host_file_read_at", "host_dir_list", "host_process_read"}:
+        if name in {"host_file_modified_ns", "host_file_read", "host_file_read_at", "host_dir_list", "host_process_read"}:
             self.check_as(Ty("i32"), args[0])
             if name == "host_file_read_at": self.check_as(Ty("u64"), args[2])
             return self.read_into_view(name, args[1])

@@ -1,0 +1,125 @@
+import "core:calendar"
+import "core:timezone"
+
+fn span(start: i64, end: i64, offset: i32) -> timezone.Span {
+    return timezone.Span { start, end, offset }
+}
+
+// IANA tzdb 2026f, UTC year 2024.
+fn new_york() -> [3]timezone.Span {
+    return [3]timezone.Span {
+        span(1704067200, 1710054000, -18000),
+        span(1710054000, 1730613600, -14400),
+        span(1730613600, 1735689600, -18000),
+    }
+}
+
+fn main() -> timezone.Error!void {
+    let zone = new_york()
+    let meeting = try calendar.from_epoch_seconds(1730597400, 0)
+    let choices = try timezone.resolve(view(zone), meeting)
+    assert_equal(choices.earlier, 1730611800)
+    assert_equal(choices.later, 1730615400)
+}
+
+fn rejected(zone: []timezone.Span, wall: i64, expected: timezone.Error) -> timezone.Error!void {
+    let local = try calendar.from_epoch_seconds(wall, 0)
+    let result = timezone.resolve(zone, local) catch |why| {
+        assert(why == expected)
+        return
+    }
+    assert(false)
+}
+
+test "New York skips 02:00 through 02:59:59" {
+    let zone = new_york()
+    let before = try timezone.from_epoch_seconds(view(zone), 1710053999)
+    let after = try timezone.from_epoch_seconds(view(zone), 1710054000)
+    assert_equal(before.local.hour, 1)
+    assert_equal(before.local.second, 59)
+    assert_equal(after.local.hour, 3)
+    assert_equal(after.offset, -14400)
+    try rejected(view(zone), 1710036000, timezone.Error.Gap)
+    try rejected(view(zone), 1710039599, timezone.Error.Gap)
+    let unique = try timezone.resolve(view(zone), after.local)
+    assert_equal(unique.earlier, 1710054000)
+    assert_equal(unique.later, unique.earlier)
+}
+
+test "both occurrences of New York 01:00 and 01:59:59" {
+    let zone = new_york()
+    for instant in [2]i64 { 1730613600, 1730617199 } {
+        let reading = try timezone.from_epoch_seconds(view(zone), instant)
+        let choices = try timezone.resolve(view(zone), reading.local)
+        assert_equal(choices.earlier, instant - 3600)
+        assert_equal(choices.later, instant)
+        let first = try timezone.from_epoch_seconds(view(zone), choices.earlier)
+        assert(first.local == reading.local)
+        assert_equal(first.offset, -14400)
+        assert_equal(reading.offset, -18000)
+    }
+    let after = try timezone.from_epoch_seconds(view(zone), 1730617200)
+    let unique = try timezone.resolve(view(zone), after.local)
+    assert_equal(unique.earlier, unique.later)
+}
+
+test "Australia/Lord_Howe changes by half an hour" {
+    let zone = [3]timezone.Span {
+        span(1704067200, 1712415600, 39600),
+        span(1712415600, 1728142200, 37800),
+        span(1728142200, 1735689600, 39600),
+    }
+    let second = try timezone.from_epoch_seconds(view(zone), 1712415600)
+    assert_equal(second.local.hour, 1)
+    assert_equal(second.local.minute, 30)
+    let pair = try timezone.resolve(view(zone), second.local)
+    assert_equal(pair.later - pair.earlier, 1800)
+    try rejected(view(zone), 1728180000, timezone.Error.Gap)
+}
+
+fn outside(zone: []timezone.Span, instant: i64) {
+    let result = timezone.from_epoch_seconds(zone, instant) catch |why| {
+        assert(why == timezone.Error.OutsideTable)
+        return
+    }
+    assert(false)
+}
+
+test "finite coverage with a seconds offset before the epoch" {
+    let zone = [1]timezone.Span { span(-100, 0, 17) }
+    outside(view(zone), -9223372036854775808)
+    outside(view(zone), 9223372036854775807)
+    outside(view(zone), 0)
+    try rejected(view(zone), -84, timezone.Error.OutsideTable)
+    try rejected(view(zone), 17, timezone.Error.OutsideTable)
+    let start = try timezone.from_epoch_seconds(view(zone), -100)
+    assert_equal((try timezone.resolve(view(zone), start.local)).earlier, -100)
+}
+
+test "reject the entire malformed table even for a valid prefix" {
+    let first = span(-100, 0, 0)
+    let one = [1]timezone.Span { first }
+    try rejected(view(one)[0..0], -50, timezone.Error.InvalidTable)
+    for bad in [5]timezone.Span {
+        span(0, 0, 0), span(-1, 50, 0), span(1, 50, 0),
+        span(0, 9223372036854775807, 0), span(0, 50, -101),
+    } {
+        let zone = [2]timezone.Span { first, bad }
+        try rejected(view(zone), -50, timezone.Error.InvalidTable)
+    }
+    let triple = [3]timezone.Span { first, span(0, 100, -60), span(100, 200, -120) }
+    try rejected(view(triple), -10, timezone.Error.InvalidTable)
+    let invalid = [1]timezone.Span { span(0, 100, 86400) }
+    try rejected(view(invalid), 0, timezone.Error.InvalidOffset)
+}
+
+test "the interval limit is inclusive" {
+    mut heap = system_allocator()
+    mut spans = try buffer.reserve(timezone.Span, mut heap, 1025)
+    for i in 0..1025 {
+        let start = i as i64
+        try buffer.push(mut spans, span(start, start + 1, 0))
+    }
+    try timezone.validate(view(spans)[0..1024])
+    try rejected(view(spans), 0, timezone.Error.TooLarge)
+}

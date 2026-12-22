@@ -26,6 +26,8 @@ __attribute__((import_module("env"), import_name("file_close")))
 extern int uni_host_file_close(int);
 __attribute__((import_module("env"), import_name("file_sync")))
 extern int uni_host_file_sync(int);
+__attribute__((import_module("env"), import_name("file_modified_ns")))
+extern int uni_host_file_modified_ns(int, uni_u8 *, uni_u32);
 __attribute__((import_module("env"), import_name("file_size")))
 extern uni_i64 uni_host_file_size(int);
 __attribute__((import_module("env"), import_name("file_kind")))
@@ -48,6 +50,9 @@ static int uni_file_output(uni_i32 file, const uni_u8 *data, uni_u64 count) {
 }
 static int uni_file_close(uni_i32 file) { return uni_host_file_close(file); }
 static int uni_file_sync(uni_i32 file) { return uni_host_file_sync(file); }
+static int uni_file_modified(uni_i32 file, uni_u8 *out, uni_u64 capacity) {
+    return capacity<8 ? UNI_FILE_FAILED : uni_host_file_modified_ns(file,out,8);
+}
 static uni_i64 uni_file_size(uni_i32 file) { return uni_host_file_size(file); }
 static int uni_file_kind(uni_i32 file) { return uni_host_file_kind(file); }
 static int uni_file_truncate(uni_i32 file, uni_u64 size) { return uni_host_file_truncate(file,size); }
@@ -304,6 +309,15 @@ static int uni_file_sync(uni_i32 file) {
     do failed=uni_sys_sync(file); while (failed && errno==EINTR);
     return failed!=0;
 }
+#ifdef UNI_FILE_TIME_RUNTIME_H
+static int uni_file_modified(uni_i32 file, uni_u8 *out, uni_u64 capacity) {
+    if (capacity<8) return UNI_FILE_FAILED;
+    int64_t nanos;
+    int status=uni_file_modified_ns(file,&nanos);
+    if (!status) for (int i=0;i<8;i++) out[i]=(uni_u8)((uni_u64)nanos>>(8*i));
+    return status;
+}
+#endif
 /* The size in bytes of an open file, or -1. */
 static uni_i64 uni_file_size(uni_i32 file) {
 #ifdef _WIN32

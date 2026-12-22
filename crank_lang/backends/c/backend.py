@@ -436,6 +436,18 @@ class CBackend(NativeBoundsFacts):
     # A debug build maps its C to source lines for a debugger. Each C line ends in a mark
     # until the text is complete, so whatever reads or moves it in between sees no #line.
     debug_lines = False
+    def debug_binding(self, node, parameter=False):
+        """Keep C identifiers from lowering. Never forward a C expression to a debugger."""
+        place = self.env[node.value]
+        indirect = place.startswith("(*") and place.endswith(")")
+        name = place[2:-1] if indirect else place
+        # The result slot of a parallel spawn is uninitialized until a wait.
+        if not name.isidentifier() or node.attrs.get("task_parallel"):
+            name = None
+        ty = node.attrs["type" if parameter else "resolved"]
+        self.debug_bindings.append(dict(name=node.value, type=str(ty), line=node.token.line,
+                                        c_name=name, indirect=indirect, parameter=parameter))
+
     def mark_line(self, text):
         token = self.trap_site.token
         if not token.file or token.line < 1: return text
@@ -2469,6 +2481,16 @@ class CBackend(NativeBoundsFacts):
         if name == "host_random_fill":
             into=self.expr(args[0].children[0]); length=self.length(into,self.ty(args[0].children[0]))
             return self.temporary(ty, f"uni_random_fill({into}.data,{length})")
+        if name == "host_process_pipeline":
+            self.uses_files = self.uses_process = self._body_uses_process = True
+            params = []
+            for arg in args[:3]:
+                value = self.expr(arg)
+                params.extend((f"{value}.data", str(self.length(value, self.ty(arg)))))
+            target = args[3].children[0]
+            into = self.place(target)
+            params.extend((f"{into}.data", str(self.length(into, self.ty(target)))))
+            return self.temporary(ty, f"uni_process_pipeline({','.join(params)})")
         if name == "host_process_run":
             self.uses_files = self.uses_process = self._body_uses_process = True
             words=self.expr(args[0]); into=self.place(args[1].children[0])
@@ -2540,6 +2562,10 @@ class CBackend(NativeBoundsFacts):
             elif name in {"host_dir_open", "host_dir_open_file"}:
                 handle=self.expr(args[0]); path=self.expr(args[1])
                 call=f"uni_dir_open({handle},{path}.data,{self.length(path,self.ty(args[1]))},{int(name == 'host_dir_open')})"
+            elif name == "host_file_modified_ns":
+                self.uses_file_time = True
+                handle=self.expr(args[0]); into=self.expr(args[1].children[0])
+                call=f"uni_file_modified({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))})"
             elif name in {"host_file_read", "host_dir_list"}:
                 handle=self.expr(args[0]); into=self.expr(args[1].children[0])
                 call=f"{'uni_dir_list' if name == 'host_dir_list' else 'uni_file_read_some'}({handle},{into}.data,{self.length(into,self.ty(args[1].children[0]))})"
@@ -3600,6 +3626,12 @@ class CBackend(NativeBoundsFacts):
         start = scope.mark()
         try:
             self.emit_statement(n, file_group=file_group, previous=previous)
+            if self.debug_lines:
+                if n.kind == "bind":
+                    self.debug_binding(n)
+                elif n.kind == "destructure":
+                    for binding in n.attrs["bindings"]:
+                        self.debug_binding(binding)
             if n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
@@ -4060,6 +4092,7 @@ class CBackend(NativeBoundsFacts):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
         native_modules = {}
+        self.debug_functions = {}
         emission_environment = None
         if self._function_emission_reuse is not None:
             emission_environment = (
@@ -4159,7 +4192,14 @@ class CBackend(NativeBoundsFacts):
                                            f"incoming_{p.value};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
-                if self.debug_lines: self.trap_site = fn
+                if self.debug_lines:
+                    self.trap_site = fn
+                    self.debug_bindings = []
+                    self.debug_functions[self.function_symbols[fn.value]] = dict(
+                        name=self.names.text(fn.value), file=str(fn.token.file), line=fn.token.line,
+                        bindings=self.debug_bindings)
+                    for param in fn.attrs["params"]:
+                        self.debug_binding(param, parameter=True)
                 self.line(signature)
                 self.current_signature = signature
                 header = self.lines[-1]
@@ -4382,7 +4422,10 @@ void crank_run_guarded(void (*test)(void)) {
             if getattr(self, "changes_dirs", False): header = "#define UNI_DIR_CHANGES 1\n" + header
             if getattr(self, "reads_at", False):
                 header = "#define UNI_FILE_AT 1\n" + header
+            if getattr(self, "reads_at", False) or getattr(self, "uses_file_time", False):
                 header += "\n#ifdef _WIN32\n" + self.runtime_text("c_process_windows_prelude.h") + "\n#endif\n"
+            if getattr(self, "uses_file_time", False):
+                header += "\n#ifndef __wasm__\n" + self.runtime_text("c_file_time_runtime.h") + "\n#endif\n"
             header += "\n" + self.runtime_text("c_files_runtime.h")
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
@@ -4460,6 +4503,8 @@ void crank_run_guarded(void (*test)(void)) {
             for runtime in ("c_process_windows_args.h", "c_process_windows_spawn.h", "c_process_windows_runtime.h"):
                 header += self.runtime_text(runtime) + "\n"
             header += "#else\n" + self.runtime_text("c_process_runtime.h") + "\n#endif\n"
+            if any("uni_process_pipeline(" in body for body in bodies):
+                header += self.runtime_text("c_process_pipeline.h") + "\n"
         if any("uni_enlarge(" in body for body in bodies):
             header += ENLARGE_C.replace("ALLOCATE(", "uni_allocate_like(now.data, " if self.arena_enabled else "uni_allocate(")
         if uses_os_host(bodies):
@@ -5743,12 +5788,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
+    if emitter.debug_lines:
+        typed["c_debug"] = dict(functions=emitter.debug_functions)
     folder, collections = getattr(emitter, "input_roots", (None, ()))
     if folder is not None:
         # As the trap reports of a release library name a file: from the root file's folder, or COLLECTION:path.
         from crank_lang.backends.c.build_facts import name_files
         import functools
         name_files(typed, functools.cache(lambda file: release_source_name(file, folder, collections)))
+    if emitter.debug_lines:
+        # A record may have a field named "file". Its type is never a path.
+        from crank_lang.debug_inspect import describe_types
+        typed["c_debug"]["types"] = describe_types(emitter.program)
     (output/"module.ir.json").write_text(json.dumps(typed,indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""

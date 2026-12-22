@@ -195,7 +195,14 @@ static int uni_process_wait(pid_t child, int *status, int timeout_ms, uni_proces
    and reap). Extended forms end in a little-endian 64-bit prefix limit. */
 static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *handles, uni_u64 room) {
     if (room<8 || length==0 || length>(1u<<30) || words[length-1]!=0) return -1;
-    int group=room==24;
+    int group=room==24, explicit_env=room==28;
+    uni_u64 split=length;
+    if (explicit_env) {
+        split=0;
+        for (int i=19; i>=12; --i) split=(split<<8)|handles[i];
+        if (!split || split>length || words[split-1]) return -1;
+        if (*words && !strchr((const char *)words,'/')) return -1;
+    }
     if (group) {
 #if defined(__linux__) && defined(POSIX_SPAWN_SETSID)
         struct sigaction action;
@@ -208,21 +215,25 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     }
     if (words[0]==0) return -4;
     int timeout_ms=-1;
-    if (room==12 || room==20 || group) {
+    if (room==12 || room==20 || explicit_env || group) {
         if (handles[11]&128) return -1;
         timeout_ms=handles[8]|(handles[9]<<8)|(handles[10]<<16)|(handles[11]<<24);
     }
     size_t count=0;
     for (uni_u64 i=0; i<length; i++) count+=words[i]==0;
-    char **argv=malloc((count+1)*sizeof *argv);
+    char **argv=malloc((count+2)*sizeof *argv);
     if (!argv) return -1;
-    for (size_t k=0, at=0; k<count; k++) { argv[k]=(char *)words+at; at+=strlen(argv[k])+1; }
-    argv[count]=0;
+    size_t k=0, at=0;
+    while (at<split) { argv[k++]=(char *)words+at; at+=strlen((char *)words+at)+1; }
+    argv[k++]=NULL;
+    char **envp=argv+k;
+    while (at<length) { argv[k++]=(char *)words+at; at+=strlen((char *)words+at)+1; }
+    argv[k]=NULL;
     int out=uni_process_capture(), err=out<0 ? -1 : uni_process_capture(), cause=-1;
     uni_process_stream pair[2]={{-1,-1,out,0},{-1,-1,err,0}}, *streams=NULL;
     int prepared=out>=0 && err>=0;
 #ifdef __linux__
-    if (prepared && (room==16 || room==20 || group)) {
+    if (prepared && (room==16 || room==20 || explicit_env || group)) {
         uni_u64 limit=0;
         for (int i=1; i<=8; ++i) limit=(limit<<8)|handles[room-i];
         if (limit!=(uni_u64)-1) {
@@ -248,7 +259,10 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
             }
         } else
 #endif
-        if (!cause) cause=posix_spawnp(&child,argv[0],&actions,0,argv,environ);
+        if (!cause) {
+            cause=explicit_env ? posix_spawn(&child,argv[0],&actions,0,argv,envp)
+                               : posix_spawnp(&child,argv[0],&actions,0,argv,environ);
+        }
         posix_spawn_file_actions_destroy(&actions);
     }
     free(argv);

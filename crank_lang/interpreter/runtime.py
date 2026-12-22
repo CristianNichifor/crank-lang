@@ -1509,6 +1509,10 @@ class Interpreter:
         if name in {"host_process_read", "host_process_close"}:
             # The captured output of a child is an open file: read and closed as one (os_process.py).
             name = {"host_process_read": "host_file_read", "host_process_close": "host_file_close"}[name]
+        if name == "host_process_pipeline":
+            from crank_lang.interpreter import os_process
+            first, second, data = (bytes(self.expr(arg)) for arg in args[:3])
+            return os_process.pipeline(first, second, data, self.expr(args[3].children[0]))
         if name == "host_process_run":
             from crank_lang.interpreter import os_process
             return os_process.run(bytes(self.expr(args[0])), self.expr(args[1].children[0]))
@@ -1525,6 +1529,16 @@ class Interpreter:
         if name == "host_dir_rename":
             from crank_lang.interpreter import os_dirs
             return os_dirs.rename(self.expr(args[0]), bytes(self.expr(args[1])), bytes(self.expr(args[2])))
+        if name == "host_file_modified_ns":
+            from crank_lang.interpreter import os_dirs
+            handle = self.expr(args[0])
+            into = self.expr(args[1].children[0])
+            if len(into) < 8: return -1
+            status, nanos = os_dirs.modified_ns(handle)
+            if status == 0:
+                for index, byte in enumerate(nanos.to_bytes(8, "little", signed=True)):
+                    into[index] = byte
+            return status
         if name in {"host_file_size", "host_file_truncate"}:
             import os
             handle = self.expr(args[0])

@@ -6,12 +6,14 @@ import "core:format"
 import "core:fs"
 import "core:host" as core_host
 import "core:io"
+import "core:json"
+import "core:log"
 import "core:option"
 import "core:set"
 import "project:syntax"
 
 // Checks a JSON document against the schema below and prints each problem as
-// "line:column: message", in source order. The document is read from the file
+// "line:column: message" or a JSON Lines record, in source order. The document is read from the file
 // named on the command line or from standard input. The status is 0 when there
 // is nothing to report, 1 when there are problems and 2 when the input cannot
 // be read.
@@ -41,6 +43,7 @@ error Failure {
     include core_host.Error,
     include format.Error,
     Usage = "usage: config_check [FILE] or config_check --help",
+    Encoding = "cannot encode diagnostic",
     TooLarge = "input is larger than 4 MiB",
 }
 
@@ -398,10 +401,6 @@ fn put_key(out: mut format.Writer, data: []u8, start: usize, end: usize) -> form
 }
 
 fn describe(out: mut format.Writer, data: []u8, report: Report) -> format.Error!void {
-    try format.decimal_u64(mut out, report.line)
-    try format.text(mut out, ":")
-    try format.decimal_u64(mut out, report.column)
-    try format.text(mut out, ": ")
     match report.problem {
         Problem.WrongType { field } {
             try put_field(mut out, field)
@@ -446,20 +445,57 @@ fn describe(out: mut format.Writer, data: []u8, report: Report) -> format.Error!
         Problem.TooManyProblems { try format.text(mut out, "too many problems, giving up") }
         Problem.Broken { why } { try format.text(mut out, error_message(why)) }
     }
-    try format.byte(mut out, '\n')
 }
 
 fn row_of(row: mut []u8, data: []u8, report: Report) -> format.Error!usize {
     mut out = format.Writer { out: row, used: 0 }
+    try format.decimal_u64(mut out, report.line)
+    try format.text(mut out, ":")
+    try format.decimal_u64(mut out, report.column)
+    try format.text(mut out, ": ")
     try describe(mut out, data, report)
+    try format.byte(mut out, '\n')
     return out.used
 }
 
-fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(Report)) -> Failure!void {
+// Keep the two decimal fields in one shared buffer for log.write.
+fn location(out: mut format.Writer, name: str, coordinate: u64) -> format.Error!json.Member {
+    let start = out.used
+    try format.text(mut out, name)
+    let cut = out.used
+    try format.decimal_u64(mut out, coordinate)
+    return json.Member {
+        key: json.Span { start, end: cut },
+        value: json.Span { start: cut, end: out.used },
+    }
+}
+
+fn json_row(row: mut []u8, data: []u8, report: Report) -> Failure!usize {
+    mut message = [320]u8 { repeat 0 }
+    mut out = format.Writer { out: message[0..], used: 0 }
+    try describe(mut out, data, report)
+    let size = out.used
+    mut values = [50]u8 { repeat 0 }
+    mut coords = format.Writer { out: values[0..], used: 0 }
+    let line = try location(mut coords, "line", report.line)
+    let column = try location(mut coords, "column", report.column)
+    let members = [2]json.Member { line, column }
+    return log.write(log.Level.Error, message[0..size], values, members, mut row) catch fail Failure.Encoding
+}
+
+fn print_reports(output: ref core_host.Stream, data: []u8, reports: ref Buffer(Report), structured: bool) -> Failure!void {
     mut heap = system_allocator()
-    mut row = try buffer.fill(mut heap, ROW_BYTES, 0 as u8)
+    mut capacity = ROW_BYTES
+    // At most six bytes per message byte plus the envelope and two u64 fields.
+    if structured { capacity = 6 * ROW_BYTES + 128 }
+    mut row = try buffer.fill(mut heap, capacity, 0 as u8)
     for report in reports {
-        let used = try row_of(mut row, data, report)
+        mut used: usize = 0
+        if structured {
+            used = try json_row(mut row, data, report)
+        } else {
+            used = try row_of(mut row, data, report)
+        }
         try io.write_stream(output, row[0..used])
     }
 }
@@ -516,11 +552,11 @@ fn command(args: []u8) -> Failure!Command {
     return Command.File(start)
 }
 
-fn finish(host: mut core_host.Host, all: ByteBuilder) -> Failure!i32 {
+fn finish(host: mut core_host.Host, all: ByteBuilder, structured: bool) -> Failure!i32 {
     let bytes = byte_builder.into_bytes(move all)
     let data = view(bytes)
     let checked = try check(data)
-    try print_reports(host.stdout, data, checked)
+    try print_reports(host.stdout, data, checked, structured)
     if checked.len == 0 { return 0 }
     return 1
 }
@@ -528,20 +564,26 @@ fn finish(host: mut core_host.Host, all: ByteBuilder) -> Failure!i32 {
 fn run(host: mut core_host.Host) -> Failure!i32 {
     mut space = system_allocator()
     let arguments = try os.args(host, mut space)
-    match try command(arguments) {
+    let flag = "--json\x00"
+    let structured = arguments.len >= flag.len and arguments[0..flag.len] == view(flag)
+    mut offset: usize = 0
+    if structured { offset = flag.len }
+    match try command(arguments[offset..]) {
         Command.Help {
-            try io.write_stream(host.stdout, "usage: config_check [FILE] | -- FILE | -h | --help\n")
+            if structured { fail Failure.Usage }
+            try io.write_stream(host.stdout, "usage: config_check [--json] [FILE | -- FILE] | -h | --help\n")
             try io.write_stream(host.stdout, "Check JSON from FILE or stdin (no argument or -). Use -- before a literal filename.\n")
+            try io.write_stream(host.stdout, "Use --json for one JSON Lines record per problem.\n")
             try io.write_stream(host.stdout, "Exit 0 for valid input or help, 1 for invalid JSON or schema, 2 for usage or I/O errors.\n")
             return 0
         }
         Command.Stdin {
             let all = try read_all(mut host.stdin)
-            return finish(mut host, move all)
+            return finish(mut host, move all, structured)
         }
         Command.File(start) {
-            let all = try read_file(host.anywhere, arguments[start..arguments.len - 1])
-            return finish(mut host, move all)
+            let all = try read_file(host.anywhere, arguments[offset + start..arguments.len - 1])
+            return finish(mut host, move all, structured)
         }
     }
 }
@@ -613,4 +655,15 @@ test "the CLI distinguishes input, flags and escaped paths" {
         }
         assert(false)
     }
+}
+
+test "structured diagnostic preserves the location and needs a complete record" {
+    let source = "\n  ?"
+    let found = try check(view(source))
+    let expected = "{\"level\":\"error\",\"message\":\"unexpected character\",\"fields\":{\"line\":\"2\",\"column\":\"3\"}}\n"
+    mut row = [128]u8 { repeat 42 }
+    assert_equal(json_row(mut row[0..expected.len - 1], view(source), found[0]) catch 0, 0)
+    for byte in row { assert_equal(byte, 42) }
+    let used = try json_row(mut row[0..expected.len], view(source), found[0])
+    assert(row[0..used] == view(expected))
 }

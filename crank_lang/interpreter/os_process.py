@@ -71,7 +71,7 @@ def _store(fd, data):
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def _bounded(child, out, err, limit, timeout):
+def _bounded(child, out, err, limit, timeout, *, first=None, feed=None, data=b"", stderr=None):
     """Drain fairly until direct-child exit, then only its pending snapshot."""
     import array
     import fcntl
@@ -81,7 +81,7 @@ def _bounded(child, out, err, limit, timeout):
 
     deadline = None if timeout is None else time.monotonic() + timeout
     poll = select.poll()
-    streams = {child.stdout.fileno(): out, child.stderr.fileno(): err}
+    streams = {child.stdout.fileno(): out, (stderr if first else child.stderr.fileno()): err}
     remaining = dict.fromkeys(streams, limit + 1)
     for fd in streams:
         os.set_blocking(fd, False)
@@ -102,18 +102,41 @@ def _bounded(child, out, err, limit, timeout):
         remaining[fd] -= keep
         return len(data)
 
-    while child.poll() is None:
+    if feed:
+        import socket
+        data = memoryview(data)
+        feed.setblocking(False)
+        if data:
+            poll.register(feed, select.POLLOUT)
+        else:
+            feed.close()
+
+    while child.poll() is None or (first and first.poll() is None):
         delay = 16
         if deadline is not None:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise subprocess.TimeoutExpired(child.args, timeout)
             delay = min(delay, max(1, int(left * 1000)))
-        if not streams:
+        if not streams and not first:
             child.wait(timeout=None if deadline is None else left)
             break
         for fd, _ in poll.poll(delay):
-            drain(fd, 16384)
+            if fd in streams:
+                drain(fd, 16384)
+                continue
+            try:
+                sent = feed.send(data[:16384], socket.MSG_NOSIGNAL)
+                if not sent:
+                    raise OSError("short pipeline write")
+                data = data[sent:]
+            except BlockingIOError:
+                continue
+            except (BrokenPipeError, ConnectionResetError):
+                data = data[:0]
+            if not data:
+                poll.unregister(fd)
+                feed.close()
 
     # Descendants may keep either pipe open and continue writing indefinitely.
     pending = {}
@@ -138,6 +161,21 @@ def run(words, handles):
     if len(handles) < 8 or not words or words[-1] != 0: return FAILED
     # Timed calls put the budget after the descriptors. The extended forms
     # also carry an eight-byte prefix limit at the end.
+    environment = None
+    if len(handles) == 28:
+        split = int.from_bytes(bytes(handles[i] for i in range(12, 20)), "little")
+        if not 0 < split <= len(words) or words[split - 1]: return FAILED
+        words, entries = words[:split], words[split:]
+        if _WINDOWS and len(entries) > 3 * 32767: return FAILED
+        environment = {}
+        for entry in entries.split(b"\0")[:-1]:
+            key, sep, value = entry.partition(b"=")
+            if not key or not sep: return FAILED
+            if _WINDOWS:
+                try: key, value = key.decode("utf-8"), value.decode("utf-8")
+                except UnicodeDecodeError: return FAILED
+            if key in environment: return FAILED
+            environment[key] = value
     group = len(handles) == 24
     if group:
         import signal
@@ -146,13 +184,15 @@ def run(words, handles):
         if bytes(handles[i] for i in range(12, 16)) != b"\x01\0\0\0":
             return FAILED
     timeout = None
-    if len(handles) in (12, 20, 24):
+    if len(handles) in (12, 20, 24, 28):
         budget = int.from_bytes(bytes(handles[i] for i in range(8, 12)), "little", signed=True)
         if budget < 0: return FAILED
         timeout = budget / 1000
     if _WINDOWS and len(words) > 3 * 32767: return FAILED
     argv = words[:-1].split(b"\0")
     if not argv[0]: return NOT_FOUND
+    if environment is not None and b"/" not in argv[0] and not (_WINDOWS and b"\\" in argv[0]):
+        return FAILED
     captured, reserved = [], []
     try:
         # Match the native capture directory even when tempfile has cached
@@ -165,7 +205,8 @@ def run(words, handles):
             # UTF-16 code units. Match the native check before PATH lookup.
             if len(subprocess.list2cmdline(argv).encode("utf-16-le")) >= 2 * 32767:
                 return FAILED
-            try: executable = _windows_executable(argv[0], os.environ.get("PATH", ""))
+            path = os.environ.get("PATH", "") if environment is None else ""
+            try: executable = _windows_executable(argv[0], path)
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
             # A capture may take fd 0 when the parent closed stdin. The
@@ -174,18 +215,18 @@ def run(words, handles):
             except OSError: stdin = subprocess.DEVNULL
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             limit = (1 << 64) - 1
-            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20, 24):
+            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20, 24, 28):
                 limit = int.from_bytes(bytes(handles[i] for i in range(len(handles) - 8, len(handles))), "little")
             bounded = limit < (1 << 64) - 1
             if (bounded or group) and 0 in (out.fileno(), err.fileno()):
                 stdin = subprocess.DEVNULL
             try:
                 if bounded or group:
-                    done = subprocess.Popen(argv, stdin=stdin, start_new_session=group,
+                    done = subprocess.Popen(argv, env=environment, stdin=stdin, start_new_session=group,
                                             stdout=subprocess.PIPE if bounded else out,
                                             stderr=subprocess.PIPE if bounded else err, bufsize=0)
                 else:
-                    done = subprocess.run(argv, executable=executable, stdin=stdin, stdout=out, stderr=err,
+                    done = subprocess.run(argv, env=environment, executable=executable, stdin=stdin, stdout=out, stderr=err,
                                           close_fds=True, shell=False, check=False, timeout=timeout)
             except subprocess.TimeoutExpired: return TIMED_OUT
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
@@ -248,4 +289,80 @@ def run(words, handles):
     finally:
         for handle in reserved + captured:
             try: os.close(handle)
+            except OSError: pass
+
+
+def pipeline(first, second, data, handles):
+    """Connect two children and pump input alongside both capture streams."""
+    from contextlib import ExitStack
+    import socket
+
+    if sys.platform != "linux" or _WINDOWS or len(handles) != 20:
+        return FAILED
+    config = bytes(handles[i] for i in range(8, 20))
+    budget = int.from_bytes(config[:4], "little", signed=True)
+    limit = int.from_bytes(config[4:], "little")
+    if budget < 0 or limit == (1 << 64) - 1:
+        return FAILED
+    if not first.endswith(b"\0") or not second.endswith(b"\0"):
+        return FAILED
+    if not first[0] or not second[0]:
+        return NOT_FOUND
+
+    def stop(child):
+        try:
+            if child.poll() is None:
+                child.kill()
+        finally:
+            child.wait()
+
+    saved = []
+    try:
+        folder = os.environ.get("TMPDIR") or "/tmp"
+        with ExitStack() as stack:
+            out, err = (stack.enter_context(tempfile.TemporaryFile(dir=folder)) for _ in range(2))
+            source, feed = socket.socketpair()
+            stack.enter_context(source)
+            stack.enter_context(feed)
+            reader, writer = os.pipe()
+            stack.callback(os.close, reader)
+            with os.fdopen(writer, "wb", buffering=0) as errors:
+                try:
+                    left = subprocess.Popen(first[:-1].split(b"\0"), stdin=source,
+                                            stdout=subprocess.PIPE, stderr=errors, bufsize=0)
+                    stack.callback(stop, left)
+                    stack.enter_context(left.stdout)
+                    source.close()
+                    right = subprocess.Popen(second[:-1].split(b"\0"), stdin=left.stdout,
+                                             stdout=subprocess.PIPE, stderr=errors, bufsize=0)
+                    stack.callback(stop, right)
+                    stack.enter_context(right.stdout)
+                    left.stdout.close()
+                except (FileNotFoundError, NotADirectoryError):
+                    return NOT_FOUND
+                except PermissionError:
+                    return PERMISSION_DENIED
+            try:
+                _bounded(right, out, err, limit, budget / 1000, first=left,
+                         feed=feed, data=data, stderr=reader)
+            except subprocess.TimeoutExpired:
+                return TIMED_OUT
+            import fcntl
+            for stream in (out, err):
+                stream.seek(0)
+                saved.append(fcntl.fcntl(stream.fileno(), fcntl.F_DUPFD_CLOEXEC, 3))
+
+        def status(child):
+            return 128 - child.returncode if child.returncode < 0 else child.returncode
+
+        for at, value in enumerate((*saved, status(left))):
+            for i, byte in enumerate(value.to_bytes(4, "little")):
+                handles[4 * at + i] = byte
+        saved.clear()
+        return status(right)
+    except (OSError, ValueError):
+        return FAILED
+    finally:
+        for fd in saved:
+            try: os.close(fd)
             except OSError: pass

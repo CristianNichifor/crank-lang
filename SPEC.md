@@ -1880,6 +1880,12 @@ Windows. On Windows, `core:process` accepts UTF-8 words and starts a
 `.exe` using Microsoft CRT argument quoting. A Wasm build of a program
 that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
+[Environment grants](docs/reference/environment.md) hold only explicitly added
+entries. `environment.copy_from` requires `env` and a host. Reading an existing
+grant needs neither. `process.run_env_timeout` requires `process` and launches
+an explicit path with just the supplied entries, even if the grant is empty.
+Its timeout and capture rules follow `process.run_timeout`.
+
 [Process waits](docs/reference/process.md) can use
 `process.run_timeout(access, program, mut output, mut errors, limit, timeout_ms)`.
 A negative `i32` budget fails before launch. The wait budget starts after
@@ -1899,7 +1905,7 @@ group signal. Embedders must leave the default `SIGCHLD` disposition in place
 and reserve reaping this child to the runtime. Native execution requires
 `POSIX_SPAWN_SETSID`. Unsupported hosts return `Failed` before launch.
 
-For `process.run_limited` and both timed operations, `limit` bounds the
+For `process.run_limited` and the timed operations, `limit` bounds the
 bytes appended from each stream separately. On Linux, with a limit below
 the maximum `usize`, the interpreter and hosted native runtime drain both
 streams through nonseekable pipes. Each temporary file holds at most
@@ -1908,6 +1914,16 @@ host samples the bytes pending on each pipe and finishes capture without
 waiting for descendants to close their ends. Later writes may fail with a
 broken pipe. Other hosts, `process.run` and the maximum limit use seekable
 temporary files with no bound on the size of the full output.
+
+On Linux, [two-stage pipelines](docs/reference/process-pipelines.md) use
+`process.pipeline_timeout(access, first, second, input, mut output, mut errors, limit, timeout_ms)`.
+The first stage receives the input slice and pipes stdout to the second.
+Early input closure discards unsent bytes. The host limits second-stage
+stdout and combined stderr separately and returns both exit statuses and
+truncation flags. The maximum `usize` limit is invalid. One wait budget
+begins after both launches. Failure to launch the second stage or expiry
+stops and reaps remaining direct children without appending either capture.
+Other hosted systems return `Failed` before launch.
 
 `core:net` supports explicitly granted connections on the interpreter,
 hosted native builds and both hosted Wasm backends with the
@@ -2118,6 +2134,14 @@ right, and `core:fs` streams through it:
   neither read nor write right, allocates no guest storage, keeps the token and its rights,
   and preserves the file's contents and position. It has the `files` host effect and is
   unavailable in freestanding code.
+- `modified_ns(ref FileAccess) -> fs.Error!i64` returns the held regular file's
+  last modification time in signed Unix nanoseconds. It has the same rights,
+  effects, cursor and error rules as `kind`. A nonregular file or time outside
+  the representable range yields `Unavailable`. WASI preview 1 accepts only
+  nonnegative times and can clamp dates before the epoch.
+- `metadata(ref FileAccess) -> fs.Error!fs.Metadata` queries `modified_ns`
+  then `size`, propagating the first failure. The record contains `size: u64`
+  and `modified_ns: i64`. Concurrent writes can occur between queries.
 - `resize(mut FileAccess, length: u64) -> fs.Error!void` cuts the file to `length` bytes, or
   grows it with zero bytes to that length, as POSIX `ftruncate` does. It fails with
   `NoWriteRight` without the write right, then `ResizeFailed`. It does not move the place
@@ -2137,7 +2161,7 @@ calls `discard` in a `catch` handler before it returns.
 Natively a handle is a POSIX file descriptor (`O_CLOEXEC`; calls are retried on
 `EINTR`); on Wasm it is a handle of the host (HOST-ABI.md); the interpreter makes
 the native calls. The `host_path_open`, `host_file_read`, `host_file_write`,
-`host_file_sync`, `host_file_size`, `host_file_kind`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
+`host_file_sync`, `host_file_modified_ns`, `host_file_size`, `host_file_kind`, `host_file_truncate`, `host_file_close` and `allocator_read_file` intrinsics and
 `core.host.file_from_handle` and `file_handle` are reserved to `core.*`
 modules (E204); `read_host_file` and `write_host_file` are removed (E204).
 Fixtures: `tests/fixtures/host-file-stream.crk`,
@@ -2258,6 +2282,15 @@ away while it is open stays open and takes the program along.
 - `close(DirectoryAccess) -> fs.Error!void` consumes the token; `discard(DirectoryAccess)` does too and
   ignores the host's status. An unclosed one is E331, as for a `FileAccess`. Borrowed from
   `host`, `Host.files` is closed by no one.
+
+[Cooperative writer locks](docs/reference/file-lock.md). `core:file_lock`
+uses a dedicated marker beneath a writable directory. Both `acquire` and
+`release` take `(ref DirectoryAccess, ref path.Path)` and return `fs.Error!void`.
+Acquisition creates the marker exclusively and closes the handle without
+waiting for another writer. An occupied name gives `AlreadyExists`.
+Only the successful writer should release the marker, once, by deleting it.
+`discard` takes the same arguments and ignores release errors for use with
+`defer`. No ownership check or automatic crash recovery occurs.
 
 The path is opened one name at a time, each relative to the directory before
 it, and no symbolic link is followed, not even one that stays inside: it fails
@@ -3058,7 +3091,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`, `run_limited`, `run_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
+| `process` | `process.run`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |

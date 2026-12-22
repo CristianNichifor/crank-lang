@@ -23,7 +23,7 @@ alone print usage without opening a file or reading stdin.
 | Status | Meaning | Output |
 | --- | --- | --- |
 | 0 | Valid document or help requested | Silent on success, help to stdout |
-| 1 | JSON syntax or schema problems | One `line:column: message` per problem on stdout, in source order |
+| 1 | JSON syntax or schema problems | One `line:column: message` or JSON record per problem on stdout, in source order |
 | 2 | Usage, read, resource or write failure | Diagnostic on stderr when available |
 
 The [project manifest](crank.toml) allows arguments, input, output and file
@@ -40,6 +40,34 @@ Example diagnostics follow.
 4:14: workers must be an integer
 5:15: unexpected character
 ```
+
+## Structured diagnostics
+
+Pass `--json` first to emit [JSON Lines](../../docs/reference/log.md) on
+stdout. It accepts the same input forms, including `--json -- --json` for
+a file named `--json`. Help must stand alone. Usage and I/O errors still
+go to stderr as text. A valid document produces no records.
+
+```sh
+printf '\n  ?' | outputs/config-check/program --json -
+```
+
+This command exits with status 1 and prints one line.
+
+```json
+{"level":"error","message":"unexpected character","fields":{"line":"2","column":"3"}}
+```
+
+The two locations are one-based decimal strings. The checker reuses
+a 2048-byte output buffer, enough for a 320-byte message even if each
+byte needs a six-byte escape, plus both coordinates and framing. It emits
+at most 101 records, including the final limit diagnostic. Encoding
+finishes before each write. If a write fails, a consumer may have a
+partial record and should check for status 2.
+
+This mode needs argument access and the same permissions as text mode.
+The native executable and interpreter accept the flag. The benchmark
+Wasm runner supplies stdin only. The encoder tests run on all four engines.
 
 ## Schema
 

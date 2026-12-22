@@ -27,6 +27,22 @@ class WindowsComponents(unittest.TestCase):
                     collision = mode == win.CREATE and status != 0xc0000022
                     self.assertEqual(error.exception.status, fs.EXISTS if collision else fs.DENIED)
 
+    def test_rename_buffer_includes_struct_padding(self):
+        # FILE_RENAME_INFORMATION with its trailing WCHAR[1] on Win64 and Win32.
+        header = 24 if win.c.sizeof(win.HANDLE) == 8 else 16
+        for name in ('b', 'b' * 1023):
+            with self.subTest(length=len(name)), patch.object(win, '_root', side_effect=[10, 11]), \
+                    patch.object(win, '_child', return_value=12), \
+                    patch.object(win, '_close', create=True), \
+                    patch.object(win, '_rename', create=True, return_value=0) as rename:
+                self.assertEqual(win.rename(-1, b'a', name.encode()), 0)
+                handle, _, buffer, size, kind = rename.call_args.args
+                info = win.c.cast(buffer, win.c.POINTER(win.RenameInfo)).contents
+                self.assertEqual((handle, info.root, kind), (12, 11, 10))
+                self.assertEqual((info.name, info.length), (name, 2 * len(name)))
+                self.assertGreaterEqual(size, header + info.length)
+                self.assertLessEqual(size, win.c.sizeof(info))
+
     def test_listing_preserves_the_native_cause(self):
         for status in (fs.DENIED, fs.INVALID_PATH):
             with self.subTest(status=status), patch.object(win, '_reopen', side_effect=win.Refusal(status)):

@@ -1,0 +1,27 @@
+import "core:fs"
+import "core:host"
+
+fn main(system: host.Host) -> fs.Error!void {
+    mut file = try fs.open_path(system.anywhere, "held")
+    defer fs.discard(move file)
+    mut byte = [1]u8 { 0 }
+    try fs.read_exact(mut file, mut byte)
+    let before = live_allocations()
+    let info = fs.metadata(ref file) catch |why| {
+        print(error_name(why))
+        return
+    }
+    assert_equal(live_allocations(), before)
+    try fs.read_exact(mut file, mut byte)
+    assert_equal(byte[0], 'b')
+    print(info.size, info.modified_ns)
+}
+
+test "metadata of the fixture keeps the file open" (system: host.Host) {
+    let file = try fs.open_path(system.anywhere, "tests/fixtures/fs-modified.crk")
+    defer fs.discard(move file)
+    let info = try fs.metadata(ref file)
+    assert(info.size > 0)
+    assert_equal(info.size, try fs.size(ref file))
+    assert_equal(info.modified_ns, try fs.modified_ns(ref file))
+}
