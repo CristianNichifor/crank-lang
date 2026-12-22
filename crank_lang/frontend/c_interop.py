@@ -1066,6 +1066,8 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
     if operation == "offset":
         # Unchecked element arithmetic: in bounds or one past is the author's contract (U4).
         checker.check_as(Ty("i64"), args[1])
+        from crank_lang.frontend.unsafe_advice import offset
+        offset(checker, *args)
         n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
         n.attrs = {"type": pointer, "c_offset": True}
         return pointer

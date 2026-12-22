@@ -216,6 +216,13 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
 def render_warnings(checker, source, name):
     return list(dict.fromkeys(d.render(source, name) for d in getattr(checker, "warnings", ())))
 
+def unsafe_policy(args, checker, diagnostics):
+    if getattr(args, "strict_unsafe", False):
+        from crank_lang.frontend.unsafe_advice import enforce
+        return enforce(checker, diagnostics)
+    return diagnostics
+
+
 def report_warnings(checker, source, name):
     for line in render_warnings(checker, source, name): print(line, file=sys.stderr)
 
@@ -332,7 +339,7 @@ def check_other_targets(args, source, checker, result, doc_sources):
     for target in TARGETS:
         if target == checker.target_files[0]: continue
         ast, other, diagnostics, sources = compile_path(args.file, target=target)
-        diagnostics = check_target_imports(other, diagnostics, target)
+        diagnostics = unsafe_policy(args, other, check_target_imports(other, diagnostics, target))
         found = evaluate(source, "check", args.file, args.steps, (ast, other, diagnostics))
         if not found["ok"]:
             found["output"].append(f"The program fails for target {target}.")
@@ -491,10 +498,13 @@ def run_command(folders):
     p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
     # An explicit prog skips formatting the parent usage (it has no positionals).
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
+    strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
         s.add_argument("file", help="A source file; with run, -- and the arguments of the program may follow the options")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
+        if command in {"check", "run", "test"}:
+            s.add_argument("--strict-unsafe", action="store_true", help=strict_help)
         s.add_argument("--steps", type=int, default=200_000,
                        help="Interpreter steps per test (default 200000), independent of compiled timeouts"
                        if command == "test" else None)
@@ -609,6 +619,7 @@ def run_command(folders):
     s.add_argument("--foreign-bitcode", action="append", default=[], metavar="PATH",
                    help="Link a trusted LLVM bitcode .bc built by the same Clang (repeatable; needs --native-lto)")
     s.add_argument("--release", action="store_true", help="Optimize: Clang -O3 native, -O2 Wasm, instead of -O0")
+    s.add_argument("--strict-unsafe", action="store_true", help=strict_help)
     s.add_argument("--verify-ir", action="store_true",
                    help="check compiler invariants at concrete transformation boundaries")
     s.add_argument("--build-facts", action="store_true",
@@ -869,6 +880,8 @@ def run_command(folders):
             return doc_view(args, platform=platform)
         if args.command == "test" and args.check_items and not args.docs:
             p.error("--check-items requires --docs")
+        if args.command == "test" and args.docs and args.strict_unsafe:
+            raise ValueError("--strict-unsafe checks source files only, not --docs")
         if args.command == "test" and args.docs:
             from crank_lang.tooling.doc_tests import run as run_doc_tests
             return run_doc_tests([args.file], evaluate, compile_path, print, args.steps, as_json=args.json,
@@ -999,6 +1012,7 @@ def run_command(folders):
             from crank_lang.frontend.target_files import require_target
             target = None if args.target == "both" else args.target
             checker, diagnostics, source_inputs = _compile_path_owned(args.file, library_name=args.library_name, target=target, platform=platform)
+            diagnostics = unsafe_policy(args, checker, diagnostics)
             checker.include_tests = False
             if not quiet: report_warnings(checker, source, args.file)
             if diagnostics:
@@ -1124,7 +1138,7 @@ def run_command(folders):
             for path in artifacts: print(path)
             return 0
         cached = None
-        if args.command == "check" and args.cache != "off" and not args.json and not args.explain_generics and getattr(args, "target", None) is None:
+        if args.command == "check" and not args.strict_unsafe and args.cache != "off" and not args.json and not args.explain_generics and getattr(args, "target", None) is None:
             cached = check_from_cache(args, source)
             if cached is not None and args.cache == "on": return display(cached)
         selected=getattr(args,"backend","interpreter")
@@ -1137,6 +1151,7 @@ def run_command(folders):
         target = {"interpreter": getattr(args, "target", None), "native": "native", "all": "native"}.get(selected, "wasm")
         ast, checker, diagnostics, sources = compile_path(args.file, target=target, platform=platform)
         if args.command == "check": diagnostics = check_target_imports(checker, diagnostics, target)
+        diagnostics = unsafe_policy(args, checker, diagnostics)
         checker.testing = args.command == "test"  # crank test does not limit the project itself
         # Checked for native alone, a program may use C, which the interpreter refuses (E212).
         checker.native_only = target == "native" or checker.target_files is not None and checker.target_files[0] == "native"
@@ -1158,6 +1173,7 @@ def run_command(folders):
             wasm_checker, wasm_folder = checker, folder
             if selected == "all" and checker.target_files:
                 _, wasm_checker, wasm_diagnostics, _ = compile_path(args.file, target="wasm")
+                wasm_diagnostics = unsafe_policy(args, wasm_checker, wasm_diagnostics)
                 if wasm_diagnostics:
                     for d in wasm_diagnostics: print(d.render(source, args.file), file=sys.stderr)
                     return 1
