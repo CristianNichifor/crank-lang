@@ -69,6 +69,30 @@ class RegistryTests(unittest.TestCase):
         self.cli(self.app, "lock", fail=True)
         self.add("^1.0.0", "--update", fail=True)
 
+    def test_origin_and_version_conflicts_leave_project_unchanged(self):
+        self.publish()
+        self.add()
+        extra = self.app.parent / "extra"
+        extra.mkdir()
+        (extra / "other.crk").write_bytes(self.source.read_bytes())
+        self.cli(self.app, "add", "other", "--path", extra)
+
+        def state():
+            return {p.relative_to(self.app): p.read_bytes() for p in self.app.rglob("*") if p.is_file()}
+
+        before = state()
+        self.source.write_bytes(self.source.read_bytes() + b"// incompatible release\n")
+        self.publish("2.0.0")
+        self.assertIn("--update", self.add("^2.0.0", fail=True))
+        self.assertEqual(state(), before)
+        self.add(">=2.0.0,<2.0.0", "--update", fail=True)
+        self.assertEqual(state(), before)
+        self.cli(self.app, "add", "math", "--git", self.lib, "--rev", "1" * 40, "--update", fail=True)
+        self.assertEqual(state(), before)
+        self.cli(self.app, "add", "math", "--path", self.cached.parent, "--update", fail=True)
+        self.assertEqual(state(), before)
+        self.cli(self.app, "lock", "--check")
+
     def test_duplicate_and_modified_release(self):
         self.publish()
         self.source.write_bytes(b"// another release\n")
