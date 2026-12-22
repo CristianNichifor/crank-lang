@@ -20,15 +20,29 @@ def _add(a, b, scale=1):
     return {s: n for s, n in terms.items() if n}
 
 
+# Index expressions can select the same element even when their bindings
+# differ. Keep their position for comparing projections, never their value.
+_INDEX = object()
+
+
 def _place(node):
-    """Match only identical paths. Distinct descriptors may still alias."""
     path = []
-    while node.kind == "member":
-        path.append(node.value)
+    while node.kind in ("member", "index"):
+        path.append(_INDEX if node.kind == "index" else node.value)
         node = node.children[0]
     if node.kind == "name" and "binding" in node.attrs:
         return node.attrs["binding"], tuple(reversed(path))
     return None
+
+
+def _overlap(left, right):
+    """Only field divergence before the first index separates two loans."""
+    for a, b in zip(left, right):
+        if a is _INDEX or b is _INDEX:
+            return True
+        if a != b:
+            return False
+    return True
 
 
 def _form(node, stable, base, depth=0):
@@ -42,6 +56,11 @@ def _form(node, stable, base, depth=0):
         return {stable[key]: 1} if key in stable else None
     if (node.kind == "member" and node.value == "len" and base is not None
             and _place(node.children[0]) == base):
+        if _INDEX in base[1]:
+            # Different elements may store different lengths. Only a fixed
+            # array has the same length for every choice of index.
+            ty = node.children[0].attrs["resolved"]
+            return {None: ty.size} if ty.name == "array" and type(ty.size) is int else None
         return {"len": 1}
     if node.kind == "prefix" and node.value == "-":
         return _add({}, _form(node.children[0], stable, base, depth + 1), -1)
@@ -125,7 +144,7 @@ def _check_arguments(ir, stage, name, call):
     seen = []
     for arg, param in zip(args, target.attrs["params"]):
         mutable = param.attrs.get("mutable")
-        if not (mutable or param.attrs.get("readonly")):
+        if not (mutable or param.attrs.get("readonly") or arg.kind == "slice"):
             continue
         place = arg.children[0] if arg.kind == "deref" else arg
         if place.kind == "prefix" and place.value in ("ref", "mut"):
@@ -138,7 +157,7 @@ def _check_arguments(ir, stage, name, call):
         for other, prior, exclusive, sliced in seen:
             if other != root or not (exclusive or mutable) or (part and sliced):
                 continue  # Two slices need the endpoint analysis below.
-            if all(a == b for a, b in zip(fields, prior)):
+            if _overlap(fields, prior):
                 failure(stage, name, arg, "exclusive call argument overlaps another loan")
         seen.append((root, fields, mutable, part))
 
@@ -192,8 +211,12 @@ def verify_places(ir, stage):
                 for (a, writes_a), (b, writes_b) in combinations(loans, 2):
                     if not (writes_a or writes_b):
                         continue
-                    base = _place(a.children[0])
-                    if base is None or _place(b.children[0]) != base:
+                    base, other = _place(a.children[0]), _place(b.children[0])
+                    if base is None or other is None or base[0] != other[0]:
+                        continue
+                    if base != other:
+                        if _overlap(base[1], other[1]):
+                            failure(stage, name, b, "cannot separate indexed subslice projections")
                         continue
                     if edges is None:
                         edges = [edge for guard, truth in guards for edge in _guards(guard, truth, stable)]
