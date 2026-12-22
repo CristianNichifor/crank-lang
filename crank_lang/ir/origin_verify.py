@@ -143,76 +143,6 @@ def _descriptor_flow(body, mutable, visit, after=None):
     walk(body, {identity: frozenset({identity}) for identity in mutable})
 
 
-def returned_slices(ir, call):
-    """Yield every recoverable caller argument with its own sequence of crops.
-
-    Track reaching definitions at the use, including early exits. Do not
-    collapse alternatives by parameter: two arms can return different parts
-    of the same input. A foreign result supplies no independent evidence.
-    """
-    yield from _returned_slices(ir, call, frozenset(), iter(range(1024)))
-
-
-def _returned_slices(ir, call, active, budget):
-    if call.attrs.get("indirect") or len(active) >= 32:
-        return
-    callee, args = ir.call_parts(call)
-    if callee in active:
-        return
-    if callee == "view" and len(args) == 1:
-        yield args[0], ()
-        return
-    fn = ir.functions.get(callee)
-    if fn is None or not fn.children or len(fn.children) > 128:
-        return
-    arguments = {p.attrs["binding"]: arg for p, arg in zip(fn.attrs["params"], args)
-                 if p.attrs["type"].name == "slice" and "binding" in p.attrs}
-    if not arguments:
-        return
-
-    immutable, returns = {}, []
-    definitions = None
-
-    def collect(node, state):
-        nonlocal definitions
-        if node.kind == "return" and node.children:
-            returns.append(node.children[0])
-        elif (node.kind == "bind" and node.children and "binding" in node.attrs
-              and not node.attrs.get("mutable") and not node.attrs.get("alias_mutable")
-              and node.attrs["resolved"].name == "slice"):
-            immutable[node.attrs["binding"]] = node.children[0]
-        elif node.kind == "assign" and definitions is None:
-            definitions = DescriptorDefinitions(fn)
-
-    _descriptor_flow(fn.children, (), collect)
-    pending = [(value, (), frozenset()) for value in returns]
-    # Distinct reaches through a loop may revisit a descriptor at a different
-    # offset. Do not assume one iteration describes all later iterations.
-    while pending and next(budget, None) is not None:
-        source, crops, seen = pending.pop()
-        if id(source) in seen or len(seen) >= 128:
-            continue
-        seen = seen | {id(source)}
-        if source.kind == "slice":
-            pending.append((source.children[0], (source,) + crops, seen))
-        elif source.kind == "call":
-            # Resolve the nested return in its own scope, then resume at
-            # its actual argument in this scope. Keep projections in order.
-            for argument, inner in _returned_slices(ir, source, active | {callee}, budget):
-                if len(inner) + len(crops) <= 128:
-                    pending.append((argument, inner + crops, seen))
-        elif source.kind == "name":
-            key = source.attrs.get("binding")
-            values = definitions.reaching(source) if definitions is not None else ()
-            if not values:
-                values = (immutable.get(key),)
-            for value in values:
-                if value is not None:
-                    pending.append((value, crops, seen))
-                elif key in arguments:
-                    yield arguments[key], crops
-
-
 class DescriptorDefinitions:
     """Reachable RHS expressions, snapshot before each assignment.
 
@@ -222,6 +152,7 @@ class DescriptorDefinitions:
     def __init__(self, fn, ir=None):
         self.before, self.values, self.fixed = {}, {}, {}
         self.ir, self.aliases = ir, {}
+        self.iterators = {}
         # A legal field path cannot revisit an inline record type. Also
         # bound malformed cycles that keep prepending the same member.
         self.max_fields = len(ir.records) if ir is not None else 0
@@ -244,6 +175,11 @@ class DescriptorDefinitions:
             return root, prefix + tuple(reversed(fields))
 
         for n in nodes(fn.children):
+            if n.kind == "for" and "binding" in n.attrs:
+                # An element write updates a value in the borrowed container.
+                # It cannot redirect the iteration binding to a new address.
+                borrowed = n.attrs.get("mutable") or n.attrs.get("borrow_alias")
+                self.iterators[n.attrs["binding"]] = n.children[0] if borrowed else None
             if n.kind == "bind" and n.children and "binding" in n.attrs:
                 key = n.attrs["binding"]
                 if n.attrs.get("alias_mutable") and not n.attrs.get("mutable") and tracked(n.attrs["resolved"]):
@@ -300,68 +236,14 @@ class DescriptorDefinitions:
     def reaching(self, name):
         return tuple(source for source, _ in self._sources(name, ()))
 
-    def projected(self, name, fields, *, receiver=False):
-        """Follow copies to the selected descriptor. Only roots may ignore slice offsets."""
-        budget = iter(range(1024)) if receiver else None
-        yield from self._projected([name], fields, frozenset(), budget)
-
-    def _returned(self, call, path, active, budget):
-        # Trace the selected field only. A sibling may have an unrelated
-        # lender. Never use the return_origins summary as its own evidence.
-        if self.ir is None or call.attrs.get("indirect") or len(active) >= 32:
-            return
-        callee, args = self.ir.call_parts(call)
-        fn = self.ir.functions.get(callee)
-        if callee in active or fn is None or not fn.children:
-            return
-        params = {p.attrs["binding"]: a for p, a in zip(fn.attrs["params"], args) if "binding" in p.attrs}
-        returns = []
-
-        def collect(node, state):
-            if node.kind == "return" and node.children:
-                returns.append(node.children[0])
-
-        _descriptor_flow(fn.children, (), collect)
-        definitions = DescriptorDefinitions(fn, self.ir)
-        for source, suffix in definitions._projected(returns, path, active | {callee}, budget):
-            actual = params.get(source.attrs.get("binding"))
-            if actual is not None:
-                yield actual, suffix
-
-    def _projected(self, values, fields, active, budget):
-        pending, seen = [(value, fields) for value in values], set()
-        while pending:
-            value, path = pending.pop()
-            key = id(value), path
-            if key in seen or len(path) > self.max_fields:
-                continue
-            seen.add(key)
-            if active and next(budget, None) is None:
-                return
-            if not path and not active:
-                yield value, ()
-            elif budget is not None and value.kind == "call":
-                pending.extend(self._returned(value, path, active, budget))
-            elif active and value.kind == "slice":
-                pending.append((value.children[0], path))
-            elif value.kind == "record" and path:
-                init = value.attrs["fields"].get(path[0])
-                if init is not None:
-                    pending.append((init, path[1:]))
-            elif value.kind == "member":
-                pending.append((value.children[0], (value.value,) + path))
-            elif value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
-                pending.append((value.children[0], path))
-            elif value.kind == "name":
-                sources = tuple(self._sources(value, path))
-                if not sources:
-                    sources = ((self.fixed.get(value.attrs.get("binding")), path),)
-                for source, suffix in sources:
-                    if source is None:
-                        if "binding" in value.attrs:
-                            yield value, path
-                    else:
-                        pending.append((source, suffix))
+    def receiver_sources(self, value, fields):
+        """Trace only independently recovered sources, never an enclosing range
+        used as a conservative fallback by the overlap checker.
+        """
+        from crank_lang.ir.descriptor_results import sources
+        for source, path, _, widened in sources(self.ir, self, value, fields):
+            if not widened:
+                yield source, path
 
 
 class OriginEvidence:
@@ -613,7 +495,17 @@ class OriginEvidence:
             if not alias and not node.attrs.get("mutable") and (self.carries_view(ty) or borrowed_type(ty)):
                 self.view_origins[identity] = roots
 
+    def writable_place(self, place):
+        # E713 excludes writable indexed storage of view descriptors.
+        # Constant tables may hold views, but never admit exclusive access.
+        while place.kind in {"index", "member", "slice", "deref", "enum_borrow"}:
+            if place.kind == "index" and self.carries_view(place.attrs["resolved"]):
+                failure(self.stage, self.name, place, "writable indexed element contains a stored view")
+            place = place.children[0]
+
     def expression(self, node, pending):
+        if node.kind == "prefix" and node.value == "mut":
+            self.writable_place(node.children[0])
         if node.kind == "binary" and node.value in {"and", "or", "catch"}:
             left, right = node.children
             self.expression(left, pending)
@@ -636,6 +528,11 @@ class OriginEvidence:
         launched = set()
         for node in body:
             self.view_origins.update(self.before.get(id(node), {}))
+            if node.kind == "assign" or node.kind == "bind" and node.attrs.get("alias_mutable"):
+                self.writable_place(node.children[0])
+            if node.kind == "for" and node.attrs.get("mutable"):
+                if self.carries_view(node.children[0].attrs["resolved"].elem):
+                    failure(self.stage, self.name, node, "writable indexed element contains a stored view")
             if node.kind != "defer":
                 for child in expression_children(node):
                     self.expression(child, pending)
