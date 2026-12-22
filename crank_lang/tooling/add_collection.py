@@ -82,11 +82,12 @@ def add_command(name, path, *, update=False, origin=None):
         raise ValueError(f"{name} already names {roots[name]}")
     if update and name not in roots:
         raise ValueError(f"cannot update unknown collection {name}")
+    # A hand-edited manifest can introduce overlap even for an existing name.
+    for key, existing in lockfile.pinned_roots(roots).items():
+        if key != name and (root.is_relative_to(existing) or existing.is_relative_to(root)):
+            raise ValueError(f"{name} overlaps collection {key}")
     after = before
     if name not in roots:
-        for key, existing in lockfile.pinned_roots(roots).items():
-            if root.is_relative_to(existing) or existing.is_relative_to(root):
-                raise ValueError(f"{name} overlaps collection {key}")
         after = _insert(config, before, loaded[1], name, lockfile.relative_root(root, project) or root.as_posix())
         roots[name] = root
 
@@ -102,11 +103,15 @@ def add_command(name, path, *, update=False, origin=None):
     for key in sorted(set(old) | set(pins)):
         if key != name and old.get(key) != pins.get(key):
             raise ValueError(f"unrelated pin {key} would change, review crank.lock first")
-    if name in old and old[name] != pins[name]:
-        if not update:
+    if name in old:
+        if old[name]["path"] != pins[name]["path"]:
+            raise ValueError(f"{name} changed its pinned directory, review crank.toml and run crank lock")
+        previous_origin = old[name]["origin"]
+        changed = old[name] != pins[name]
+        if origin is None and previous_origin and (changed or previous_origin.startswith(("git+", "registry+"))):
+            raise ValueError(f"{name} has a recorded origin, cannot add as a local path")
+        if changed and not update:
             raise ValueError(f"{name} changed, review its sources and pass --update")
-        if origins[name] and origin is None:
-            raise ValueError(f"{name} has a recorded origin, cannot update as a local path")
     if not pins[name]["files"]:
         raise ValueError(f"no Crank sources in {root}")
     for relative, digest in pins[name]["files"].items():

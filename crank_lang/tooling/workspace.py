@@ -1,4 +1,5 @@
 """Run an explicit command on each declared project, in manifest order."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -44,14 +45,39 @@ def workspace_command(args):
             if destination.resolve() != destination:
                 raise ValueError(f"linked workspace output at {destination}")
     crank = Path(__file__).resolve().parents[2] / "crank"
+    reports = []
+    as_json = getattr(args, "json", False)
+    status = 0
     for name, entry in projects:
         command = [sys.executable, crank, args.action, entry]
         if args.action == "build":
             command.extend(["--target", args.target, "-o", base / name])
-        elif args.action == "test":
+        elif args.action in ("test", "run"):
             command.extend(["--backend", args.backend])
+        elif args.action == "doc" and args.doc_target:
+            command.extend(["--target", args.doc_target])
+        elif args.action == "bench":
+            command.extend(["--repeat", str(args.repeat)])
+        if getattr(args, "profile", None):
+            command.extend(["--profile", args.profile])
+        if getattr(args, "memory_limit", None) is not None:
+            command.extend(["--memory-limit", str(args.memory_limit)])
+        if as_json:
+            command.append("--json")
         print(f"{args.action} {name}", file=sys.stderr, flush=True)
-        result = subprocess.run(command, cwd=entry.parent)
-        if result.returncode:
-            return result.returncode if result.returncode > 0 else 1
-    return 0
+        result = subprocess.run(command, cwd=root / name,
+                                stdin=subprocess.DEVNULL if args.action == "run" else None,
+                                stdout=subprocess.PIPE if as_json else None)
+        status = max(result.returncode, 1) if result.returncode else 0
+        if as_json:
+            try:
+                report = json.loads(result.stdout)
+            except ValueError:
+                status = status or 1
+                report = {"ok": False, "diagnostics": ["Missing or invalid member report"]}
+            reports.append({"member": name, "result": report})
+        if status:
+            break
+    if as_json:
+        print(json.dumps({"ok": status == 0, "members": reports}))
+    return status

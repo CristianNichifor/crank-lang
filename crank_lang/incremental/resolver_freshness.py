@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 
 from crank_lang.frontend.frontend import Fault
-from crank_lang.frontend.modules import _parse_module, named_collections, parse_import, resolve_import
+from crank_lang.frontend.modules import (_parse_module, import_cycle_message, named_collections,
+                                         parse_import, resolve_import)
 from crank_lang.frontend.target_files import file_target
 
 FORMAT = "unified.resolver-observations.v1"
@@ -122,8 +123,7 @@ def _discover(entry_path, context):
         if len(active) > 128:
             raise Fault("E201", "Import nesting exceeds 128 modules", import_token)
         if path in active:
-            raise Fault("E201", "Import cycle: " + " -> ".join(
-                p.name for p in [*active, path]), import_token)
+            raise Fault("E201", import_cycle_message(active, path), import_token)
         if path in ordinals:
             return ordinals[path], path
         if not path.is_file():

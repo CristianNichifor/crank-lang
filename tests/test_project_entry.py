@@ -36,6 +36,16 @@ class ProjectEntryTests(unittest.TestCase):
         self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
         return proc.stdout
 
+    def test_project_root_alias_preserves_entry_checks(self):
+        # Exercise a noncanonical root even on hosts without Windows short names.
+        alias = self.root / "src" / ".."
+        self.assertEqual(project_entry(alias), self.root / "main.crk")
+        (self.root / "crank.toml").write_text('[build]\nentry = "src/tools/main.crk"\n')
+        self.assertEqual(project_entry(alias), self.nested / "main.crk")
+        (self.nested / "crank.toml").write_text("")
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            project_entry(alias)
+
     def test_commands_from_below_root(self):
         self.assertEqual(project_entry(self.root), self.root / "main.crk")
         self.assertIn("73", self.cli("run", "--", "--json"))

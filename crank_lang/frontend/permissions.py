@@ -14,7 +14,7 @@ from crank_lang.frontend.frontend import Fault, Token
 
 SECTION = "permissions"
 # Every table that the compiler reads from crank.toml.
-TABLES = ("collections", "package", "workspace", SECTION)
+TABLES = ("collections", "package", "workspace", "build", "target", SECTION)
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,42 @@ def read_config(config, raw=None):
                           _place(config, lines, int(found[1]) if found else len(lines))) from None
 
 
+def build_tables(document):
+    """Validate all defaults, including those for unselected targets."""
+    from crank_lang.backends.shared.resource_profile import PROFILES, parse_memory_limit
+
+    def settings(name, table):
+        if not isinstance(table, dict):
+            raise ValueError(f"[{name}] must be a table")
+        allowed = {"profile", "memory-limit"}
+        if name == "build":
+            allowed.add("entry")
+        for key in table:
+            if key not in allowed:
+                raise ValueError(f"unknown key {key} in [{name}]")
+        result = dict(table)
+        if "entry" in table:
+            path = table["entry"]
+            if (not isinstance(path, str) or not path.endswith(".crk")
+                    or any(c in path for c in ("\\", ":", "\0"))
+                    or any(part in ("", ".", "..") for part in path.split("/"))):
+                raise ValueError("[build] entry must be a project-relative .crk file")
+        if "profile" in table and table["profile"] not in PROFILES:
+            raise ValueError(f"[{name}] profile must be one of {', '.join(PROFILES)}")
+        if "memory-limit" in table:
+            size = table["memory-limit"]
+            if not isinstance(size, str) or not re.search(r"[A-Za-z]$", size):
+                raise ValueError(f"[{name}] memory-limit requires units, for example 64MiB")
+            result["memory-limit"] = parse_memory_limit(size)
+        return result
+
+    targets = document.get("target", {})
+    if not isinstance(targets, dict) or set(targets) - {"native", "wasm", "both"}:
+        raise ValueError("use [target.native], [target.wasm] or [target.both]")
+    return (settings("build", document.get("build", {})),
+            {key: settings("target." + key, table) for key, table in targets.items()})
+
+
 def parse_permissions(entry, config, raw=None, token=None):
     """The table of config, the crank.toml that governs entry, or None without one; raw replaces the bytes on disk.
     E414 for a bad table and for a table that nothing reads, because a misspelled [permissions] would limit nothing."""
@@ -76,6 +112,11 @@ def parse_permissions(entry, config, raw=None, token=None):
         if name not in TABLES:
             near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)
             bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + ", ".join(f"[{t}]" for t in TABLES[:-1]) + f" and [{TABLES[-1]}].", name)
+    if "build" in document or "target" in document:
+        try:
+            build_tables(document)
+        except ValueError as error:
+            bad(str(error), "Check the project build settings.", "target" if "target" in str(error) else "build")
     if "workspace" in document:
         workspace = document["workspace"]
         hint = 'Write [workspace] with members = ["app", "tools/client"].'

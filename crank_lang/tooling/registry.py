@@ -105,9 +105,14 @@ def add_registry(name, registry, constraint, *, update=False):
         raise ValueError("expected a project manifest and no linked project files")
     pin = lockfile.read_lock(lock).get(name) if lock.exists() else None
     origin = (pin or {}).get("origin") or ""
-    if pin and not origin.startswith("registry+"):
-        raise ValueError("existing pin is not from a registry")
-    locked = origin.removeprefix("registry+").split("#")[0]
+    locked = None
+    if pin:
+        if not origin.startswith("registry+"):
+            raise ValueError("existing pin is not from a registry")
+        # Validate before cache reuse, even if --update could select a new version.
+        locked, _, license_id = origin.removeprefix("registry+").partition("#")
+        parse_version(locked)
+        _license(license_id)
     folder = Path(registry).resolve() / name
     if pin and not update:
         if not satisfies(locked, constraint):
@@ -126,17 +131,21 @@ def add_registry(name, registry, constraint, *, update=False):
         return path.read_bytes()
 
     if version != locked:
-        record = json.loads(metadata())
+        try:
+            record = json.loads(metadata())
+        except (ValueError, RecursionError):
+            raise ValueError("invalid registry record") from None
         if not isinstance(record, dict):
             raise ValueError("invalid registry record")
-        origin = f"registry+{version}#{_license(record.get('license'))}"
+        license_id = _license(record.get("license"))
+        origin = f"registry+{version}#{license_id}"
 
     def snapshot(repo, stage):
         sources = release / "sources"
         raw = metadata()
         _plain(sources, True)
         tree = _copy_sources(sources, stage, publishing=False)
-        if raw != _metadata(name, version, origin.split("#")[-1], tree):
+        if raw != _metadata(name, version, license_id, tree):
             raise ValueError(f"registry metadata or digest mismatch for {name} {version}")
 
     result = install_snapshot(name, "registry", origin, update, snapshot)

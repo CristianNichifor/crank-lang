@@ -38,6 +38,25 @@ class BenchTests(unittest.TestCase):
             (nested / "other.crk").write_text('fn main() -> i32 { return 7 }\n')
             self.assertIn("status 7", self.cli(nested, "other.crk", "--repeat", "1", ok=False)["diagnostics"][0])
 
+    def test_project_profile_and_cli_precedence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "src"
+            source.mkdir()
+            manifest = root / "crank.toml"
+            manifest.write_text('[build]\nentry = "src/start.crk"\nprofile = "freestanding"\n'
+                                '[target.native]\nprofile = "bounded"\nmemory-limit = "64KiB"\n')
+            (root / "main.crk").write_text('fn main() -> i32 { return 7 }\n')
+            (source / "start.crk").write_text('fn main() {}\n')
+            result = self.cli(source, "--repeat", "1")
+            self.assertEqual((result["profile"], result["memory_limit"]), ("bounded", 65536))
+            result = self.cli(root, "src/start.crk", "--repeat", "1", "--profile", "hosted",
+                              "--memory-limit", "32768")
+            self.assertEqual((result["profile"], result["memory_limit"]), ("hosted", 32768))
+            manifest.write_text('[build]\nprofile = "freestanding"\n')
+            error = self.cli(root, "--repeat", "1", ok=False)
+            self.assertIn("hosted or bounded", error["diagnostics"][0])
+
     def test_limits_and_grants(self):
         for count in ("0", "101"):
             self.assertIn("--repeat", self.cli(ROOT, "--repeat", count, ok=False)["diagnostics"][0])
