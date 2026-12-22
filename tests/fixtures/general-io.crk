@@ -1,0 +1,94 @@
+import "core:host"
+import "core:net"
+
+fn finish(done: mut bool) {
+    done = !done
+}
+
+fn receive(clock: time.Clock, received: mut usize, socket: mut net.GrantedConnection, bytes: mut []u8, stop: ref net.CancelSignal, deadline: time.Instant, done: mut bool) -> net.TransferError!void {
+    defer finish(mut done)
+    let fresh = net.cancel_signal()
+    let prefix = try net.read_grant_suspending(mut socket, mut bytes, ref fresh, clock, deadline)
+    if prefix != 1 { fail net.TransferError.ReadFailed }
+    received = prefix
+    let started = try net.write_grant_suspending(mut socket, view("S"), ref fresh, clock, deadline)
+    if started != 1 { fail net.TransferError.WriteFailed }
+    try net.read_exact_grant_suspending(mut socket, mut bytes[0..2], mut received, ref fresh, clock, deadline)
+    let announced = try net.write_grant_suspending(mut socket, view("A"), ref fresh, clock, deadline)
+    if announced != 1 { fail net.TransferError.WriteFailed }
+    try complete(mut socket, deadline, mut bytes, clock, ref stop, mut received)
+}
+
+fn complete(socket: mut net.GrantedConnection, deadline: time.Instant, bytes: mut []u8, clock: time.Clock, stop: ref net.CancelSignal, received: mut usize) -> net.TransferError!void {
+    try net.read_exact_grant_suspending(mut socket, mut bytes, mut received, ref stop, clock, deadline)
+    let sent = try net.write_grant_suspending(mut socket, view("Z"), ref stop, clock, deadline)
+    if sent != 1 { fail net.TransferError.WriteFailed }
+}
+
+fn control(socket: mut net.GrantedConnection, stop: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant) -> net.TransferError!void {
+    let fresh = net.cancel_signal()
+    mut command = [1]u8 { 0 }
+    let count = try net.read_grant_suspending(mut socket, mut command, ref fresh, clock, deadline)
+    if count != 1 { fail net.TransferError.ReadFailed }
+    if command[0] == 'c' { net.request_cancel(ref stop) }
+    let sent = try net.write_grant_suspending(mut socket, view("B"), ref fresh, clock, deadline)
+    if sent != 1 { fail net.TransferError.WriteFailed }
+}
+
+fn exchange(clock: time.Clock, peer: mut net.GrantedConnection, deadline: time.Instant) -> net.TransferError!void {
+    let fresh = net.cancel_signal()
+    for i in 0..2 {
+        let sent = try net.write_grant_suspending(mut peer, view("!"), ref fresh, clock, deadline)
+        if sent != 1 { fail net.TransferError.WriteFailed }
+        mut ack = [1]u8 { 0 }
+        let count = try net.read_grant_suspending(mut peer, mut ack, ref fresh, clock, deadline)
+        if count != 1 or (i == 0 and ack[0] != '0') or (i == 1 and ack[0] != '1') { fail net.TransferError.ReadFailed }
+    }
+}
+
+fn run(executor: task.Executor, clock: time.Clock, first: mut net.GrantedConnection, second: mut net.GrantedConnection, third: mut net.GrantedConnection, done: mut bool, bytes: mut []u8, received: mut usize, limit: time.Instant) -> net.TransferError!void {
+    let stop = net.cancel_signal()
+    let deadline = time.now(clock) + time.from_seconds(6)
+    try task_scope group = task.scope(executor, task.Policy.join_all) {
+        let one = try spawn group, receive(clock, mut received, mut first, mut bytes, ref stop, limit, mut done)
+        let two = try spawn group, control(mut second, ref stop, clock, deadline)
+        let three = try spawn group, exchange(clock, mut third, deadline)
+    }
+}
+
+fn main(system: host.Host) -> i32 {
+    let executor = task.parallel(system)
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 1
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 2
+    defer net.discard_grant(move second)
+    mut third = net.claim_grant(mut grants, 2) catch return 3
+    defer net.discard_grant(move third)
+    mut mode = [1]u8 { 0 }
+    let chosen = net.try_read_grant(mut third, mut mode) catch return 4
+    if chosen != 1 { return 5 }
+    mut limit = time.now(clock) + time.from_seconds(6)
+    if mode[0] == 't' { limit = time.now(clock) + time.from_seconds(1) }
+    mut bytes = [3]u8 { repeat 255 }
+    mut received: usize = 0
+    mut done = false
+    let before = live_allocations()
+    run(executor, clock, mut first, mut second, mut third, mut done, mut bytes, mut received, limit) catch |why| {
+        if mode[0] == 'c' {
+            if why != net.TransferError.Cancelled { return 6 }
+        } else {
+            if mode[0] != 't' or why != net.TransferError.DeadlineExceeded { return 7 }
+        }
+        if !done or received != 2 or bytes[0] != 'a' or bytes[1] != 'b' or bytes[2] != 255 { return 8 }
+        let fresh = net.cancel_signal()
+        let deadline = time.now(clock) + time.from_seconds(3)
+        let sent = net.write_grant_suspending(mut third, view("R"), ref fresh, clock, deadline) catch return 9
+        if sent != 1 { return 10 }
+        complete(mut first, deadline, mut bytes, clock, ref fresh, mut received) catch return 11
+    }
+    if !done or received != 3 or before != live_allocations() { return 12 }
+    if bytes[0] != 'a' or bytes[1] != 'b' or bytes[2] != 'c' { return 13 }
+    return 0
+}
