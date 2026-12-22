@@ -28,3 +28,9 @@ test "bounded orbit and final iteration" {
     assert_equal(escape_step(0.0, 0.0, 1.0, 0.0, 2), 0 - 1)
     assert_equal(escape_step(0.0, 0.0, 1.0, 0.0, 3), 3)
 }
+
+test "the kernel enforces the iteration quota even above the slider range" {
+    // These real orbits first exceed radius two at steps 256 and 257.
+    assert_equal(escape_step(0.0, 0.0, 0.2501483, 0.0, 1000), 256)
+    assert_equal(escape_step(0.0, 0.0, 0.2501472, 0.0, 1000), 0 - 1)
+}
