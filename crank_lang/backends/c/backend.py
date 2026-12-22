@@ -1953,7 +1953,11 @@ class CBackend(NativeBoundsFacts):
                 # told Clang: without it sort's digit loop lost its trip bound.
                 self.line(f"UNI_ASSUME({a} >= {b});")
                 result = self.unchecked(n.value, a, b, ty)
-            elif self.no_trap and proven_no_trap_operator(n, ty.name): result = f"({a} {n.value} {b})"
+            elif self.no_trap and proven_no_trap_operator(n, ty.name):
+                if self.bounds_audit_function is not None:
+                    from crank_lang.ir import arithmetic_audit
+                    arithmetic_audit.operator(self.bounds_audit_function, n)
+                result = f"({a} {n.value} {b})"
             else: result = self.arithmetic(n.value, a, b, ty)
             return self.temporary(ty, result)
         if k == "call": return self.call(n)
@@ -2331,6 +2335,9 @@ class CBackend(NativeBoundsFacts):
         if name in {"int.floor_div", "int.floor_rem"}:
             x, y = self.temporary(ty, values[0]), self.temporary(ty, values[1])
             proven = self.no_trap and proven_floor_divisor(name, args[1], ty.name)
+            if proven and self.bounds_audit_function is not None:
+                from crank_lang.ir import arithmetic_audit
+                arithmetic_audit.divisor(self.bounds_audit_function, args[1], floor_rem=name == "int.floor_rem")
             if not proven:
                 self.line(f"if ({y} == 0) {self.trap('R005', 'Division by zero')};")
             if ty.name.startswith("u"): return self.temporary(ty, f"{x} {'/' if name == 'int.floor_div' else '%'} {y}")
