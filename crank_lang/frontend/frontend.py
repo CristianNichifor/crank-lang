@@ -4408,6 +4408,8 @@ class Checker(ViewTypes):
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
             if missing:
                 path = n.attrs.get("pattern_path")
+                if not path and self.index_sink is not None:
+                    self.index_sink.missing_arms(n, declaration, missing)
                 context = " inside " + " / ".join(path) + " for " + self.type_display(ty) if path else ""
                 self.fail("E192", "Non-exhaustive match" + context + "; missing " + ", ".join(sorted(missing)), n)
         elif n.kind == "if" and n.attrs.get("literal_match"):
