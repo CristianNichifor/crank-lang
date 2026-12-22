@@ -172,17 +172,34 @@ class Diagnostic:
     message: str
     token: Token
     hint: str = ""
-    def render(self, source, filename):
-        if self.token.file:
+    notes: tuple[tuple[str, Token], ...] = ()
+
+    def issue(self):
+        def location(token):
+            return {"line": token.line, "column": token.col, "start": token.start, "end": token.end}
+        result = {"code": self.code, "message": self.message, **location(self.token), "hint": self.hint}
+        if self.notes:
+            result["notes"] = [{"message": message, "file": token.file, **location(token)}
+                               for message, token in self.notes]
+        return result
+
+    @staticmethod
+    def excerpt(token, source, filename, label):
+        if token.file:
             from pathlib import Path
-            filename = self.token.file
+            filename = token.file
             source = Path(filename).read_text()
         lines = source.splitlines()
-        line = lines[self.token.line - 1] if self.token.line <= len(lines) else ""
-        caret = " " * (self.token.col - 1) + "^" * max(1, min(len(self.token.text), 30))
+        line = lines[token.line - 1] if token.line <= len(lines) else ""
+        caret = " " * (token.col - 1) + "^" * max(1, min(len(token.text), 30))
+        return f"{filename}:{token.line}:{token.col}: {label}\n  {line}\n  {caret}"
+
+    def render(self, source, filename):
         severity = "warning" if self.code.startswith("W") else "error"
-        return (f"{filename}:{self.token.line}:{self.token.col}: {severity}[{self.code}]: {self.message}\n"
-                f"  {line}\n  {caret}" + (f"\n  help: {self.hint}" if self.hint else ""))
+        lines = [self.excerpt(self.token, source, filename, f"{severity}[{self.code}]: {self.message}")]
+        lines.extend(self.excerpt(token, source, filename, f"note: {message}") for message, token in self.notes)
+        if self.hint: lines.append(f"  help: {self.hint}")
+        return "\n".join(lines)
 
 def in_source_order(diagnostics):
     """Each diagnostic once, by its place. The copies of a generic function repeat what is at one place."""
@@ -190,9 +207,9 @@ def in_source_order(diagnostics):
     return [placed[place] for place in sorted(placed)]
 
 class Fault(Exception):
-    def __init__(self, code, message, token, hint=""):
+    def __init__(self, code, message, token, hint="", *, notes=()):
         message = message.replace("@c.", "c.")  # the symbol that the c namespace binds
-        self.diagnostic = Diagnostic(code, message, token, hint)
+        self.diagnostic = Diagnostic(code, message, token, hint, notes)
         super().__init__(message)
 
 @dataclass
@@ -2554,6 +2571,7 @@ class Binding:
     # Shared only by exact let copies of an immutable integer.
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
     exclusive_slot: bool = False
+    view_declaration: Token | None = field(default=None, compare=False, repr=False)
 
 # The hint of E316, the string error of !T and fail "text".
 NAME_THE_ERROR = "Declare the errors with error Error { ... } and write Error!T, or use an enum of the library such as mem.Error."
@@ -4213,6 +4231,7 @@ class Checker(ViewTypes):
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
             bound = Binding(want, n.attrs["mutable"], view_sources=sources,
+                            view_declaration=n.token if sources is not None else None,
                             exclusive_slot=bool(init.attrs.get("exclusive_slot")))
             if not bound.mutable and want.name in RAW_POINTER_TYPES:
                 from crank_lang.frontend.unsafe_advice import address
@@ -4265,8 +4284,11 @@ class Checker(ViewTypes):
             if left.kind == "name" and self.view_record(ty):
                 # Checking the value is what records the storage its views borrow.
                 binding = self.lookup(left.value, left)
-                if not self.view_sources(right) <= (binding.view_sources or frozenset()):
-                    self.fail("E245", f"{left.value} cannot be rebound to borrow from other storage", right)
+                new_sources = self.view_sources(right) - (binding.view_sources or frozenset())
+                if new_sources:
+                    notes = ((f"Borrower {left.value} declared here", binding.view_declaration),) if binding.view_declaration else ()
+                    raise Fault("E245", f"{left.value} cannot be rebound to borrow from other storage", right.token,
+                                f"Bind a new view within the lifetime of {', '.join(sorted(new_sources))}.", notes=notes)
             self.reject_cell_copy(right, ty)
             if self.raw_derived_slice(right):
                 self.fail("E371", "A slice from c.slice_from cannot be stored: it borrows from its unsafe block", right,

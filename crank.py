@@ -95,7 +95,7 @@ def evaluate(source, action="run", name="playground.crk", steps=200_000, compile
         if not live_stdio: output.append(data.decode("utf-8", errors="replace"))
         publish(data)
     result = {"ok": not diagnostics, "output": output, "diagnostics": [d.render(source, name) for d in diagnostics],
-              "issues": [{"code": d.code, "message": d.message, "line": d.token.line, "column": d.token.col, "start": d.token.start, "end": d.token.end, "hint": d.hint} for d in diagnostics],
+              "issues": [d.issue() for d in diagnostics],
               "warnings": render_warnings(checker, source, name),
               "tokens": len(parser.lossless) if parser else None, "functions": list(checker.functions), "steps": 0}
     if not diagnostics:
