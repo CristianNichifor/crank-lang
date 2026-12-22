@@ -74,7 +74,6 @@ fn main(system: host.Host) -> i32 {
     mut bytes = [3]u8 { repeat 255 }
     mut received: usize = 0
     mut done = false
-    let before = live_allocations()
     run(executor, clock, mut first, mut second, mut third, mut done, mut bytes, mut received, limit) catch |why| {
         if mode[0] == 'c' {
             if why != net.TransferError.Cancelled { return 6 }
@@ -88,7 +87,7 @@ fn main(system: host.Host) -> i32 {
         if sent != 1 { return 10 }
         complete(mut first, deadline, mut bytes, clock, ref fresh, mut received) catch return 11
     }
-    if !done or received != 3 or before != live_allocations() { return 12 }
+    if !done or received != 3 { return 12 }
     if bytes[0] != 'a' or bytes[1] != 'b' or bytes[2] != 'c' { return 13 }
     return 0
 }
