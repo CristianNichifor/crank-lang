@@ -739,6 +739,9 @@ class DirectWasmBackend:
         if self.memory and self.elide_frames:
             from crank_lang.backends.direct_wasm.direct_wasm_memory import call_cycle_functions
             cyclic = call_cycle_functions(self.ir, self.graph)
+        if self.audit_ir:
+            from crank_lang.backends.direct_wasm import output_verify
+            expected_layout = {}
         emitted, debug_frames = {}, {}
         for name, fn in self.ir.functions.items():
             if self.left_out is not None and name not in self.left_out: continue
@@ -751,6 +754,8 @@ class DirectWasmBackend:
                 # what turns unbounded recursion into a checked trap.
                 emitter.elide_frame = self.elide_frames and name not in cyclic
                 code = emitter.generate()
+                if self.audit_ir:
+                    output_verify.frame(emitter, code)
                 if emitter.debug_frame:
                     debug_frames[name] = emitter.frame
                 if emitter.frameless:
@@ -817,6 +822,7 @@ class DirectWasmBackend:
                 name = names[index]
                 pass_verify.wasm_body("Wasm instruction rewriting", name, self.ir.functions[name], code,
                                       len(function.params) + len(locals_), self.module, lines=lines)
+                expected_layout[name] = locals_, output_verify.sites(code, lines)
             if self.line_ids or self.location_marks:
                 self.module.define_function(index, locals_, code, lines=lines)
             else:
@@ -865,7 +871,11 @@ class DirectWasmBackend:
             self.set_debug_data()
         if self.audit_ir:
             pass_verify.wasm_module("Wasm module assembly", self)
-        return self.module.encode(), self.manifest
+            output_verify.declarations(self, expected_layout)
+        data = self.module.encode()
+        if self.audit_ir:
+            output_verify.encoded(self, data)
+        return data, self.manifest
 
     def report_path(self, file):
         """report_path() of a source file, once per file."""

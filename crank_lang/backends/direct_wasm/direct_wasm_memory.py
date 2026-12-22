@@ -626,6 +626,8 @@ class MemoryEmitter(FunctionEmitter):
                            if quiet and p.attrs.get("readonly") and not p.attrs["mutable"]}
         self.frozen = set()
         self.debug_frame = False
+        if backend.audit_ir:
+            self.audit_slots = []
         self.frame_size = 0
         self.frame_alignment = ALIGNMENT  # above ALIGNMENT only for an align(N) field wider than it
         self.frame = self.local(Ty("u32"))
@@ -789,6 +791,8 @@ class MemoryEmitter(FunctionEmitter):
         self.frame_used = True
         offset = align(self.frame_size, alignment or layout.alignment)
         self.frame_alignment = max(self.frame_alignment, alignment or layout.alignment)
+        if self.backend.audit_ir:
+            self.audit_slots.append((offset, layout.size, alignment or layout.alignment))
         self.frame_size = offset + layout.size
         if self.frame_size >= 1 << 32:
             self.backend.fail(self.fn, "function frame exceeds wasm32 address space")
