@@ -69,6 +69,9 @@ PLATFORM_GAPS = {
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # Directory-backed showcase smoke tests run with the Windows addon on shard 0.
         **({} if os.environ.get("CRANK_NODE_DIR_ADDON") else {
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_walk_hidden_files_and_nested_directories": WINDOWS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": WINDOWS_NODE_DIR,
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_lands_in_the_callers_arena": WINDOWS_NODE_DIR,
             "tests/test_link_check.py::LinkCheckTests::test_every_backend_prints_the_same": WINDOWS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_the_sample": WINDOWS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": WINDOWS_NODE_DIR,
@@ -86,7 +89,6 @@ PLATFORM_GAPS = {
         # Linux-only os calls: 4 entries, 4 failing tests
         "tests/test_bench_changed.py::CompilerThroughputTests::test_fallback_hands_valgrind_the_compiler_and_not_a_wrapper":
             WINDOWS_POSIX,
-        "tests/test_dir_capabilities.py": WINDOWS_POSIX,
         "tests/test_native_instruction_profile.py::GateTests::test_a_gated_run_without_native_counts_fails_unless_told":
             WINDOWS_POSIX,
         "tests/test_native_instruction_profile.py::GateTests::test_tools_built_at_the_same_time_stay_executable":
@@ -98,8 +100,6 @@ PLATFORM_GAPS = {
         # shards 2 and 3 of run 50260339071
         # remaining native build gaps
         "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
-        # Linux-only os calls
-        "tests/test_wasi_files.py": WINDOWS_POSIX,
     },
     "darwin": {
         # Mach-O debug/reproducibility checks
@@ -108,6 +108,7 @@ PLATFORM_GAPS = {
         "tests/test_reproducible_builds.py::ReproducibleBuilds::test_thin_lto": "Mach-O debug maps include build paths",
         # Enable these when testing with the macOS Node directory addon.
         **({} if os.environ.get("CRANK_NODE_DIR_ADDON") else {
+            "tests/test_dir_capabilities.py::DirCapabilityTests::test_walk_hidden_files_and_nested_directories": MACOS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_a_walk_agrees_on_all_backends": MACOS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_hosts_refuse_an_unparsed_path": MACOS_NODE_DIR,
             "tests/test_dir_capabilities.py::DirCapabilityTests::test_listing_and_escapes_agree_on_all_backends": MACOS_NODE_DIR,

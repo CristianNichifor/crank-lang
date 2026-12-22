@@ -42,6 +42,9 @@ EXPORT_PROBES = (
     'tests.test_c_export_errors.WasmErrorTests.test_node_sees_what_c_sees',
 )
 ADDON_PROBES = (
+    'test_dir_capabilities.DirCapabilityTests.test_listing_lands_in_the_callers_arena',
+    'test_dir_capabilities.DirCapabilityTests.test_hosts_refuse_an_unparsed_path',
+    'test_dir_capabilities.DirCapabilityTests.test_walk_hidden_files_and_nested_directories',
     'test_worker_grant_parity.WorkerGrantParityTests.test_directory_operations_and_symlink_boundary',
     'test_worker_grant_parity.WorkerGrantParityTests.test_write_group_mutates_distinct_files_concurrently',
     'test_worker_grant_parity.WorkerGrantParityTests.test_windows_held_directory_rights_identity_and_cursor',
