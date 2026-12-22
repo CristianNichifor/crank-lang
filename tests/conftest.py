@@ -35,7 +35,6 @@ PLATFORM_GAPS = {
         # imports a POSIX-only module or forks
         "tests/test_ci_reuse_tested_inputs.py": "fakes gh with a POSIX shell script on a ':'-separated PATH; the script runs only on Linux runners",
         "tests/test_dir_changes.py": "imports the POSIX resource module to limit file size",
-        "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_c_interop.py::NativeScalarCTests::test_permanent_gate_builds_fixture_and_requires_leak_detection":
@@ -81,7 +80,7 @@ PLATFORM_GAPS = {
         "tests/test_recipes.py": WINDOWS_WSL,
         # gh without a token: 1 entries, 9 failing tests
         "tests/test_ci_reuse_tested_tree.py": WINDOWS_GH,
-        # Linux-only os calls: 4 entries, 4 failing tests
+        # Linux-only os calls
         "tests/test_bench_changed.py::CompilerThroughputTests::test_fallback_hands_valgrind_the_compiler_and_not_a_wrapper":
             WINDOWS_POSIX,
         "tests/test_native_instruction_profile.py::GateTests::test_a_gated_run_without_native_counts_fails_unless_told":
