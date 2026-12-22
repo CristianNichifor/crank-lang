@@ -100,7 +100,7 @@ match-arm    = identifier "." identifier ["(" (identifier | variant-pattern) ")"
 literal-range = match-literal [".." "=" match-literal] ;
 match-literal = ["-"] (integer | byte-literal) | "true" | "false" ;
 byte-literal = "'" (printable-ascii | "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | "\x" hex-digit hex-digit) "'" ;
-variant-pattern = identifier "." identifier ["(" identifier ")" | field-pattern] ;
+variant-pattern = identifier "." identifier ["(" (identifier | variant-pattern) ")" | field-pattern] ;
 field-pattern = "{" [field-binding {"," field-binding} [","]] "}" ;
 field-binding = identifier [":" identifier] ;
 array-value  = "[" affine-integer "]" type "{" ("repeat" expression [","] | [expression {"," expression} [","]]) "}" ;
@@ -1159,10 +1159,21 @@ list several of them, as in `'a'..='f', 'A'..='F' { ... }`. Literals and ranges 
 scrutinee type, be non-empty, lie inside its range and not overlap, also within
 one arm (E701), and must cover the type unless `_` is present (E702); `_` after
 arms that cover the type is E700. Other scrutinee types,
-including `str`, are rejected (E704). A payload pattern may itself be one
-variant pattern (`Token.Operator(Op.Neg)`); arms sharing an outer variant form
-one inner match, exhaustive over the inner enum unless `_` is present, whose
-body then also runs for the inner variants left out. Deeper nesting is E703.
+including `str`, are rejected (E704).
+
+A payload pattern may itself be a variant pattern, recursively. For example,
+`Page.Entry(Row.Data(Cell.Number(n)))` binds a payload and
+`Page.Entry(Row.Data(Cell.Text { bytes, id: n }))` binds named fields.
+Each common variant prefix shares one tag test, even across nonadjacent arms.
+Each level must cover its variants. E192 identifies the path and the missing
+inner variants. A final `_` covers omitted variants at any depth and is
+unreachable only when all paths are covered. A whole-payload arm and a
+nested arm for the same variant overlap (E191). Within a named field pattern,
+each field still binds a name or is ignored (E703 for a nested test there).
+
+A consuming match transfers each selected payload once to the next tag test.
+A borrowed match keeps the entire path borrowed. The final bindings have the
+same ownership, cleanup and duplicate-name rules as a separate inner match.
 There are no guards or match expressions. An exhaustive match whose every arm provably
 returns satisfies the enclosing function's return requirement.
 

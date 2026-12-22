@@ -1,0 +1,12 @@
+// expect: E192
+enum Op { Neg, Add }
+enum Token { Operator(Op), End }
+enum Input { Item(Token), Eof }
+
+fn main() {
+    match Input.Eof {
+        Input.Item(Token.Operator(Op.Neg)) { print(1) }
+        Input.Item(Token.End) { print(0) }
+        Input.Eof { print(2) }
+    }
+}

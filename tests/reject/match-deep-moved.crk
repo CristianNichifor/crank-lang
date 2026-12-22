@@ -1,0 +1,18 @@
+// expect: E160
+enum Leaf { Pair { x: Buffer(u8), y: i32 }, End }
+enum Row { Data(Leaf) }
+enum Page { Entry(Row) }
+
+fn sink(b: Buffer(u8)) {}
+
+fn check(p: Page) {
+    match move p {
+        Page.Entry(Row.Data(Leaf.Pair { x, y })) {
+            sink(move x)
+            sink(move x)
+        }
+        Page.Entry(Row.Data(Leaf.End)) {}
+    }
+}
+
+fn main() {}

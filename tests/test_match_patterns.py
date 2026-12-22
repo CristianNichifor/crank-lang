@@ -10,14 +10,14 @@ from crank_lang.backends.c.native_build import host_target
 from crank_lang.frontend.frontend import compile_source
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ("match-wildcard-literals.crk", "match-wildcard-owner.crk", "match-nested.crk",
+FIXTURES = ("match-wildcard-literals.crk", "match-wildcard-owner.crk", "match-nested.crk", "match-deep.crk",
             "match-omitted-arguments.crk", "match-several-variants.crk")
 REJECTS = {
     "match-wildcard-not-last.crk": "E700", "match-wildcard-duplicate.crk": "E700",
     "match-literal-overlap.crk": "E701", "match-literal-type.crk": "E701",
     "match-literal-out-of-range.crk": "E701", "match-literal-non-exhaustive.crk": "E702",
     "match-bool-non-exhaustive.crk": "E702", "match-string-scrutinee.crk": "E704",
-    "match-float-scrutinee.crk": "E704", "match-nested-too-deep.crk": "E703",
+    "match-float-scrutinee.crk": "E704", "match-deep-missing.crk": "E192",
     "match-nested-non-exhaustive.crk": "E192",
     "match-omitted-arguments-enum.crk": "E190", "match-omitted-arguments-variant.crk": "E190",
     "match-omitted-arguments-payload.crk": "E103",
@@ -38,6 +38,39 @@ class MatchPatternTests(unittest.TestCase):
             with self.subTest(name):
                 diagnostics = compile_source((ROOT / "tests/reject" / name).read_text())[3]
                 self.assertEqual([d.code for d in diagnostics][:1], [code])
+
+    def test_missing_nested_arm_reports_path(self):
+        diagnostic = compile_source((ROOT / "tests/reject/match-deep-missing.crk").read_text())[3][0]
+        self.assertIn("inside Item / Operator for Op; missing Add", diagnostic.message)
+
+    def test_nested_patterns_keep_duplicate_coverage_and_move_checks(self):
+        header = ("enum Leaf { Pair { x: Buffer(u8), y: i32 }, End }\n"
+                  "enum Row { Data(Leaf) }\nenum Page { Entry(Row) }\n"
+                  "fn sink(b: Buffer(u8)) {}\n")
+        pair = "Page.Entry(Row.Data(Leaf.Pair { x, y })) {} "
+        end = "Page.Entry(Row.Data(Leaf.End)) {} "
+        for arms, expected in (
+                (pair + end + end, "E191"),
+                (pair + end + "_ {}", "E700"),
+                (pair.replace("x, y", "x, y: x") + end, "E104"),
+                (pair.replace("{}", "{ sink(move x) }") + end, "E160"),
+                (pair + end + "Page.Entry(Row.Data(all)) {}", "E191")):
+            with self.subTest(arms=arms):
+                source = header + "fn check(p: ref Page) { match borrow p { " + arms + " } }\nfn main() {}\n"
+                self.assertEqual([d.code for d in compile_source(source)[3]][:1], [expected])
+
+    def test_consumed_nested_field_cannot_move_twice(self):
+        result = run(sys.executable, "crank", "check", ROOT / "tests/reject/match-deep-moved.crk")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("E160", result.stdout + result.stderr)
+        self.assertIn("already moved", result.stdout + result.stderr)
+
+    def test_nested_explicit_and_inferred_enum_arguments(self):
+        source = ("enum Box(comptime T: Type) { Put(T) }\nenum Leaf { Num(i32) }\n"
+                  "fn check(v: Box(Box(Leaf))) -> i32 {\n"
+                  "    match v { Box.Put(Box(Leaf).Put(Leaf.Num(n))) { return n } }\n"
+                  "}\nfn main() {}\n")
+        self.assertEqual(compile_source(source)[3], [])
 
     def test_covering_literal_match_leaves_the_last_arm_untested(self):
         source = "fn pick(flag: bool) -> i32 { match flag { true { return 1 } false { return 2 } } }\nfn main() {}\n"

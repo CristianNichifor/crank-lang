@@ -2125,7 +2125,7 @@ class Parser:
                 binding = None; nested = None; pattern = None
                 if self.field_pattern_follows(): pattern = self.field_pattern(True)
                 elif self.accept("("):
-                    if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
+                    if self.t.kind == "id" and self.tokens[self.pos + 1].text in {".", "("}:
                         nested = self.nested_pattern()
                     else: binding = self.ident().text
                     self.expect(")")
@@ -2307,19 +2307,22 @@ class Parser:
             alternatives.append(Node("variant", variant, variant.text))
         return alternatives
     def nested_pattern(self):
-        """Parse the inner variant of a one-level nested arm (Expr.Unary(Op.Neg))."""
+        """Parse a payload variant. Only the terminal variant can introduce names."""
         inner_type = self.typ(qualified=self.arm_enum_is_qualified())
         self.expect("."); variant = self.ident(); binding = None
         pattern = self.field_pattern(True) if self.t.text == "{" else None
+        nested = None
         if pattern is None and self.accept("("):
-            if self.t.kind == "id" and self.tokens[self.pos + 1].text == ".":
-                raise Fault("E703", "A match pattern may nest one level only", self.t)
-            binding = self.ident().text; self.expect(")")
+            if self.t.kind == "id" and self.tokens[self.pos + 1].text in {".", "("}:
+                nested = self.nested_pattern()
+            else: binding = self.ident().text
+            self.expect(")")
         attrs = {"enum": inner_type.name, "payload_name": binding}
+        if nested is not None: attrs["nested"] = nested
         if inner_type != Ty(inner_type.name): attrs["enum_type"] = inner_type
         if pattern is not None: attrs["pattern"] = pattern
         return Node("arm", variant, variant.text, [], attrs)
-    def group_nested_arms(self, arms, wildcard, borrowed):
+    def group_nested_arms(self, arms, wildcard, borrowed, path=()):
         """Fold the nested arms of one outer variant into one arm holding an inner match.
 
         Each nesting level stays a visible tag test; a variant the inner arms
@@ -2330,10 +2333,15 @@ class Parser:
             nested = arm.attrs.pop("nested", None)
             if nested is None: grouped.append(arm); continue
             nested.children = arm.children
-            key = (arm.attrs["enum"], arm.value)
+            key = (arm.attrs.get("enum_type", arm.attrs["enum"]), arm.value)
             if key not in inner_matches:
                 payload = f"@nested_{arm.token.start}"
-                inner = Node("match", arm.token, children=[Node("name", arm.token, payload)], attrs={"arms": []})
+                # The outer arm took this hidden payload. Transfer it once
+                # to the next consuming match, or keep the alias borrowed.
+                value = Node("name", arm.token, payload)
+                if not borrowed: value = Node("prefix", arm.token, "move", [value])
+                inner = Node("match", arm.token, children=[value], attrs={"arms": []})
+                inner.attrs["pattern_path"] = (*path, arm.value)
                 # The copied wildcard serves the outer arms too, so it may cover no inner variant.
                 if wildcard is not None: inner.attrs.update({"wildcard": True, "else": copy.deepcopy(wildcard), "inherited_wildcard": True})
                 if borrowed: inner.attrs["borrowed"] = True
@@ -2341,6 +2349,8 @@ class Parser:
                 arm.attrs["payload_name"] = payload; arm.children = [inner]
                 grouped.append(arm)
             inner_matches[key].attrs["arms"].append(nested)
+        for inner in inner_matches.values():
+            inner.attrs["arms"] = self.group_nested_arms(inner.attrs["arms"], wildcard, borrowed, inner.attrs["pattern_path"])
         return grouped
     def literal_match(self, t, value):
         """Parse literal and range arms into one scrutinee binding and an if chain.
@@ -4360,12 +4370,20 @@ class Checker(ViewTypes):
                     if self.index_sink is not None: self.index_declaration(binding, declared, arm)
                 self.scopes.append(scope); self.block(arm.children); self.scopes.pop()
             if n.attrs.get("wildcard"):
-                if not set(variants) - seen and not n.attrs.get("inherited_wildcard"):
+                uncovered = bool(set(variants) - seen) or any(
+                    arm.children and arm.children[0].attrs.get("uses_inherited_wildcard")
+                    for arm in n.attrs["arms"])
+                if n.attrs.get("inherited_wildcard"):
+                    n.attrs["uses_inherited_wildcard"] = uncovered
+                elif not uncovered:
                     self.fail("E700", f"The wildcard arm _ is unreachable: every variant of {self.type_display(ty)} has an arm", n,
                               "Remove the _ arm.")
                 self.block(n.attrs["else"])
             missing = set() if n.attrs.get("wildcard") else set(variants)-seen
-            if missing: self.fail("E192", "Non-exhaustive match; missing " + ", ".join(sorted(missing)),n)
+            if missing:
+                path = n.attrs.get("pattern_path")
+                context = " inside " + " / ".join(path) + " for " + self.type_display(ty) if path else ""
+                self.fail("E192", "Non-exhaustive match" + context + "; missing " + ", ".join(sorted(missing)), n)
         elif n.kind == "if" and n.attrs.get("literal_match"):
             self.check_literal_match(n)
         elif n.kind in {"if", "while"}:

@@ -188,7 +188,7 @@ order; L for tasks and C callbacks.
 **G4. Sum types and patterns.** Rust and Zig have struct-like variants,
 wildcards, ranges and nested patterns.
 *Design:* GAPS 4.1 and 4.3 as decided: final `_` arm, integer/`bool`/`u8`
-literal and inclusive range arms, one level of nesting, no guards; named-field
+literal and inclusive range arms, recursive payload patterns, no guards; named-field
 variant payloads `Binary { op: Op, left: Id(Expr), right: Id(Expr) }` with
 destructuring by field name in `match` and `let`. No tuples.
 *Effort:* M (patterns) + M (named-field payloads); both are frontend-only

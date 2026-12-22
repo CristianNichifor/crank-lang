@@ -1,0 +1,47 @@
+import "base:mem"
+
+enum Cell { Number(i32), Text { bytes: Buffer(u8), id: i32 }, Empty }
+enum Row { Data(Cell), End }
+enum Page { Entry(Row), Blank }
+
+fn inspect(page: ref Page) -> i32 {
+    match borrow page {
+        Page.Entry(Row.Data(Cell.Text { bytes, id: n })) { return n + (bytes.len as i32) }
+        Page.Entry(Row.End) { return 1 }
+        Page.Entry(Row.Data(Cell.Number(v))) { return v }
+        Page.Blank { return 2 }
+        _ { return 3 }
+    }
+}
+
+fn consume(page: Page) -> i32 {
+    match move page {
+        Page.Entry(Row.Data(Cell.Text { bytes, id })) { return id + (bytes.len as i32) }
+        Page.Entry(Row.Data(Cell.Number(n))) { return n }
+        Page.Entry(Row.Data(Cell.Empty)) { return 0 }
+        Page.Entry(Row.End) { return -1 }
+        Page.Blank { return -2 }
+    }
+}
+
+fn run() -> mem.Error!i32 {
+    mut heap = system_allocator()
+    let bytes = try buffer(u8, mut heap, 4)
+    let page = Page.Entry(Row.Data(Cell.Text { bytes: move bytes, id: 8 }))
+    assert_equal(inspect(ref page), 12)
+    return consume(move page)
+}
+
+fn main() {
+    let empty = Page.Entry(Row.Data(Cell.Empty))
+    assert_equal(inspect(ref empty), 3)
+    assert_equal(consume(move empty), 0)
+    assert_equal(consume(Page.Entry(Row.Data(Cell.Number(7)))), 7)
+    assert_equal(run() catch -1, 12)
+    assert_equal(live_allocations(), 0)
+    print(42)
+}
+
+test "deep patterns" {
+    main()
+}
