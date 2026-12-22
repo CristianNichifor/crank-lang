@@ -2190,27 +2190,49 @@ class MemoryEmitter(FunctionEmitter):
             return code + self.read(payload, ty) + self.clear(local_get(original), source_type, source)
         if k == "binary" and n.value == "!=" and self.held_probe(n) is not None:
             # (h catch A) != (h catch B) with distinct literals A and B: whether h failed.
-            return local_get(self.held_probe(n).code) + const(0, "i32") + OP["i32.ne"]
+            held = self.held_probe(n)
+            code = local_get(held.code) + const(0, "i32") + OP["i32.ne"]
+            if self.backend.audit_ir:
+                from crank_lang.ir import sequence_verify
+                sequence_verify.wasm_held_catch(self.fn.value, n, code, held)
+            return code
         if k == "binary" and n.value == "catch" and n.children[0].kind == "name" and isinstance(self.env.get(n.children[0].value), HeldResult):
             held = self.env[n.children[0].value]
-            return (local_get(held.code) + OP["if"] + VALTYPE[value_type(ty)] + self.expr(n.children[1])
+            fallback = self.expr(n.children[1])
+            code = (local_get(held.code) + OP["if"] + VALTYPE[value_type(ty)] + fallback
                     + OP["else"] + local_get(held.value) + OP["end"])
+            if self.backend.audit_ir:
+                from crank_lang.ir import sequence_verify
+                sequence_verify.wasm_held_catch(self.fn.value, n, code, held, fallback)
+            return code
         if k == "binary" and n.value == "catch":
             left, right = n.children
             source_type = left.attrs["resolved"]
-            code, original = self.tee(self.expr(left), source_type)
+            source = self.expr(left)
+            code, original = self.tee(source, source_type)
             code += load(Ty("i32"), self.layout(source_type).offset("failed"))
             code += OP["if"] + BLOCK_VOID
             self.cleanup.push()
             result = None if ty == VOID else self.slot(ty)
-            code += self.expr(right) if result is None else self.transfer(result, right, ty)
-            code += self.emit_unwind(len(self.cleanup) - 1)
+            fallback = self.expr(right) if result is None else self.transfer(result, right, ty)
+            unwind = self.emit_unwind(len(self.cleanup) - 1, site=n, edge="catch fallback")
+            if self.backend.audit_ir and not unwind:
+                from crank_lang.ir import sequence_verify
+                sequence_verify.empty_catch_cleanup(self.fn.value, n, self.cleanup.current)
+            code += fallback + unwind
             self.cleanup.pop()
+            success = None
             if result is not None:
                 payload = add_offset(local_get(original), self.layout(source_type).offset("value"))
                 value = payload if is_aggregate(ty) else payload + load(ty)
-                code += OP["else"] + self.write(result, value, ty)
-            code += OP["end"] + self.clear(local_get(original), source_type, left)
+                success = self.write(result, value, ty)
+                code += OP["else"] + success
+            clear = self.clear(local_get(original), source_type, left)
+            code += OP["end"] + clear
+            if self.backend.audit_ir:
+                from crank_lang.ir import sequence_verify
+                sequence_verify.wasm_catch(self.fn.value, n, code, source, original, self.layout(source_type).offset("failed"),
+                                           fallback, unwind, success, clear, self.owns(source_type))
             if result is None:
                 return code
             return code + (result if is_aggregate(ty) else result + load(ty))
