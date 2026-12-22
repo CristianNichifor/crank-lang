@@ -1,0 +1,33 @@
+trait Read { fn get(self: ref Self) -> i32 }
+trait Update: Read { fn add(self: mut Self, n: i32) }
+
+type Counter { value: i32 }
+type Row { counter: Counter }
+type State { tag: i32, row: Row }
+
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+impl Update for Counter { fn add(self: mut Self, n: i32) { self.value += n } }
+
+fn get(v: ref dyn Read) -> i32 { return Read.get(v) }
+fn add(v: mut dyn Update, n: i32) { Update.add(mut v, n) }
+
+fn change(s: mut State) {
+    let v: mut dyn Update = dyn(Update, mut s.row.counter)
+    defer add(mut v, 3)
+    Update.add(mut v, 2)
+}
+
+fn run() -> i32 {
+    mut state = State { tag: 1, row: Row { counter: Counter { value: 7 } } }
+    let before: ref dyn Read = dyn(Read, ref state.row.counter)
+    let initial = Read.get(before)
+    change(mut state)
+    add(dyn(Update, mut state.row.counter), 4)
+    return initial + get(dyn(Read, ref state.row.counter)) + state.tag
+}
+
+fn main() { print(run()) }
+
+test "dynamic views borrow nested fields through deferred updates" {
+    assert_equal(run(), 24)
+}

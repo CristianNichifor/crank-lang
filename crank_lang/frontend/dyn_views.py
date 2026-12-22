@@ -182,6 +182,27 @@ def arguments(checker, fn, args):
             argument(checker, param, arg, args, params)
 
 
+def _receiver_place(checker, place):
+    # Only ordinary fields preserve the address of the named lender. Do
+    # not evaluate the projection here: the maker call checks visibility,
+    # writability and loans once, with the original place intact.
+    root, path = place, []
+    while root.kind == "member":
+        path.append(root.value)
+        root = root.children[0]
+    if root.kind != "name":
+        checker.fail("E171", "A borrowed trait argument requires a named record or field", place)
+    concrete = checker.lookup(root.value, root).ty
+    for field in reversed(path):
+        parent = checker.value_declaration(concrete)
+        if not parent or parent.kind != "type" or not checker.plain_value(concrete):
+            checker.fail("E171", "A borrowed trait receiver requires a stable record field", place)
+        concrete = next((ty for f, ty in checker.value_fields(concrete) if f.value == field), None)
+        if not concrete or not checker.value_declaration(concrete):
+            checker.fail("E171", "A borrowed trait receiver requires a record field", place)
+    return root, concrete
+
+
 def argument(checker, param, arg, args, params):
     from crank_lang.frontend import dyn_lowering
     trait, view = param.attrs["dyn_trait"], param.attrs["type"]
@@ -211,19 +232,19 @@ def argument(checker, param, arg, args, params):
             or arg.children[0].value != "dyn" or arg.children[1].kind != "name" or arg.children[1].value != trait):
         checker.fail("E228", f"Expected dyn({source_name(trait)}, {mode} value)", arg)
     loan = arg.children[2]
-    if loan.kind != "prefix" or loan.value != mode or loan.children[0].kind != "name":
+    if loan.kind != "prefix" or loan.value != mode:
         checker.fail("E171", f"A borrowed trait argument requires {mode} of a named record", loan)
     if not exclusive and any(a is not arg and not p.attrs.get("dyn_trait") and not _shared_argument(a, p) for a, p in zip(args, params)):
         checker.fail("E171", "Bind other arguments before borrowing a trait receiver", arg)
     place = loan.children[0]
+    root, concrete = _receiver_place(checker, place)
     # The generated maker consumes the exclusive loan inside a nested call.
     # Reject a direct sibling read here before that boundary hides the place.
     # The ordinary loan checker handles distinct names aliasing the same place.
     if exclusive:
         for sibling in args:
-            if sibling.kind == "name" and sibling.value == place.value:
+            if sibling.kind == "name" and sibling.value == root.value:
                 checker.fail("E171", "Copy the record before borrowing it as a mutable trait view", sibling)
-    concrete = checker.lookup(place.value, place).ty
     record = checker.records.get(concrete.name)
     # Distinct types are represented as hidden records until erasure. Their
     # bases need not be records and cannot determine receiver eligibility.
