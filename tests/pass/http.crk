@@ -1,0 +1,61 @@
+import "core:http"
+
+fn inspect(head: []u8) -> http.Error!void {
+    let req = try http.request_head(head, head.len, 17)
+    assert(head[0..req.method_end] == view("PUT"))
+    assert(head[req.method_end + 1..req.target_end] == view("/jobs?id=7"))
+    assert(req.has_length and req.close)
+    assert_equal(req.length, 17)
+}
+
+fn main() -> http.Error!void {
+    try inspect("PUT /jobs?id=7 HTTP/1.1\r\nHOST: example\r\nContent-Length: 17\r\nConnection: Close\r\n\r\n")
+}
+
+fn refuses(head: []u8, max_head: usize, max_body: usize, expected: http.Error) -> bool {
+    let parsed = http.request_head(head, max_head, max_body) catch |why| { return why == expected }
+    return false
+}
+
+fn invalid(head: []u8) -> bool {
+    return refuses(head, 256, 256, http.Error.Invalid)
+}
+
+test "exact limits, byte offsets and all incomplete prefixes" {
+    let head = view("PUT /jobs?id=7 HTTP/1.1\r\nHost: x\r\nX-Id: ok\r\nContent-Length: 017 \r\nConnection: CLOSE\r\n\r\n")
+    try inspect(head)
+    for i in 0..head.len { assert(invalid(head[0..i])) }
+    assert(refuses(head, head.len - 1, 17, http.Error.HeadLimit))
+    assert(refuses(head, head.len, 16, http.Error.BodyLimit))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\n\r\nbody"))
+}
+
+test "absent, explicit zero and maximum lengths" {
+    let bare = try http.request_head("GET / HTTP/1.1\r\nHost: x\r\n\r\n", 128, 0)
+    assert(!bare.has_length and !bare.close and bare.length == 0)
+    let empty = try http.request_head("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n", 128, 0)
+    assert(empty.has_length and empty.length == 0)
+    let huge = try http.request_head("PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: 18446744073709551615\r\n\r\n", 128, int.max_value(usize))
+    assert_equal(huge.length, int.max_value(usize))
+    assert(refuses("PUT / HTTP/1.1\r\nHost: x\r\nContent-Length: 18446744073709551616\r\n\r\n", 128, int.max_value(usize), http.Error.BodyLimit))
+}
+
+test "reject ambiguous framing and unsupported options" {
+    assert(invalid("GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost:   \r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\ncontent-length: 1\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nContent-Length: +1\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nExpect: continue\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: other\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nConnection: close, keep-alive\r\n\r\n"))
+}
+
+test "request line and fields use printable ASCII and exact separators" {
+    assert(invalid("get / HTTP/1.1\r\nHost: x\r\n\r\n"))
+    assert(invalid("GET /a#b HTTP/1.1\r\nHost: x\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.0\r\nHost: x\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\nHost: x\n\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\n more\r\n\r\n"))
+    assert(invalid("GET / HTTP/1.1\r\nHost: x\r\nX: a\tb\r\n\r\n"))
+}
