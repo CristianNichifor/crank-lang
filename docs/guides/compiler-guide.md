@@ -752,7 +752,9 @@ Private declarations get distinct module identities; cycles, missing exports, an
 conflicting imports are rejected. Local bindings cannot shadow module symbols.
 Use `crank add` for [local directories](local-dependencies.md) and
 [Git commits](git-dependencies.md). Only explicit Git operations can fetch
-sources. Builds check pinned sources offline. There is no package registry.
+sources. Builds check pinned sources offline. A [local registry](local-registry.md)
+stores standalone collections. Select a stable version with a
+[constraint](registry-versions.md) and use `--update` to change the pin.
 
 `core.bytes` provides byte analysis; `core.io` provides explicit-capability I/O
 wrappers. Fundamental numeric types and allocation intrinsics remain compiler

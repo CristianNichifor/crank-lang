@@ -57,7 +57,9 @@ when you omit a filename. Explicit files still work. Try the
 [shipping quote client](applications/package_client/README.md) to add a
 [local dependency](docs/guides/local-dependencies.md), verify the lockfile
 and rebuild offline. For a [Git collection](docs/guides/git-dependencies.md),
-select a full commit ID explicitly. Builds never fetch dependencies.
+select a full commit ID explicitly. For a [local registry](docs/guides/local-registry.md),
+choose a [version range](docs/guides/registry-versions.md) when adding the package.
+Builds never fetch dependencies.
 For multiple projects, [workspace commands](docs/reference/workspace.md) run each member with its own grants and lockfile.
 
 ## Which checkout has what?
@@ -95,6 +97,9 @@ passed on each of #263 and #264. Nightly changes have separate tests.
 | --- | --- | --- |
 | Understand a diagnostic | [`./crank --explain E172`](docs/reference/diagnostic-explanations.md) | Add `--json` for editor integration. Some codes have several meanings. |
 | Find a retained bounds check | `./crank --explain-checks FILE --json` | Reports native element accesses. The [source-shape inventory](tools/checks/rule_inventory/README.md) compares equivalent programs across spellings. |
+| Read an HTTP request | [Request head](docs/reference/http.md) · [TCP service](applications/crank_http/README.md) | Supply a complete ASCII HTTP/1.1 head and bound both header and body sizes. |
+| Write structured events | [JSON Lines logs](docs/reference/log.md) · [Calendar](docs/reference/calendar.md) | Supply the output buffer and choose a sink. Calendar conversion supports UTC and fixed offsets. |
+| Reproduce a failed property | [Deterministic replay](docs/reference/property.md) | Keep the seed and trial index to run one case again. |
 | Queue work with fixed storage | [Deque](docs/reference/deque.md) · [Priority queue](docs/reference/priority-queue.md) | The deque stores copyable values. The priority queue accepts owners and pops the smallest item first. |
 | Track membership by index | [Bitset](docs/reference/bitset.md) | Choose an exclusive upper bound at creation. Iterate in ascending order. |
 | Decode a byte stream | [CSV counts](applications/csv_counts/README.md) · [Binary integers](docs/reference/binary.md) | CSV fields can span chunks. Binary reads and writes take byte offsets and check space before access. |
