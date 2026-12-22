@@ -157,7 +157,7 @@ def _receiver_roots(ir, place, bindings, states):
                     roots.add(root)
                     continue
             if fields:
-                for source, remaining in states.projected(place, tuple(reversed(fields))):
+                for source, remaining in states.projected(place, tuple(reversed(fields)), receiver=True):
                     if remaining:
                         roots.add(source.attrs["binding"])
                     else:
