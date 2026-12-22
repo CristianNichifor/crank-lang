@@ -756,15 +756,28 @@ def run_command(folders):
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
                    help="Override the native allocation limit for each sample")
     s.add_argument("--json", action="store_true", help="Emit timings and output fingerprints")
-    s = sub.add_parser("workspace", help="Check, test or build declared workspace members",
+    s = sub.add_parser("workspace", help="Apply a command to declared projects in manifest order",
                        formatter_class=DeferredColorHelpFormatter)
     actions = s.add_subparsers(dest="action", required=True, prog="crank workspace")
     actions.add_parser("check", formatter_class=DeferredColorHelpFormatter)
-    tests = actions.add_parser("test", formatter_class=DeferredColorHelpFormatter)
-    tests.add_argument("--backend", choices=["interpreter", "native", "wasm", "direct-wasm", "all"],
-                       default="interpreter")
+    for action in ("run", "test"):
+        child = actions.add_parser(action, formatter_class=DeferredColorHelpFormatter)
+        engines = ["interpreter", "native", "wasm", "direct-wasm"]
+        child.add_argument("--backend", choices=engines + (["all"] if action == "test" else []),
+                           default="interpreter")
+        child.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
+    docs = actions.add_parser("doc", formatter_class=DeferredColorHelpFormatter)
+    docs.add_argument("--target", dest="doc_target", choices=["native", "wasm", "windows-msvc"])
+    benchmarks = actions.add_parser("bench", formatter_class=DeferredColorHelpFormatter)
+    benchmarks.add_argument("--repeat", type=int, required=True, help="Timed executions per member (1 to 100)")
+    benchmarks.add_argument("--profile", choices=["hosted", "bounded"])
+    benchmarks.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
+    for child in (docs, benchmarks):
+        child.add_argument("--json", action="store_true", help="Report results by member in one JSON document")
     builds = actions.add_parser("build", formatter_class=DeferredColorHelpFormatter)
     builds.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    builds.add_argument("--profile", choices=["hosted", "bounded", "freestanding"])
+    builds.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
     builds.add_argument("-o", "--output", help="Destination directory (default outputs/workspace at the workspace root)")
     for command, summary in (("new", "Create a project in a new directory"),
                              ("init", "Initialize an existing directory without replacing files")):
@@ -885,8 +898,12 @@ def run_command(folders):
             from crank_lang.tooling.workspace import workspace_command
             try:
                 return workspace_command(args)
-            except Fault as error:
-                return refused(f"error[{error.diagnostic.code}]: {error}")
+            except (Fault, OSError, ValueError) as error:
+                issue = f"error[{error.diagnostic.code}]: {error}" if isinstance(error, Fault) else str(error)
+                if getattr(args, "json", False):
+                    print(json.dumps(dict(ok=False, members=[], diagnostics=[issue])))
+                    return 1
+                return refused(issue)
         if args.command in ("new", "init"):
             from crank_lang.tooling.project_init import create_project
             create_project(args.path, args.name, new=args.command == "new")

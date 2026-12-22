@@ -1,4 +1,4 @@
-# Check, test and build a workspace
+# Work with several projects
 
 A workspace lists projects to process together. A directory can contain a
 workspace without having a program of its own. For example, put the
@@ -15,11 +15,14 @@ Run these commands at the root or in a subdirectory whose nearest
 
 ```sh
 crank workspace check
+crank workspace doc --json
+crank workspace run --backend interpreter
 crank workspace test --backend all
+crank workspace bench --repeat 3 --json
 crank workspace build --target native -o artifacts
 ```
 
-Each member has its own `crank.toml` and `main.crk`. Paths use forward
+Each member has its own `crank.toml` and [project entry](project-entry.md). Paths use forward
 slashes, are relative to the workspace root and must stay below it.
 List each directory once. Absolute paths, empty components, `.`, `..`,
 linked directories and linked manifests are rejected. The member list
@@ -32,7 +35,24 @@ permissions, collections and lockfile. Workspace membership grants no
 access to another project. Run `crank lock` separately in each member
 when updating pins.
 
-The test default is the interpreter. Build defaults to both targets and
+`run` and `test` default to the interpreter. `run` executes every member
+without guest arguments and with standard input closed to new data.
+Guest output goes directly to stdout, in member order. Choose only trusted
+members. A nonzero program exit stops the sequence and returns its status.
+Use a single project's `crank run` for interactive input or guest arguments.
+
+`doc` checks documentation without executing examples. Use `--target`
+to select a platform. [`bench`](../guides/bench.md) requires an explicit
+repeat count from 1 to 100 for each output-only native program. Both
+`doc` and `bench` accept `--json`. Their report has an overall `ok` value
+and a `members` array in invocation order. Each entry contains the
+`member` path and its ordinary command report under `result`. The array
+includes the first failing member. Membership errors before startup return
+an empty array and `diagnostics`. Progress messages go to stderr.
+
+Use `--memory-limit` for run, test, build and bench. Build and bench also
+accept `--profile` with the same choices as their individual commands.
+Build defaults to both targets and
 writes beneath `outputs/workspace` in the workspace root. An explicit
 `-o` is relative to the invocation directory. The example creates
 `artifacts/apps/client` and `artifacts/tools/client`. Choose a dedicated
