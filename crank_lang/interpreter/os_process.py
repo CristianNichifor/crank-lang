@@ -161,6 +161,21 @@ def run(words, handles):
     if len(handles) < 8 or not words or words[-1] != 0: return FAILED
     # Timed calls put the budget after the descriptors. The extended forms
     # also carry an eight-byte prefix limit at the end.
+    environment = None
+    if len(handles) == 28:
+        split = int.from_bytes(bytes(handles[i] for i in range(12, 20)), "little")
+        if not 0 < split <= len(words) or words[split - 1]: return FAILED
+        words, entries = words[:split], words[split:]
+        if _WINDOWS and len(entries) > 3 * 32767: return FAILED
+        environment = {}
+        for entry in entries.split(b"\0")[:-1]:
+            key, sep, value = entry.partition(b"=")
+            if not key or not sep: return FAILED
+            if _WINDOWS:
+                try: key, value = key.decode("utf-8"), value.decode("utf-8")
+                except UnicodeDecodeError: return FAILED
+            if key in environment: return FAILED
+            environment[key] = value
     group = len(handles) == 24
     if group:
         import signal
@@ -169,13 +184,15 @@ def run(words, handles):
         if bytes(handles[i] for i in range(12, 16)) != b"\x01\0\0\0":
             return FAILED
     timeout = None
-    if len(handles) in (12, 20, 24):
+    if len(handles) in (12, 20, 24, 28):
         budget = int.from_bytes(bytes(handles[i] for i in range(8, 12)), "little", signed=True)
         if budget < 0: return FAILED
         timeout = budget / 1000
     if _WINDOWS and len(words) > 3 * 32767: return FAILED
     argv = words[:-1].split(b"\0")
     if not argv[0]: return NOT_FOUND
+    if environment is not None and b"/" not in argv[0] and not (_WINDOWS and b"\\" in argv[0]):
+        return FAILED
     captured, reserved = [], []
     try:
         # Match the native capture directory even when tempfile has cached
@@ -188,7 +205,8 @@ def run(words, handles):
             # UTF-16 code units. Match the native check before PATH lookup.
             if len(subprocess.list2cmdline(argv).encode("utf-16-le")) >= 2 * 32767:
                 return FAILED
-            try: executable = _windows_executable(argv[0], os.environ.get("PATH", ""))
+            path = os.environ.get("PATH", "") if environment is None else ""
+            try: executable = _windows_executable(argv[0], path)
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND
             except PermissionError: return PERMISSION_DENIED
             # A capture may take fd 0 when the parent closed stdin. The
@@ -197,18 +215,18 @@ def run(words, handles):
             except OSError: stdin = subprocess.DEVNULL
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             limit = (1 << 64) - 1
-            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20, 24):
+            if sys.platform == "linux" and not _WINDOWS and len(handles) in (16, 20, 24, 28):
                 limit = int.from_bytes(bytes(handles[i] for i in range(len(handles) - 8, len(handles))), "little")
             bounded = limit < (1 << 64) - 1
             if (bounded or group) and 0 in (out.fileno(), err.fileno()):
                 stdin = subprocess.DEVNULL
             try:
                 if bounded or group:
-                    done = subprocess.Popen(argv, stdin=stdin, start_new_session=group,
+                    done = subprocess.Popen(argv, env=environment, stdin=stdin, start_new_session=group,
                                             stdout=subprocess.PIPE if bounded else out,
                                             stderr=subprocess.PIPE if bounded else err, bufsize=0)
                 else:
-                    done = subprocess.run(argv, executable=executable, stdin=stdin, stdout=out, stderr=err,
+                    done = subprocess.run(argv, env=environment, executable=executable, stdin=stdin, stdout=out, stderr=err,
                                           close_fds=True, shell=False, check=False, timeout=timeout)
             except subprocess.TimeoutExpired: return TIMED_OUT
             except (FileNotFoundError, NotADirectoryError): return NOT_FOUND

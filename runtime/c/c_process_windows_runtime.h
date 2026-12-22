@@ -106,20 +106,36 @@ static int uni_process_capture(uni_process_workspace *work, unsigned stream) {
 }
 
 static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *handles, uni_u64 room) {
+    uni_u64 env_size=0;
+    if (room==28) {
+        uni_u64 split=0;
+        for (int i=19; i>=12; --i) split=(split<<8)|handles[i];
+        if (!split || split>length || length-split>3*UNI_PROCESS_LINE_UNITS || words[length-1]) return -1;
+        env_size=length-split;
+        length=split;
+    }
     if (room<8 || !length || length>3*UNI_PROCESS_LINE_UNITS || words[length-1]) return -1;
     if (room==24) return -1; /* Isolated Linux session requested. */
     if (!words[0]) return -4;
     DWORD timeout_ms=INFINITE;
-    if (room==12 || room==20) {
+    if (room==12 || room==20 || room==28) {
         if (handles[11]&128) return -1;
         timeout_ms=handles[8]|(handles[9]<<8)|(handles[10]<<16)|(handles[11]<<24);
     }
     uni_process_workspace *work=malloc(sizeof *work);
     if (!work) return -1;
     int out=-1, err=-1, status=-1;
+    WCHAR *environment=NULL;
     HANDLE empty=NULL, input=GetStdHandle(STD_INPUT_HANDLE);
     if (!uni_process_windows_command(words,(size_t)length,work->words,UNI_PROCESS_LINE_UNITS,
                                      work->line,UNI_PROCESS_LINE_UNITS)) goto done;
+    if (room==28) {
+        if (!wcspbrk((WCHAR *)work->words,L"/\\")) goto done;
+        environment=calloc((size_t)env_size+2,sizeof *environment);
+        if (!environment) goto done;
+        if (env_size && !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,
+            (const char *)words+length,(int)env_size,environment,(int)env_size)) goto done;
+    }
     status=uni_process_resolve(work);
     if (status) goto done;
     status=-1;
@@ -133,7 +149,7 @@ static uni_i32 uni_process_run(const uni_u8 *words, uni_u64 length, uni_u8 *hand
     err=uni_process_capture(work,2);
     if (err<0) goto done;
     HANDLE streams[3]={input,(HANDLE)_get_osfhandle(out),(HANDLE)_get_osfhandle(err)};
-    HANDLE child=uni_process_windows_spawn(work->absolute,(WCHAR *)work->line,streams);
+    HANDLE child=uni_process_windows_spawn_env(work->absolute,(WCHAR *)work->line,streams,environment);
     if (!child) { status=uni_process_windows_error(GetLastError()); goto done; }
     DWORD code;
     DWORD waited=WaitForSingleObject(child,timeout_ms);
@@ -159,6 +175,7 @@ done:
     if (empty && !CloseHandle(empty) && status==-6) status=-1;
     if (out>=0 && _close(out)<0) status=-1;
     if (err>=0 && _close(err)<0) status=-1;
+    free(environment);
     free(work);
     return status;
 }

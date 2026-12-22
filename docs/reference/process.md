@@ -13,8 +13,9 @@ and captures what it writes. The interpreter and hosted native builds support PO
 | `run_group_timeout(host.process, command, mut output, mut errors, limit, timeout_ms) -> WaitError!Capture` | On Linux start a new session and signal its initial process group on timeout. |
 
 `output` and `errors` are `ByteBuilder`s of the caller, so the captured bytes stay in
-the caller's allocator. The child inherits standard input, the environment and the
-working directory. The host prepares two temporary files in `TMPDIR` before launch.
+the caller's allocator. The child inherits standard input and the working directory.
+Use [`run_env_timeout`](environment.md) to pass only selected environment
+entries. The operations in the table inherit the host environment. The host prepares two temporary files in `TMPDIR` before launch.
 Without `TMPDIR`, POSIX uses `/tmp` and the Windows interpreter uses Python's
 temporary directory. Windows native builds use the host temporary path from
 `GetTempPathW`. If the selected directory is unusable or either capture cannot

@@ -1,0 +1,26 @@
+import "core:byte_builder"
+import "core:environment"
+import "core:process"
+
+error Error { include environment.Error, include process.WaitError }
+
+fn main(host: Host) -> Error!void {
+    mut heap = system_allocator()
+    mut grant = try environment.empty(mut heap)
+    mut command = try process.command(mut heap, "./probe")
+    try process.add(mut command, "")
+    mut out = try byte_builder.new(mut heap)
+    mut err = try byte_builder.new(mut heap)
+    let empty = try process.run_env_timeout(host.process, command, grant, mut heap, mut out, mut err, 4, 5000)
+    print(empty.status)
+    try environment.copy_from(mut grant, ref host, mut heap, "CRANK_ALLOWED")
+    try environment.add(mut grant, "CRANK_EMPTY", "")
+    let result = try process.run_env_timeout(host.process, command, grant, mut heap, mut out, mut err, 4, 5000)
+    print(result.status, result.stdout_truncated, byte_builder.len(mut out))
+    let bare = try process.command(mut heap, "probe")
+    let unexpected = process.run_env_timeout(host.process, bare, grant, mut heap, mut out, mut err, 4, 5000) catch |why| {
+        assert(why == process.WaitError.Failed)
+        return
+    }
+    assert(false)
+}

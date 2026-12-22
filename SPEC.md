@@ -1880,6 +1880,12 @@ Windows. On Windows, `core:process` accepts UTF-8 words and starts a
 `.exe` using Microsoft CRT argument quoting. A Wasm build of a program
 that imports `core:process`, on either Wasm backend, is **E209** at that import.
 
+[Environment grants](docs/reference/environment.md) hold only explicitly added
+entries. `environment.copy_from` requires `env` and a host. Reading an existing
+grant needs neither. `process.run_env_timeout` requires `process` and launches
+an explicit path with just the supplied entries, even if the grant is empty.
+Its timeout and capture rules follow `process.run_timeout`.
+
 [Process waits](docs/reference/process.md) can use
 `process.run_timeout(access, program, mut output, mut errors, limit, timeout_ms)`.
 A negative `i32` budget fails before launch. The wait budget starts after
@@ -1899,7 +1905,7 @@ group signal. Embedders must leave the default `SIGCHLD` disposition in place
 and reserve reaping this child to the runtime. Native execution requires
 `POSIX_SPAWN_SETSID`. Unsupported hosts return `Failed` before launch.
 
-For `process.run_limited` and both timed operations, `limit` bounds the
+For `process.run_limited` and the timed operations, `limit` bounds the
 bytes appended from each stream separately. On Linux, with a limit below
 the maximum `usize`, the interpreter and hosted native runtime drain both
 streams through nonseekable pipes. Each temporary file holds at most
@@ -3085,7 +3091,7 @@ codec = []
 | --- | --- |
 | `files` | `core:dir` beneath a `DirectoryAccess`, `core:fs` on an open file |
 | `anywhere` | `fs.open_path`, `fs.read_path`, `dir.open_path`: what any path of the host names |
-| `process` | `process.run`, `run_limited`, `run_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
+| `process` | `process.run`, `run_limited`, `run_timeout`, `run_env_timeout` and `run_group_timeout` start another program of the host (`core:process`) |
 | `network` | Request, claim, read, write or release the host-granted connection (`core:net`) |
 | `random` | `random.fill`: filling a mutable byte slice from the host random source (`core:random`) |
 | `input` | standard input |
