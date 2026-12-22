@@ -1,0 +1,97 @@
+module core.http_exchange
+
+import "core:http"
+import "core:http_stream"
+import "core:http_write"
+import "core:net"
+
+pub error Error {
+    include net.Error,
+    include http.Error,
+    NoRoom = "HTTP head exceeds output capacity",
+}
+
+fn encode_error(why: http_write.Error) -> Error {
+    if why == http_write.Error.NoRoom { return Error.NoRoom }
+    return Error.Invalid
+}
+
+// Read only through the terminator. The next byte may belong to a later request.
+fn read_head(conn: mut net.Connection, head: mut []u8) -> Error!usize {
+    mut reader = http_stream.new(head.len)
+    mut used: usize = 0
+    while used < head.len {
+        let n = try net.read(mut conn, mut head[used..used + 1])
+        if n == 0 { fail Error.UnexpectedEof }
+        let step = http_stream.feed(mut reader, head[used..used + n]) catch |why| { fail Error.HeadLimit }
+        used += n
+        if step.complete { return used }
+    }
+    fail Error.HeadLimit
+}
+
+fn send(conn: mut net.Connection, head: []u8, body: []u8) -> Error!void {
+    mut sent: usize = 0
+    try net.write_all(mut conn, head, mut sent)
+    try net.write_all(mut conn, body, mut sent)
+}
+
+/// Read one request. Method and target offsets index head. Only body[..length] is valid.
+export fn read_request(conn: mut net.Connection, head: mut []u8, body: mut []u8) -> Error!http.Request {
+    let n = try read_head(mut conn, mut head)
+    let req = try http.request_head(head[0..n], head.len, body.len)
+    if head[0..req.method_end] == view("CONNECT") { fail Error.Invalid }
+    mut received: usize = 0
+    try net.read_exact(mut conn, mut body[0..req.length], mut received)
+    return req
+}
+
+fn prepare_response(status: u16, reason: []u8, length: usize, close: bool, head: mut []u8) -> Error!usize {
+    if status < 200 { fail Error.Invalid }
+    return http_write.response_head(status, reason, length, close, mut head) catch |why| { fail encode_error(why) }
+}
+
+/// Send a final response. For HEAD or 304 only the representation length goes on the wire.
+export fn write_response(conn: mut net.Connection, status: u16, reason: []u8, body: []u8, head_only: bool, close: bool, head: mut []u8) -> Error!void {
+    let n = try prepare_response(status, reason, body.len, close, mut head)
+    if head_only or status == 304 {
+        try send(mut conn, head[0..n], body[0..0])
+    } else {
+        try send(mut conn, head[0..n], body)
+    }
+}
+
+fn parse_reply(head: []u8, head_only: bool, limit: usize) -> Error!http.Response {
+    if head_only {
+        let reply = try http.response_to_head(head, head.len, limit)
+        if reply.status < 200 { fail Error.Invalid }
+        return reply
+    }
+    let reply = try http.response_head(head, head.len, limit)
+    if reply.status < 200 { fail Error.Invalid }
+    return reply
+}
+
+/// Send one request, reuse head for the response, and fill the body_length prefix of into.
+export fn request(conn: mut net.Connection, method: []u8, target: []u8, authority: []u8, body: []u8, close: bool, head: mut []u8, into: mut []u8) -> Error!http.Response {
+    if method == view("CONNECT") { fail Error.Invalid }
+    let count = http_write.request_head(method, target, authority, body.len, close, mut head) catch |why| { fail encode_error(why) }
+    try send(mut conn, head[0..count], body)
+    let n = try read_head(mut conn, mut head)
+    let reply = try parse_reply(head[0..n], method == view("HEAD"), into.len)
+    mut received: usize = 0
+    try net.read_exact(mut conn, mut into[0..reply.body_length], mut received)
+    return reply
+}
+
+test "metadata bounds and final responses" {
+    mut head = [96]u8 { repeat 0 }
+    let n = try prepare_response(200, "OK", 3, false, mut head)
+    let reply = try parse_reply(head[0..n], true, 3)
+    assert_equal(reply.body_length, 0)
+    assert_equal(reply.length, 3)
+    let normal = try parse_reply(head[0..n], false, 3)
+    assert_equal(normal.body_length, 3)
+    assert_equal(prepare_response(200, "OK", 3, false, mut head[0..n - 1]) catch 0, 0)
+    assert_equal(prepare_response(100, "Continue", 0, false, mut head) catch 0, 0)
+}
