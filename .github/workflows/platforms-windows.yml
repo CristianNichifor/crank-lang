@@ -60,6 +60,11 @@ jobs:
         if: matrix.part != 'corpus'
         run: >-
           python -m pip install --require-hashes --only-binary=:all: -r scripts/ci_platform_requirements.txt
+      - name: Windows Wasm C exports
+        if: matrix.part != 'corpus'
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --target "$RUNNER_TEMP/wasmtime-win" -r scripts/ci_windows_wasmtime.txt
+          echo "CRANK_WASMTIME_BINDINGS=$(cygpath -w "$RUNNER_TEMP/wasmtime-win")" >> "$GITHUB_ENV"
       - name: Windows PR tests and changed pass fixtures
         if: matrix.part == 'focused'
         timeout-minutes: 30
@@ -85,7 +90,8 @@ jobs:
           clang --target=x86_64-pc-windows-msvc -fuse-ld=lld -fms-runtime-lib=dll -shared -O2 "-I$headers" runtime/js/wasm-node-dir.c $library -lkernel32 -o $addon
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:CRANK_NODE_DIR_ADDON = $addon
-          python -m unittest discover -s tests -p test_worker_grant_parity.py
+          $env:PYTHONPATH = $env:CRANK_WASMTIME_BINDINGS
+          python -m scripts.ci_windows_focus --addon
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       # -rs prints every skip with its reason; platform gaps are listed at the end.
       # A test that hangs is killed by the step limit, before the job limit, so
@@ -97,7 +103,8 @@ jobs:
           PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
         run: |
           mkdir -p outputs/platform
-          python -m pytest -n auto -q -rfEs -p no:cacheprovider -o faulthandler_timeout=240 --junitxml=outputs/platform/junit.xml tests
+          python -m pytest -n auto -q -rfEs -p no:cacheprovider -o faulthandler_timeout=240 --junitxml=outputs/platform/junit.xml tests || exit $?
+          python -m scripts.ci_windows_focus --check-shard ${{ matrix.shard }}
       - name: crank test over the pass corpus
         if: matrix.part == 'corpus'
         run: |

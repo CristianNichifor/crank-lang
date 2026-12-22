@@ -18,6 +18,7 @@ from crank_lang.tooling import run_folders
 from crank_lang.tooling.run_folders import MARKER, build_folder, lock, run_folder
 
 ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = "program.exe" if os.name == "nt" else "program"
 
 
 def program(text): return f'fn main() {{ print("{text}") }}\n\ntest "{text}" {{ print("{text}") }}\n'
@@ -49,7 +50,7 @@ class CommandTests(FolderCase):
         real, started = subprocess.run, []
 
         def run(command, *arguments, **options):
-            if not started and (Path(command[0]).name == "program" or "__run" in command):
+            if not started and (Path(command[0]).name == PROGRAM or "__run" in command):
                 started.append(True)
                 other()
                 return real(command, *arguments, **{**options, "stdout": output})
@@ -91,8 +92,8 @@ class CommandTests(FolderCase):
     def test_builds_without_an_output_folder(self):
         programs = {}
         for text in ("first", "second"):
-            paths = cli("build", "--target", "native", self.source(text, text)).split()
-            programs[text] = next(path for path in paths if Path(path).name == "program")
+            paths = cli("build", "--target", "native", self.source(text, text)).splitlines()
+            programs[text] = next(path for path in paths if Path(path).name == PROGRAM)
         for text, path in programs.items():
             self.assertEqual(subprocess.run([path], capture_output=True, text=True).stdout, text + "\n")
 
@@ -139,10 +140,11 @@ class RunFolderTests(FolderCase):
 
     def test_a_killed_run_gives_its_folder_back(self):
         source = self.source("a")
-        code = ("import os, signal, sys; from pathlib import Path; from crank_lang.tooling.run_folders import run_folder\n"
+        code = ("import os, sys; from pathlib import Path; from crank_lang.tooling.run_folders import run_folder\n"
                 "with run_folder(sys.argv[1], parent=Path(sys.argv[2])) as one, run_folder(sys.argv[1], parent=Path(sys.argv[2])) as two:\n"
-                "    os.kill(os.getpid(), signal.SIGKILL)")
-        subprocess.run([sys.executable, "-c", code, str(source), str(self.parent)], cwd=ROOT, timeout=60)
+                "    os._exit(37)")
+        child = subprocess.run([sys.executable, "-c", code, str(source), str(self.parent)], cwd=ROOT, timeout=60)
+        self.assertEqual(child.returncode, 37)
         self.assertEqual(len(self.names()), 2)
         with run_folder(source, parent=self.parent) as folder: self.assertEqual(self.names(), [folder.name])
 
@@ -151,8 +153,8 @@ class RunFolderTests(FolderCase):
         with patch.object(run_folders, "KEPT_FOLDERS", 3), run_folder(sources[0], parent=self.parent) as busy:
             for i, source in enumerate(sources[1:], 1):
                 with run_folder(source, parent=self.parent) as last: pass
-                os.utime(last / MARKER, ns=(i, i))
-            os.utime(busy / MARKER, ns=(0, 0))
+                os.utime(last / MARKER, times=(i, i))
+            os.utime(busy / MARKER, times=(0, 0))
             with run_folder(sources[1], parent=self.parent): pass
             self.assertIn(busy.name, self.names())  # the oldest, but in use
             self.assertEqual(len(self.names()), 4)

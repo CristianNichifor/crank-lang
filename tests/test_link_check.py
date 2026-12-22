@@ -21,6 +21,7 @@ APPLICATION = ROOT / "applications/link_check"
 SAMPLE = APPLICATION / "sample"
 EXPECTED = (APPLICATION / "sample.txt").read_text()
 BACKENDS = ("clang", "direct")
+PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 CALLS = {"fd_write", "fd_read", "fd_readdir", "path_open", "path_filestat_get", "fd_filestat_get", "fd_prestat_get",
          "fd_prestat_dir_name", "fd_close", "proc_exit"}
 
@@ -46,7 +47,7 @@ class LinkCheckTests(unittest.TestCase):
     def commands(self, root):
         """Each way to run the program on root, without a WASI host that lacks it."""
         call = ROOT / "runtime/js/wasm-call.mjs"
-        return {"native": [self.folder / "native/program"],
+        return {"native": [self.folder / "native" / PROGRAM],
                 **{b: ["node", call, self.folder / b, "__run"] for b in BACKENDS},
                 **{f"{b}-wasi": self.wasi(b, root) for b in BACKENDS}}
 
@@ -65,6 +66,7 @@ class LinkCheckTests(unittest.TestCase):
                 run = self.run_in(SAMPLE, command)
                 self.assertEqual((run.returncode, run.stdout), (1, EXPECTED), run.stderr)
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX symlinks and a literal colon in a file name")
     def test_a_tree_with_links_and_odd_names(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / "given"
@@ -143,7 +145,7 @@ fn elsewhere(host: ref core_host.Host) -> Failure!Totals {
     defer dir.discard(move root)
     return run(root, host.stdout)
 }
-''')
+''', newline="\n")
             _, checker, diagnostics, _ = compile_path(copy / "main.crk")
             self.assertEqual([d.message for d in diagnostics], [])
             with self.assertRaises(Fault) as caught: lower(checker)

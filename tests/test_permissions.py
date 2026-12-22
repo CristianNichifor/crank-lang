@@ -212,6 +212,14 @@ class PermissionsTests(unittest.TestCase):
                                                   '[permissions]\n' + ''.join(f'{name} = {json.dumps(items)}\n' for name, items in lists.items()))
         self.pin()
 
+    def symlink(self, path, target):
+        try:
+            path.symlink_to(target, target_is_directory=(path.parent / target).is_dir())
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                self.skipTest("Windows requires the symbolic link privilege")
+            raise
+
     def test_the_import_decides_who_owns_a_module(self):
         loud = 'pub fn act() { print(1) }\n'
         # In every case lib holds the print; the same table with "output" for lib is accepted.
@@ -230,7 +238,7 @@ class PermissionsTests(unittest.TestCase):
                 for path in ('lib/far.crk', 'lib/sub', 'again'): (self.root / path).unlink(missing_ok=True)
                 if link:
                     path = self.root / link[0]
-                    path.symlink_to(link[1], target_is_directory=(path.parent / link[1]).is_dir())
+                    self.symlink(path, link[1])
                 self.collections(('lib', folder), project=['output'], lib=[])
                 found = self.own(main, **files)
                 self.assertEqual(found.code, 'E410')
@@ -313,7 +321,7 @@ class PermissionsTests(unittest.TestCase):
     def test_a_config_that_cannot_be_read_is_not_passed_over(self):
         config, parked = self.root / 'app/crank.toml', self.root / 'parked'
         table = '[permissions]\nproject = []\n'
-        def dangling(): config.symlink_to('nowhere')
+        def dangling(): self.symlink(config, 'nowhere')
         def unreadable():
             config.write_text(table)
             config.chmod(0)
@@ -321,7 +329,7 @@ class PermissionsTests(unittest.TestCase):
         cases = [('dangling', dangling, config), ('directory', config.mkdir, config),
                  ('case', lambda: (self.root / 'app/Crank.toml').write_text(table), self.root / 'app/Crank.toml'),
                  ('case above', above, self.root / 'CRANK.toml')]
-        if os.geteuid(): cases.append(('unreadable', unreadable, config))
+        if hasattr(os, "geteuid") and os.geteuid(): cases.append(('unreadable', unreadable, config))
         for case, make, path in cases:
             for source in ('fn main() { print(1) }\n', 'import "project:other"\nfn main() { print(1) }\n'):
                 with self.subTest(case=case, source=source):
@@ -336,7 +344,11 @@ class PermissionsTests(unittest.TestCase):
                     compile_path(self.entry)
                     if parked.is_dir(): parked.rmdir()
                     else: parked.unlink()
-        config.symlink_to('../real.toml')
+
+    def test_linked_permissions_are_enforced(self):
+        self.entry.write_text('fn main() { print(1) }\n')
+        table = '[permissions]\nproject = []\n'
+        self.symlink(self.root / 'app/crank.toml', '../real.toml')
         (self.root / 'real.toml').write_text(table)
         self.assertEqual(self.fault().code, 'E410')
 

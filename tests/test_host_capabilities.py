@@ -1,6 +1,7 @@
 """Host capability tokens: minting, attenuation, rejection and the IO literal."""
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,8 @@ FILES = ROOT / 'tests/fixtures/host-files.crk'
 FILES_DENIED = ROOT / 'tests/exit/host-files-denied.crk'
 FILE_READ = ROOT / 'tests/fixtures/host-file-read.crk'
 FILE_BACKENDS = BACKENDS
+# On Windows the two Wasm variants run in the directory addon job.
+DIRECTORY_BACKENDS = ('interpreter', 'native') if sys.platform == 'win32' else BACKENDS
 READ_ARENA = ROOT / 'tests/fixtures/host-read-arena.crk'
 FILE_STREAM = ROOT / 'tests/fixtures/host-file-stream.crk'
 STREAM_READ = ROOT / 'tests/fixtures/host-stream-read.crk'
@@ -112,26 +115,38 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.stdout, b'stream is not writable\n')
 
     def test_files_write_read_back_and_missing_file(self):
-        for backend in FILE_BACKENDS:
+        self.files_write_read_back_and_missing_file(DIRECTORY_BACKENDS)
+
+    def files_write_read_back_and_missing_file(self, backends):
+        for backend in backends:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 target = Path(folder) / 'out.txt'
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILES],
-                                     input=str(target).encode(), capture_output=True, timeout=300)
+                                     input=target.as_posix().encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'hello\nno such file or directory\n')
                 self.assertEqual(target.read_bytes(), b'hello\n')
 
     def test_file_handles_stream_in_chunks_on_all_backends(self):
+        self.file_handles_stream_in_chunks_on_all_backends(DIRECTORY_BACKENDS)
+
+    def file_handles_stream_in_chunks_on_all_backends(self, backends):
         # Two writes through one File, then 4-byte reads until 0 (end of file);
         # a File opened for writing refuses to read.
-        for backend in FILE_BACKENDS:
+        for backend in backends:
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
                 target = Path(folder) / 'stream.txt'
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FILE_STREAM],
-                                     input=str(target).encode(), capture_output=True, timeout=300)
+                                     input=target.as_posix().encode(), capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'hello world\n12 3\nfile is not readable\n')
                 self.assertEqual(target.read_bytes(), b'')
+
+    @unittest.skipUnless(sys.platform == 'win32' and os.environ.get('CRANK_NODE_DIR_ADDON'),
+                         'needs the Windows Node directory addon')
+    def test_windows_wasm_directory_file_operations(self):
+        self.files_write_read_back_and_missing_file(('wasm', 'direct-wasm'))
+        self.file_handles_stream_in_chunks_on_all_backends(('wasm', 'direct-wasm'))
 
     def test_file_read_error_matches_on_all_backends(self):
         # POSIX opens a directory for reading; core.fs refuses it on every host.
@@ -183,6 +198,41 @@ class HostCapabilityTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
                 self.assertEqual(run.stdout, b'the host gives the program no file access\n')
 
+    def test_windows_node_directory_handle_routing(self):
+        # Check the adapter independently of the platform addon job. The Node
+        # and addon descriptor tables can contain the same integer.
+        script = """
+            import assert from 'node:assert/strict';
+            import {resolve} from 'node:path';
+            process.env.CRANK_NODE_DIR_ADDON = resolve('fake.node');
+            Object.defineProperty(process, 'platform', {value: 'win32'});
+            const calls = [];
+            process.dlopen = module => {
+                module.exports = {
+                    openPath(path, dir) { calls.push(['root', path.toString(), dir]); return 7; },
+                    open(dir, path, mode) { calls.push(['open', dir, path.toString(), mode]); return 8; },
+                    close(fd) { calls.push(['close', fd]); return 0; },
+                };
+            };
+            const {nodeFiles} = await import(process.argv[1]);
+            const root = nodeFiles.openPath(Buffer.from('tree'), true);
+            const name = Buffer.from('file');
+            const child = nodeFiles.openBeneath(root, name, false);
+            assert.equal(nodeFiles.openBeneath(7, name, false), -2);
+            assert.equal(nodeFiles.openBeneath(-2, name, false), -2);
+            nodeFiles.close(child);
+            nodeFiles.close(root);
+            nodeFiles.openBeneath(-1, name, false);
+            assert.deepEqual(calls, [
+                ['root', 'tree', 1], ['open', 7, 'file', 0], ['close', 8],
+                ['close', 7], ['open', -1, 'file', 0],
+            ]);
+        """
+        run = subprocess.run(['node', '--input-type=module', '-e', script,
+                              (ROOT / 'runtime/js/wasm-node-files.mjs').as_uri()],
+                             capture_output=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr.decode())
+
     def test_node_host_without_directory_support_still_reads_files(self):
         # FreeBSD has neither the Linux descriptor walk nor the Darwin
         # single-name exception. Direct host-path reads still work.
@@ -217,6 +267,7 @@ class HostCapabilityTests(unittest.TestCase):
         script = """
             import {readFile} from 'node:fs/promises';
             const [runtime, adapter, wasm, path, platform] = process.argv.slice(1);
+            delete process.env.CRANK_NODE_DIR_ADDON;
             Object.defineProperty(process, 'platform', {value: platform});
             const {instantiate} = await import(runtime);
             const {nodeFiles} = await import(adapter);
@@ -265,7 +316,7 @@ class HostCapabilityTests(unittest.TestCase):
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'test', '--backend', backend, TEST_BLOCK],
                                      capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
-                self.assertIn(b'printed from a test\n', run.stdout)
+                self.assertIn(b'printed from a test', run.stdout.splitlines())
                 self.assertEqual(run.stdout.count(b'PASS'), 2, run.stdout.decode())
 
     def test_forging_and_duplication_are_rejected(self):
@@ -319,7 +370,7 @@ class HostCapabilityTests(unittest.TestCase):
         self.assertEqual(diagnostics, [])
         backend = CBackend(lower(checker))
         backend.generate()
-        self.assertFalse([name for name in backend.native_modules if name.endswith('core/host.crk')])
+        self.assertFalse([name for name in backend.native_modules if Path(name).as_posix().endswith('core/host.crk')])
         mint = backend.function_symbols['m1__mint']
         self.assertIn('static inline', next(text for name, text in backend.native_modules.items() if mint in text).split(mint + '(void)\n')[0].rsplit('\n', 1)[-1])
 

@@ -4219,7 +4219,10 @@ class CBackend(NativeBoundsFacts):
                 startup += "\n#ifdef UNI_ALLOC_PROFILE\n    if (atexit(uni_alloc_profile_dump)) return 1;\n#endif\n"
                 startup += "\n#ifdef _WIN32\n    uni_binary_stdio();\n#endif\n"
             if uses_os_host(bodies):
-                bodies.append("#ifndef __wasm__\nint main(int argc, char **argv) { " + startup + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
+                bodies.append("#ifndef __wasm__\n#if defined(_WIN32) && defined(_MSC_VER)\n"
+                              "int wmain(int argc, unsigned short **argv, unsigned short **envp) {\n"
+                              "    uni_os_envp = envp;\n#else\nint main(int argc, char **argv) {\n#endif\n"
+                              + startup + "uni_os_argc = argc; uni_os_argv = argv; return uni_run(); }\n#endif")
             else:
                 bodies.append("#ifndef __wasm__\nint main(void) { " + startup + "return uni_run(); }\n#endif")
             manifest["__run"]={"symbol":"uni_run","params":[],"return":"i32"}

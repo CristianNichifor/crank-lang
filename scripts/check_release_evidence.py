@@ -11,9 +11,17 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from xml.etree import ElementTree as ET
 import zipfile
+
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts import ci_platform_corpus
+from scripts.ci_windows_focus import ADDON_PROBES, EXPORT_PROBES, WORKER_PROBES
 
 
 PR_REQUIRED = {
@@ -59,7 +67,7 @@ def platform_steps(platform, name):
     elif name.startswith("corpus "):
         required.add("crank test over the pass corpus")
     else:
-        required.add("Unit tests")
+        required.update({"Unit tests", "Windows Wasm C exports"})
         if name.startswith("units 0/"):
             required.add("Node worker directory grants")
     return required
@@ -185,6 +193,9 @@ TEAM_CASES = {
 } | {"tests.test_wasm_workers_cli.WasmWorkersCliTests.test_scoped_team_reuse_shutdown_and_host_refusal"}
 
 
+WINDOWS_REQUIRED = TEAM_CASES | set(WORKER_PROBES) | set(EXPORT_PROBES)
+
+
 def one(pattern, text, label):
     matches = re.findall(pattern, text, re.MULTILINE)
     if len(matches) != 1:
@@ -192,7 +203,7 @@ def one(pattern, text, label):
     return matches[0]
 
 
-def junit(data, cases, skipped):
+def junit(data, cases, skipped, required):
     root = ET.fromstring(data)
     if root.tag != "testsuites" or len(root) != 1 or root[0].tag != "testsuite":
         raise ValueError("expected one pytest suite")
@@ -214,7 +225,7 @@ def junit(data, cases, skipped):
                 raise ValueError(f"{name}: missing skip reason")
             skipped.append({"test": name, "reason": reason})
             skip_count += 1
-        if name in TEAM_CASES:
+        if name in required:
             if len(test):
                 raise ValueError(f"{name}: required test skipped")
             cases[name] += 1
@@ -246,11 +257,20 @@ def platform_report(directory, platform, run, job, cases, engines):
                 for tool, pattern in (("clang", "(?:Homebrew )?clang version "), ("wasm-ld", "(?:Homebrew )?LLD "),
                                       ("node", "v"), ("python", "Python "))}
     result = {"job": job_id, "artifact": artifact, "sha256": digest, "tools": versions, "skips": []}
+    if platform == "Windows" and name.startswith("units 0/"):
+        probes = re.findall(r"^PASS Windows Node directory adapter (\S+)$", log, re.MULTILINE)
+        if Counter(probes) != Counter(ADDON_PROBES):
+            raise ValueError("incomplete or duplicate Windows Node directory adapter evidence")
+        result["directory_adapter_passes"] = sorted(probes)
     with zipfile.ZipFile(BytesIO(archive)) as report:
         if len(report.namelist()) != len(set(report.namelist())):
             raise ValueError("duplicate report member")
         if not name.startswith("corpus "):
-            result["tests"] = junit(report.read("junit.xml"), cases, result["skips"])
+            required = WINDOWS_REQUIRED if platform == "Windows" else TEAM_CASES
+            shard_cases = Counter()
+            result["tests"] = junit(report.read("junit.xml"), shard_cases, result["skips"], required)
+            result["required_passes"] = sorted(shard_cases.elements())
+            cases.update(shard_cases)
         if platform == "macOS" or name.startswith("corpus "):
             corpus = report.read("corpus.log").decode("utf-8").replace("\r\n", "\n")
             count = one(r"^([1-9]\d*) of \1 runs passed; 0 file runs skipped by named backend gaps$",
@@ -258,6 +278,14 @@ def platform_report(directory, platform, run, job, cases, engines):
             passed = re.findall(r"^ok +([^ ]+) \[([^\]]+)\] [\d.]+ s$", corpus, re.MULTILINE)
             if int(count) != len(passed) or len(set(passed)) != len(passed):
                 raise ValueError("incomplete or duplicated corpus runs")
+            index, total = (int(shard), 2) if platform == "macOS" else (0, 1)
+            backends = ("all", "direct-wasm") if platform == "macOS" else ci_platform_corpus.BACKENDS
+            expected = {(path.relative_to(ci_platform_corpus.ROOT).as_posix(), backend)
+                        for path in ci_platform_corpus.files_with_tests(index, total) for backend in backends}
+            actual = set(passed)
+            if actual != expected:
+                raise ValueError(f"wrong platform corpus inventory, missing {sorted(expected - actual)[:3]}, "
+                                 f"unexpected {sorted(actual - expected)[:3]}")
             engines.update(backend for path, backend in passed if path == "tests/pass/work-team-results.crk")
             result["corpus_runs"] = len(passed)
     return result
@@ -278,7 +306,7 @@ def check_reports(report, directory, platforms):
                 report["platform_reports"][name] = entry
             except (OSError, KeyError, TypeError, ValueError, ET.ParseError, zipfile.BadZipFile) as error:
                 issues.append(f"{platform}: {name}: {error}")
-        for test in sorted(TEAM_CASES):
+        for test in sorted(WINDOWS_REQUIRED if platform == 'Windows' else TEAM_CASES):
             if cases[test] != 1:
                 issues.append(f"{platform}: expected one passing {test}, found {cases[test]}")
         targets = ("all", "direct-wasm") if platform == "macOS" else ("interpreter", "native", "wasm", "direct-wasm")
@@ -368,6 +396,7 @@ def check_linux(report, directory, pr, checkouts):
     entries = report["linux_reports"] = {}
     jobs = {str(row.get("name")): row for row in rows(pr.get("statusCheckRollup"), "PR checks", report["issues"])
             if row.get("workflowName") == "compiler correctness"}
+    linux_contexts = set()
     for arch, machine in (("x64", "x86_64"), ("arm64", "aarch64")):
         required = {f"Wasmtime ({arch}) / phase": (f"wasmtime-{arch}", ["wasmtime"])}
         for phase, count in ci_aggregate.SHARD_COUNTS.items():
@@ -389,6 +418,7 @@ def check_linux(report, directory, pr, checkouts):
             try:
                 if len(contexts) != 1:
                     raise ValueError("expected one checkout, run and attempt")
+                linux_contexts.update(contexts)
                 commit, run_id, attempt = contexts.pop()
                 ci_aggregate.validate(Path(tmp), arch=arch, machine=machine, commit=commit,
                                       run_id=run_id, attempt=attempt, unit_shards=12, corpus_shards=4)
@@ -397,6 +427,21 @@ def check_linux(report, directory, pr, checkouts):
                         raise ValueError(f"expected exactly one passing {test}")
             except (OSError, KeyError, TypeError, ValueError) as error:
                 report["issues"].append(f"Linux {arch}: {error}")
+    if len(linux_contexts) > 1:
+        report["issues"].append("Linux architectures used different checkouts, runs or attempts")
+    report["ok"] = not report["issues"]
+
+
+def check_costs(report, path, repo):
+    from scripts.check_team_costs import team_costs
+
+    if path is None:
+        report["issues"].append("scoped team evidence requires --team-costs")
+    else:
+        try:
+            report["team_costs"] = team_costs(read_object(path), report["revisions"]["nightly"]["tree"], root=repo)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            report["issues"].append(f"scoped team costs: {error}")
     report["ok"] = not report["issues"]
 
 
@@ -439,8 +484,11 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--reports", type=Path, help="directory with raw JOB.log files and ARTIFACT.zip downloads")
     mode.add_argument("--jobs-only", action="store_true", help="check only tree and job status, without test evidence")
+    parser.add_argument("--team-costs", type=Path, help="bench-changed last.json for the scoped team workload")
     parser.add_argument("--skip-review", type=Path, help="reviewed exclusions for this tree")
     args = parser.parse_args(argv)
+    if args.jobs_only and (args.team_costs or args.skip_review):
+        parser.error("--team-costs and --skip-review require --reports")
     try:
         platforms = {"Windows": read_object(args.windows), "macOS": read_object(args.macos)}
         pr, checkouts = read_object(args.pr), read_object(args.pr_checkouts)
@@ -449,6 +497,7 @@ def main(argv=None):
             check_reports(report, args.reports, platforms)
             if "nightly" in report["revisions"]:
                 check_linux(report, args.reports, pr, checkouts)
+                check_costs(report, args.team_costs, args.repo)
                 check_skip_review(report, read_object(args.skip_review) if args.skip_review else None)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
         report = {"ok": False, "revisions": {}, "issues": [str(error)], "optional_skips": []}

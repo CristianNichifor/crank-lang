@@ -1093,15 +1093,18 @@ export extern "C" fn score(x: i32) -> i32 {
                          [(start, start + 1, 0), (start, start + len(code) - 2, 1)])
 
     def test_undecodable_body_keeps_lines_without_guessing_locations(self):
-        module = Module()
-        body = module.declare_function(('i32',), None)
-        # SIMD instructions are outside the scalar decoder.
-        code = b'\xfd\x0c' + bytes(16) + b'\x1a'  # v128.const, drop
-        module.define_function(body, (), code, [(0, 'main.crk', 2)])
-        module.set_debug_data({body: 'entry'}, {body: {0: 'argument'}})
-        info = sections(append_debug_line(module.encode()))[-1][1]
-        self.assertIn(b'entry\0', info)
-        self.assertNotIn(b'argument', info)
+        # The structural decoder knows v128.const. Adding i8x16.popcnt
+        # keeps the body valid Wasm but takes it outside the emitted subset.
+        for instruction, supported in ((b'', True), (b'\xfd\x62', False)):
+            with self.subTest(supported=supported):
+                module = Module()
+                body = module.declare_function(('i32',), None)
+                code = b'\xfd\x0c' + bytes(16) + instruction + b'\x1a'
+                module.define_function(body, (), code, [(0, 'main.crk', 2)])
+                module.set_debug_data({body: 'entry'}, {body: {0: 'argument'}})
+                info = sections(append_debug_line(module.encode()))[-1][1]
+                self.assertIn(b'entry\0', info)
+                self.assertEqual(b'argument\0' in info, supported)
 
     @unittest.skipUnless(DUMP, 'requires llvm-dwarfdump')
     def test_llvm_reads_named_parameter_locations_in_compiled_crank(self):

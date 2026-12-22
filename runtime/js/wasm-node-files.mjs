@@ -260,9 +260,13 @@ if ((process.platform === 'darwin' || windowsDirectoryAddon) && addon) {
   const isNative = handle => windowsDirectoryAddon && handle >= nativeDescriptorBase;
   const tag = result => windowsDirectoryAddon && result >= 0 ? result + nativeDescriptorBase : result;
   const untag = handle => isNative(handle) ? handle - nativeDescriptorBase : handle;
-  const directoryCall = handle => !windowsDirectoryAddon || isNative(handle);
+  const directoryCall = handle => !windowsDirectoryAddon || handle === -1 || isNative(handle);
   if (windowsDirectoryAddon) {
     nodeFiles.openGrant = (path, directory) => tag(native.openPath(path, Number(directory)));
+    // A held directory must stay in the same descriptor table as its children.
+    const openPath = nodeFiles.openPath;
+    nodeFiles.openPath = (path, directory) => directory
+      ? nodeFiles.openGrant(Buffer.from(path), true) : openPath(path, false);
     nodeFiles.grantIdentity = handle => isNative(handle) ? native.identity(untag(handle)) : null;
     nodeFiles.isNativeGrant = isNative;
     for (const name of ['read', 'readAt', 'write', 'close', 'sync', 'size', 'kind', 'truncate']) {

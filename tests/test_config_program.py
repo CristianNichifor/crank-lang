@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from crank_lang.backends.c.backend import build
+from crank_lang.backends.c.native_build import host_target
 from tools.checks.conformance import checked
 from crank_lang.backends.direct_wasm.direct_wasm import build as build_direct
 from crank_lang.interpreter.runtime import Interpreter
@@ -160,6 +161,7 @@ class ConfigProgramTests(unittest.TestCase):
     def test_interpreter_and_native_report_against_oracle(self):
         out = self.folder/'native'
         build(self.ir,out,target='native',optimize=True)
+        executable = out / host_target().program_name
         for wire, expected in self.cases:
             with self.subTest(wire=wire):
                 self.assertEqual(oracle(wire),expected)
@@ -170,7 +172,7 @@ class ConfigProgramTests(unittest.TestCase):
                 self.assertIsNone(result.error)
                 self.assertEqual((result.value,b''.join(output)), expected)
                 self.assertEqual(vm.live,0)
-                run = subprocess.run([out/'program'],input=wire,capture_output=True,timeout=15)
+                run = subprocess.run([executable],input=wire,capture_output=True,timeout=15)
                 self.assertEqual((run.returncode,run.stdout),expected,run.stderr)
         for wire, expected in self.cases[:2]:
             run = subprocess.run([sys.executable,ROOT/'crank','run',PROGRAM],input=wire,

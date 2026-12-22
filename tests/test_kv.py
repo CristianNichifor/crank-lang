@@ -20,6 +20,7 @@ from crank_lang.ir.ir import lower  # noqa: E402
 
 APPLICATION = ROOT / "applications/kv"
 BACKENDS = ("clang", "direct")
+PROGRAM = "program.exe" if sys.platform == "win32" else "program"
 MAGIC = b"crank-kv 1\n"
 DROPPED = "kv: dropped an unfinished write at the end of the store\n"
 DAMAGED = "kv: the store is damaged; nothing was changed\n"
@@ -62,7 +63,7 @@ class StoreTests(unittest.TestCase):
     ALL = ("interpreter", "native", *BACKENDS, *(f"{b}-wasi" for b in BACKENDS))
 
     def command(self, way, words):
-        if way == "native": return [self.folder / "native/program", *words]
+        if way == "native": return [self.folder / "native" / PROGRAM, *words]
         if way == "interpreter":
             return [sys.executable, ROOT / "crank", "run", "--steps", "20000000", APPLICATION / "main.crk", "--", *words]
         if way.endswith("-wasi"): return wasi_command(self.folder / way / "module.wasm", list(words), folder=self.root)
@@ -181,6 +182,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(self.kv("native", "set", "after", "1")[0], 0)
             self.assertEqual(self.kv("native", "get", "after"), (0, "1\n", ""))
 
+    @unittest.skipIf(sys.platform == "win32", "requires POSIX directory and file mode bits")
     def test_a_compaction_that_stops_changes_nothing(self):
         self.assertEqual(self.kv("native", "batch", given=b"set b 1\nset a 2\nset b 3\n")[0], 0)
         before = self.store.read_bytes()
@@ -197,7 +199,13 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.stat().st_mode & 0o777, 0o600)
 
     def test_limits(self):
-        self.assertEqual(self.kv("native", "set", "k" * 255, "x" * 100_000), (0, "", ""))
+        # A Windows command line cannot hold 100,000 bytes. Keep the same
+        # key and payload and feed that record through the batch reader.
+        if sys.platform == "win32":
+            line = b"set " + b"k" * 255 + b" " + b"x" * 100_000 + b"\n"
+            self.assertEqual(self.kv("native", "batch", given=line), (0, "", ""))
+        else:
+            self.assertEqual(self.kv("native", "set", "k" * 255, "x" * 100_000), (0, "", ""))
         self.assertEqual(self.kv("native", "get", "k" * 255), (0, "x" * 100_000 + "\n", ""))
         bad = "kv: a key is 1 to 255 bytes of UTF-8 without spaces and control characters\n"
         for key in ("k" * 256, "", "a b", "a\nb"): self.assertEqual(self.kv("native", "set", key, "1"), (2, "", bad))

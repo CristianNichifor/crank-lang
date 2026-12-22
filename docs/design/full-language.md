@@ -161,8 +161,12 @@ mkdir -p reports
   artifact=$(sed -nE 's/.*successfully finalized[.] Artifact ID ([0-9]+).*/\1/p' "reports/$job.log")
   gh api --allow-escape-sequences "repos/{owner}/{repo}/actions/artifacts/$artifact/zip" > "reports/$artifact.zip"
 done
+python3 tools/bench/bench_changed.py --base "$base_sha" --candidate "$nightly_sha" \
+  --suites compiler-throughput,direct-wasm,clang-wasm --max-count-increase 1 \
+  --max-compiler-increase 2 --max-compiler-total-increase 5
+cp outputs/bench-changed/last.json team-costs.json
 python3 scripts/check_release_evidence.py --reports reports --nightly "$nightly_sha" \
-  --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json > evidence.json
+  --team-costs team-costs.json --pr pr.json --pr-checkouts pr-checkouts.json --windows windows.json --macos macos.json > evidence.json
 ```
 
 Build `pr-checkouts.json` as a JSON object mapping each successful Actions run
@@ -181,8 +185,16 @@ required scoped-team tests exactly once. Both Linux architectures must also
 pass the four WASI TCP batch tests. Platform corpus logs must show
 the ordered-results example on each assigned backend.
 
+Use a previously tested base commit for `base_sha`. Keep the tool versions
+and both Wasm measurements from the same benchmark run. Use the Windows
+unit reports to verify regular-file expiry and retry, socket handoff and
+resumption, independent TCP progress and Wasm C exports. Also inspect the
+dedicated directory adapter step for the cases that need the Node addon.
+
 For a grouped inventory, run
-`python3 scripts/review_release_exclusions.py evidence.json reports`.
+`python3 scripts/review_release_exclusions.py evidence.json reports > exclusions.json`.
+Inspect `jq '.unit_operations[] | select(.status != "passed")' exclusions.json`
+for unresolved operations. A separate addon run needs its own log evidence.
 See [the #277 review](../status/exclusions-277.md) for a worked example
 with missing jobs and separate evidence for Windows directory tests.
 

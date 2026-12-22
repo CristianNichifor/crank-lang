@@ -7,7 +7,6 @@ the table must hold every message, and no two with one first byte.
 import ast
 import builtins
 import functools
-import importlib
 import inspect
 import re
 import sys
@@ -119,7 +118,11 @@ class Reach:
                         for branch, runs in ((statement.body, taken is not False), (statement.orelse, taken is not True)) if runs]
                 if all(ends): return True
             elif isinstance(statement, ast.ImportFrom):
-                module = importlib.import_module(statement.module)
+                # Ask Python to load the named submodules even on a cold import.
+                # Importing just the package made this depend on test order.
+                module = builtins.__import__(statement.module or "", function.__globals__,
+                                             fromlist=tuple(alias.name for alias in statement.names),
+                                             level=statement.level)
                 env.update({alias.asname or alias.name: getattr(module, alias.name) for alias in statement.names})
             elif isinstance(statement, ast.Raise): return True
             elif isinstance(statement, ast.Try):

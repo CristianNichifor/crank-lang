@@ -68,10 +68,10 @@ fn main(host: core_host.Host) -> Error!void {
     return
 }
 """
-ARGS = ("a", "b c", "")
+ARGS = ("a", "b c", "", "\U0001f34e")
 VALUE = b"h\xc3\xa9llo".decode()
 ENV = (("UNI_OS_TEST", VALUE), ("UNI_OS_PAIR", "p=q"))
-EXPECTED = b"args 7\na\x00b c\x00\x00env 6\nh\xc3\xa9llo\nmissing\ntyped 6\nFailure.VariableNotSet\n"
+EXPECTED = b"args 12\na\x00b c\x00\x00\xf0\x9f\x8d\x8e\x00env 6\nh\xc3\xa9llo\nmissing\ntyped 6\nFailure.VariableNotSet\n"
 # The env-import runner collects text and byte output in program order.
 ENV_RUNNER = """
 import {instantiate} from %s;
@@ -167,8 +167,10 @@ class OsHost(unittest.TestCase):
                     self.assertEqual((run.returncode, run.stdout), (0, expected), run.stderr)
 
     def test_native(self):
-        self.assertEqual(build(self.source, self.dir / "native", "--target", "native").returncode, 0)
-        run = subprocess.run([str(self.dir / "native" / "program"), *ARGS], capture_output=True,
+        result = build(self.source, self.dir / "native", "--target", "native")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        executable = "program.exe" if sys.platform == "win32" else "program"
+        run = subprocess.run([str(self.dir / "native" / executable), *ARGS], capture_output=True,
                              env={**os.environ, **dict(ENV)})
         self.assertEqual((run.returncode, run.stdout), (0, EXPECTED))
 
