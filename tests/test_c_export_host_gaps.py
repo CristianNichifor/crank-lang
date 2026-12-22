@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tests.test_c_exports import PIC, PROGRAM_EXE, HOST_EXE, HOST_LIBS, WINDOWS, windows_import_library
+
 ROOT = Path(__file__).resolve().parents[1]
 HEADER_CHECKS = (('clang', '-std=c11'), ('gcc', '-std=gnu17'), ('clang++', '-std=c++17'), ('g++', '-std=c++17'))
 
@@ -64,22 +66,49 @@ fn inner(n: i32) -> Error!i64 {
 }
 export extern "C" fn job(n: i32) -> E!i64 { return inner(n) catch |_e| { fail E.Arena } }
 '''
-ARENA_HOST = '''#include <pthread.h>
+ARENA_HOST = '''#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #include <stdio.h>
 #include "library/module.h"
-static void *run(void *argument) {
+#ifdef _WIN32
+static DWORD WINAPI run(void *argument)
+#else
+static void *run(void *argument)
+#endif
+{
     long bad = 0;
     for (int32_t n = 0; n < 20000; n++) {
         int64_t sum = -1;
         if (job(n, &sum) || sum != 64LL * n + 2016) bad++;
     }
+#ifdef _WIN32
+    return (DWORD)bad;
+#else
     return (void *)bad;
+#endif
 }
 int main(void) {
-    pthread_t threads[4];
     long bad = 0;
+#ifdef _WIN32
+    HANDLE threads[4];
+    for (int i = 0; i < 4; i++) {
+        threads[i] = CreateThread(NULL, 0, run, NULL, 0, NULL);
+        if (!threads[i]) return 1;
+    }
+    for (int i = 0; i < 4; i++) {
+        DWORD one;
+        if (WaitForSingleObject(threads[i], INFINITE) != WAIT_OBJECT_0 || !GetExitCodeThread(threads[i], &one)) return 1;
+        CloseHandle(threads[i]);
+        bad += one;
+    }
+#else
+    pthread_t threads[4];
     for (int i = 0; i < 4; i++) pthread_create(&threads[i], 0, run, 0);
     for (int i = 0; i < 4; i++) { void *one; pthread_join(threads[i], &one); bad += (long)one; }
+#endif
     printf("%ld\\n", bad);
     return 0;
 }
@@ -110,11 +139,16 @@ class HostGapTests(unittest.TestCase):
         self.assertIn('error[E325]', done.stdout + done.stderr)
         return done.stdout + done.stderr
 
-    def host(self, text, *inputs):
+    def host(self, text, *inputs, exports=()):
+        if WINDOWS and inputs[0].suffix == '.so':
+            if len(inputs) == 2:
+                exports = (('one', 'one_Bad_message'), ('two', 'two_Bad_message'))
+            inputs = [windows_import_library(path, self.folder, f'guest{i}.dll', symbols)
+                      for i, (path, symbols) in enumerate(zip(inputs, exports, strict=True))]
         (self.folder / 'host.c').write_text(text)
-        done = self.run_tool('clang', '-std=gnu11', '-w', 'host.c', *inputs, '-lm', '-pthread', '-o', 'host')
+        done = self.run_tool('clang', '-std=gnu11', '-w', 'host.c', *inputs, *HOST_LIBS, '-o', HOST_EXE)
         self.assertEqual(done.returncode, 0, done.stderr[:1500])
-        done = self.run_tool('./host')
+        done = self.run_tool(self.folder / HOST_EXE)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
@@ -137,18 +171,22 @@ class HostGapTests(unittest.TestCase):
     def test_two_libraries_may_have_an_error_enum_of_one_name(self):
         for name in ('one', 'two'):
             self.built(name, SHARED.replace('NAME', name))
-            self.assertEqual(self.run_tool('clang', '-w', '-fPIC', '-c', f'{name}/module.c', '-o', f'{name}.o').returncode, 0)
-            self.assertEqual(self.run_tool('ar', 'rcs', f'{name}/lib{name}.a', f'{name}.o').returncode, 0)
+            self.assertEqual(self.run_tool('clang', '-w', *PIC, '-c', f'{name}/module.c', '-o', f'{name}.o').returncode, 0)
+            self.assertEqual(self.run_tool('llvm-ar' if WINDOWS else 'ar', 'rcs', f'{name}/lib{name}.a', f'{name}.o').returncode, 0)
             darwin = sys.platform == 'darwin'
             # BSD nm labels weak Mach-O data as D in its ordinary output.
             # Request the section and linkage so weak definitions stay distinct.
             flags = ('-U', '-m') if darwin else ('--defined-only',)
-            listed = self.run_tool('nm', '-g', *flags, f'{name}.o')
+            listed = self.run_tool('llvm-nm' if WINDOWS else 'nm', '-g', *flags, f'{name}.o')
             self.assertEqual(listed.returncode, 0, listed.stderr)
             symbols = []
             for line in listed.stdout.splitlines():
                 fields = line.split()
                 kind, symbol = fields[-2:]
+                # Clang gives COFF string literals external COMDAT names.
+                # They have no C identifiers and are folded by the linker.
+                if WINDOWS and kind == 'R' and symbol.startswith('??_C@'):
+                    continue
                 if darwin:
                     self.assertIn('external', fields)
                     self.assertTrue(symbol.startswith('_'), line)
@@ -174,7 +212,7 @@ class HostGapTests(unittest.TestCase):
             with self.subTest(options=options):
                 shutil.rmtree(self.folder / 'library', ignore_errors=True)
                 self.built('library', ARENA, *options)
-                self.assertEqual(self.host(ARENA_HOST, self.folder / 'library/module.so'), '0\n')
+                self.assertEqual(self.host(ARENA_HOST, self.folder / 'library/module.so', exports=[['job']]), '0\n')
 
     def test_pointer_fields_keep_their_type(self):
         header = self.built('library', 'extern "C" type R { q: MutPtr(i32), r: Ptr(u8), n: i32 }\n'
@@ -184,7 +222,7 @@ class HostGapTests(unittest.TestCase):
 
     def test_the_header_has_only_the_records_of_the_exports(self):
         (self.folder / 'c.c').write_text('int f(int a) { return a; }\n')
-        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'c.c', '-o', 'c.o').returncode, 0)
+        self.assertEqual(self.run_tool('clang', *PIC, '-c', 'c.c', '-o', 'c.o').returncode, 0)
         source = ('extern "C" type Own { new: i32 }\nextern "C" type Part { v: i32 }\nextern "C" type R { p: Ptr(Part), call: CFn(fn(Last) -> i32) }\n'
                   'extern "C" type Last { v: i32 }\nextern "C" fn f(o: Own) -> i32;\n'
                   'export extern "C" fn go(r: R) -> i32 { unsafe { return f(Own { new: 1 }) } }\n')
@@ -214,7 +252,7 @@ class HostGapTests(unittest.TestCase):
 
     def test_the_imports_header_has_the_declared_names_in_order(self):
         (self.folder / 'c.c').write_text('struct Inner { signed char v; }; struct Outer { struct Inner i; }; int f(struct Outer o) { return o.i.v; }\n')
-        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'c.c', '-o', 'c.o').returncode, 0)
+        self.assertEqual(self.run_tool('clang', *PIC, '-c', 'c.c', '-o', 'c.o').returncode, 0)
         (self.folder / 'c.h').write_text('struct Inner { signed char v; }; struct Outer { struct Inner i; }; int f(struct Outer o);\n')
         (self.folder / 'lib.crk').write_text('extern "C" type Outer { i: Inner }\nextern "C" type Inner { v: i8 }\nextern "C" fn f(o: Outer) -> i32;\n'
                                              'export extern "C" fn g(o: Outer) -> i32 { unsafe { return f(o) } }\n')
@@ -227,13 +265,13 @@ class HostGapTests(unittest.TestCase):
                               'export extern "C" fn set(v: mut []R) { for mut q in v { q.a = true q.b[1] = true } }\n')
         host = ('#include <stdio.h>\n#include "library/module.h"\n'
                 'int main(void) { struct R r = {0}; set(&r, 1); printf("%d%d%d\\n", r.a, r.b[0], r.b[1]); return 0; }\n')
-        self.assertEqual(self.host(host, self.folder / 'library/module.so'), '101\n')
+        self.assertEqual(self.host(host, self.folder / 'library/module.so', exports=[['set']]), '101\n')
 
     def test_the_header_of_imports_defines_a_struct_once(self):
         (self.folder / 'area.crk').write_text('extern "C" type Pt { z: f64 }\nextern "C" fn size(p: Pt) -> f64;\n'
                                               'pub fn area() -> f64 { unsafe { return size(Pt { z: 1.0 }) } }\n')
         (self.folder / 'size.c').write_text('struct Pt { double z; };\ndouble size(struct Pt p) { return p.z; }\n')
-        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'size.c', '-o', 'size.o').returncode, 0)
+        self.assertEqual(self.run_tool('clang', *PIC, '-c', 'size.c', '-o', 'size.o').returncode, 0)
         done = self.build('library', 'import area.{area}\nextern "C" type Pt { x: i32 }\n'
                                      'export extern "C" fn mine(p: Pt) -> i32 { return p.x + (area() as i32) }\n', '--foreign-object', 'size.o')
         if done.returncode:
@@ -244,11 +282,11 @@ class HostGapTests(unittest.TestCase):
 
     def test_a_bool_array_that_c_filled_reads_as_true(self):
         (self.folder / 'fill.c').write_text('#include <string.h>\nvoid fill(_Bool *p) { memset(p, 2, 2); }\n')
-        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'fill.c', '-o', 'fill.o').returncode, 0)
+        self.assertEqual(self.run_tool('clang', *PIC, '-c', 'fill.c', '-o', 'fill.o').returncode, 0)
         self.built('filled', 'import "base:c"\nextern "C" fn fill(p: MutPtr(bool)) -> void;\n'
                              'fn main() {\n    mut b = [2]bool { false, false }\n    unsafe { fill(c.pointer_of(mut b)) }\n'
                              '    let t = [2]bool { true, true }\n    print(b[0] == true, b == t)\n}\n', '--foreign-object', 'fill.o')
-        self.assertEqual(self.run_tool('./filled/program').stdout, 'true true\n')
+        self.assertEqual(self.run_tool(self.folder / 'filled' / PROGRAM_EXE).stdout, 'true true\n')
 
     def test_imports_that_need_two_records_of_one_name(self):
         for name, kind in (('geo', 'i32'), ('map', 'i64'), ('handle', None)):

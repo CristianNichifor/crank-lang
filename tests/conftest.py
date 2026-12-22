@@ -56,10 +56,6 @@ PLATFORM_GAPS = {
             "this test requires LeakSanitizer, which does not support Windows",
         # Remaining native build gaps
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
-        "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
         "tests/test_kv_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":

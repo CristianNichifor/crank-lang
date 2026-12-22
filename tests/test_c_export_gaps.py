@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from tests.test_c_exports import PIC, PROGRAM_EXE, HOST_EXE, HOST_LIBS, WINDOWS, windows_import_library
+
 ROOT = Path(__file__).resolve().parents[1]
 BUMP = 'export extern "C" fn bump(v: mut []i64) { for mut x in v { x += 1 } }\n'
 
@@ -35,9 +37,9 @@ class CExportGaps(unittest.TestCase):
 __attribute__((noinline)) int64_t go(int64_t *v) { *v = 1; bump(v, 1); return *v; }
 int main(int argc, char **argv) { int64_t x[1] = {argc}; return (int)go(x); }
 ''')
-        done = self.run_tool('clang', '-std=c11', '-O2', '-w', 'host.c', '-o', 'host', '-lm', '-lpthread')
+        done = self.run_tool('clang', '-std=c11', '-O2', '-w', 'host.c', '-o', HOST_EXE, *HOST_LIBS)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.run_tool('./host').returncode, 2)
+        self.assertEqual(self.run_tool(self.folder / HOST_EXE).returncode, 2)
 
     def test_usize_storage_matches_native_size_t_and_stays_wide_on_wasm32(self):
         from crank_lang.backends.shared.backend_layouts import SCALARS
@@ -63,7 +65,7 @@ _Static_assert(_Generic(({SCALARS["u64"].ctype} *)0, uint64_t *: 1, default: 0),
         (self.folder / 'set.c').write_text('#include <stddef.h>\n#include <stdint.h>\n' + ''.join(
             f'void set_{ty}({c} *v, size_t n) {{ for (size_t i = 0; i < n; i++) v[i] = 7; }}\n' for ty, c in types.items()))
         for flags in (('-c', '-o', 'set.o'), ('-emit-llvm', '-c', '-o', 'set.bc')):
-            done = self.run_tool('clang', '-std=c11', '-O2', '-fPIC', 'set.c', *flags)
+            done = self.run_tool('clang', '-std=c11', '-O2', *PIC, 'set.c', *flags)
             self.assertEqual(done.returncode, 0, done.stderr)
         source = 'import "base:mem"\nerror Error { include mem.Error }\n' + ''.join(f'extern "C" fn set_{ty}(v: mut []{ty}) -> void;\n'
                          f'fn go_{ty}(v: mut []{ty}) -> {ty} {{ v[0] = 1 unsafe {{ set_{ty}(mut v) }} return v[0] }}\n' for ty in types)
@@ -71,19 +73,20 @@ _Static_assert(_Generic(({SCALARS["u64"].ctype} *)0, uint64_t *: 1, default: 0),
                    + '}\nfn main() { run() catch |_e| { return } }\n')
         # Clang's own LTO inlines the C stores, and needs no tool beyond lld.
         self.built('lto', source, '--release', '--foreign-object', 'set.o')
-        done = self.run_tool('clang', '-std=c11', '-O2', '-flto', '-fuse-ld=lld', '-w', 'lto/module.c', 'set.c', '-o', 'whole', '-lm', '-lpthread')
+        whole = self.folder / ('whole.exe' if WINDOWS else 'whole')
+        done = self.run_tool('clang', '-std=c11', '-O2', '-flto', '-fuse-ld=lld', '-w', 'lto/module.c', 'set.c', '-o', whole, *HOST_LIBS)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.run_tool('./whole').stdout.split(), ['7'] * len(types))
+        self.assertEqual(self.run_tool(whole).stdout.split(), ['7'] * len(types))
         if shutil.which('llvm-bcanalyzer'):  # the compiler pin of --foreign-bitcode reads it
             self.built('bitcode', source, '--release', '--native-lto', 'full', '--foreign-bitcode', 'set.bc')
-            self.assertEqual(self.run_tool('bitcode/program').stdout.split(), ['7'] * len(types))
+            self.assertEqual(self.run_tool(self.folder / 'bitcode' / PROGRAM_EXE).stdout.split(), ['7'] * len(types))
 
     def test_a_field_of_i64_can_be_written(self):
         self.built('out', 'extern "C" type P { a: i64 }\nexport extern "C" fn next(p: P) -> P { mut q = p q.a = 5 return q }\n')
         self.built('program', 'extern "C" type P { a: i64, b: u64, c: usize }\nfn main() {\n    mut q = P { a: 1, b: 2, c: 3 }\n'
                               '    q.a = 9\n    q.b = 8\n    q.c = 7\n    print(q.a, q.b, q.c)\n}\n')
         self.assertIn("uni_usize f_c;", (self.folder / "program/module.c").read_text())
-        self.assertEqual(self.run_tool('program/program').stdout, '9 8 7\n')
+        self.assertEqual(self.run_tool(self.folder / 'program' / PROGRAM_EXE).stdout, '9 8 7\n')
         for backend in ('clang', 'direct'):
             done = self.run_tool(sys.executable, ROOT / 'crank', 'build', 'program.crk', '--target', 'wasm', '--wasm-backend', backend, '-o', backend)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -115,9 +118,10 @@ test "sum" {
         (self.folder / 'host.c').write_text('''#include "out/module.h"
 int main(void) { struct Q q = {{{1, 2, 3}, {4, 5, 6}}, {{-1, 5}, {10, 100}}, {false, true}}; return sum(q) != 130; }
 ''')
-        done = self.run_tool('clang', '-std=c11', 'host.c', 'out/module.so', '-Wl,-rpath,out', '-o', 'host')
+        library = (windows_import_library(self.folder / 'out/module.so', self.folder, 'array.dll', ['sum']),) if WINDOWS else ('out/module.so', '-Wl,-rpath,out')
+        done = self.run_tool('clang', '-std=c11', 'host.c', *library, '-o', HOST_EXE)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.run_tool('./host').returncode, 0)
+        self.assertEqual(self.run_tool(self.folder / HOST_EXE).returncode, 0)
 
     def test_a_foreign_header_with_another_field_type_is_refused(self):
         (self.folder / 'old.h').write_text('#include <stdint.h>\nstruct P { float a; };\nint32_t get(struct P);\n')
@@ -151,7 +155,7 @@ int main(void) { struct Q q = {{{1, 2, 3}, {4, 5, 6}}, {{-1, 5}, {10, 100}}, {fa
     @unittest.skipUnless(shutil.which('g++'), 'G++ is required')
     def test_the_header_of_a_program_with_imports_is_cxx(self):
         (self.folder / 'c.c').write_text('int twice(int a) { return 2 * a; }\n')
-        self.assertEqual(self.run_tool('clang', '-fPIC', '-c', 'c.c', '-o', 'c.o').returncode, 0)
+        self.assertEqual(self.run_tool('clang', *PIC, '-c', 'c.c', '-o', 'c.o').returncode, 0)
         self.built('out', 'extern "C" type P { a: i32 }\nextern "C" fn twice(a: i32) -> i32;\n'
                    'export extern "C" fn get(p: P) -> i32 { unsafe { return twice(p.a) } }\n', '--foreign-object', 'c.o')
         (self.folder / 'host.cpp').write_text('#include "out/module.h"\nint go(P p) { return get(p); }\n')
