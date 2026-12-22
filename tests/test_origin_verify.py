@@ -111,6 +111,23 @@ fn pick(a: []u8, b: []u8, depth: i32) -> []u8 {
     return a[0..]
 }
 
+type Entry { bytes: Buffer(u8) }
+type Holder { item: Entry }
+
+fn reborrow() -> mem.Error!void {
+    mut heap = system_allocator()
+    mut owner = Holder { item: Entry { bytes: try buffer.fill(mut heap, 4, 17 as u8) } }
+    if true {
+        let outer = mut owner
+        let middle = mut outer.item
+        let inner = mut middle.bytes
+        let shared = ref inner
+        let bytes = view(shared)
+        print(bytes[0])
+    }
+    owner.item.bytes[0] = 8
+}
+
 fn view_cleanup() -> mem.Error!void {
     mut heap = system_allocator()
     let owner = try buffer.fill(mut heap, 4, 17 as u8)
@@ -137,6 +154,7 @@ fn main(system: host.Host) -> Error!void {
     use_writer()
     try aggregate_cleanup()
     try returned_cleanup()
+    try reborrow()
     try view_cleanup()
     try task_cleanup(task.parallel(system))
 }
@@ -255,6 +273,29 @@ class OriginReplayTests(unittest.TestCase):
         fn.children.insert(fn.children.index(let(fn, "bytes")) + 1, deepcopy(drop))
         with verification("direct-wasm"):
             with self.assertRaisesRegex(IRInvariantError, r"cleanup would destroy live backing storage 'owner'"):
+                structural(ir, "Direct Wasm reused IR")
+
+    def test_reborrow_keeps_both_the_parent_and_ultimate_owner(self):
+        for name, missing in (("inner", "middle"), ("inner", "owner"), ("middle", "owner"),
+                              ("shared", "owner"), ("bytes", "owner")):
+            with self.subTest(name=name, missing=missing):
+                def corrupt(ir):
+                    fn = ir.functions["reborrow"]
+                    binding = let(fn, name).attrs["binding"]
+                    ir.binding_info[binding]["origins"].remove(let(fn, missing).attrs["binding"])
+
+                self.check_forgery(corrupt, f"binding '{name}' origin omits backing storage '{missing}'")
+
+    def test_reused_ir_retains_reborrowed_storage_through_the_last_view_use(self):
+        with verification("native"):
+            ir = lower(self.checker)
+        fn = ir.functions["reborrow"]
+        owner = let(fn, "owner").attrs["binding"]
+        drop = next(node for node in nodes(fn.children) if node.kind == "drop" and node.attrs["binding"] == owner)
+        body = next(node for node in fn.children if node.kind == "if").attrs["body"]
+        body.insert(body.index(let(fn, "bytes")) + 1, deepcopy(drop))
+        with verification("direct-wasm"):
+            with self.assertRaisesRegex(IRInvariantError, "cleanup would destroy live backing storage 'owner'"):
                 structural(ir, "Direct Wasm reused IR")
 
     def test_wrong_live_view_origin_cannot_license_cleanup(self):

@@ -84,7 +84,7 @@ class OriginEvidence:
         self.ir, self.stage = ir, stage
         self.backing = {}
         self.view_origins = {}
-        self.aliases = set()
+        self.local_storage = set()
         self.loans_after = {}
         self.returned = imported_origins(ir, stage, lowered=True) if ir.imported else {}
         self.view_types = {}
@@ -239,6 +239,24 @@ class OriginEvidence:
             labels = ", ".join(sorted(repr(self.ir.binding_info[root]["name"]) for root in missing))
             failure(self.stage, self.name, node, f"{description} omits backing storage {labels}")
 
+    def place_roots(self, place):
+        """Replay a stable place without trusting binding_info's origin sets.
+
+        A reborrow keeps the address of the immediate alias live, but the
+        borrowed value forwards the original lenders, not the intervening
+        descriptors. Never guess a mutable descriptor's current backing.
+        """
+        owner = _place(place)
+        if owner in self.view_origins:
+            return self.view_origins[owner]
+        if owner in self.local_storage:
+            return {owner}
+        param = self.parameters.get(owner)
+        if param is not None and not (param.attrs.get("mutable") and
+                                      self.carries_view(param.attrs["type"])):
+            return {owner}
+        return set()
+
     def view_roots(self, expression):
         kind = expression.kind
         if kind == "name":
@@ -247,8 +265,6 @@ class OriginEvidence:
                 return set()
             if identity in self.view_origins:
                 return self.view_origins[identity]
-            if identity in self.aliases:
-                return set()
             param = self.parameters.get(identity)
             # A mutable slice parameter may have been redirected since entry.
             if param is not None and not param.attrs.get("mutable"):
@@ -268,6 +284,8 @@ class OriginEvidence:
             for child in expression.children:
                 if self.carries_view(child.attrs["resolved"]):
                     return self.view_roots(child)
+        elif kind in {"member", "index", "deref"} and _place(expression) in self.view_origins:
+            return self.place_roots(expression)
         elif kind in {"member", "enum_take"} and self.carries_view(expression.attrs["resolved"]):
             return self.view_roots(expression.children[0])
         elif kind == "slice":
@@ -275,7 +293,9 @@ class OriginEvidence:
             ty = base.attrs.get("resolved")
             if ty is not None and ty.name in {"array", "buffer", "slice"}:
                 return self.view_roots(base)
-        elif kind == "prefix" and expression.value in {"ref", "mut", "move", "try"}:
+        elif kind == "prefix" and expression.value == "ref":
+            return self.place_roots(expression) or self.view_roots(expression.children[0])
+        elif kind == "prefix" and expression.value in {"mut", "move", "try"}:
             return self.view_roots(expression.children[0])
         elif kind == "call" and not expression.attrs.get("indirect"):
             callee, args = self.ir.call_parts(expression)
@@ -325,14 +345,14 @@ class OriginEvidence:
         ty = node.attrs["resolved"]
         alias = node.attrs.get("borrow_alias") or node.attrs.get("alias_mutable")
         if alias:
-            self.aliases.add(identity)
-            # This is a loan of the place itself, regardless of what a field
-            # stored there might also borrow.
             owner = _place(value)
-            roots = {owner} if owner is not None else set()
+            lenders = self.place_roots(value)
+            self.view_origins[identity] = lenders
+            roots = lenders | ({owner} if owner is not None else set())
         elif ty.name in {"Arena", "Allocator"} or self.carries_view(ty) or borrowed_type(ty):
             roots = self.view_roots(value)
         else:
+            self.local_storage.add(identity)
             return
         if roots:
             self.verify_roots(node, roots, self.ir.binding_info[identity].get("origins", ()),
