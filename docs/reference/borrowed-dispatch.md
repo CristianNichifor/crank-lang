@@ -133,8 +133,12 @@ A shared view can also [lend a scalar or a slice](../../tests/pass/dyn-loan.crk)
 In that example, `Read.tail(item)` lends a slice of the array and
 `Read.current(item)` lends a reference to the bias. Wait until both
 results have had their last use before changing the original record.
-These methods require a shared view, a direct `ref T` or `[]T` result
-with scalar elements, and no slice arguments.
+The method takes `ref Self` and no slice arguments. On a shared view,
+[one typed error layer](../../tests/fixtures/dyn-typed-loan.crk) may
+wrap a `ref T` or `[]T` result with scalar elements. Extracting the
+success value preserves the receiver loan. On an
+[exclusive view](../../tests/fixtures/dyn-mut-loan.crk), keep the direct
+loan local and finish using it before mutating or forwarding the view.
 
 A slot selects the same implementation as a direct call on the concrete
 record. A matching override takes precedence over a default body, including
