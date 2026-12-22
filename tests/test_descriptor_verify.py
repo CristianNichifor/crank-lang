@@ -54,6 +54,21 @@ fn returned(other: mut []u8, spare: mut []u8) {
     let portion = crop(other)
     use_parts(mut spare[0..1], portion)
 }
+fn trimmed(unused: []u8, data: []u8) -> []u8 {
+    let source = data
+    let tail = source[1..]
+    let middle = tail[2..tail.len - 1]
+    let result = middle
+    return result
+}
+fn layered(other: mut []u8, spare: mut []u8, unused: []u8) {
+    let portion = trimmed(unused, other)
+    use_parts(mut spare[0..3], portion)
+}
+fn end_part(other: mut []u8, spare: mut []u8, unused: []u8) {
+    let portion = trimmed(unused, other)
+    use_parts(mut spare[other.len - 1..], portion)
+}
 fn main() {}
 """
 
@@ -113,7 +128,7 @@ class DescriptorVerificationTests(unittest.TestCase):
         self.verify("redirect", True)
 
     def test_reconstruct_offset_at_assignment_and_return(self):
-        for name in ("shifted", "replaced", "returned"):
+        for name in ("shifted", "replaced", "returned", "layered"):
             with self.subTest(name=name):
                 fn = self.ir.functions[name]
                 call = next(n for n in nodes(fn.children) if n.kind == "call" and n.children[0].value == "use_parts")
@@ -124,6 +139,17 @@ class DescriptorVerificationTests(unittest.TestCase):
                 left.children[2].value += 1
                 self.verify(name, True)
                 left.children[0] = original
+
+    def test_layered_helper_end_uses_the_inner_length(self):
+        fn = self.ir.functions["end_part"]
+        call = next(n for n in nodes(fn.children) if n.kind == "call" and n.children[0].value == "use_parts")
+        left = call.children[1].children[0]
+        original = deepcopy(fn.children[0].children[0].children[2])
+        left.children[0] = original
+        left.children[2].children[0] = deepcopy(original)
+        self.verify("end_part", False)
+        left.children[1].children[1].value = 2
+        self.verify("end_part", True)
 
     def test_stored_view_fields_share_descriptor_coordinates(self):
         fn = self.ir.functions["build"]
