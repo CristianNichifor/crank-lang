@@ -4,6 +4,7 @@ Use concrete binding identities, never frontend span / apart annotations.
 A checked expression is interpreted over mathematical integers: if evaluating
 it traps, the simultaneous loans are never formed.
 """
+from dataclasses import dataclass
 from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
@@ -163,16 +164,44 @@ def _check_arguments(ir, stage, name, call):
         seen.append((root, fields, mutable, part))
 
 
-def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
+@dataclass(frozen=True)
+class _LoopRoot:
+    place: tuple
+
+
+def _spans(value, descriptors, stable, states, seen=None, budget=None):
     """Track offsets through assignments, snapshots and direct slice results."""
-    ir, definitions = states
-    # Branches can reconverge repeatedly. Bound total traversal as well
-    # as recursion depth and stop on loop-carried definition cycles.
-    if budget is None:
+    if seen is None:
+        seen = {}
         budget = iter(range(1024))
-    if id(value) in seen or len(seen) >= 128 or next(budget, None) is None:
+    key = id(value)
+    if key in seen:
+        seen[key] = True
         return ()
-    seen = seen | {id(value)}
+    if len(seen) >= 128 or next(budget, None) is None:
+        return ()
+    seen[key] = False
+    spans = _replay(value, descriptors, stable, states, seen, budget)
+    if not seen.pop(key):
+        return spans
+
+    # Along a cycle every copy or checked subslice is contained in its
+    # predecessor. Widen the first visit to an enclosing interval for all
+    # subsequent visits. A loop-local scalar can change between visits.
+    ir, _ = states
+
+    def invariant(bound):
+        if bound is not None and all(sym in (None, "len") or ir.binding_info[sym].get("kind") == "parameter"
+                                     for sym in bound):
+            return bound
+        return None
+
+    return tuple((root if isinstance(root, _LoopRoot) else _LoopRoot(root),
+                  invariant(start), invariant(end)) for root, start, end in spans)
+
+
+def _replay(value, descriptors, stable, states, seen, budget):
+    ir, definitions = states
     if value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
         return _spans(value.children[0], descriptors, stable, states, seen, budget)
     if value.kind == "call":
@@ -220,6 +249,11 @@ def _spans(value, descriptors, stable, states, seen=frozenset(), budget=None):
 
 
 def _subspan(value, stable, base, root, start, end):
+    if isinstance(root, _LoopRoot):
+        # The true start may advance on every iteration. Cropping from
+        # the first start would under-approximate later fixed-size views.
+        return root, start, end
+
     def absolute(bound):
         delta = _form(bound, stable, base)
         if delta is None:
@@ -253,6 +287,8 @@ def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, 
     spans = []
     for value, mutable in loans:
         for root, lo, hi in _spans(value, descriptors, stable, states):
+            if isinstance(root, _LoopRoot):
+                root = root.place
             base = _place(value.children[0] if value.kind == "slice" else value) or id(value)
             for previous, other, start, end, exclusive in spans:
                 if base == previous or root != other or not (mutable or exclusive):
