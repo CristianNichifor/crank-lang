@@ -8,7 +8,7 @@ import sys
 import tempfile
 from time import perf_counter_ns
 
-from .project_entry import project_entry
+from .project_entry import build_defaults, project_entry
 
 
 LIMIT = 1024 * 1024
@@ -60,6 +60,7 @@ def bench_command(args):
     from crank_lang.backends.c.native_build import host_target
     from crank_lang.frontend.frontend import Fault
     from crank_lang.frontend.modules import compile_path, source_libraries
+    from crank_lang.frontend.target_files import require_target
     from crank_lang.ir.ir import lower
     from crank_lang.semantics.host_uses import compute_library_uses
 
@@ -67,10 +68,14 @@ def bench_command(args):
         if not 1 <= args.repeat <= 100:
             raise ValueError("--repeat must be between 1 and 100")
         path = Path(args.file) if args.file else project_entry(Path.cwd())
+        profile, limit = build_defaults(path, "native", profile=args.profile, memory_limit=args.memory_limit)
+        if profile == "freestanding":
+            raise ValueError("bench requires a hosted or bounded native executable")
         _, checker, diagnostics, _ = compile_path(path, target="native")
         if diagnostics:
             d = diagnostics[0]
             raise ValueError(f"{d.code}: {d.message}")
+        require_target(checker, "native", profile=profile)
         checker.native_only = checker.program_only = True
         checker.testing = checker.include_tests = False
         ir = lower(checker)
@@ -82,8 +87,10 @@ def bench_command(args):
             raise ValueError("bench permits only output, found " + ", ".join(sorted(denied)))
         with tempfile.TemporaryDirectory(prefix="crank-bench-") as directory:
             folder = Path(directory)
-            build(ir, folder, target="native", native_artifact="exe", optimize=True, build_facts=False)
+            build(ir, folder, target="native", native_artifact="exe", optimize=True, build_facts=False,
+                  profile=profile, memory_limit=limit)
             result = measure([str(folder / host_target().program_name)], args.repeat)
+            result.update(profile=profile, memory_limit=limit)
     except (Fault, ValueError, OSError, subprocess.SubprocessError) as error:
         issue = f"{error.diagnostic.code}: {error.diagnostic.message}" if isinstance(error, Fault) else str(error)
         if args.json:

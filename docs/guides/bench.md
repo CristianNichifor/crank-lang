@@ -8,8 +8,15 @@ From the repository root, run
 ```
 
 In a [project](../reference/project-entry.md), use `crank bench --repeat 5`
-with the installed toolchain. Omitting the file selects `main.crk` next
-to the nearest manifest. Supply an explicit count from 1 through 100.
+with the installed toolchain. Omitting the file selects the nearest
+project's entry. Supply an explicit count from 1 through 100.
+
+Benchmarking uses the native build profile and memory limit from the
+project. Pass `--profile hosted` or `--profile bounded` and
+`--memory-limit BYTES` to override those settings. A bounded executable
+requires a limit. A freestanding target has no hosted executable to time.
+The JSON report includes the effective `profile` and `memory_limit` in
+bytes. A missing limit appears as `null`.
 
 Crank checks the source, builds a native release executable once with
 Clang in a temporary directory, then starts a fresh process for every

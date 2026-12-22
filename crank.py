@@ -752,6 +752,9 @@ def run_command(folders):
                        formatter_class=DeferredColorHelpFormatter)
     s.add_argument("file", nargs="?", help=entry_help)
     s.add_argument("--repeat", type=int, required=True, help="Timed executions (1 to 100)")
+    s.add_argument("--profile", choices=["hosted", "bounded"], help="Override the native executable profile")
+    s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES",
+                   help="Override the native allocation limit for each sample")
     s.add_argument("--json", action="store_true", help="Emit timings and output fingerprints")
     s = sub.add_parser("workspace", help="Check, test or build declared workspace members",
                        formatter_class=DeferredColorHelpFormatter)
