@@ -1,0 +1,98 @@
+import "base:mem"
+import "core:deque"
+
+error Failure { include mem.Error, include deque.Error }
+
+fn main() -> Failure!void {
+    mut heap = system_allocator()
+    mut items = try deque.new(i32, mut heap, 3, 0)
+    try deque.push_back(mut items, 1)
+    try deque.push_front(mut items, 2)
+    assert_equal(try deque.pop_back(mut items), 1)
+    assert_equal(try deque.pop_front(mut items), 2)
+}
+
+fn full() -> deque.Error!void { fail deque.Error.Full }
+fn empty() -> deque.Error!i32 { fail deque.Error.Empty }
+fn bad_index() -> deque.Error!i32 { fail deque.Error.IndexOutOfRange }
+
+test "capacity zero accepts no entries and never addresses storage" {
+    mut heap = system_allocator()
+    mut items = try deque.new(i32, mut heap, 0, 7)
+    assert_equal(deque.capacity(ref items), 0)
+    assert(deque.push_front(mut items, 1) == full())
+    assert(deque.push_back(mut items, 2) == full())
+    assert(deque.front(ref items) == empty())
+    assert(deque.back(ref items) == empty())
+    assert(deque.pop_front(mut items) == empty())
+    assert(deque.pop_back(mut items) == empty())
+    assert(deque.get(ref items, 0) == bad_index())
+    assert_equal(deque.len(ref items), 0)
+}
+
+test "wrap in both directions without overwriting live entries" {
+    mut heap = system_allocator()
+    mut items = try deque.new(i32, mut heap, 3, 0)
+    try deque.push_back(mut items, 0)
+    try deque.push_back(mut items, 1)
+    try deque.push_back(mut items, 2)
+    let allocations = live_allocations()
+    for i in 0..31 {
+        assert(deque.push_back(mut items, 99) == full())
+        assert_equal(try deque.pop_front(mut items), i as i32)
+        try deque.push_back(mut items, (i as i32) + 3)
+        assert_equal(try deque.front(ref items), (i as i32) + 1)
+        assert_equal(try deque.get(ref items, 1), (i as i32) + 2)
+        assert_equal(try deque.back(ref items), (i as i32) + 3)
+    }
+    for i in 0..31 {
+        assert(deque.push_front(mut items, 99) == full())
+        assert_equal(try deque.pop_back(mut items), 33 - (i as i32))
+        try deque.push_front(mut items, 30 - (i as i32))
+    }
+    assert_equal(live_allocations(), allocations)
+    assert_equal(deque.len(ref items), 3)
+    assert(deque.get(ref items, 18446744073709551615) == bad_index())
+    for i in 0..3 {
+        assert_equal(try deque.pop_front(mut items), i as i32)
+    }
+    assert(deque.pop_back(mut items) == empty())
+}
+
+type Point { x: i32, y: i32 }
+
+test "single slot stores independent copies and clear reuses it" {
+    mut heap = system_allocator()
+    mut p = Point { x: 1, y: 2 }
+    mut items = try deque.new(mut heap, 1, p)
+    try deque.push_front(mut items, p)
+    p.x = 5
+    assert_equal((try deque.front(ref items)).x, 1)
+    deque.clear(mut items)
+    assert_equal(deque.len(ref items), 0)
+    assert_equal(deque.capacity(ref items), 1)
+    try deque.push_back(mut items, p)
+    assert_equal((try deque.pop_front(mut items)).x, 5)
+    try deque.push_front(mut items, p)
+    assert_equal((try deque.pop_back(mut items)).y, 2)
+}
+
+test "construction cannot outgrow the supplied arena" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let items = deque.new(i32, mut space, 1024, 0) catch |e| {
+        assert(e == mem.Error.OutOfMemory)
+        return
+    }
+    assert(false)
+}
+
+test "capacity times element width cannot wrap to a small allocation" {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 256)
+    let items = deque.new(u64, mut space, 2305843009213693952, 0) catch |e| {
+        assert(e == mem.Error.OutOfMemory)
+        return
+    }
+    assert(false)
+}
