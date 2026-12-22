@@ -245,6 +245,28 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.assertEqual(mac["tools"]["clang"], "23.1.7")
         self.assertEqual(mac["skips"], [{"test": "tests.optional.host_test", "reason": "no host"}])
 
+    def test_platform_subtest_skips_are_separate_exclusions(self):
+        suite = ET.Element("testsuite", errors="0", failures="0", tests="6", skipped="4")
+        root = ET.Element("testsuites")
+        root.append(suite)
+        case = ET.SubElement(suite, "testcase", classname="tests.optional", name="host_test")
+        for _ in range(4):
+            ET.SubElement(case, "skipped", message="no host")
+        skips = []
+        self.assertEqual(evidence.junit(ET.tostring(root), {}, skips, set()), 1)
+        self.assertEqual(skips, [{"test": "tests.optional.host_test", "reason": "no host"}] * 4)
+        with self.assertRaisesRegex(ValueError, "required test skipped"):
+            evidence.junit(ET.tostring(root), {}, [], {"tests.optional.host_test"})
+        for attr, count in (("skipped", "1"), ("skipped", "5"), ("tests", "3")):
+            with self.subTest(attr=attr, count=count), patch.dict(suite.attrib, {attr: count}):
+                with self.assertRaisesRegex(ValueError, "count"):
+                    evidence.junit(ET.tostring(root), {}, [], set())
+        for tag in ("failure", "error", "unknown", "skipped"):
+            case[-1].tag = tag
+            case[-1].set("message", " " if tag == "skipped" else "unexpected result")
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                evidence.junit(ET.tostring(root), {}, [], set())
+
     def test_required_f23_test_must_pass_once_on_each_host(self):
         case = sorted(evidence.TEAM_CASES)[0]
         for failure in ("omit", "skipped", "duplicate"):

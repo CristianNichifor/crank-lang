@@ -210,17 +210,18 @@ def junit(data, cases, skipped, required):
     suite = root[0]
     tests = suite.findall("testcase")
     # Pytest totals include successful subtests which lack individual XML nodes.
-    if not tests or int(suite.attrib["tests"]) < len(tests):
+    # Each skipped subtest adds a result to its parent testcase and the totals.
+    if not tests or int(suite.attrib["tests"]) < sum(max(1, len(case)) for case in tests):
         raise ValueError("missing tests or incomplete JUnit count")
     if suite.get("errors") != "0" or suite.get("failures") != "0":
         raise ValueError("JUnit reported errors or failures")
     skip_count = 0
     for test in tests:
         name = f"{test.attrib['classname']}.{test.attrib['name']}"
-        if len(test):
-            if len(test) != 1 or test[0].tag != "skipped":
+        for result in test:
+            if result.tag != "skipped" or len(result):
                 raise ValueError(f"{name}: unsuccessful or unknown JUnit result")
-            reason = test[0].get("message") or test[0].text
+            reason = result.get("message") or result.text
             if not reason or not reason.strip():
                 raise ValueError(f"{name}: missing skip reason")
             skipped.append({"test": name, "reason": reason})
