@@ -1093,6 +1093,9 @@ class DirectWasmBackend:
     def call_count_sums(self):
         if self._call_count_sums is None:
             self._call_count_sums = module_call_count_additions(self.ir.functions, self.ir.call_parts)
+            if self.audit_ir and self._call_count_sums:
+                from crank_lang.ir import call_count_audit
+                call_count_audit.verify(self.ir.functions, self._call_count_sums)
         return self._call_count_sums
 
 

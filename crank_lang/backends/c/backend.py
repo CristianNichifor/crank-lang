@@ -4059,6 +4059,9 @@ class CBackend(NativeBoundsFacts):
                                       if p.attrs["type"].name == "slice" and not p.attrs["mutable"]
                                       and not p.attrs.get("readonly") and p.attrs["binding"] not in self.address_taken}
                 self.call_count_sums = call_count_additions(fn, self.ir.functions, self.ir.call_parts)
+                if self.audit_ir and self.call_count_sums:
+                    from crank_lang.ir import call_count_audit
+                    call_count_audit.verify(self.ir.functions, self.call_count_sums, owner=fn)
                 self.accumulator_operations = bounded_accumulator_operations(fn, self.ir.functions, self.ir.call_parts)
                 self.monotone_differences = monotone_offsets(fn)
                 self.internal_result = (fn.value in self.typed_void_results
