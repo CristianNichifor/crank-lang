@@ -1900,16 +1900,18 @@ class Parser:
             mut_return = arrow and bool(self.accept("mut"))
             self.result_position, self.mut_result_parsed = arrow and not mut_return, False
             dyn_return = None
-            if (self.result_position and self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn"
+            exclusive_dyn = mut_return and self.t.text == "dyn" and self.tokens[self.pos + 1].kind == "id"
+            if exclusive_dyn or (self.result_position and self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn"
                     and self.tokens[self.pos + 2].kind == "id"):
                 from crank_lang.frontend.traits import trait_path
                 if foreign or getattr(self, "in_trait", False):
                     raise Fault("E228", "Borrowed trait returns require an ordinary function", self.t)
-                self.take()
+                if not exclusive_dyn: self.take()
                 self.take()
                 dyn_return = trait_path(self)
                 dyn_params = True
-                ret = Ty("dyn$" + dyn_return)
+                ret = Ty(("mutdyn$" if exclusive_dyn else "dyn$") + dyn_return)
+                mut_return = False  # The descriptor travels by value.
             else:
                 ret = self.typ() if arrow else VOID
             self.result_position = False

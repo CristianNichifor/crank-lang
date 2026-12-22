@@ -286,6 +286,9 @@ class Origins:
             if (identity != holder and identity in self.live and identity in self.active
                     and roots & backing):
                 if self.info[identity]["type"].name.startswith("mutdyn$"):
+                    # A returned reborrow may exercise an ancestor's lock.
+                    # The ancestor itself stays suspended until the child dies.
+                    if identity in self.dyn_lenders.get(holder, ()): continue
                     self.fail("E172", "Access overlaps a live exclusive trait view", node)
                 self.fail("E172", "Access overlaps storage held by a live redirected slice", node)
 
@@ -833,6 +836,8 @@ class Origins:
         # A branch may select any shared input. Keep all possible lenders
         # through the last use of the result, excluding by-value selectors.
         if node.attrs.get("dyn_local") and function and function.attrs.get("dyn_return"):
+            if function.attrs["return"].name.startswith("mutdyn$"):
+                return actual_origins[0]
             return set().union(*(roots for param, roots in zip(function.attrs["params"], actual_origins)
                                  if param.attrs.get("readonly") or param.attrs.get("dyn_trait")))
         # A local trait view borrows the maker’s sole, named receiver.
@@ -1129,6 +1134,12 @@ class Origins:
                         # The maker has checked the initial exclusive lend. Keep it
                         # live until the last use, including deferred method calls.
                         self.locks[node.attrs["binding"]] = roots
+                        source = node.children[0]
+                        if source.kind == "call" and len(source.children) == 2:
+                            lender = source.children[1]
+                            if lender.attrs.get("dyn_forwarded"):
+                                parent = lender.attrs["binding"]
+                                self.dyn_lenders[node.attrs["binding"]] = self.dyn_lenders.get(parent, set()) | {parent}
                     # A mut result pins its argument as a view record with a mut view field does.
                     if node.attrs.get("mut_result"):
                         self.view_records.add(node.attrs["binding"])
@@ -1311,6 +1322,7 @@ class Origins:
         self.path_views = set()
         self.parents = {}
         self.locks = {}
+        self.dyn_lenders = {}
         self.lent_by = {}  # a binding -> (lending_places, apart)
         self.taken = {}  # a view record -> the places that hold all it reaches (taken_places)
         # Bindings that an assignment sets again; walked only when a view record is made (rebound_bindings).

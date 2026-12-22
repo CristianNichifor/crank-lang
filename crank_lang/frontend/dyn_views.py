@@ -20,6 +20,9 @@ def declare(checker):
             if not trait: continue
             _declare_view(checker, p)
         if fn.attrs.get("dyn_return"):
+            if fn.attrs["return"].name.startswith("mutdyn$"):
+                _declare_exclusive_result(checker, fn)
+                continue
             trait = fn.attrs["dyn_return"]
             _declare_view(checker, Node("result", fn.token, attrs={"dyn_trait": trait}))
             params = fn.attrs["params"]
@@ -37,6 +40,8 @@ def _shared_lender(param, trait):
 def returned(checker, value):
     """Each path must borrow an original parameter binding, even under shadowing."""
     fn = checker.current
+    if fn.attrs["return"].name.startswith("mutdyn$"):
+        return _return_exclusive(checker, fn, value)
     trait = fn.attrs["dyn_return"]
     if value.kind == "name":
         place = value
@@ -112,6 +117,10 @@ def local(checker, binding):
         checker.fail("E171", f"Initialize a local trait view directly with dyn(Trait, {mode} value)", init)
     target = checker.functions.get(init.children[0].value) if init.children[0].kind == "name" else None
     if target and target.attrs.get("dyn_return") and target.attrs["return"] == binding.attrs["type"]:
+        if binding.attrs.get("dyn_mut"):
+            _exclusive_result_call(checker, target, init)
+            init.attrs["dyn_local"] = True
+            return
         params = target.attrs["params"]
         if len(init.children) - 1 != len(params):
             checker.fail("E171", "Supply every argument of the returning function", init)
@@ -297,3 +306,42 @@ def receiver_call(checker, call, value, tag):
     value.attrs["dyn_argument"] = True
     call.children[0] = Node("name", call.token, name)
     return True
+
+
+def _declare_exclusive_result(checker, fn):
+    trait = fn.attrs["dyn_return"]
+    _declare_view(checker, Node("result", fn.token, attrs={"dyn_trait": trait, "dyn_mut": True}))
+    params = fn.attrs["params"]
+    if len(params) != 1 or not (params[0].attrs["mutable"] or
+                                params[0].attrs.get("dyn_trait") == trait and params[0].attrs.get("dyn_mut")):
+        checker.fail("E171", "An exclusive trait result requires one mutable parameter", fn)
+
+
+def _return_exclusive(checker, fn, value):
+    param, = fn.attrs["params"]
+    if param.attrs.get("dyn_mut"):
+        place = value
+        place.attrs["dyn_argument"] = True
+    else:
+        if value.kind != "call":
+            checker.fail("E171", "Return a direct dyn borrow of the mutable parameter", value)
+        result = Node("result", fn.token, attrs={"dyn_trait": fn.attrs["dyn_return"],
+                                               "dyn_mut": True, "type": fn.attrs["return"]})
+        argument(checker, result, value, [value], [result])
+        place = value.children[1].children[0]
+    if (place.kind != "name" or place.value != param.value
+            or checker.lookup(place.value, place) is not checker.scopes[0][param.value]):
+        checker.fail("E713", "An exclusive trait result must borrow the caller's mutable parameter", value)
+
+
+def _exclusive_result_call(checker, target, init):
+    arg = init.children[1] if len(init.children) == 2 else None
+    if arg and arg.kind == "prefix" and arg.value == "mut":
+        place = arg.children[0]
+    elif arg and arg.attrs.get("dyn_forwarded"):
+        # An earlier syntax pass consumed the explicit mut on a view.
+        place = arg
+    else:
+        checker.fail("E171", "Pass a named mutable lender with mut", init)
+    if place.kind != "name" or checker.lookup(place.value, place).ty != target.attrs["params"][0].attrs["type"]:
+        checker.fail("E171", "An exclusive trait result requires a named lender of the exact parameter type", place)
