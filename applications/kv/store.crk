@@ -230,8 +230,8 @@ pub fn keys(store: Store, room: ref Room, space: mut Allocator) -> Error!Keys {
 pub fn count(all: ref Keys) -> usize { return all.rows.len }
 pub fn name(all: ref Keys, at: usize) -> []u8 { return all.names[all.rows[at].start..all.rows[at].end] }
 
-// Write the store again with one record for each key, sorted by key.
-pub fn compact(all: ref Keys, file: mut host.FileAccess, folder: ref host.DirectoryAccess, at: ref path.Path) -> Error!void {
+// Prepare a replacement store with one record for each key, sorted by key.
+pub fn compacted(all: ref Keys, file: mut host.FileAccess) -> Error!Buffer(u8) {
     let magic = view(record.MAGIC)
     mut size = magic.len
     for row in all.rows { size += record_size(row) }
@@ -246,17 +246,17 @@ pub fn compact(all: ref Keys, file: mut host.FileAccess, folder: ref host.Direct
         try read_whole(mut file, mut whole[to..next], row.place.at)
         to = next
     }
-    return try dir.replace_file(folder, at, whole)
+    return move whole
 }
 
 fn record_size(row: ref Row) -> usize { return record.HEADER + (row.end - row.start) + row.place.value as usize }
 
-// Write the store again without the unfinished record at its end.
-pub fn repair(store: ref Store, file: mut host.FileAccess, folder: ref host.DirectoryAccess, at: ref path.Path) -> Error!void {
+// Prepare a replacement store without the unfinished record at its end.
+pub fn repaired(store: ref Store, file: mut host.FileAccess) -> Error!Buffer(u8) {
     mut heap = system_allocator()
     mut whole = try buffer.fill(mut heap, store.whole as usize, 0 as u8)
     try read_whole(mut file, mut whole, 0)
-    return try dir.replace_file(folder, at, whole)
+    return move whole
 }
 
 // Make an empty store.

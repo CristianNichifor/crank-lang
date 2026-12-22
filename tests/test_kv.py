@@ -94,6 +94,11 @@ class StoreTests(unittest.TestCase):
                 self.assertEqual(self.kv(way, "batch", given=lines), (1, "1\nyellow\n", "kv: line 5: no such key\n"))
                 self.assertEqual(self.kv(way, "compact"), (0, "", ""))
                 self.assertEqual(self.store.read_bytes(), MAGIC + record(b"a", b"1") + record(b"b", b"two words") + record(b"e"))
+                # Repair must release its reader before replacing the store, too.
+                compacted = self.store.read_bytes()
+                self.store.write_bytes(compacted + record(b"cut", b"off")[:-1])
+                self.assertEqual(self.kv(way, "set", "next", "ok"), (0, "", DROPPED))
+                self.assertEqual(self.store.read_bytes(), compacted + record(b"next", b"ok"))
                 self.assertEqual([path.name for path in self.root.iterdir()], ["s.kv"])
 
     def test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone(self):

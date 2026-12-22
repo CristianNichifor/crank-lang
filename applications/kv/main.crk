@@ -128,29 +128,37 @@ fn write_store(host: ref core_host.Host, name: []u8, at: ref path.Path, command:
     let tables = checksum.new_tables()
     while true {
         match try write_once(host, at, command, tables) {
-            option.Option.Some(missing) { return missing }
-            option.Option.None { continue }
+            WriteStep.Done(missing) { return missing }
+            WriteStep.Retry { continue }
+            WriteStep.Compact(image) {
+                try dir.replace_file(host.files, at, image)
+                return 0
+            }
+            WriteStep.Repair(image) {
+                try dir.replace_file(host.files, at, image)
+                try complain(host, 0, "dropped an unfinished write at the end of the store")
+            }
         }
     }
 }
 
 fn open(folder: ref core_host.DirectoryAccess, at: ref path.Path) -> Failure!core_host.FileAccess { return try dir.open_read(folder, at) }
 
-// Nothing when the store had to be made or repaired first; else how many keys of a
-// batch were not there.
-fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands.Command, tables: ref checksum.Tables) -> Failure!option.Option(u64) {
+// A Windows host may deny replacement while the original is open.
+// Finish reading and close it before replacing it under the writer lock.
+enum WriteStep { Done(u64), Retry, Compact(Buffer(u8)), Repair(Buffer(u8)) }
+
+fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands.Command, tables: ref checksum.Tables) -> Failure!WriteStep {
     mut file = open(host.files, at) catch |why| {
         if why != Failure.NotFound or !makes(command) { fail why }
         try stores.make(host.files, at)
-        return option.Option.None
+        return WriteStep.Retry
     }
     defer fs.discard(move file)
     mut store = try stores.scan(tables, mut file)
     if store.damaged { fail Failure.Damaged }
     if store.unfinished {
-        try stores.repair(store, mut file, host.files, at)
-        try complain(host, 0, "dropped an unfinished write at the end of the store")
-        return option.Option.None
+        return WriteStep.Repair(try stores.repaired(store, mut file))
     }
     mut missing: u64 = 0
     match borrow command {
@@ -159,7 +167,7 @@ fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands
             mut heap = system_allocator()
             mut space = try arena(mut heap, stores.room_bytes(room))
             let all = try stores.keys(move store, room, mut space)
-            try stores.compact(all, mut file, host.files, at)
+            return WriteStep.Compact(try stores.compacted(all, mut file))
         }
         commands.Command.Batch { missing = try batch(host, at, mut store, mut file, tables) }
         commands.Command.Set { key, value } {
@@ -177,7 +185,7 @@ fn write_once(host: ref core_host.Host, at: ref path.Path, command: ref commands
         }
         _ {}
     }
-    return option.Option.Some(missing)
+    return WriteStep.Done(missing)
 }
 
 fn makes(command: ref commands.Command) -> bool {
