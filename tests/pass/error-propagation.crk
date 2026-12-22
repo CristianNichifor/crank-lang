@@ -1,0 +1,94 @@
+import "base:source"
+import "core:error_context" as ctx
+import "core:option"
+
+error Parse { Invalid = "invalid input", Empty = "missing input" }
+error Load { BadPort = "bad port" }
+
+fn mark(order: mut i32, digit: i32) {
+    order = order * 10 + digit
+}
+
+fn port(ok: bool, order: mut i32) -> Parse!u16 {
+    defer mark(mut order, 1)
+    if !ok { fail Parse.Invalid }
+    return 80
+}
+
+fn read(ok: bool, trace: mut ctx.Trace, saved: mut option.Option(Parse), order: mut i32) -> Load!u16 {
+    let n = port(ok, mut order) catch |why| {
+        defer mark(mut order, 2)
+        ctx.record(mut trace, "parse port", source.location(), error_name(why))
+        fail ctx.translate(mut saved, why, Load.BadPort)
+    }
+    return n
+}
+
+fn load(ok: bool, trace: mut ctx.Trace, saved: mut option.Option(Parse), order: mut i32) -> Load!u16 {
+    let n = read(ok, mut trace, mut saved, mut order) catch |why| {
+        defer mark(mut order, 3)
+        ctx.note(mut trace, "read settings", error_name(why))
+        fail why
+    }
+    return n
+}
+
+fn main() {
+    let blank = ctx.empty()
+    mut slots = [2]ctx.Frame { repeat blank }
+    mut trace = ctx.start(mut slots[0..])
+    mut saved: option.Option(Parse) = option.Option.None
+    mut order = 0
+    let n = load(false, mut trace, mut saved, mut order) catch |why| {
+        print(error_name(why), error_name(option.unwrap_or(saved, Parse.Empty)), order)
+        return
+    }
+    print(n)
+}
+
+fn check(capacity: usize) {
+    let blank = ctx.empty()
+    mut slots = [2]ctx.Frame { repeat blank }
+    mut trace = ctx.start(mut slots[0..capacity])
+    mut saved: option.Option(Parse) = option.Option.Some(Parse.Empty)
+    mut order = 0
+    let before = live_allocations()
+    let n = load(false, mut trace, mut saved, mut order) catch |why| {
+        assert_equal(why, Load.BadPort)
+        assert_equal(order, 123)
+        assert_equal(option.unwrap_or(saved, Parse.Empty), Parse.Invalid)
+        assert_equal(ctx.count(mut trace), capacity)
+        assert_equal(ctx.truncated(mut trace), capacity < 2)
+        if capacity > 0 {
+            let frame = ctx.at(mut trace, 0)
+            assert_equal(frame.cause, "Parse.Invalid")
+            assert(frame.location != "")
+        }
+        if capacity == 2 {
+            let frame = ctx.at(mut trace, 1)
+            assert_equal(frame.operation, "read settings")
+            assert_equal(frame.cause, "Load.BadPort")
+            assert_equal(frame.location, "")
+        }
+        assert_equal(live_allocations(), before)
+        return
+    }
+    assert(false)
+}
+
+test "translation survives truncation and cleanup runs inside out" {
+    check(0)
+    check(1)
+    check(2)
+}
+
+test "success leaves caller storage alone" {
+    mut slots = [1]ctx.Frame { ctx.empty() }
+    mut trace = ctx.start(mut slots[0..])
+    mut saved: option.Option(Parse) = option.Option.None
+    mut order = 0
+    assert_equal(try load(true, mut trace, mut saved, mut order), 80)
+    assert_equal(order, 1)
+    assert(!option.is_some(ref saved))
+    assert_equal(ctx.count(mut trace), 0)
+}
