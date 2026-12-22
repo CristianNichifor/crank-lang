@@ -714,7 +714,7 @@ class MemoryEmitter(FunctionEmitter):
                     self.slice_fields[p.attrs["binding"]] = (data, length)
                     if self.backend.audit_ir:
                         from . import index_audit
-                        index_audit.cache(self, p, address)
+                        index_audit.cache(self, p, local_get(i))
                 if self.owns(ty):
                     self.cleanup.current.add_owner(address, ty)
                     self.bindings[p.attrs["binding"]] = address

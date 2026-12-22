@@ -92,3 +92,11 @@ class IndexEmissionTests(unittest.TestCase):
         with patch.object(memory.MemoryEmitter, "cached_slice", swapped), \
              pass_verify.verification("direct-wasm"), self.assertRaisesRegex(IRInvariantError, "another descriptor"):
             emit(program("return s[i]"))
+
+    def test_mutable_parameter_cache_loads_from_incoming_descriptor(self):
+        # The local descriptor is a copy. Setup reads data and length directly
+        # from the incoming parameter before the function body can mutate it.
+        path = Path(__file__).parent / "pass" / "closure-short.crk"
+        expected = emit(checked(path))
+        with pass_verify.verification("direct-wasm"):
+            self.assertEqual(expected, emit(checked(path)))
