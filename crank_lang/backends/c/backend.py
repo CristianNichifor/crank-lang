@@ -5258,6 +5258,23 @@ def _macho_staged_objects(objects, staging, published):
     return inputs, ["-Xlinker", "-oso_prefix", "-Xlinker", str(root)]
 
 
+def _coff_unit_alias(obj, staging, index):
+    """Keep transient cache names out of CodeView records."""
+    alias = Path(staging) / f"unit-{index}.o"
+    try:
+        os.link(obj, alias)
+    except OSError:
+        shutil.copyfile(obj, alias)
+    return alias.name
+
+
+def _coff_foreign_link_inputs(objects, foreign_objects, staging):
+    """Use the same relative input names for both links and their receipt."""
+    inputs = [_coff_unit_alias(obj, staging, i) for i, obj in enumerate(objects)]
+    inputs.extend(str(path.relative_to(staging)) for path in foreign_objects)
+    return inputs
+
+
 def _foreign_receipt_key(receipt, staging, published):
     """Key the actual link by its published paths, independent of cache hits."""
     from crank_lang.backends.c.native_build import content_key
@@ -5353,7 +5370,11 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     if native == MACHO and debug_dir is not None:
         objects, debug_options = _macho_staged_objects(objects, output, debug_dir)
         link_options += debug_options
-    objects = [*objects, *foreign_objects]
+    link_cwd = output if native == COFF and foreign_objects and not libraries else None
+    if link_cwd is not None:
+        link_inputs = _coff_foreign_link_inputs(objects, foreign_objects, output)
+    else:
+        link_inputs = [*objects, *foreign_objects]
     # ThinLTO keeps per-module objects and still inlines across modules at
     # link time; LLD's persistent backend cache then skips optimizing and
     # code-generating modules whose bitcode and imports are unchanged.
@@ -5368,7 +5389,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     # Explicit LTO already selects a linker, including lld-link for COFF.
     driver_options = [] if link_options else native.link_options()
     link_options = [*link_options, *cache_options]
-    if native == COFF and not foreign_objects and not libraries:
+    if native == COFF and not libraries:
         # Keep the linker's default source root out of the PDB and PE GUID.
         link_options.append("-Wl,/pdbsourcepath:.")
     # After the objects that need them, in command-line order.
@@ -5381,18 +5402,22 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         resident = ["-Wl,-z,nodelete"] if threads and native == ELF else []
         shared = _shared_link_options(native, emitter, manifest, published_dir=debug_dir or output,
                                       require_defined=bool(foreign_inputs or foreign_bitcode or libraries))
-        links.append([*native_common,*driver_options,*link_options,*map(str,objects),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
+        links.append([*native_common,*driver_options,*link_options,*map(str,link_inputs),"-shared",*hardening.link_options(program=False),*resident,*library_options,*shared,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
     if native_artifact != "shared" and "__run" in manifest:
         dest=output/native.program_name
-        links.append([*native_common,*driver_options,*link_options,*map(str,objects),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
+        links.append([*native_common,*driver_options,*link_options,*map(str,link_inputs),*hardening.link_options(program=True),*library_options,*native.math_library(),"-o",str(dest)])
         artifacts.append(dest)
+    if link_cwd is not None:
+        for command in links:
+            dest_index = command.index("-o") + 1
+            command[dest_index] = Path(command[dest_index]).name
     # The shared and executable links read the same objects and write
     # distinct files, so they run concurrently; errors surface in order.
     with phase("link"):
         def link(command):
             return _link_reusing(command, output, reusable=not foreign_objects and not libraries,
-                                 published=debug_dir if native == COFF else None)
+                                 published=debug_dir if native == COFF else None, link_cwd=link_cwd)
         if len(links) > 1:
             from concurrent.futures import ThreadPoolExecutor, wait
             with ThreadPoolExecutor(max_workers=len(links)) as pool:
@@ -5420,8 +5445,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
         receipt = {"format": "unified.native-foreign.v1", "foreign_objects": list(foreign_inputs),
                    "tool": tool_identity(compiler), "link_options": link_options,
                    "target": "native", "optimize": optimize, "native_artifact": native_artifact,
-                   "linker": link_tool_identity(links[0]),
-                   "commands": links, "generated_objects": [digest_file(p) for p in objects[:len(objects)-len(foreign_objects)]]}
+                   "linker": link_tool_identity(links[0], cwd=link_cwd),
+                   "commands": links, "generated_objects": [digest_file(p) for p in objects]}
         if foreign_bitcode:
             # Recorded only for bitcode builds: receipts without it keep their key.
             receipt["foreign_bitcode"] = list(foreign_bitcode)
@@ -5439,7 +5464,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     return artifacts
 
 
-def _link_reusing(command, output, *, reusable, published=None):
+def _link_reusing(command, output, *, reusable, published=None, link_cwd=None):
     """Link once per content key; an unchanged link keeps its published output.
 
     Generated objects are content-addressed, so the command names their exact
@@ -5458,7 +5483,10 @@ def _link_reusing(command, output, *, reusable, published=None):
     link_env = dict(os.environ, ZERO_AR_DATE="1") if native == MACHO else None
     def link():
         with compiler_limit(f"linking {dest.name}"):
-            if native == COFF and "-Wl,/pdbsourcepath:." in command:
+            if link_cwd is not None:
+                compiler_process.run(command, check=True, capture_output=True, text=True,
+                                     timeout=COMPILER_SECONDS, cwd=link_cwd)
+            elif native == COFF and "-Wl,/pdbsourcepath:." in command:
                 # The PDB records object names. Cache keys include PATH and
                 # other machine inputs, so use stable aliases in link order
                 # for both new and previously published objects. Keep the
@@ -5470,13 +5498,8 @@ def _link_reusing(command, output, *, reusable, published=None):
                     for index, word in enumerate(command):
                         if not word.endswith(".o") or Path(word).parent.name != ".native-cache":
                             continue
-                        alias = Path(cwd) / f"unit-{unit}.o"
+                        invocation[index] = _coff_unit_alias(word, cwd, unit)
                         unit += 1
-                        try:
-                            os.link(word, alias)
-                        except OSError:
-                            shutil.copyfile(word, alias)
-                        invocation[index] = alias.name
                     compiler_process.run(invocation, check=True, capture_output=True, text=True,
                                          timeout=COMPILER_SECONDS, cwd=cwd)
             else:

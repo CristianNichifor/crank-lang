@@ -261,21 +261,6 @@ class NativeScalarCTests(ScalarCTestCase):
 
     def native(self, source, objects=(), **options):
         ir = self.compile(source)
-        if WINDOWS and objects:
-            # The hosted compiler accepts ELF objects only. Exercise the same
-            # guest and separately compiled C through the external linker API.
-            _, manifest = build(ir, self.output, target='native', emit='c', **options)
-            emitter = CBackend(ir)
-            emitter.generate()
-            (self.output / 'module.imports.h').write_text(emitter.foreign_header())
-            (self.output / 'module.json').write_text(json.dumps(manifest))
-            command = [CLANG, '-std=c11', '-O2' if options.get('optimize') else '-O0',
-                       self.output / 'module.c', *objects, *host_target().link_options()]
-            subprocess.run([*command, '-o', self.output / host_target().program_name], check=True, timeout=60)
-            if 'probe' in manifest:
-                subprocess.run([*command, '-shared', '-Wl,/noimplib', '-Wl,/export:' + manifest['probe']['symbol'],
-                                '-o', self.output / 'module.so'], check=True, timeout=60)
-            return ir
         with patch('crank_lang.backends.c.native_build.run', wraps=subprocess.run) as compiler:
             build(ir, self.output, target='native', foreign_objects=objects, **options)
         self.commands = [c.args[0] for c in compiler.call_args_list]
@@ -501,6 +486,30 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
                     build(ir, self.output, target='native', foreign_objects=[path])
                 self.assertIsNone(self.snapshot())
 
+    @unittest.skipUnless(shutil.which('lld-link'), 'requires lld-link')
+    def test_foreign_coff_links_preserve_image_and_pdb_across_staging_folders(self):
+        from crank_lang.backends.c.backend import _coff_foreign_link_inputs, _link_reusing
+        from crank_lang.backends.c.native_build import COFF
+        driver = [CLANG, '--target=x86_64-pc-windows-msvc']
+        guest, foreign = self.root / 'entry.o', self.root / 'foreign.o'
+        for path, code in ((guest, 'int value(void); int entry(void) {return value();}'),
+                           (foreign, 'int value(void) {return 7;}')):
+            subprocess.run([*driver, '-g', '-x', 'c', '-', '-c', '-o', path],
+                           input=code, text=True, check=True, timeout=30)
+        artifacts = []
+        for name in ('first', 'second longer build'):
+            stage = self.root / name
+            staged = stage / 'foreign-objects' / 'foreign.o'
+            staged.parent.mkdir(parents=True)
+            shutil.copyfile(foreign, staged)
+            command = [*driver, *COFF.link_options(), '-g', '-Wl,/pdbsourcepath:.',
+                       '-Wl,/nodefaultlib,/entry:entry,/subsystem:console',
+                       *_coff_foreign_link_inputs([guest], [staged], stage), '-o', COFF.program_name]
+            with patch('crank_lang.backends.c.native_build.host_target', return_value=COFF):
+                _link_reusing(command, stage, reusable=False, link_cwd=stage)
+            artifacts.append(((stage / COFF.program_name).read_bytes(), (stage / 'program.pdb').read_bytes()))
+        self.assertEqual(*artifacts)
+
     def test_link_receipt_records_order_and_exact_immutable_staged_bytes(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
         other = self.object('int32_t unused(int32_t x) {return x;}', 'other')
@@ -508,7 +517,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         real_run = subprocess.run
         def inspect_link(command, **kwargs):
             if '-o' in command and '-c' not in command and '-###' not in command and any('foreign-objects' in str(a) for a in command):
-                staged = [Path(a) for a in command if 'foreign-objects' in str(a)]
+                staged = [Path(kwargs.get('cwd') or '.') / a for a in command if 'foreign-objects' in str(a)]
                 self.assertEqual(len(staged), 2)
                 for original, copy_path in zip((obj, other), staged):
                     self.assertNotEqual(original.resolve(), copy_path.resolve())
@@ -525,7 +534,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         # order is not fixed; the receipt keeps the declared link order.
         self.assertCountEqual(receipt['commands'], seen)
         self.assertIn('-shared', receipt['commands'][0])
-        self.assertEqual(Path(receipt['commands'][1][-1]).name, 'program')
+        self.assertEqual(Path(receipt['commands'][1][-1]).name, host_target().program_name)
         self.assertEqual([item['resolved_path'] for item in receipt['foreign_objects']],
                          [str(obj.resolve()), str(other.resolve())])
         self.assertEqual([item['sha256'] for item in receipt['foreign_objects']],
@@ -601,7 +610,7 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         self.assertFalse([c for c in self.commands if '-c' in c and '-###' not in c])
         self.execute(23)
 
-    @unittest.skipUnless(shutil.which('ld.lld'), 'LLD required for native LTO')
+    @unittest.skipUnless(shutil.which('lld-link' if WINDOWS else 'ld.lld'), 'LLD required for native LTO')
     def test_uninstrumented_c_objects_link_with_thin_and_full_lto(self):
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
         source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
@@ -632,10 +641,11 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         }
         fn main()->i32 {let result=work() catch -1
             assert_equal(result,4) assert_equal(live_allocations(),0) return 0}''', [obj])
-        sanitized = self.root / 'sanitized'
+        sanitized = self.root / ('sanitized.exe' if WINDOWS else 'sanitized')
         subprocess.run([CLANG, '-std=c11', '-g', '-O1',
             '-fsanitize=address,undefined', '-fsanitize-address-use-after-scope',
-            '-fno-omit-frame-pointer', self.output / 'module.c', obj, '-lm', '-o', sanitized],
+            '-fno-omit-frame-pointer', self.output / 'module.c', obj,
+            *host_target().link_options(), *host_target().math_library(), '-o', sanitized],
             check=True, capture_output=True, timeout=60)
         result = subprocess.run([sanitized], capture_output=True, text=True, timeout=15,
             # The full conformance gate separately requires detect_leaks=1

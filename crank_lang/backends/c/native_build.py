@@ -952,9 +952,9 @@ def verify_foreign_inputs(inputs):
             raise ValueError(f"Foreign object changed during build: {item['path']}")
 
 
-def link_tool_identity(command):
+def link_tool_identity(command, *, cwd=None):
     """Record the actual linker selected by the native compiler driver."""
-    trace = run([*command, "-###"], check=True, capture_output=True, text=True, timeout=60)
+    trace = run([*command, "-###"], cwd=cwd, check=True, capture_output=True, text=True, timeout=60)
     for line in reversed(trace.stderr.splitlines()):
         if not line.lstrip().startswith('"'):
             continue

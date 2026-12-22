@@ -28,7 +28,6 @@ WINDOWS_NATIVE = "this native test still needs Windows verification after the sw
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
-WINDOWS_FOREIGN = "foreign object publication validates Linux ELF inputs only"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
 WINDOWS_NODE_DIR = "descriptor-relative directory operations need the opt-in Windows Node addon"
 MACOS_NODE_DIR = "descriptor-relative directory operations need the opt-in macOS Node addon"
@@ -40,16 +39,8 @@ PLATFORM_GAPS = {
         "tests/test_must_consume.py": "imports the POSIX resource module to limit the child",
         "tests/test_native_provider_runtime.py": "imports the POSIX resource module to turn off core dumps",
         "tests/test_native_provider_integration.py": "imports the POSIX resource module to turn off core dumps",
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_failed_foreign_link_preserves_every_previous_artifact_and_cache": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_link_receipt_records_order_and_exact_immutable_staged_bytes": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_object_byte_change_relinks_without_recompiling_guest_units": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_object_mutation_during_link_aborts_publication": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_permanent_gate_builds_fixture_and_requires_leak_detection": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_sanitized_guest_accepts_uninstrumented_foreign_object": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_source_mutation_after_check_or_during_link_aborts_publication": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_uninstrumented_c_objects_link_with_thin_and_full_lto": WINDOWS_FOREIGN,
-        "tests/test_native_c_interop.py::NativeScalarCTests::test_workspace_output_publication_works_across_temp_filesystems": WINDOWS_FOREIGN,
-        "tests/test_provider_profile_integration.py::ProviderProfileIntegrationTests::test_imported_provider_artifacts_and_cache_are_profile_independent": WINDOWS_FOREIGN,
+        "tests/test_native_c_interop.py::NativeScalarCTests::test_permanent_gate_builds_fixture_and_requires_leak_detection":
+            "LeakSanitizer is unavailable on Windows",
         "tests/test_debug_lines.py::DebugLineTests::test_a_debugger_stops_at_a_source_line":
             "GDB cannot read the PDB line tables emitted by Clang for Windows",
         "tests/test_compiler_workload.py::CompilerWorkloadTests::test_native_sanitizers_and_leaks":
