@@ -2954,10 +2954,15 @@ class Checker(ViewTypes):
             if part in seen:
                 continue
             seen.add(part)
-            if (part.elem is not None or part.args or part.name in self.generics
-                    or part.name in self.data.applications or part.name.startswith("@")):
+            if part.elem is not None or part.args or part.name in self.generics:
                 return False
             record = self.records.get(part.name)
+            # Generated slots return specialized records through a typed
+            # result address. IR rechecking retains their type arguments
+            # on the declaration but no longer has the application index.
+            if part.name.startswith("@") or part.name in self.data.applications:
+                if not (nested and record and record.attrs.get("type_arguments")):
+                    return False
             if (not record or record.kind != "type" or not record.children
                     or any(record.attrs.get(key) for key in
                            ("distinct", "variant_record", "c_layout", "capability", "intrinsic", "base_atomic"))):

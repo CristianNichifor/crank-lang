@@ -233,7 +233,7 @@ fn main() {}
                      "type Inner { x: []i32 } type Item { x: Inner }",
                      "type Inner { x: Buffer(u8) } type Item { x: Inner }",
                      "type Inner {} type Item { x: Inner }",
-                     "type Inner(comptime T: Type) { x: T } type Item { x: Inner(i32) }",
+                     "type Inner(comptime T: Type) { private x: T } type Item { x: Inner(i32) }",
                      "type Item { x: Host }", "type Item { x: Id(i32) }", "distinct type Item = i32",
                      "type Item {}", 'import "base:cleanup"\ntype Item { x: i32 } '
                      "impl cleanup.Cleanup for Item { fn cleanup(self: mut Self) { print(self.x) } }"):
