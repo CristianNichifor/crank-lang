@@ -33,6 +33,14 @@ class DynLoanTests(unittest.TestCase):
                 self.reject(START.replace("run() -> i32", f"run() -> {result}")
                             + f"return Read.{method}(item) }} fn main() {{}}", "E171")
 
+    def test_helpers_cannot_hide_a_lender(self):
+        for result, method, use in (("ref i32", "current", "n"), ("[]i32", "tail", "n[0]")):
+            with self.subTest(method=method):
+                helper = f"fn lend(x: ref dyn Read) -> {result} {{ return Read.{method}(x) }}"
+                self.reject(START + f"let n = lend(item) line.bias = 0 return {use} }}" + helper + "fn main() {}", "E172")
+                self.reject(START.replace("run() -> i32", f"run() -> {result}")
+                            + "return lend(item) }" + helper + "fn main() {}", "E171")
+
     def test_no_other_lender_or_writable_view(self):
         for signature in ("ref Self, other: []i32) -> []i32", "mut Self) -> ref i32"):
             mode = "mut" if signature.startswith("mut") else "ref"

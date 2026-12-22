@@ -4,7 +4,7 @@ Returned records with writable fields can borrow mut slice parameters. Local vie
 pin all possible backing bindings until their final use. The analysis is deliberately
 conservative about branches, loops, fields of the same root, and ambient contexts.
 """
-from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
+from crank_lang.frontend.frontend import BOOL, NUMBERS, VOID, dyn_loan_result, borrowed_type, fallible_view, holds_view, is_slab, Fault, BUFFER_MUTATION_INTRINSICS, TYPE_OPERAND_POSITIONS, BYTE_BUILDER_MUTATION_INTRINSICS, ARENA_INTRINSICS, ALLOCATOR_INTRINSICS
 from crank_lang.semantics.arena_provenance import scc_order
 from crank_lang.semantics.liveness import effective_live, expression_children
 from crank_lang.semantics.ownership import owns
@@ -887,6 +887,12 @@ class Origins:
         return place(node)
 
     def returned_parameter(self, root, info):
+        # A shared trait parameter copies the descriptor, but a scalar
+        # loan returned by its methods still points into caller storage.
+        if info["kind"] == "parameter" and dyn_loan_result(self.function.attrs["return"]):
+            view = self.ir.records.get(info["type"].name)
+            if view and view.attrs.get("dyn_methods") and not view.attrs.get("dyn_mut"):
+                return True
         if self.function.attrs.get("dyn_loan"):
             return root == self.function.attrs["params"][0].attrs["binding"]
         if self.function.attrs.get("mut_result"):

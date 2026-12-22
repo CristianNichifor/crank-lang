@@ -5195,7 +5195,9 @@ A method on a shared view may instead return `ref T` or `[]T` for scalar
 `T`. The receiver is the sole lender. Such a method cannot take a slice
 argument or wrap the loan in an error result. The receiver's backing
 storage stays borrowed through the last use of the result, even if the
-view itself has no further uses.
+view itself has no further uses. A helper taking a shared trait view
+may return the method's loan to its own caller. The loan stays tied to
+the original receiver across each such call.
 
 A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method
