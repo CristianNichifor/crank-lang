@@ -436,7 +436,9 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         if any(operation not in allowed for operation in operations): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
-    if network_count or stream_count or grant_ops:
+    file_compute = ("compute" in operations and
+                    any(op in _RIGHTS or op == "user_file" for op in operations))
+    if network_count or stream_count or grant_ops or file_compute or "user_file" in operations:
         if not scope.attrs.get("task_join_all"): return None
         if not (_parallel_executor(executor, ir) or _captured_executor(executor, ir)): return None
         # A wait before an admitted spawn may mention pending compute tasks
@@ -469,7 +471,7 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
         elif operation in _STREAM_OPERATIONS:
             access = _stream_spawn(spawn, ir, operation)
         elif operation == "compute":
-            if not (network_count or stream_count or grant_ops): return None
+            if not (network_count or stream_count or grant_ops or file_compute): return None
             access = _compute_spawn(spawn, ir, executor, worker=bool(stream_count))
         elif operation in _METADATA:
             access = _metadata_spawn(spawn, ir)

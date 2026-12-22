@@ -4562,15 +4562,11 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   network operations, independent file operations and
   eligible computation under `join_all`. Separate `net.Reader` and
   `net.Writer` loans allow concurrent receive and send.
-  In an admitted group where every network operation is a single
-  `net.read`, `net.write`, `net.read_half` or `net.write_half`, a transfer
-  that would block releases its execution slot. The coordinator retries
-  parked calls after a readiness wait. A successful short transfer completes
-  the call. Even if no pool thread starts, the caller runs ready siblings
-  before waiting. Groups containing exact transfers retain blocking dispatch.
-  All loans remain live until group completion. If the executor or a file
-  guard refuses the group, execution stays in source order on the caller.
-  Protocols must allow that fallback or provide bounded waits.
+  A blocked single or exact transfer yields to ready siblings. The coordinator
+  polls the combined readiness interests and rechecks signals and deadlines
+  on wake. A successful short single transfer completes the call. Exact
+  operations retain their prefix. Regular file operations can still block
+  until the host returns. Every capture stays live through the group wait.
 - Both Node Wasm worker backends support [independent TCP grants](docs/reference/wasm-workers.md#independent-tcp-grants)
   through the connected stream launcher. Each validated slot has one
   claim across all instances and stays retired after close. A group
@@ -4594,12 +4590,23 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   waiting for readiness. Each returns the byte count of the first successful
   transfer, including a short transfer. The exact variants retain caller
   progress across steps. A parked frame keeps its loans until join.
-- Native scheduling also recognizes helpers that return one of these four
-  suspending grant operations or a single relay read or write. Each helper
-  in the chain must contain just the return call, forward every parameter
-  unchanged in declaration order and preserve parameter and result types
-  and loan modes. The same group and capture checks apply at the spawn.
-  No helper statement can run twice as a side effect of resuming a transfer.
+- Native parallel I/O and both Node Wasm worker emitters accept
+  [user-defined I/O tasks](docs/design/threads-and-task-io.md#user-defined-io-tasks).
+  Each task borrows one held file, connection, split direction or independent
+  socket grant. The resource may occupy any parameter position. The compiler
+  checks the full call graph, including cleanup and the union of required
+  file rights. A body can branch, loop, call other functions, perform
+  multiple transfers and return a scalar or void with or without a typed
+  error. File tasks can run alongside eligible computation. With a user
+  file task or a compute sibling, explicit joins after the last spawn can
+  collect individual results. A task enters its body once. A suspended task retains its local
+  values and all outstanding cleanup. A scope may run repeatedly in a
+  loop or match arm with fresh frames on each visit.
+  Native general network groups reserve one guarded stack per task before
+  starting work. A disabled executor, file guard refusal or unavailable
+  stack storage selects source-order execution before dispatch. Node uses
+  one execution lane per task for groups containing user network functions.
+  Direct resumable calls retain the round scheduling described above.
 - On hosted Windows, the file options require exclusive, stable, synchronous
   local disk files opened in binary mode. Windows compares the volume
   serial and full 128-bit file ID of each held file. Missing or uncertain

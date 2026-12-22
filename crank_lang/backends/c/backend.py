@@ -3509,7 +3509,7 @@ class CBackend(NativeBoundsFacts):
             executor = (f"uni_task_file_prepare((uni_task_file_slot *[]){{{slots}}}, {count}, {executor}, "
                         f"{clock}, {limit}, {scope_only})")
         # Windows uses the same all-or-caller guard for pairs and larger groups.
-        if count == 2 and not self.windows_files and not network_mask:
+        if count == len(files) == 2 and not self.windows_files and not network_mask:
             first, second = (frame for frame, _, _ in frames)
             self.line(f"uni_task_file_pair(&{first}.task, {files[0]}, &{second}.task, {files[1]}, {executor});")
         else:
@@ -3527,6 +3527,8 @@ class CBackend(NativeBoundsFacts):
                     executor = f"({executor} && uni_task_files_distinct({descriptors}, {len(files)}))"
                 wait = "uni_net_pipe_wait" if pipe_steps else "uni_net_grant_wait"
                 self.line(f"uni_task_grant_group({group}, (uni_grant_pause *[]){{{pauses}}}, {count}, {executor}, {wait});")
+            elif not network_mask and len(files) < count:
+                self.line(f"uni_task_file_compute_group({group}, {descriptors}, {len(files)}, {count}, {executor});")
             elif not network_mask:
                 self.line(f"uni_task_file_group({group}, {descriptors}, {count}, {executor});")
             else:
@@ -4319,7 +4321,7 @@ class CBackend(NativeBoundsFacts):
         has_pair = self.task_file_pair_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_pair\(", body) for body in bodies)
         has_group = has_grant_group or has_fibers or (self.task_file_pair_experiment and any(
-            re.search(r"(?m)^[ \t]*uni_task_(?:file|mixed)_group\(", body) for body in bodies))
+            re.search(r"(?m)^[ \t]*uni_task_(?:file|file_compute|mixed)_group\(", body) for body in bodies))
         has_single = self.task_file_cancel_experiment and any(
             re.search(r"(?m)^[ \t]*uni_task_file_slot \w+ = uni_task_file_single_enter\(\);", body) for body in bodies)
         if self.parallel_io and not (has_pair or has_group):

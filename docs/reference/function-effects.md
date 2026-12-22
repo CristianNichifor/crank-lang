@@ -100,7 +100,7 @@ describe the default build, which keeps file calls on the caller.
 | Field | Meaning |
 | --- | --- |
 | `kind` | `guarded_io_pair` for two calls or `guarded_io_group` for 3 to 32 calls |
-| `operation` | `read`, `read_at`, `write` or `sync` for this spawn |
+| `operation` | Bundled operation, `compute`, `user_file`, `net.user_grant`, `net.user_pipe`, `net.user_read_half` or `net.user_write_half` |
 | `companions` | The other spawns in source order, each with `task` and `line`. A pair has one array entry. |
 | `condition` | Build and runtime requirements for the entire group |
 | `fallback` | `caller in spawn order` if dispatch is refused |

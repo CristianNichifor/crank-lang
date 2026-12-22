@@ -292,15 +292,16 @@ frames, and each transfer borrows caller-owned buffers and counters until
 join. The dispatcher allocates no heap storage.
 
 Use adjacent spawns with disjoint connection and mutable buffer loans.
-A native spawn can call the operation directly or through a chain of
-helpers whose only statement returns the call with all parameters unchanged
-and in order. Each signature must preserve the types and loan modes.
-This keeps the original cancellation signal, deadline and progress counter
-across retries. See the [transfer helpers](../../tests/fixtures/stream-native-grants-suspend.crk).
-A group can also contain independent nonblocking grant transfers
-and eligible compute spawns. Outside such a group each call uses the
-calling execution slot for its bounded waits. This suspension applies
-only to the four grant operations described here.
+Direct calls and transparent forwarding helpers can use compact step
+frames. For [general I/O functions](../design/threads-and-task-io.md#user-defined-io-tasks)
+the native scheduler saves the call stack at the wait. Multiple calls,
+loop bodies, side effects before the wait and deferred cleanup execute
+exactly as in a single invocation. A group can also contain independent
+nonblocking grant operations, file tasks and eligible compute spawns.
+The [full-output example](../../tests/fixtures/stream-native-grants-suspend.crk)
+cancels a stalled write from a different task and resumes at its committed
+prefix. Outside an admitted group each call uses the calling execution slot
+for its bounded waits.
 
 ## Temporary files with the stream relay
 

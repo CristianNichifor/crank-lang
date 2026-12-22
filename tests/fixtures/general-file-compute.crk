@@ -1,0 +1,31 @@
+import "core:fs"
+import "core:host" as core_host
+
+error Error { include task.Error, include fs.Error }
+
+fn total(n: u32) -> u32 {
+    mut sum: u32 = 0
+    for i in 0..n { sum += i }
+    return sum
+}
+
+fn read_one(bytes: mut []u8, input: mut core_host.FileAccess) -> fs.Error!usize {
+    return fs.read(mut input, mut bytes)
+}
+
+fn run(host: ref Host) -> Error!i32 {
+    mut file = try fs.open_path(host.anywhere, "left")
+    defer fs.discard(move file)
+    mut buf = [1]u8 { 0 }
+    mut count: usize = 0
+    mut sum: u32 = 0
+    try task_scope group = task.scope(task.parallel(host), task.Policy.join_all) {
+        let calc = try spawn group, total(8)
+        let read = try spawn group, read_one(mut buf, mut file)
+        count = try task.join(move read)
+        sum = try task.join(move calc)
+    }
+    return (count as i32) + (sum as i32) + (buf[0] as i32)
+}
+
+fn main(host: Host) -> i32 { return run(ref host) catch -1 }

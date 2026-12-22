@@ -266,6 +266,15 @@ Windows uses private standard streams for one nonblocking operation at a
 time, releasing the shared lock between readiness probes. The session
 timeout bounds the guest process on both transports.
 
+Both emitters also run [user-defined I/O tasks](../design/threads-and-task-io.md#user-defined-io-tasks).
+For a group with a user network function, reserve one lane per task,
+including the caller. For example, the [three-peer exchange](../../tests/fixtures/general-io.crk)
+needs two workers. Too few workers cause a build error before the group
+starts. Each invocation keeps its own Wasm stack, so cancellation and
+timeout can return through nested calls without replaying earlier effects.
+File helpers can take their file at any argument position. The host checks
+the union of rights from all reachable operations.
+
 When a group has more tasks than execution lanes, both runners can rotate
 direct spawns of `net.read_grant_suspending`, `net.write_grant_suspending`,
 `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.

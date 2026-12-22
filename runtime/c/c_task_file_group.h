@@ -17,6 +17,20 @@ static inline void uni_task_file_group(uni_task **tasks, const int *files, unsig
     uni_task_group(tasks,count,executor);
 }
 
+/* A compute frame has no descriptor. Validate exactly the borrowed files. */
+static inline void uni_task_file_compute_group(uni_task **tasks, const int *files, unsigned file_count,
+                                               unsigned count, uni_u8 executor) {
+#if UNI_TASK_FILE_IDENTITY_SUPPORTED && UNI_THREADS >= 2 && !defined(UNI_MEMORY_LIMIT)
+    executor = executor && file_count && file_count < count && count <= UNI_TASK_FILE_LIMIT
+               && uni_task_files_distinct(files, file_count);
+#else
+    (void)files;
+    (void)file_count;
+    executor = 0;
+#endif
+    uni_task_group(tasks, count, executor);
+}
+
 #if UNI_TASK_FILE_IDENTITY_SUPPORTED && defined(UNI_TASK_GROUP_ORDERED)
 static inline void uni_task_mixed_group(uni_task **tasks, const int *files, unsigned file_count,
                                         unsigned count, uni_u32 network_mask, uni_u8 executor) {

@@ -12,6 +12,7 @@ from test_worker_grant_parity import BACKENDS, NODE_FILE_GRANTS, WINDOWS_DIRECTO
 
 
 ROOT = Path(__file__).resolve().parents[1]
+COMPUTE = ROOT / 'tests/fixtures/general-file-compute.crk'
 READ = ROOT / 'tests/fixtures/general-file-io.crk'
 PLAIN = ROOT / 'tests/fixtures/general-file-plain.crk'
 WRITE = ROOT / 'tests/fixtures/general-file-write.crk'
@@ -73,6 +74,7 @@ class GeneralFileIOTests(unittest.TestCase):
     def test_native_user_file_functions(self):
         self.execute(self.native(READ), 131)
         self.execute(self.native(PLAIN), 186)
+        self.execute(self.native(COMPUTE), 149)
         self.execute(self.native(WRITE), 17)
         self.assertEqual((self.left.read_bytes(), self.right.read_bytes()), (b'LA', b'RB'))
 
@@ -121,6 +123,8 @@ fn check_read(file: mut core_host.FileAccess, dest: mut []u8) -> fs.Error!void {
     def test_workers_place_plain_void_and_scalar_frames_with_nonleading_files(self):
         for backend in BACKENDS:
             with self.subTest(backend=backend):
+                mixed = self.workers(backend, COMPUTE, '--read-file', 'left')
+                self.assertEqual((mixed['result'], mixed['submissions'], sum(mixed['fileReadsByLane'])), (149, 1, 1))
                 row = self.workers(backend, PLAIN, '--read-file', 'left', '--read-file', 'right')
                 self.assertEqual((row['result'], row['submissions'], row['fileReadsByLane']), (186, 1, [1, 1]))
 
