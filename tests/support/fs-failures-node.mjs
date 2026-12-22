@@ -17,47 +17,56 @@ function using(overrides, test) {
 
 const data = Buffer.from('abc');
 const path = Buffer.from('held');
-const {closeSync, fstatSync, writeSync} = fs;
-const closed = [];
-function lateClose(fd) {
-  closed.push(fd);
-  closeSync(fd);
-  fail('EINTR');
+const {closeSync, fstatSync, openSync, writeSync} = fs;
+// A background Node thread can reuse a descriptor as soon as closeSync
+// returns. Match each successful open to one successful close in order,
+// and count attempts separately to detect retries after the late EINTR.
+function checkCleanup(overrides, test, expected = 1) {
+  const opened = [], closed = [];
+  let attempts = 0;
+  using({
+    ...overrides,
+    openSync(...args) {
+      const fd = (overrides.openSync ?? openSync)(...args);
+      opened.push(fd);
+      return fd;
+    },
+    closeSync(fd) {
+      ++attempts;
+      if (fd !== opened[closed.length]) fail('EBADF');
+      closeSync(fd);
+      closed.push(fd);
+      fail('EINTR');
+    },
+  }, test);
+  assert.equal(opened.length, expected);
+  assert.equal(attempts, expected);
+  assert.deepEqual(closed, opened);
 }
 let queries = 0;
 const failedCheck = {
   fstatSync() { fail(++queries % 2 ? 'EINTR' : 'EIO'); },
-  closeSync: lateClose,
 };
-using(failedCheck, () => assert.equal(nodeFiles.openPath(path, false), -1));
+checkCleanup(failedCheck, () => assert.equal(nodeFiles.openPath(path, false), -1));
 assert.equal(queries, 2);
-assert.equal(closed.length, 1);
-assert.throws(() => fstatSync(closed[0]), {code: 'EBADF'});
 
 if (process.platform === 'linux' && fs.existsSync('/proc/self/fd')) {
   const root = fs.openSync('.', fs.constants.O_DIRECTORY);
-  using(failedCheck, () => {
+  checkCleanup(failedCheck, () => {
     assert.equal(nodeFiles.openBeneath(root, path, false), -1);
     assert.equal(nodeFiles.create(root, path, 0), -1);
-  });
+  }, 2);
   assert.equal(queries, 6);
-  assert.equal(closed.length, 3);
-  using({
+  checkCleanup({
     fchmodSync() { fail('EACCES'); },
     unlinkSync() { fail('EIO'); },
-    closeSync: lateClose,
   }, () => assert.equal(nodeFiles.create(root, Buffer.from('fresh'), 512 + 0o600), -5));
-  assert.equal(closed.length, 4);
-  const {openSync} = fs;
-  using({
+  checkCleanup({
     openSync(name, ...args) {
       if (name.toString().endsWith('/nested')) fail('EMFILE');
       return openSync(name, ...args);
     },
-    closeSync: lateClose,
   }, () => assert.equal(nodeFiles.openBeneath(root, Buffer.from('sub/nested'), false), -1));
-  assert.equal(closed.length, 5);
-  assert.throws(() => fstatSync(closed[4]), {code: 'EBADF'});
   assert.ok(fstatSync(root).isDirectory());
   closeSync(root);
 }
