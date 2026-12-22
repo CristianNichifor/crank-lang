@@ -24,7 +24,6 @@ if sys.platform == "darwin":
 # test class or a single test is skipped. pytest prints each entry with its
 # reason at the end.
 # The causes of the Windows entries.
-WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
@@ -46,9 +45,6 @@ PLATFORM_GAPS = {
         "tests/test_compiler_workload.py::CompilerWorkloadTests::test_native_sanitizers_and_leaks":
             "this test requires LeakSanitizer, which does not support Windows",
         # Remaining native build gaps
-        "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_config_arena_harness.py": WINDOWS_NATIVE + "; also backslash paths",
-        "tests/test_kv_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_a_compiler_that_does_not_end_is_stopped_and_its_work_named":
             "uses a shell compiler wrapper and /proc to check child lifetime",
         "tests/test_native_incremental.py::NativeIncrementalTests::test_an_interrupted_build_ends_its_compilers":
@@ -59,7 +55,6 @@ PLATFORM_GAPS = {
             "links a sanitized ELF executable with libm",
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
-        "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
         # The Windows runner may lack permission to create symlinks.
         "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
             "requires creating file symlinks",
@@ -97,9 +92,6 @@ PLATFORM_GAPS = {
             "the sanitizer harness forks to catch native traps using POSIX signals",
         # go and zig: 1 entries, 2 failing tests
         "tests/test_config_benchmarks.py": WINDOWS_TOOL,
-        # shards 2 and 3 of run 50260339071
-        # remaining native build gaps
-        "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
     },
     "darwin": {
         # Mach-O debug/reproducibility checks

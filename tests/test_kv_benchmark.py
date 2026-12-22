@@ -1,6 +1,7 @@
 """The kv workload: its cases agree with the model on the Crank release build and the C port."""
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -13,11 +14,16 @@ ENGINES = ('unified-release', 'c')
 class CaseTests(unittest.TestCase):
     def test_a_case_with_arguments_and_files_runs_in_a_folder_of_its_own(self):
         case = bench.Case('named', b'in', b'', 0, ('f', 'g'), (('f', b'one '), ('g', b'two ')))
-        # Check file names directly. BSD wc pads its count, so appending
-        # that count to stdin makes the result depend on the host.
-        run = bench.run_case(['/bin/sh', '-ec', 'cat "$1" "$2" -; printf "\\n"; ls -1; echo made > h', 'sh'], case)
+        listing = "sys.stdout.buffer.write(('\\n'.join(sorted(os.listdir())) + '\\n').encode())"
+        probe = [sys.executable, '-c', (
+            "import os, sys, pathlib; "
+            "data = b''.join(pathlib.Path(f).read_bytes() for f in sys.argv[1:]); "
+            "sys.stdout.buffer.write(data + sys.stdin.buffer.read() + b'\\n'); "
+            + listing + "; pathlib.Path('h').write_bytes(b'made')"
+        )]
+        run = bench.run_case(probe, case)
         self.assertEqual((run.returncode, run.stdout), (0, b'one two in\nf\ng\n'))
-        again = bench.run_case(['/bin/sh', '-ec', 'ls -1'], case)
+        again = bench.run_case([sys.executable, '-c', 'import os, sys; ' + listing], case)
         self.assertEqual((again.returncode, again.stdout), (0, b'f\ng\n'))
         self.assertEqual(case.metadata()['args'], ['f', 'g'])
         self.assertEqual(sorted(case.metadata()['files']), ['f', 'g'])

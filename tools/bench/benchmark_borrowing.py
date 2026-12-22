@@ -13,10 +13,12 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from crank_lang.backends.c.native_build import COFF, host_target
 from crank_lang.semantics.allocator_effects import require_allocation_free_effects
 from tools.bench import benchmark_config_arena as arena
 from tools.bench import benchmark_optimizations as control
 
+RUNNER='runner.exe' if host_target()==COFF else 'runner'
 ROOT=Path(__file__).resolve().parents[2]
 PROGRAM=Path('benchmarks/borrowing/main.crk')
 ENGINES=('native','direct','clang')
@@ -102,11 +104,18 @@ def build_commands(dest):
             'clang':[*uni,'--target','wasm','--release','-o',str(dest/'clang')]}
 
 
+def build_runner(clang,source,dest):
+    target=host_target()
+    libs=target.link_options() if target==COFF else ['-ldl']
+    return [clang,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+            str(source/'tools/bench/borrowing_native_runner.c'),*libs,'-o',str(dest/'native'/RUNNER)]
+
+
 def inventory(dest):
     result={}
     for engine in ENGINES:
         directory=dest/engine;name='module.so' if engine=='native' else 'module.wasm'
-        files=[name,'module.json']+(['runner'] if engine=='native' else [])
+        files=[name,'module.json']+([RUNNER] if engine=='native' else [])
         result[engine]={file:{'sha256':arena.sha((directory/file).read_bytes()),'bytes':(directory/file).stat().st_size}
                         for file in files}
         if engine!='native':result[engine]['memory_limits']=arena.memory_limits((directory/name).read_bytes())
@@ -120,7 +129,7 @@ def expected(function,iterations):
 def runner_command(dest,engine,function,iterations,warmups,calls,timed,tools):
     manifest=json.loads((dest/engine/'module.json').read_text());spec=manifest[function]
     if spec['params']!=['usize'] or spec['return']!='u64':raise ValueError('Borrowing scalar ABI drift')
-    prefix=([str(dest/'native/runner'),str(dest/'native/module.so')] if engine=='native' else
+    prefix=([str(dest/'native'/RUNNER),str(dest/'native/module.so')] if engine=='native' else
             [tools['node'],*arena.NODE_FLAGS,str(dest/'source/tools/bench/borrowing_wasm_runner.mjs'),str(dest/engine/'module.wasm')])
     return [*prefix,spec['symbol'],str(iterations),str(warmups),str(calls),str(int(timed)),str(expected(function,iterations))]
 
@@ -199,7 +208,7 @@ def assert_unchanged(dest,record):
 def prepare(dest,iterations):
     from tools.checks.conformance import checked
     if (dest/'source').exists():raise ValueError('Choose a fresh borrowing verification directory')
-    before=control.state();tools={name:shutil.which(name) for name in ('clang','node','wasm-ld','ld')};tools['python']=sys.executable
+    before=control.state();tools={name:shutil.which(name) for name in ('clang','node','wasm-ld',host_target().system_linker)};tools['python']=sys.executable
     if not all(tools.values()):raise RuntimeError('Clang, native/Wasm linkers and Node are required')
     pinned_tools=control.tool_pins(tools)
     proof=audit_read_kernel(checked(ROOT/PROGRAM))
@@ -208,7 +217,7 @@ def prepare(dest,iterations):
         target=source/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/name,target)
     commands=build_commands(dest)
     for command in commands.values():arena.command(command)
-    native_command=[tools['clang'],'-std=c11','-O2','-Wall','-Wextra','-Werror',str(source/'tools/bench/borrowing_native_runner.c'),'-ldl','-o',str(dest/'native/runner')]
+    native_command=build_runner(tools['clang'],source,dest)
     arena.command(native_command)
     record={'format':'unified.borrowing-benchmark.v1','phase':'verify','source_state':before,
             'snapshot_pins':control.pins(source),'tools':pinned_tools,'commands':commands,'native_runner_command':native_command,

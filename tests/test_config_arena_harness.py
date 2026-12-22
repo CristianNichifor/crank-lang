@@ -22,6 +22,7 @@ class ArenaHarnessTests(unittest.TestCase):
         commands = arena.build_commands(Path('/tmp/arena-harness-test'), tools)
         self.assertEqual(set(commands), {'unified-native', 'direct-wasm', 'clang-wasm', 'c', 'rust', 'go', 'zig'})
         for variant, command in commands.items():
+            command = [Path(argument).as_posix() for argument in command]
             source = ('examples/config-arena-report.crk' if variant in ('unified-native', *arena.WASM)
                       else 'benchmarks/config-arena/main.')
             self.assertTrue(any(source in argument for argument in command), variant)
