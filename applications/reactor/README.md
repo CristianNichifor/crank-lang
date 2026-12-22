@@ -21,7 +21,7 @@ populated cache.
 ```sh
 applications/reactor/build.sh outputs/reactor
 ./crank test applications/reactor/worker.crk --backend all
-python3 applications/reactor/transport/test_server.py
+python3 tests/test_reactor.py
 (cd applications/reactor/service && go test ./... && go vet ./...)
 ```
 
