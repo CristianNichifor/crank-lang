@@ -1,5 +1,6 @@
 """Install a committed checkout and use it after relocating the whole toolchain."""
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -93,3 +94,37 @@ class LocalInstallTests(unittest.TestCase):
         exe = 'program.exe' if os.name == 'nt' else 'program'
         self.assertEqual(run(self.root / 'out' / exe), b'42')
         run(*cli, 'test', 'main.crk', '--backend', 'all')
+
+    @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
+    def test_installed_workspace_uses_member_entries_and_native_limits(self):
+        install.install(self.dest)
+        env = os.environ.copy()
+        env.pop('PYTHONPATH', None)
+        (self.root / 'crank.toml').write_text('[workspace]\nmembers = ["left", "right"]\n')
+        for index, name in enumerate(('left', 'right'), 1):
+            project = self.root / name
+            (project / 'src').mkdir(parents=True)
+            (project / 'crank.toml').write_text(
+                '[build]\nentry = "src/app.crk"\nprofile = "bounded"\n'
+                f'[target.native]\nmemory-limit = "{index}MiB"\n')
+            (project / 'main.crk').write_text('fn main() -> i32 { return 7 }\n')
+            (project / 'src/app.crk').write_text(
+                f'fn main() {{ print({index}) }}\n\ntest "member" {{ assert(true) }}\n')
+
+        def workspace(*args):
+            result = subprocess.run([sys.executable, self.dest / 'crank', 'workspace', *args],
+                                    cwd=self.root, env=env, text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, (args, result.stdout, result.stderr))
+            return result.stdout
+
+        workspace('check')
+        self.assertEqual(workspace('run').splitlines(), ['1', '2'])
+        workspace('test')
+        workspace('build', '--target', 'native', '-o', 'out')
+        docs = json.loads(workspace('doc', '--json'))
+        self.assertEqual([m['member'] for m in docs['members']], ['left', 'right'])
+        for flags, limits in (([], [1, 2]), (['--profile', 'bounded', '--memory-limit', '16MiB'], [16, 16])):
+            report = json.loads(workspace('bench', '--repeat', '1', '--json', *flags))
+            self.assertTrue(report['ok'])
+            self.assertEqual([m['result']['memory_limit'] for m in report['members']],
+                             [limit << 20 for limit in limits])

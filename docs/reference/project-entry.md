@@ -1,6 +1,6 @@
 # Running a project
 
-Inside a project with `crank.toml` and `main.crk` in the same directory,
+Inside a project with `crank.toml` and a configured or default entry,
 omit the source path for these commands. Here `crank` is on the command
 search path.
 
@@ -14,7 +14,7 @@ crank bench --repeat 5 --json
 ```
 
 Crank looks for the nearest `crank.toml`, starting in the working directory
-and moving up one directory at a time. It selects the regular file
+and moving up one directory at a time. It selects the [configured entry](build-defaults.md) or the regular file
 `main.crk` beside that manifest. A missing entry or a symbolic link there
 stops selection. Crank never falls through to an enclosing project.
 An unconfigured directory containing only `main.crk` needs an explicit

@@ -69,6 +69,30 @@ class RegistryTests(unittest.TestCase):
         self.cli(self.app, "lock", fail=True)
         self.add("^1.0.0", "--update", fail=True)
 
+    def test_origin_and_version_conflicts_leave_project_unchanged(self):
+        self.publish()
+        self.add()
+        extra = self.app.parent / "extra"
+        extra.mkdir()
+        (extra / "other.crk").write_bytes(self.source.read_bytes())
+        self.cli(self.app, "add", "other", "--path", extra)
+
+        def state():
+            return {p.relative_to(self.app): p.read_bytes() for p in self.app.rglob("*") if p.is_file()}
+
+        before = state()
+        self.source.write_bytes(self.source.read_bytes() + b"// incompatible release\n")
+        self.publish("2.0.0")
+        self.assertIn("--update", self.add("^2.0.0", fail=True))
+        self.assertEqual(state(), before)
+        self.add(">=2.0.0,<2.0.0", "--update", fail=True)
+        self.assertEqual(state(), before)
+        self.cli(self.app, "add", "math", "--git", self.lib, "--rev", "1" * 40, "--update", fail=True)
+        self.assertEqual(state(), before)
+        self.cli(self.app, "add", "math", "--path", self.cached.parent, "--update", fail=True)
+        self.assertEqual(state(), before)
+        self.cli(self.app, "lock", "--check")
+
     def test_duplicate_and_modified_release(self):
         self.publish()
         self.source.write_bytes(b"// another release\n")
@@ -103,3 +127,49 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("allow-unsafe", self.add(fail=True))
         self.assertFalse(self.cached.exists())
         self.assertFalse(self.lock.exists())
+
+    def test_offline_reuse_requires_a_complete_license_pin(self):
+        self.publish()
+        self.add()
+        original = self.lock.read_bytes()
+        shutil.rmtree(self.repo)
+        for replacement in (b"", b"#", b"#MIT#extra", b"#two licenses"):
+            with self.subTest(replacement=replacement):
+                damaged = original.replace(b"#MIT", replacement)
+                self.lock.write_bytes(damaged)
+                self.assertIn("license", self.add(fail=True))
+                self.assertEqual(self.lock.read_bytes(), damaged)
+                self.assertEqual(self.cached.read_bytes(), self.source.read_bytes())
+        self.lock.write_bytes(original)
+        self.add()
+
+    def test_restore_refuses_relabelled_release_and_can_retry(self):
+        self.publish()
+        self.add()
+        original = self.lock.read_bytes()
+        shutil.rmtree(self.cached.parent)
+        metadata = self.repo / "math/1.0.0/package.json"
+        record = metadata.read_bytes()
+        metadata.write_bytes(record.replace(b"MIT", b"Apache-2.0"))
+        self.assertIn("metadata", self.add(fail=True))
+        self.assertFalse(self.cached.parent.exists())
+        self.assertEqual(self.lock.read_bytes(), original)
+        metadata.write_bytes(record)
+        self.add()
+        self.assertEqual(self.cached.read_bytes(), self.source.read_bytes())
+        self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_staging_debris_and_malformed_release_record(self):
+        self.publish()
+        (self.repo / "math/.stage-interrupted/release/sources").mkdir(parents=True)
+        record = self.repo / "math/1.0.0/package.json"
+        original = record.read_bytes()
+        for damaged in (b"[" * 2000, b"{}", original.replace(b"MIT", b"MIT OR Other")):
+            with self.subTest(prefix=damaged[:20]):
+                record.write_bytes(damaged)
+                self.add(fail=True)
+                self.assertFalse(self.lock.exists())
+                self.assertFalse(self.cached.exists())
+        record.write_bytes(original)
+        self.add()
+        self.cli(self.app, "lock", "--check")

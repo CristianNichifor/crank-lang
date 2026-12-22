@@ -1,4 +1,5 @@
 """The explicit workspace command preserves each project boundary."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -39,6 +40,54 @@ class WorkspaceTests(unittest.TestCase):
         self.assertLess(output.index("check z/app"), output.index("check a/app"))
         self.assertIn("no [workspace]", self.cli("workspace", "check", cwd=self.first, status=1))
         self.cli("workspace", "test", "--backend", "all")
+
+    def test_run_order_and_failure_status(self):
+        for backend in ("interpreter", "native", "wasm", "direct-wasm"):
+            with self.subTest(backend=backend):
+                output = self.cli("workspace", "run", "--backend", backend)
+                self.assertEqual(output.splitlines()[:2], ["0", "1"])
+        (self.first / "main.crk").write_text("fn main() -> i32 { return 7 }\n")
+        output = self.cli("workspace", "run", status=7)
+        self.assertNotIn("run a/app", output)
+
+    def test_doc_and_bench_reports(self):
+        for action, options in (("doc", ["--target", "wasm"]), ("bench", ["--repeat", "2"])):
+            with self.subTest(action=action):
+                output = self.cli("workspace", action, *options, "--json")
+                report = json.loads(output.splitlines()[0])
+                self.assertTrue(report["ok"])
+                self.assertEqual([m["member"] for m in report["members"]], ["z/app", "a/app"])
+                for member in report["members"]:
+                    result = member["result"]
+                    self.assertTrue(result["ok"])
+                    if action == "bench":
+                        self.assertEqual(len(result["samples_ns"]), 2)
+                    else:
+                        self.assertIn("items", result)
+        self.cli("workspace", "bench", status=2)
+
+    def test_run_bench_and_doc_validate_every_path_before_starting(self):
+        (self.second / "main.crk").unlink()
+        for command in [("run",), ("bench", "--repeat", "1"), ("doc",)]:
+            with self.subTest(command=command):
+                output = self.cli("workspace", *command, status=1)
+                self.assertIn("main.crk", output)
+                self.assertNotIn("z/app", output)
+
+        report = json.loads(self.cli("workspace", "doc", "--json", status=1))
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["members"], [])
+        self.assertIn("main.crk", report["diagnostics"][0])
+
+    def test_local_denial_stops_run_and_bench(self):
+        (self.first / "crank.toml").write_text('[permissions]\nproject = []\n')
+        output = self.cli("workspace", "run", status=1)
+        self.assertNotIn("run a/app", output)
+        output = self.cli("workspace", "bench", "--repeat", "1", "--json", status=1)
+        report = json.loads(output.splitlines()[0])
+        self.assertFalse(report["ok"])
+        self.assertEqual([m["member"] for m in report["members"]], ["z/app"])
+        self.assertIn("output", str(report["members"][0]["result"]["diagnostics"]))
 
     def test_build_paths(self):
         self.cli("workspace", "build", "--target", "native", "-o", "out")

@@ -77,6 +77,37 @@ class AddCollectionTests(unittest.TestCase):
         self.cli("lock", "--check")
         self.assertIn(b'[collections] # keep\r\n', self.config.read_bytes())
 
+    def test_unchanged_local_pin_preserves_descriptive_origin(self):
+        self.add()
+        noted = self.lock.read_bytes().replace(b"tree =", b'origin = "manual copy"\ntree =')
+        self.lock.write_bytes(noted)
+        self.add()
+        self.assertEqual(self.lock.read_bytes(), noted)
+        self.cli("lock", "--check")
+
+    def test_update_cannot_rebind_pin_after_manifest_edit(self):
+        self.add()
+        moved = self.root / "other"
+        moved.mkdir()
+        (moved / self.lib.name).write_bytes(self.lib.read_bytes())
+        self.config.write_bytes(self.config.read_bytes().replace(b"my library", b"other"))
+        before = self.config.read_bytes(), self.lock.read_bytes()
+        self.assertIn("pinned directory", self.add(path=moved, update=True, fail=True))
+        self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), before)
+
+    def test_existing_named_roots_cannot_overlap_on_update(self):
+        child = self.dep / "child"
+        child.mkdir()
+        (child / "part.crk").write_bytes(self.lib.read_bytes())
+        self.config.write_text('[collections]\nmath = "../my library"\npart = "../my library/child"\n')
+        self.cli("lock")
+        before = self.config.read_bytes(), self.lock.read_bytes()
+        self.lib.write_text("// changed outer file\n")
+        for name, root in (("math", self.dep), ("part", child)):
+            with self.subTest(name=name):
+                self.assertIn("overlaps collection", self.add(name, root, update=True, fail=True))
+                self.assertEqual((self.config.read_bytes(), self.lock.read_bytes()), before)
+
     def test_invalid_inputs_leave_no_pin(self):
         before = self.config.read_bytes()
         for name in ("bad-name", "core", "project", "vendor"):
