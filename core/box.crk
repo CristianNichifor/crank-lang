@@ -1,0 +1,27 @@
+module core.box
+
+import "base:mem"
+
+// The private slot contains exactly one committed element until take.
+pub type Box(comptime T: Type) {
+    private slot: Buffer(T)
+}
+
+export fn new(comptime T: Type, allocator: mut Allocator, value: T) -> mem.Error!Box(T) {
+    mut slot = try buffer.reserve(T, mut allocator, 1)
+    try buffer.push(mut slot, move value)
+    return Box(T) { slot: move slot }
+}
+
+export fn replace(comptime T: Type, holder: mut Box(T), value: T) -> T {
+    return buffer.replace(mut holder.slot, 0, move value)
+}
+
+export fn take(comptime T: Type, holder: Box(T)) -> T {
+    mut owned = move holder
+    return buffer.swap_remove(mut owned.slot, 0)
+}
+
+export fn inspect(comptime T: Type, holder: ref Box(T), visit: ref fn(ref T) -> void) {
+    visit(ref holder.slot[0])
+}

@@ -2955,7 +2955,8 @@ class Checker(ViewTypes):
             if self.buffer_element_kind(target, site=node) is None:
                 self.fail("E172", "A borrowed result requires a storable pointee type", node)
             return
-        if ty.name not in ALLOCATOR_TYPES and mentions_arena(ty):
+        if (ty.name not in ALLOCATOR_TYPES and mentions_arena(ty)
+                and not (ty.name == "error" and ty.elem == Ty("Arena") and node.kind == "fn")):
             self.fail("E172", "Arena cannot be embedded in another value type", node)
         if ty.name == "fn" and ty.size == "own":
             # Parameters may be views like any parameter; the result may not borrow.
@@ -3559,7 +3560,7 @@ class Checker(ViewTypes):
                     if self.mut_view_record(f.attrs["type"]) or n.kind == "context" and self.view_value(f.attrs["type"]):
                         inner = self.records[f.attrs["type"].name].attrs.get("display_name", f.attrs["type"])
                         self.fail("E713", f"View-carrying {'enum' if self.view_enum(f.attrs['type']) else 'record'} {inner} cannot be stored in another value type", f)
-                    if f.attrs["type"].name in ALLOCATOR_TYPES:
+                    if f.attrs["type"].name in ALLOCATOR_TYPES and not (n.kind == "type" and f.attrs["type"] == Ty("Arena")):
                         self.fail("E172", "Arena cannot be stored in a record, enum or context", f)
                     if f.attrs["type"].name in {"void","Type"}: self.fail("E103", "Fields must have runtime value types", f)
                 except Fault as e:

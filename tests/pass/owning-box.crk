@@ -1,0 +1,67 @@
+import "base:mem"
+import "core:box"
+
+type Entry { bytes: Buffer(u8) }
+
+fn check_entry(item: ref Entry) { assert_equal(item.bytes[0], 7 as u8) }
+
+fn main() -> mem.Error!void {
+    mut heap = system_allocator()
+    let seed = Entry { bytes: try buffer.fill(mut heap, 1, 7 as u8) }
+    mut cell = try box.new(mut heap, move seed)
+    box.inspect(ref cell, fn [](entry: ref Entry) { check_entry(ref entry) })
+    let old = box.replace(mut cell, Entry { bytes: try buffer.fill(mut heap, 1, 4 as u8) })
+    let last = box.take(move cell)
+    print(old.bytes[0], last.bytes[0])
+}
+
+type Parcel { cell: box.Box(Entry) }
+
+fn deliver(cell: box.Box(Entry)) -> Parcel { return Parcel { cell: move cell } }
+
+test "replace returns the old owner, take releases only the slot" {
+    mut heap = system_allocator()
+    let start = live_allocations()
+    let first = Entry { bytes: try buffer.fill(mut heap, 1, 7 as u8) }
+    let initial = try box.new(mut heap, move first)
+    let Parcel { cell } = deliver(move initial)
+    mut held = move cell
+    let before = live_allocations()
+    assert_equal(before, start + 2)
+    box.inspect(ref held, fn [](entry: ref Entry) { check_entry(ref entry) })
+    let old = box.replace(mut held, Entry { bytes: try buffer.fill(mut heap, 1, 4 as u8) })
+    let last = box.take(move held)
+    assert_equal(live_allocations(), before)
+    assert_equal(old.bytes[0], 7 as u8)
+    assert_equal(last.bytes[0], 4 as u8)
+}
+
+fn fail_with_box() -> mem.Error!void {
+    mut heap = system_allocator()
+    let payload = try buffer.reserve(u8, mut heap, 16)
+    let cell = try box.new(mut heap, move payload)
+    fail mem.Error.OutOfMemory
+}
+
+test "propagated failure drops the box and its payload" {
+    let start = live_allocations()
+    fail_with_box() catch |e| { assert(e == mem.Error.OutOfMemory) }
+    assert_equal(live_allocations(), start)
+}
+
+test "fixed arena has no heap cost and refusal drops the offered owner" {
+    mut raw = [64]u8 { repeat 0 }
+    mut region = try arena_from_slice(mut raw)
+    let start = live_allocations()
+    let cell = try box.new(mut region, 42 as i32)
+    assert_equal(box.take(move cell), 42)
+    assert_equal(live_allocations(), start)
+    mut heap = system_allocator()
+    let offered = try buffer.reserve(u8, mut heap, 4)
+    box.new(mut region, move offered) catch |e| {
+        assert(e == mem.Error.OutOfMemory)
+        assert_equal(live_allocations(), start)
+        return
+    }
+    assert(false)
+}

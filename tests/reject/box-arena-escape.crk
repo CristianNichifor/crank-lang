@@ -1,0 +1,11 @@
+// expect: E172
+import "base:mem"
+import "core:box"
+
+fn escape() -> mem.ArenaError!box.Box(i32) {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 128)
+    return try box.new(mut space, 42 as i32)
+}
+
+fn main() {}

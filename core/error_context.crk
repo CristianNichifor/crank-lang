@@ -1,0 +1,44 @@
+module core.error_context
+
+pub type Frame { operation: str, location: str, cause: str }
+
+pub type Trace {
+    private slots: mut []Frame,
+    private used: usize,
+    private full: bool,
+}
+
+export fn empty() -> Frame {
+    return Frame { operation: "", location: "", cause: "" }
+}
+
+export fn start(slots: mut []Frame) -> Trace {
+    return Trace { slots, used: 0, full: false }
+}
+
+/// Keep the innermost sites if the caller runs out of space.
+export fn record(trace: mut Trace, operation: str, location: str, cause: str) {
+    if trace.used == trace.slots.len {
+        trace.full = true
+        return
+    }
+    trace.slots[trace.used] = Frame { operation, location, cause }
+    trace.used += 1
+}
+
+export fn count(trace: mut Trace) -> usize {
+    return trace.used
+}
+
+export fn truncated(trace: mut Trace) -> bool {
+    return trace.full
+}
+
+export fn at(trace: mut Trace, index: usize) -> Frame {
+    return trace.slots[0..trace.used][index]
+}
+
+export fn reset(trace: mut Trace) {
+    trace.used = 0
+    trace.full = false
+}

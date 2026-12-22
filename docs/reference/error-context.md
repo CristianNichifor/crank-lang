@@ -148,3 +148,60 @@ test "find a duplicate key across sections" {
     assert(false)
 }
 ```
+
+## Recording propagation sites
+
+Use `core:error_context` when several layers need to explain how a typed
+error reached a caller. The caller supplies an array of frames. Each
+handler chooses a label and records the error before rethrowing it.
+`fail why` keeps the declared error conversion rules. Ordinary `try` leaves
+the trace untouched.
+
+```crk test
+import "base:source"
+import "core:error_context" as ctx
+
+error Port { Missing = "missing port" }
+
+fn port() -> Port!u16 {
+    fail Port.Missing
+}
+
+fn read_port(trace: mut ctx.Trace) -> Port!u16 {
+    let n = port() catch |why| {
+        ctx.record(mut trace, "read port", source.location(), error_name(why))
+        fail why
+    }
+    return n
+}
+
+test "keep the innermost site" {
+    let blank = ctx.empty()
+    mut slots = [2]ctx.Frame { repeat blank }
+    mut trace = ctx.start(mut slots[0..])
+    assert_equal(read_port(mut trace) catch 0, 0)
+    assert_equal(ctx.count(mut trace), 1)
+    let site = ctx.at(mut trace, 0)
+    assert_equal(site.operation, "read port")
+    assert_equal(site.cause, "Port.Missing")
+    assert(!ctx.truncated(mut trace))
+}
+```
+
+`source.location()` becomes a static `str` of the form
+`filename.crk:line:column` at the word `location`. The filename is the
+basename alone. Both coordinates start at one, and columns count Unicode
+code points. A generic function records the position in its definition.
+A location identifies the recording expression. To distinguish modules
+with the same basename, include the module name in the operation label.
+
+`ctx.start` exclusively borrows the supplied slice. Frames contain three
+immutable strings, with no allocation or formatting at runtime. Read
+frames in insertion order using indices below `ctx.count`. An invalid
+index traps. Extra frames set `ctx.truncated` and leave existing entries
+intact, including when capacity is zero. Call `ctx.reset` between unrelated
+operations to clear the count and truncation flag. Reset leaves the bytes
+in the underlying slots unchanged.
+
+See the [propagation example](../../tests/pass/error-trace.crk) for two
+handlers that preserve an included error and record both names.

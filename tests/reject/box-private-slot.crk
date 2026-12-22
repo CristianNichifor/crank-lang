@@ -1,0 +1,8 @@
+// expect: E206
+import "core:box"
+
+fn steal(cell: ref box.Box(i32)) -> i32 {
+    return cell.slot[0]
+}
+
+fn main() {}

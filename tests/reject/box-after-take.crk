@@ -1,0 +1,9 @@
+// expect: E160
+import "core:box"
+
+fn twice(cell: box.Box(i32)) -> i32 {
+    let first = box.take(move cell)
+    return first + box.take(move cell)
+}
+
+fn main() {}

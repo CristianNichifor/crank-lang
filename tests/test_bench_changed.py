@@ -71,7 +71,7 @@ class MainWorkloadTests(unittest.TestCase):
                      'sync-channel-shared', 'sync-channel-shared-records', 'sync-channel-shared-blocks',
                      'sync-channel-multi-records', 'sync-channel-multi-blocks',
                      'dyn-mutable', 'dyn-fallible', 'dyn-record-result', 'dyn-nested-record', 'dyn-nested-result',
-                     'generic-data-bounds',
+                     'owning-box', 'arena-transfer', 'error-trace', 'generic-data-bounds',
                      'traits-derived-generic-equal', 'traits-derived-generic-enum', 'support/derived_generic_enum',
                      'traits-derived-describe', 'traits-derived-generic-order', 'support/derived_generic_order'):
             with self.subTest(path=path):

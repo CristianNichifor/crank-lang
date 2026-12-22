@@ -212,7 +212,7 @@ fn main() -> Error!void {
     defer arena_reset(mut space)
 }'''),
     'move into a function': ('E172', 'fn end(space: Arena) { }\nfn main() { print(1) }'),
-    'move into a record': ('E172', 'type Box { space: Arena }\nfn main() { print(1) }'),
+    'move a borrowed arena into a record': ('E160', 'type Box { space: Arena }\nfn pack(space: mut Arena) { let b = Box { space: move space } }\nfn main() { print(1) }'),
     'a new arena in its place': ('E160', '''import "base:mem"
 error Error { include mem.ArenaError }
 fn main() -> Error!void {

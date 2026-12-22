@@ -255,11 +255,10 @@ be combined with independent slots.
 
 Add `--read-file PATH` once per regular file, up to 32 files. Open the
 file before consuming the host with `net.take_grants`. Only explicitly
-granted paths can be opened. In a mixed group each `fs.read` or
-`fs.read_at` and each socket transfer needs its own execution lane.
-The [mixed example](../../tests/fixtures/worker-grants-file.crk) uses
-`--workers 2 --clock --read-file payload` alongside two TCP grants.
-A synchronous file read can outlast the socket deadline.
+granted paths can be opened. The [mixed example](../../tests/fixtures/worker-grants-file.crk)
+runs a regular file read and two socket transfers with
+`--workers 1 --clock --read-file payload`. A regular file read finishes
+in one synchronous turn and can outlast a socket deadline.
 
 Each slot can be claimed once across all worker instances. The supervisor
 keeps the TCP sockets. POSIX uses a private control socket per slot.
@@ -270,8 +269,12 @@ timeout bounds the guest process on both transports.
 When a group has more tasks than execution lanes, both runners can rotate
 direct spawns of `net.read_grant_suspending`, `net.write_grant_suspending`,
 `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
-Every spawn in the group must be one of these four calls. Each turn stops
-at completion or a wait. After joining the round, the caller pauses for
+The group must contain at least one such transfer. The remaining spawns
+may also be direct `fs.read` or `fs.read_at` calls. The host checks file
+rights and identities once before publishing work. If the check refuses
+parallel execution, the caller runs the rounds alone. The runner still
+reports `no parallel group executed` if no other group used workers.
+Each turn stops at completion or a wait. After joining the round, the caller pauses for
 one millisecond before retrying unfinished calls with the original buffer,
 progress counter and absolute deadline. Completed transfers never run again.
 
