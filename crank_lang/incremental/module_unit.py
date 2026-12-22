@@ -154,6 +154,7 @@ class CheckedModule(PlainData):
 
     def _infer(self, ir, permissions):
         from crank_lang.frontend.key_policies import allowed_calls
+        from crank_lang.ir.descriptor_results import projection_summary
         names = [name for name in self.analysed if name in ir.functions]
         allowed, brands = allowed_calls(ir, names), self.brands
         graph = HostUses(ir) if permissions else None
@@ -161,7 +162,8 @@ class CheckedModule(PlainData):
             origins = ir.functions[name].attrs.get("return_origins")
             self.imported[name] = ImportedFunction(
                 None if origins is None else tuple(origins), self.memory[name], brands.requirements[name], frozenset(brands.results[name]),
-                frozenset(brands.clears[name]), tuple(graph.charged([name])) if permissions else (), name in allowed)
+                frozenset(brands.clears[name]), tuple(graph.charged([name])) if permissions else (), name in allowed,
+                projection_summary(ir, name) if origins else ())
         # Who calls what, for the rules of [permissions]: they are about the whole program.
         if permissions: self.calls = module_calls(graph, _BUNDLED_FOLDERS)
 
@@ -186,7 +188,7 @@ class CheckedModule(PlainData):
         self.placed.clear()
         facts, held = self.imported.get(name), {"declared": self.data(self.forms[name])}
         if facts is None: return held
-        return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears)),
+        return {**held, "borrow": self.data(borrow_facts(facts.origins, facts.memory, facts.slabs, facts.ids, facts.clears, facts.projections)),
                 "host": list(facts.host), "key_policy": facts.key_policy}
 
     def digest_of(self, name):
