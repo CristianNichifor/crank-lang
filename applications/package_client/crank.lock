@@ -1,0 +1,11 @@
+# crank.lock: written by "crank lock"; do not edit
+lock = 1
+compiler = "crank sha256:b30553df4add76a6ba46fb5524be725b0dfa22fc5bf30208d80fa5c0801151e1"
+
+[[root]]
+name = "rates"
+path = "rates"
+tree = "sha256:106c3b58679adb23744ecb9888b2b264ae339aabc35c9d7babb8f07417bb0ce4"
+files = [
+  ["shipping.crk", "sha256:fe0c41112b0da00543aa100af1f028728140000aaf77d6cc0bc744580cdbe5c7"],
+]

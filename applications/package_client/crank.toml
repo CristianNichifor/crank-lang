@@ -1,0 +1,8 @@
+[package]
+name = "quote"
+
+[permissions]
+project = ["output"]
+
+[collections]
+rates = "rates"
