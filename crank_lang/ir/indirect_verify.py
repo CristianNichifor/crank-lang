@@ -10,6 +10,13 @@ from crank_lang.semantics.ownership import affine
 def _signature(ir, stage, name, node, signature):
     if not isinstance(signature, Ty) or not is_function_type(signature) or not isinstance(signature.elem, Ty):
         failure(stage, name, node, "indirect callee has no concrete function type")
+    if signature.elem == Ty(ENV_POINTER) and signature.args == (Ty(ENV_POINTER),):
+        # The private supertrait table getter preserves the receiver. Its
+        # only output is the address of a compiler-generated static table.
+        if (node.kind == "function_ref" and isinstance(node.value, str) and node.value.startswith("dyn$") and "$static$" in node.value
+                or node.kind == "call" and name.startswith("dyn$") and "$up$dyn$" in name
+                and node.children and node.children[0].value == "$get"):
+            return signature
     erased = signature.args[:1] == (Ty(ENV_POINTER),)
     result = signature.elem
     if erased:

@@ -53,7 +53,22 @@ def declare(checker, view, exclusive):
         slots.append(_field(method.token, "code" if len(tags) == 1 else f"code{i}", signature))
     token = slots[0].token
     if len(tags) > 1:
-        _record(checker, token, view.name + "$table", slots)
+        # A parent can have noncontiguous slots in a diamond. Keep each
+        # multi-method projection in a correctly typed static table, reached
+        # by a private getter after the ordinary method slots.
+        parents = []
+        if not exclusive:
+            from crank_lang.frontend.traits import implied
+            from crank_lang.frontend.dyn_views import _declare_view
+            for trait in implied(checker, [view.name[4:]])[1:]:
+                if trait not in getattr(checker, "dyn_inputs", ()): continue
+                parent = Node("param", token, attrs={"dyn_trait": trait})
+                _declare_view(checker, parent)
+                ty = parent.attrs["type"]
+                if len(checker.dyn_views[ty.name]) > 1:
+                    parents.append(ty)
+                    slots.append(_field(token, "$up$" + trait, function_type((_ENV,), _ENV)))
+        _record(checker, token, view.name + "$table", slots, dyn_parents=tuple(parents))
         slots = [_field(token, "table", _ENV)]
     _record(checker, token, view.name, [_field(token, "env", _ENV), *slots], dyn_methods=tags,
             **({"dyn_mut": True} if exclusive else {}))
@@ -121,16 +136,56 @@ def maker(checker, view, table, token):
         ty = checker.records[view.name].children[1].attrs["type"]
         fields["code"] = _entry(checker, token, name + "$entry", concrete, table.slots[0], ty)
     else:
-        layout = checker.records[view.name + "$table"]
-        entries = {}
-        for i, (field, slot) in enumerate(zip(layout.children, table.slots, strict=True)):
-            entries[field.value] = _entry(checker, token, f"{name}$entry{i}", concrete, slot, field.attrs["type"])
-        literal = Node("record", token, layout.value, attrs={"fields": entries})
-        fields["table"] = Node("call", token, children=[Node("name", token, "closure_env_read"), literal],
-                               attrs={"dyn_table": name})
+        fields["table"] = _static_table(checker, view, table, token, name)
     value = Node("record", token, view.name, attrs={"fields": fields})
     param = _param(token, "$receiver", concrete, readonly=not exclusive, mutable=exclusive)
     return _function(checker, token, name, [param], view, value)
+
+
+def _static_table(checker, view, table, token, name):
+    layout = checker.records[view.name + "$table"]
+    entries = {}
+    for i, slot in enumerate(table.slots):
+        field = layout.children[i]
+        entries[field.value] = _entry(checker, token, f"{name}$entry{i}", table.concrete, slot, field.attrs["type"])
+    for parent in layout.attrs.get("dyn_parents", ()):
+        trait = parent.name[4:]
+        getter = f"{parent.name}$static${table.concrete.name}"
+        if getter not in checker.functions:
+            inherited = checker.dyn_layouts.table(trait, table.concrete)
+            value = _static_table(checker, parent, inherited, token, getter)
+            _function(checker, token, getter, [_param(token, "$address", _ENV)], _ENV, value)
+            checker.functions[getter].attrs["indirect_target"] = True
+        entries["$up$" + trait] = Node("function_ref", token, getter)
+    literal = Node("record", token, layout.value, attrs={"fields": entries})
+    return Node("call", token, children=[Node("name", token, "closure_env_read"), literal], attrs={"dyn_table": name})
+
+
+def upcast(checker, source, target, token):
+    """Preserve the original environment address, never the address of a temporary view."""
+    name = source.name + "$up$" + target.name
+    if name in checker.functions: return name
+    def read(field):
+        base = Node("name", token, "$view", attrs={"dyn_argument": True})
+        return Node("member", token, field, [base])
+    tags = checker.dyn_views[source.name]
+    wanted = checker.dyn_views[target.name]
+    fields = {"env": read("env")}
+    before = []
+    if len(tags) == 1:
+        fields["code"] = read("code")
+    else:
+        layout = checker.records[source.name + "$table"]
+        table = Node("call", token, children=[Node("name", token, "closure_env_read"), read("table"),
+                                               Node("name", token, layout.value)])
+        if len(wanted) == 1:
+            fields["code"] = Node("member", token, f"code{tags.index(wanted[0])}", [table])
+        else:
+            getter = Node("member", token, "$up$" + target.name[4:], [table])
+            before.append(Node("bind", token, "$get", [getter], dict(mutable=False, type=None)))
+            fields["table"] = Node("call", token, children=[Node("name", token, "$get"), read("env")])
+    result = Node("record", token, target.name, attrs={"fields": fields})
+    return _function(checker, token, name, [_param(token, "$view", source)], target, result, before=before)
 
 
 def caller(checker, view, tag, token):

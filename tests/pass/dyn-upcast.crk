@@ -1,0 +1,43 @@
+trait Root { fn get(self: ref Self) -> i32 }
+trait Left: Root { fn apply(self: ref Self, amount: i32) -> i32 }
+trait Right: Root { fn apply(self: ref Self, amount: i32) -> i32 { return Root.get(self) + amount } }
+trait Both: Left + Right { fn other(self: ref Self) -> i32 }
+
+type Item { value: i32 }
+impl Root for Item { fn get(self: ref Self) -> i32 { return self.value } }
+impl Left for Item { fn apply(self: ref Self, amount: i32) -> i32 { return self.value - amount } }
+impl Right for Item {}
+impl Both for Item { fn other(self: ref Self) -> i32 { return 100 } }
+
+fn get(v: ref dyn Root) -> i32 { return Root.get(v) }
+fn plus(v: ref dyn Right) -> i32 { return Right.apply(v, 3) + get(v) }
+fn minus(v: ref dyn Left) -> i32 { return Left.apply(v, 2) }
+fn run(v: ref dyn Both) -> i32 { return plus(v) + minus(v) + get(v) }
+
+fn main() {
+    let a = Item { value: 5 }
+    print(run(dyn(Both, ref a)))
+}
+
+test "diamond upcasts select the declaring method and preserve the lender" {
+    mut a = Item { value: 5 }
+    let view1: ref dyn Both = dyn(Both, ref a)
+    assert_equal(run(view1), 21)
+    assert_equal(plus(view1), 13)
+    a.value += 1
+    assert_equal(run(dyn(Both, ref a)), 25)
+}
+
+type Offset { bias: i32 }
+impl Root for Offset { fn get(self: ref Self) -> i32 { return self.bias } }
+impl Left for Offset { fn apply(self: ref Self, amount: i32) -> i32 { return amount } }
+impl Right for Offset { fn apply(self: ref Self, amount: i32) -> i32 { return self.bias * amount } }
+impl Both for Offset { fn other(self: ref Self) -> i32 { return 200 } }
+
+test "upcast getters retain the concrete override on each call" {
+    let a = Offset { bias: 8 }
+    let b = Item { value: 7 }
+    assert_equal(run(dyn(Both, ref a)), 42)
+    assert_equal(run(dyn(Both, ref b)), 29)
+    assert_equal(run(dyn(Both, ref a)), 42)
+}
