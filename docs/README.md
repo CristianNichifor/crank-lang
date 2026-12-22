@@ -11,6 +11,7 @@ by revision. Use the reference for the checkout you build.
 2. [Run the project](reference/project-entry.md) or name a file.
 3. Add a [local collection](guides/local-dependencies.md) or [pinned Git source](guides/git-dependencies.md).
 4. [Exercise offline builds and permission checks](../applications/package_client/README.md).
+5. [Check, test and build several projects](reference/workspace.md) with separate permissions.
 
 ## Start with a working program
 

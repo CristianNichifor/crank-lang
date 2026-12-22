@@ -58,6 +58,7 @@ when you omit a filename. Explicit files still work. Try the
 [local dependency](docs/guides/local-dependencies.md), verify the lockfile
 and rebuild offline. For a [Git collection](docs/guides/git-dependencies.md),
 select a full commit ID explicitly. Builds never fetch dependencies.
+For multiple projects, [workspace commands](docs/reference/workspace.md) run each member with its own grants and lockfile.
 
 ## Which checkout has what?
 
