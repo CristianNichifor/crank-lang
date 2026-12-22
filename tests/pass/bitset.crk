@@ -2,6 +2,17 @@ import "base:mem"
 import "core:bitset"
 import "core:option"
 
+error Failure { include mem.Error, include bitset.Error }
+
+fn main() -> Failure!void {
+    mut heap = system_allocator()
+    mut bits = try bitset.create(mut heap, 65)
+    assert(try bitset.set(mut bits, 64))
+    bitset.complement(mut bits)
+    assert_equal(bitset.count(ref bits), 64)
+    assert(!bitset.contains(ref bits, 64))
+}
+
 fn refused(allocator: mut Allocator, n: usize) -> bool {
     let s = bitset.create(mut allocator, n) catch |why| { return why == mem.Error.OutOfMemory }
     return false

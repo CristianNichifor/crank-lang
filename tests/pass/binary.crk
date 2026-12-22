@@ -1,5 +1,12 @@
 import "core:binary"
 
+fn main() -> binary.Error!void {
+    mut bytes = [2]u8 { repeat 0 }
+    let end = try binary.write_u16(mut bytes[0..], 0, 0x1234, binary.Endian.Big)
+    assert_equal(end, 2)
+    assert_equal(try binary.read_u16(view(bytes), 0, binary.Endian.Little), 0x3412)
+}
+
 test "unaligned mixed endian fields preserve surrounding bytes" {
     let le = binary.Endian.Little
     let be = binary.Endian.Big

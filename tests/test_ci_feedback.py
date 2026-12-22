@@ -230,6 +230,7 @@ class NestedUnitLogTests(unittest.TestCase):
         (root / 'examples' / 'cli' / 'main.crk').write_text('placeholder')
 
         class EmptyIR:
+            functions = {"main": None}
             tests = ()
 
         from crank_lang.ir.pass_verify import enabled
