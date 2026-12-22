@@ -1,0 +1,67 @@
+import "core:http"
+
+fn inspect(head: []u8) -> http.Error!void {
+    let reply = try http.response_head(head, head.len, 17)
+    assert_equal(reply.status, 200)
+    assert(reply.has_length and reply.close)
+    assert_equal(reply.length, 17)
+    assert_equal(reply.body_length, 17)
+}
+
+fn main() -> http.Error!void {
+    try inspect("HTTP/1.1 200 OK\r\nContent-Length: 17\r\nConnection: close\r\n\r\n")
+}
+
+fn refuses(head: []u8, max_head: usize, max_body: usize, expected: http.Error) -> bool {
+    let parsed = http.response_head(head, max_head, max_body) catch |why| { return why == expected }
+    return false
+}
+
+fn invalid(head: []u8) -> bool {
+    return refuses(head, 256, 256, http.Error.Invalid)
+}
+
+test "all incomplete prefixes and both exact limits" {
+    let head = view("HTTP/1.1 200 OK\r\nConnection: CLOSE\r\nX-ID: a\r\ncontent-LENGTH: 017 \r\n\r\n")
+    try inspect(head)
+    for i in 0..head.len { assert(invalid(head[0..i])) }
+    assert(refuses(head, head.len - 1, 17, http.Error.HeadLimit))
+    assert(refuses(head, head.len, 16, http.Error.BodyLimit))
+    assert(refuses("HTTP/1.1 500 Error\r\nContent-Length: 18446744073709551616\r\n\r\n", 128, int.max_value(usize), http.Error.BodyLimit))
+}
+
+test "informational, bodyless, and representation metadata" {
+    let hints = try http.response_head("HTTP/1.1 103 Early Hints\r\n\r\n", 128, 0)
+    assert(hints.status == 103 and !hints.has_length and hints.body_length == 0)
+    let empty = try http.response_head("HTTP/1.1 204 No Content\r\n\r\n", 128, 0)
+    assert(!empty.has_length and empty.body_length == 0)
+    let reset = try http.response_head("HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n", 128, 0)
+    assert(reset.has_length and reset.body_length == 0)
+    let cached = try http.response_head("HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n", 128, 42)
+    assert(cached.length == 42 and cached.body_length == 0)
+    let metadata = try http.response_to_head("HTTP/1.1 200 \r\nContent-Length: 42\r\n\r\n", 128, 42)
+    assert(metadata.length == 42 and metadata.body_length == 0)
+    let missing = try http.response_to_head("HTTP/1.1 404 Missing\r\n\r\n", 128, 0)
+    assert(!missing.has_length and missing.body_length == 0)
+}
+
+test "refuse ambiguous or unsupported body framing" {
+    assert(invalid("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"))
+    assert(invalid("HTTP/1.1 200 OK\r\nContent-Length: 0\r\ncontent-length: 0\r\n\r\n"))
+    assert(invalid("HTTP/1.1 200 OK\r\nContent-Length: 1,1\r\n\r\n"))
+    assert(invalid("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(invalid("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\na"))
+    assert(invalid("HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n"))
+    assert(invalid("HTTP/1.1 204 Empty\r\nContent-Length: 0\r\n\r\n"))
+    assert(invalid("HTTP/1.1 205 Reset\r\nContent-Length: 1\r\n\r\n"))
+}
+
+test "require three digits, supported status and printable reason" {
+    assert(invalid("HTTP/1.0 204 OK\r\n\r\n"))
+    assert(invalid("HTTP/1.1 204\r\n\r\n"))
+    assert(invalid("HTTP/1.1 204 Bad\tText\r\n\r\n"))
+    assert(invalid("HTTP/1.1 099 Invalid\r\n\r\n"))
+    assert(invalid("HTTP/1.1 101 Switching Protocols\r\n\r\n"))
+    assert(invalid("HTTP/1.1 600 Invalid\r\nContent-Length: 0\r\n\r\n"))
+    assert(invalid("HTTP/1.1 2x4 Invalid\r\n\r\n"))
+}

@@ -9,8 +9,8 @@ pub type Request {
 }
 
 pub error Error {
-    Invalid = "invalid or unsupported HTTP/1.1 request head",
-    HeadLimit = "request head exceeds limit",
+    Invalid = "invalid or unsupported HTTP/1.1 head",
+    HeadLimit = "HTTP head exceeds limit",
     BodyLimit = "declared body exceeds limit",
 }
 
@@ -49,16 +49,23 @@ export fn request_head(head: []u8, head_limit: usize, body_limit: usize) -> Erro
     while method_end < target_end and head[method_end] >= 'A' and head[method_end] <= 'Z' { method_end += 1 }
     if method_end == 0 or method_end + 1 >= target_end or head[method_end..method_end + 2] != view(" /") { fail Error.Invalid }
     for b in head[method_end + 2..target_end] { if b == 32 or b == '#' { fail Error.Invalid } }
+    let fields = try parse_fields(head, line + 2, body_limit, true)
+    return Request { method_end, target_end, length: fields.length, has_length: fields.has_length, close: fields.close }
+}
+
+type Fields { length: usize, has_length: bool, close: bool }
+
+fn parse_fields(head: []u8, offset: usize, body_limit: usize, request: bool) -> Error!Fields {
     mut host_seen = false
     mut length_seen = false
     mut close = false
     mut size: usize = 0
-    mut start = line + 2
+    mut start = offset
     while start < head.len {
         let end = try end_line(head, start)
         if end == start {
-            if end + 2 != head.len or !host_seen { fail Error.Invalid }
-            return Request { method_end, target_end, length: size, has_length: length_seen, close }
+            if end + 2 != head.len or (request and !host_seen) { fail Error.Invalid }
+            return Fields { length: size, has_length: length_seen, close }
         }
         mut colon = start
         while colon < end and head[colon] != ':' {
@@ -73,7 +80,7 @@ export fn request_head(head: []u8, head_limit: usize, body_limit: usize) -> Erro
         mut right = end
         while right > left and head[right - 1] == 32 { right -= 1 }
         let value = head[left..right]
-        if named(name, "host") {
+        if request and named(name, "host") {
             if host_seen or value.len == 0 { fail Error.Invalid }
             host_seen = true
         } else if named(name, "content-length") {
@@ -94,4 +101,45 @@ export fn request_head(head: []u8, head_limit: usize, body_limit: usize) -> Erro
         start = end + 2
     }
     fail Error.Invalid
+}
+
+pub type Response {
+    status: u16,
+    length: usize,
+    has_length: bool,
+    body_length: usize,
+    close: bool
+}
+
+/// Parse the response to an ordinary request. Use [response_to_head] for HEAD.
+export fn response_head(head: []u8, head_limit: usize, body_limit: usize) -> Error!Response {
+    return parse_response(head, head_limit, body_limit, false)
+}
+
+/// Parse a HEAD reply. Content-Length describes the representation only.
+export fn response_to_head(head: []u8, head_limit: usize, length_limit: usize) -> Error!Response {
+    return parse_response(head, head_limit, length_limit, true)
+}
+
+fn parse_response(head: []u8, head_limit: usize, body_limit: usize, head_only: bool) -> Error!Response {
+    if head.len > head_limit { fail Error.HeadLimit }
+    let line = try end_line(head, 0)
+    if line < 13 or head[0..9] != view("HTTP/1.1 ") or head[12] != 32 { fail Error.Invalid }
+    mut status: u16 = 0
+    for b in head[9..12] {
+        if b < '0' or b > '9' { fail Error.Invalid }
+        status = status * 10 + (b - '0') as u16
+    }
+    if status < 100 or status > 599 or status == 101 { fail Error.Invalid }
+    let fields = try parse_fields(head, line + 2, body_limit, false)
+    mut body_length = fields.length
+    if status < 200 or status == 204 {
+        if fields.has_length { fail Error.Invalid }
+    } else if head_only or status == 304 {
+        body_length = 0
+    } else {
+        // Refuse close-delimited bodies and nonempty Reset Content replies.
+        if !fields.has_length or (status == 205 and fields.length != 0) { fail Error.Invalid }
+    }
+    return Response { status, length: fields.length, has_length: fields.has_length, body_length, close: fields.close }
 }

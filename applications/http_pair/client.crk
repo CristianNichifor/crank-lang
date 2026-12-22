@@ -6,9 +6,9 @@ fn validate(body: []u8) -> Problem!void {
 }
 
 fn exchange(system: ref host.Host) -> Problem!i32 {
-    try send(ref system.stdout, "POST /upper HTTP/1.1\r\nHost: crank.local\r\nContent-Length: ", "Hello Crank!")
+    try send(ref system.stdout, false, "Hello Crank!")
     mut body = [1024]u8 { repeat 0 }
-    let size = try receive(ref system.stdin, "HTTP/1.1 200 OK\r\nContent-Length: ", mut body)
+    let size = try receive(ref system.stdin, true, mut body)
     try validate(body[0..size])
     return 0
 }
