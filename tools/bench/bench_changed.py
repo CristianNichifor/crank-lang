@@ -402,6 +402,7 @@ MAIN_WORKLOADS = (
     ('channel-block', 'tests/pass/sync-channel-blocks.crk', b'', b'18336\n'),
     ('dyn-choice', 'tests/pass/dyn-choice.crk', b'', b'16\n'),
     ('dyn-exclusive-field', 'tests/pass/dyn-exclusive-field.crk', b'', b'15\n'),
+    ('dyn-loan', 'tests/pass/dyn-loan.crk', b'', b'22\n'),
     ('dyn-multiple', 'tests/pass/dyn-multiple.crk', b'', b'21\n'),
     ('dyn-owner', 'tests/pass/dyn-owner.crk', b'', b'9\n8\n19\n'),
     ('dyn-projection', 'tests/pass/dyn-projection.crk', b'', b'24\n'),

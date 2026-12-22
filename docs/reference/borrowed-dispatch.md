@@ -129,6 +129,13 @@ layer with the usual `try` or `catch`. In the [fallible store example](../../tes
 `try Inspect.peek(s, offset)` propagates a `Write` error and leaves a
 `Read!i32` for the caller to handle.
 
+A shared view can also [lend a scalar or a slice](../../tests/pass/dyn-loan.crk).
+In that example, `Read.tail(item)` lends a slice of the array and
+`Read.current(item)` lends a reference to the bias. Wait until both
+results have had their last use before changing the original record.
+These methods require a shared view, a direct `ref T` or `[]T` result
+with scalar elements, and no slice arguments.
+
 A slot selects the same implementation as a direct call on the concrete
 record. A matching override takes precedence over a default body, including
 for inherited methods. A generic implementation is specialized for the

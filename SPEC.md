@@ -5189,7 +5189,15 @@ The result may be a scalar, `void` or a nonempty plain record with
 public fields following the same nesting rules as arguments. The record
 is an independent copy. No field may contain a view or owner. Any of these
 results may be wrapped in one or more typed error results. Each layer retains its declared error
-type. A capability requirement, another occurrence of `Self`, an associated
+type.
+
+A method on a shared view may instead return `ref T` or `[]T` for scalar
+`T`. The receiver is the sole lender. Such a method cannot take a slice
+argument or wrap the loan in an error result. The receiver's backing
+storage stays borrowed through the last use of the result, even if the
+view itself has no further uses.
+
+A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method
 (E228). Each slot selects the same implementation as a direct call on the
 concrete receiver. A matching override takes precedence over a default

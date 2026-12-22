@@ -205,7 +205,9 @@ run reports for the tested subsets.
 - [Borrowed methods](../reference/borrowed-dispatch.md) can use inherited
   defaults, nested typed error results and nested record arguments with public
   scalar leaves. Methods can return nested plain records independent of the receiver.
-  Exclusive views remain call-scoped. The
+  Shared views can return a [reference or slice](../../tests/pass/dyn-loan.crk)
+  of scalar elements borrowed from the receiver. An exclusive view may
+  return from a function borrowing one mutable caller parameter. The
   `--borrowed-dispatch` build option also supports nested record arguments,
   plain record results, and checked shared reference results.
 - [Returned records](../reference/stored-views.md) can borrow from multiple
