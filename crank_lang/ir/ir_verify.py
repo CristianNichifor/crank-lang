@@ -40,6 +40,41 @@ def operands(node):
     return [*node.children, *fields.values()] if fields else node.children
 
 
+def _binding_scope(fn, fail):
+    """Declarations are visible only after initialization and inside their block."""
+    visible = {p.attrs["binding"] for p in fn.attrs["params"]}
+
+    def block(body, iterator=None):
+        introduced = set()
+        if iterator is not None:
+            introduced.add(iterator.attrs["binding"])
+            visible.update(introduced)
+        for statement in body:
+            pending = [statement]
+            while pending:
+                node = pending.pop()
+                if node.kind in {"name", "drop"} and node.value != "context":
+                    if node.attrs.get("binding") not in visible:
+                        fail("binding is outside its lexical scope or used before initialization", node)
+                pending.extend(reversed(operands(node)))
+            if "body" in statement.attrs:
+                block(statement.attrs["body"], statement if statement.kind == "for" else None)
+            if "else" in statement.attrs:
+                block(statement.attrs["else"])
+            if statement.kind == "bind":
+                identity = statement.attrs["binding"]
+                introduced.add(identity)
+                visible.add(identity)
+            elif statement.kind == "destructure":
+                for binding in statement.attrs["bindings"]:
+                    identity = binding.attrs["binding"]
+                    introduced.add(identity)
+                    visible.add(identity)
+        visible.difference_update(introduced)
+
+    block(fn.children)
+
+
 def _value_contract(node, result, ir, fail):
     """Check concrete data flow, including implicit success and slice conversions."""
     from crank_lang.ir.pass_verify import _argument_type
@@ -446,6 +481,8 @@ def verify_ir(ir):
             stack.extend((child, inner, capability, unsafe_depth) for child in reversed(operands(node)))
         if pending_error is not None:
             raise pending_error
+        if check_values:
+            _binding_scope(fn, fail)
     if ir.native_providers:
         from crank_lang.semantics.native_callback_effects import verify_native_callback_effects
         try: verify_native_callback_effects(ir)
