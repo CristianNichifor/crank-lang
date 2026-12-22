@@ -682,3 +682,13 @@ class AllowUnsafeTests(LockCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApplicationLockTests(unittest.TestCase):
+    def test_application_pins_match_bundled_and_local_sources(self):
+        applications = Path(__file__).resolve().parents[1] / "applications"
+        for path in sorted(applications.glob("*/crank.lock")):
+            with self.subTest(application=path.parent.name):
+                report = []
+                status = lockfile.lock_command(path.parent, check=True, out=report.append)
+                self.assertEqual(status, 0, "\n".join(report))
