@@ -8,7 +8,7 @@ from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.ir.pass_verify import failure
+from crank_lang.ir.pass_verify import failure, nodes
 
 
 def _add(a, b, scale=1):
@@ -162,8 +162,77 @@ def _check_arguments(ir, stage, name, call):
         seen.append((root, fields, mutable, part))
 
 
+def _span(value, descriptors, stable):
+    """Express a reborrow in its original storage coordinates, including its own .len."""
+    sliced = value.kind == "slice"
+    base = _place(value.children[0] if sliced else value)
+    if base is None or any(not isinstance(field, str) for field in base[1]):
+        return None
+    root, start, end = descriptors.get(base, (base, {}, {"len": 1}))
+    if not sliced:
+        return root, start, end
+
+    def absolute(bound):
+        delta = _form(bound, stable, base)
+        if delta is None:
+            return None
+        length = delta.pop("len", 0)
+        if length:
+            delta = _add(delta, _add(end, start, -1), length)
+        return _add(start, delta)
+
+    return root, absolute(value.children[1]), absolute(value.children[2])
+
+
+def _remember_descriptors(node, descriptors, stable, redirected):
+    key = node.attrs["binding"]
+    if key in redirected:
+        return
+    value = node.children[0]
+    if node.attrs.get("borrow_alias") or node.attrs["resolved"].name == "slice":
+        span = _span(value, descriptors, stable)
+        if span is not None and span[0][0] not in redirected:
+            descriptors[key, ()] = span
+    elif value.kind == "record":
+        for field, init in value.attrs.get("fields", {}).items():
+            if init.attrs["resolved"].name == "slice":
+                span = _span(init, descriptors, stable)
+                if span is not None and span[0][0] not in redirected:
+                    descriptors[key, (field,)] = span
+
+
+def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards):
+    """Different descriptors may carry overlapping parts of one allocation."""
+    if len(loans) < 2 or not descriptors:
+        return
+    edges = None
+    spans = []
+    for value, mutable in loans:
+        span = _span(value, descriptors, stable)
+        if span is None:
+            continue
+        root, lo, hi = span
+        base = _place(value.children[0] if value.kind == "slice" else value)
+        for previous, other, start, end, exclusive in spans:
+            if base == previous or root != other or not (mutable or exclusive):
+                continue
+            if edges is None:
+                edges = [e for cond, truth in guards for e in _guards(cond, truth, stable)]
+            if not (_ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)):
+                failure(stage, name, value, "cannot rederive disjoint descriptor loans")
+        spans.append((base, root, lo, hi, mutable))
+
+
 def verify_places(ir, stage):
     for name, fn in ir.functions.items():
+        # A reassignment can change the origin or offset of a descriptor.
+        # Only propagate coordinates through bindings with one definition.
+        redirected = {
+            path[0] for stmt in nodes(fn.children)
+            if stmt.kind == "assign" and stmt.children[0].kind in ("name", "member")
+            and (path := _place(stmt.children[0])) is not None
+        }
+        descriptors = {}
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
 
         def remember(node):
@@ -186,16 +255,21 @@ def verify_places(ir, stage):
             node, guards = pending.pop()
             if node.kind in ("bind", "for"):
                 remember(node)
+            if node.kind == "bind" and node.children and node.attrs.get("binding") is not None:
+                _remember_descriptors(node, descriptors, stable, redirected)
             if node.kind == "destructure":
                 for binding in node.attrs["bindings"]:
                     remember(binding)
             if node.kind in ("call", "record"):
-                loans = []
+                loans, views = [], []
                 if node.kind == "call":
                     _check_arguments(ir, stage, name, node)
                     for arg in node.children[1:]:
                         mutable = arg.kind == "prefix" and arg.value == "mut"
                         value = arg.children[0] if mutable else arg
+                        ty = value.attrs.get("resolved")
+                        if ty and (ty.name == "slice" or (mutable and ty.name in ("array", "buffer"))):
+                            views.append((value, mutable))
                         if value.kind == "slice":
                             loans.append((value, mutable))
                 else:
@@ -205,8 +279,11 @@ def verify_places(ir, stage):
                     if record:
                         for field in record.children:
                             value = fields.get(field.value)
+                            if value and field.attrs["type"].name == "slice":
+                                views.append((value, field.attrs.get("mutable")))
                             if value and value.kind == "slice":
                                 loans.append((value, field.attrs.get("mutable")))
+                _check_descriptors(stage, name, views, descriptors, stable, ranges, guards)
                 edges = None
                 for (a, writes_a), (b, writes_b) in combinations(loans, 2):
                     if not (writes_a or writes_b):
