@@ -1,5 +1,6 @@
 """Read-only replay of affine transfers in bound concrete IR."""
 
+from crank_lang.frontend.error_handlers import diverges
 from crank_lang.frontend.frontend import Ty, expression_children
 from crank_lang.ir.pass_verify import failure, nodes
 from crank_lang.semantics.ownership import affine, owns
@@ -49,20 +50,46 @@ def verify_moves(ir, stage):
                     pending.append(parent)
                     cleanup_types.add(parent)
         cleanup = {key for key in owners if contained_record(ir.binding_info[key]["type"]) in cleanup_types}
+    required, handles = set(), set()
+    if ir.must_consume:
+        for key in affine_bindings:
+            name = contained_record(ir.binding_info[key]["type"])
+            if name in ir.must_consume:
+                required.add(key)
+            if name in ir.must_close:
+                handles.add(key)
     for name, function in ir.functions.items():
         if name in ir.imported:
             continue
-        Replay(ir, stage, name, affine_type, affine_bindings, owners, cleanup).function(function)
+        Replay(ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles).function(function)
 
 
 class Replay:
-    def __init__(self, ir, stage, name, affine_type, affine_bindings, owners, cleanup):
+    def __init__(self, ir, stage, name, affine_type, affine_bindings, owners, cleanup, required, handles):
         self.ir, self.stage, self.name = ir, stage, name
         self.affine_type, self.affine, self.owners = affine_type, affine_bindings, owners
         self.borrowed = set()
         self.protected = set()
         self.cleanup = cleanup
         self.transferred = set()
+        self.required, self.handles = required, handles
+        self.live = set()
+        self.loops = []
+        self.pending = False
+
+    def obligation(self, ty, *, error=False):
+        while ty and ty.name not in {"slice", "ref"} and ty.size != "id":
+            if ty.name in (self.ir.must_close if error else self.ir.must_consume):
+                return True
+            ty = ty.elem
+        return False
+
+    def discharge(self, node, *, outside=(), error=False):
+        # Do not let an inserted drop discharge a source-level obligation.
+        outstanding = self.live.intersection(self.handles) if error else self.live
+        if outstanding.difference(outside) or error and self.pending:
+            reason = "typed-error exit abandons a handle" if error else "normal exit leaves an unconsumed owner"
+            self.reject(node, f"MustConsume: {reason}")
 
     def check_join(self, node, other, visible):
         # Keep explicit transfers separate from last-use drops. A drop in
@@ -83,10 +110,16 @@ class Replay:
             if param.attrs.get("mutable") or param.attrs.get("readonly"):
                 self.borrowed.add(param.attrs.get("binding"))
         arguments = {param.attrs.get("binding") for param in parameters} & self.affine
-        self.block(function.children, set(), set(), set(), arguments)
+        self.live = (arguments & self.required) - self.borrowed
+        if self.block(function.children, set(), set(), set(), arguments) is not None:
+            self.discharge(function)
 
     def expression(self, node, unavailable, deferred, repeated, *, consume=False):
         kind = node.kind
+        if (not consume and self.ir.must_consume and
+                (kind in {"call", "record", "array", "variant"} or kind == "prefix" and node.value == "try"
+                 or kind == "binary" and node.value == "catch") and self.obligation(node.attrs.get("resolved"))):
+            self.reject(node, "MustConsume: temporary has no consuming destination")
         if kind == "name":
             identity = node.attrs.get("binding")
             if identity in unavailable:
@@ -113,19 +146,27 @@ class Replay:
             catch = node.value == "catch"
             self.expression(left, unavailable, deferred, repeated, consume=catch and self.affine_value(left))
             conditional = unavailable.copy()
+            before = self.live.copy()
             self.expression(right, conditional, deferred, repeated, consume=catch and self.affine_value(right))
             if (conditional - unavailable) & self.cleanup:
                 self.reject(node, "Cleanup owner moved only in a conditional operand")
+            if before != self.live:
+                self.reject(node, "MustConsume: conditional operand consumes only one path")
             unavailable.update(conditional)
             return
         if kind == "call":
             name, args = self.ir.call_parts(node)
+            pending = self.pending
             previous = self.protected
+            self.pending = pending
             self.protected = previous.copy()
             for child, takes_ownership in self.call_operands(node, name, args):
                 self.expression(child, unavailable, deferred, repeated, consume=takes_ownership)
+                if takes_ownership and self.obligation(child.attrs.get("resolved"), error=True):
+                    self.pending = True
                 self.protected.update(n.attrs.get("binding") for n in nodes([child])
                                       if n.kind == "name" and n.attrs.get("binding") in self.affine)
+            self.pending = pending
             self.protected = previous
             if name in _CLOSE_INTRINSICS:
                 # These reserved primitives receive the descriptor projection,
@@ -142,12 +183,19 @@ class Replay:
                 self.transfer(held, unavailable, deferred, repeated, "take success payload")
             return
         if kind in {"record", "array", "variant"}:
+            pending = self.pending
             for child, target in self.constructor_operands(node):
                 self.expression(child, unavailable, deferred, repeated, consume=self.affine_type(target))
+                if self.obligation(target, error=True):
+                    self.pending = True
+            self.pending = pending
             return
         for child in expression_children(node):
             transfer = kind == "prefix" and node.value == "try" and self.affine_value(child)
             self.expression(child, unavailable, deferred, repeated, consume=transfer)
+
+        if kind == "prefix" and node.value == "try":
+            self.discharge(node, error=True)
 
     def transfer(self, operand, unavailable, deferred, repeated, operation):
         identity = operand.attrs["binding"]
@@ -161,6 +209,7 @@ class Replay:
             self.reject(operand, f"{operation} invalidates an earlier argument using {operand.value!r}")
         if identity in self.cleanup:
             self.transferred.add(identity)
+        self.live.discard(identity)
         unavailable.add(identity)
 
     def call_operands(self, node, name, args):
@@ -191,6 +240,7 @@ class Replay:
     def block(self, body, unavailable, deferred, repeated, outer):
         unavailable, deferred = set(unavailable), set(deferred)
         declared, deferred_transfers = set(), set()
+        initial = self.live.copy()
         for node in body:
             kind = node.kind
             identity = node.attrs.get("binding")
@@ -224,26 +274,55 @@ class Replay:
                 iterator = {identity} if identity in self.affine else set()
                 if iterator and (node.attrs.get("mutable") or node.attrs.get("borrow_alias")):
                     self.borrowed.update(iterator)
+                before = self.live.copy()
+                self.loops.append((node.attrs.get("label"), before))
                 self.block(node.attrs["body"], unavailable, deferred, loop_owners, visible | iterator)
+                self.loops.pop()
+                self.live = before
                 continue
+            if kind in {"expr", "assign"} and self.obligation(node.children[0].attrs.get("resolved")):
+                self.reject(node, "MustConsume: ignored result or overwritten owner")
             for index, child in enumerate(expression_children(node)):
                 consumes = (kind == "return" and self.affine_type(self.return_type)
                             or kind in {"expr", "with", "destructure"}
                             or kind == "bind" and not node.attrs.get("borrow_alias")
                             or kind == "assign" and index == 1 and node.attrs.get("replaces_owner"))
                 self.expression(child, unavailable, deferred, repeated, consume=consumes and self.affine_value(child))
-            if kind in {"return", "break", "continue"}:
+            if kind == "return":
+                failure = bool(node.children and node.children[0].kind == "call"
+                               and self.ir.call_parts(node.children[0])[0] == "fail")
+                self.discharge(node, error=failure)
+                return None
+            if kind in {"break", "continue"}:
+                for label, outside in reversed(self.loops):
+                    if node.value is None or label == node.value:
+                        self.discharge(node, outside=outside)
+                        break
                 return None
             if kind == "bind" and identity in self.affine:
                 declared.add(identity)
                 if node.attrs.get("borrow_alias"):
                     self.borrowed.add(identity)
+                elif str(node.value).startswith("@match_"):
+                    if any(self.obligation(ty) for ty in node.attrs.get("unbound_payloads", ())):
+                        self.reject(node, "MustConsume: unbound match payload")
+                elif identity in self.required:
+                    self.live.add(identity)
             elif kind == "destructure":
+                self.live.update(b.attrs.get("binding") for b in node.attrs["bindings"]
+                                 if b.attrs.get("binding") in self.required)
                 declared.update(binding.attrs.get("binding") for binding in node.attrs["bindings"]
                                 if binding.attrs.get("binding") in self.affine)
             elif kind in {"with", "unsafe", "if"}:
                 visible = outer | declared
                 before = self.transferred.copy()
+                incoming = self.live.copy()
+                if node.attrs.get("catch_handler"):
+                    # On the failure path there is no success payload to consume.
+                    guard = node.children[0]
+                    if guard.kind != "enum_is" or not guard.children or guard.children[0].value != node.attrs["catch_handler"]:
+                        self.reject(node, "catch does not test the held result")
+                    self.live.discard(guard.children[0].attrs.get("binding"))
                 yes = self.block(node.attrs["body"], unavailable, deferred, repeated, visible)
                 unconditional = kind != "if" or node.attrs.get("match_scope") and not node.attrs.get("range_scope")
                 if unconditional:
@@ -251,13 +330,23 @@ class Replay:
                         return None
                     unavailable = yes
                     continue
+                yes_live = self.live
+                self.live = incoming
                 yes_transfers = self.transferred
                 self.transferred = before
                 no = self.block(node.attrs["else"], unavailable, deferred, repeated, visible)
                 # Compare even a returning arm. The emitters track Cleanup
                 # state statically, including edges ending in early returns.
                 self.check_join(node, yes_transfers, visible)
+                if yes is not None and no is not None and yes_live != self.live:
+                    self.reject(node, "MustConsume: branch leaves inconsistent obligations")
+                if no is None:
+                    self.live = yes_live
                 if yes is None and no is None:
                     return None
                 unavailable = (yes or set()) | (no or set())
+        if body and self.required:
+            if diverges(body):
+                return None
+            self.discharge(body[-1], outside=initial)
         return (unavailable | deferred_transfers) - declared
