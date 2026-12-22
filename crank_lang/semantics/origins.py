@@ -830,6 +830,11 @@ class Origins:
             self.check_write({CONTEXT}, held, writes, node)
         if name == "view" and arguments[0].attrs["resolved"].name == "str":
             return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
+        # A branch may select any shared input. Keep all possible lenders
+        # through the last use of the result, excluding by-value selectors.
+        if node.attrs.get("dyn_local") and function and function.attrs.get("dyn_return"):
+            return set().union(*(roots for param, roots in zip(function.attrs["params"], actual_origins)
+                                 if param.attrs.get("readonly") or param.attrs.get("dyn_trait")))
         # A local trait view borrows the maker’s sole, named receiver.
         if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local") or node.attrs.get("dyn_made"):
             return actual_origins[0]

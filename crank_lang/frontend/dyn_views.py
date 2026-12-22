@@ -23,27 +23,34 @@ def declare(checker):
             trait = fn.attrs["dyn_return"]
             _declare_view(checker, Node("result", fn.token, attrs={"dyn_trait": trait}))
             params = fn.attrs["params"]
-            if len(params) != 1 or not (params[0].attrs.get("readonly") or
-                                        params[0].attrs.get("dyn_trait") == trait and not params[0].attrs.get("dyn_mut")):
-                checker.fail("E171", "A borrowed trait result requires one shared parameter", fn)
+            if not any(_shared_lender(p, trait) for p in params) or any(
+                    not _shared_lender(p, trait) and (p.attrs["mutable"] or p.attrs.get("dyn_trait")
+                    or p.attrs["type"].name not in _PLAIN_SCALARS) for p in params):
+                checker.fail("E171", "A borrowed trait result requires shared lenders and optional scalar inputs", fn)
+
+
+def _shared_lender(param, trait):
+    return param.attrs.get("readonly") or (
+        param.attrs.get("dyn_trait") == trait and not param.attrs.get("dyn_mut"))
 
 
 def returned(checker, value):
-    """Tie every return to the same parameter binding, even under shadowing."""
+    """Each path must borrow an original parameter binding, even under shadowing."""
     fn = checker.current
-    param, = fn.attrs["params"]
-    if param.attrs.get("dyn_trait"):
+    trait = fn.attrs["dyn_return"]
+    if value.kind == "name":
         place = value
         value.attrs["dyn_argument"] = True
     else:
         if value.kind != "call":
-            checker.fail("E171", "Return a direct dyn borrow of the shared parameter", value)
-        result = Node("result", fn.token, attrs={"dyn_trait": fn.attrs["dyn_return"], "type": fn.attrs["return"]})
+            checker.fail("E171", "Return a direct dyn borrow of a shared parameter", value)
+        result = Node("result", fn.token, attrs={"dyn_trait": trait, "type": fn.attrs["return"]})
         argument(checker, result, value, [value], [result])
         place = value.children[1]
-    if (place.kind != "name" or place.value != param.value
-            or checker.lookup(place.value, place) is not checker.scopes[0][param.value]):
-        checker.fail("E713", "A returned trait view must borrow the caller's shared parameter", value)
+    if (place.kind != "name" or not any(p.value == place.value and _shared_lender(p, trait)
+            and bool(p.attrs.get("dyn_trait")) == (place is value) for p in fn.attrs["params"])
+            or checker.lookup(place.value, place) is not checker.scopes[0][place.value]):
+        checker.fail("E713", "A returned trait view must borrow a caller's shared parameter", value)
 
 
 def _declare_view(checker, p):
@@ -97,11 +104,16 @@ def local(checker, binding):
         checker.fail("E171", f"Initialize a local trait view directly with dyn(Trait, {mode} value)", init)
     target = checker.functions.get(init.children[0].value) if init.children[0].kind == "name" else None
     if target and target.attrs.get("dyn_return") and target.attrs["return"] == binding.attrs["type"]:
-        if len(init.children) != 2 or init.children[1].kind != "name":
-            checker.fail("E171", "A returned trait view requires one named lender", init)
-        place = init.children[1]
-        if checker.lookup(place.value, place).ty != target.attrs["params"][0].attrs["type"]:
-            checker.fail("E171", "A returned trait view requires a matching lender without conversion", place)
+        params = target.attrs["params"]
+        if len(init.children) - 1 != len(params):
+            checker.fail("E171", "Supply every argument of the returning function", init)
+        for place, param in zip(init.children[1:], params):
+            if not _shared_lender(param, target.attrs["dyn_return"]):
+                if not _scalar_argument(place):
+                    checker.fail("E171", "Bind scalar arguments before borrowing a trait result", place)
+                continue
+            if place.kind != "name" or checker.lookup(place.value, place).ty != param.attrs["type"]:
+                checker.fail("E171", "A returned trait view requires matching named lenders", place)
     else:
         argument(checker, binding, init, [init], [binding])
     init.attrs["dyn_local"] = True

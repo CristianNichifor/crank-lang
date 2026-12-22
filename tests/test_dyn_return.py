@@ -31,7 +31,7 @@ class DynReturnTests(unittest.TestCase):
         for param, body, code in (
                 ("c: Counter", "return dyn(Read, ref c)", "E171"),
                 ("c: mut Counter", "return dyn(Read, ref c)", "E171"),
-                ("c: ref Counter, d: ref Counter", "return dyn(Read, ref c)", "E171"),
+                ("c: ref Counter, d: mut Counter", "return dyn(Read, ref c)", "E171"),
                 ("c: ref Counter", "let d = c return dyn(Read, ref d)", "E713"),
                 ("c: ref Counter", "if true { let c = Counter { value: 0 } return dyn(Read, ref c) } return dyn(Read, ref c)", "E713"),
                 ("v: ref dyn Read", BIND + "return first", "E713")):
