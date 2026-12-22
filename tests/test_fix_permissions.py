@@ -36,6 +36,10 @@ class FixPermissionsTests(unittest.TestCase):
             with self.subTest(name=name):
                 shutil.copytree(ROOT / 'applications' / name, self.root / name)
                 entry, config = self.root / name / 'main.crk', self.root / name / 'crank.toml'
+                if name == 'config_check':
+                    self.assertEqual(tomllib.loads(config.read_text())['permissions'], {'project': expected})
+                    self.compiles(entry)
+                    config.unlink()  # Repeat generation on the temporary copy.
                 self.assertIn('to write', self.fix(entry, '--check', status=1))
                 self.assertIn('+[permissions]', self.fix(entry, '--diff'))
                 self.assertFalse(config.exists())

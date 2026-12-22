@@ -10,8 +10,9 @@ by revision. Use the reference for the checkout you build.
 1. [Install the toolchain](guides/local-install.md) and [create a project](reference/project-creation.md).
 2. [Run the project](reference/project-entry.md) or name a file.
 3. Add a [local collection](guides/local-dependencies.md) or [pinned Git source](guides/git-dependencies.md).
-4. [Exercise offline builds and permission checks](../applications/package_client/README.md).
-5. [Check, test and build several projects](reference/workspace.md) with separate permissions.
+4. [Publish a local release](guides/local-registry.md) and [select a compatible version](guides/registry-versions.md).
+5. [Exercise offline builds and permission checks](../applications/package_client/README.md).
+6. [Check, test and build several projects](reference/workspace.md) with separate permissions.
 
 ## Start with a working program
 
@@ -36,6 +37,12 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 
 - [Explicit allocator authority](reference/allocator-authority.md)
 - [Quick reference for coding agents](reference/agent-quick-reference.md)
+- [Parse a bounded HTTP request](reference/http.md)
+- [Calendar dates, Unix timestamps and fixed offsets](reference/calendar.md)
+- [Write structured JSON Lines logs](reference/log.md)
+- [Replay a property check](reference/property.md)
+- [Generate missing trait methods](reference/trait-actions.md)
+- [Extract a variable](reference/extract-variable.md)
 - [Ordered maps](reference/ordered-map.md)
 - [Sorted ranges and partition points](reference/search.md)
 - [Translating typed errors](reference/error-translation.md)

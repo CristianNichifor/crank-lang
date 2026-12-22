@@ -38,7 +38,7 @@ Send an array of signed 32-bit decimal integers, without fractions or
 exponents. The service sums in signed 64-bit arithmetic. Invalid arrays
 return 400 and unknown routes return 404. Both allow another request.
 
-This example accepts a limited ASCII HTTP/1.1 profile. Include one Host
+This example uses the [bounded HTTP/1.1 parser](../../docs/reference/http.md). Include one Host
 header and, for `POST /sum`, one decimal Content-Length. The header section
 including the final blank line and the body each have a 4096-byte limit.
 Transfer-Encoding, Expect, upgrades, duplicate lengths, folded headers,

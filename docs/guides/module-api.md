@@ -11,6 +11,42 @@
 
 The module is checked first. A module with a fault prints the fault and exits 1.
 
+## Compare two revisions
+
+Use two source trees with their imports available. Supply the candidate first.
+The comparison reads and checks both files. It runs no guest code.
+
+```sh
+./crank api new/lib.crk --compare old/lib.crk
+./crank api new/lib.crk --compare old/lib.crk --effects --json
+```
+
+The report orders names alphabetically. The most severe change determines
+the overall level and exit status.
+
+| Level | Meaning | Exit |
+| --- | --- | --- |
+| `breaking` | Removed a public or package name, narrowed access or dropped an `export` | 1 |
+| `review` | Changed a declaration, widened access, changed inferred facts or changed private dependencies in the interface | 1 |
+| `additive` | Added names without changing existing items | 0 |
+| `unchanged` | No difference in the selected module interface | 0 |
+
+For instance, changing a parameter type needs review. Adding a required
+trait method changes the trait itself. Removing `export` while keeping
+`pub` can break a host even though Crank callers can still use the name.
+Ordinary implementation changes can leave the interface unchanged.
+Check runtime behavior, other targets, imported dependencies and binary
+compatibility separately. The comparison treats the inputs as two revisions
+of the same module even if the filenames differ.
+
+With `--json`, `crank.api-comparison.v1` identifies both modules and lists
+`changes`. Each item records its name, level, reason, changed fact groups,
+access and the old and new declaration text where available. Compiler-generated
+items can have no corresponding source declaration. A source fault still
+exits 1 and prints diagnostics instead of a report. Use `--declared` to
+ignore inferred groups or `--effects` for additional may-effects. Use
+`--check` separately to compare a saved rendering exactly.
+
 ## Text
 
 Declarations in the order of the source, in the layout of `crank fmt`, without the

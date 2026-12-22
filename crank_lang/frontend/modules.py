@@ -167,7 +167,7 @@ def _parse_module(path, source, *, _identity_sink=None, item_docs=None):
         raise Fault("E003", "Source nesting exceeds the frontend limit", parser.t)
     if parser.diagnostics:
         d = parser.diagnostics[0]
-        raise Fault(d.code, d.message, d.token, d.hint)
+        raise Fault(d.code, d.message, d.token, d.hint, notes=d.notes)
     # One test per distinct spelling; tokens are scanned only to place the error.
     if any(_RESERVED_NAME.match(text) for text in parser.symbols.texts[FIXED_SYMBOL_COUNT:]):
         for token in parser.tokens:
@@ -641,7 +641,9 @@ class ModuleLoader:
             provided = {method.attrs["trait_impl"][1] for method in methods}
             missing = [name for name in required if name and name not in provided and not required[name].attrs.get("trait_default")]
             if missing:
-                self.error("E222", f"Impl of {trait} for {self_type.name} is missing {', '.join(missing)}", token)
+                from crank_lang.frontend.traits import missing_method_notes
+                raise Fault("E222", f"Impl of {trait} for {self_type.name} is missing {', '.join(missing)}", token,
+                            notes=missing_method_notes(required, missing))
         return scope, checks
     def real(self, path):
         found = self._real_paths.get(path)

@@ -757,9 +757,15 @@ def run_command(folders):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
-    s = sub.add_parser("add", help="Pin a local or Git collection in this project", formatter_class=DeferredColorHelpFormatter)
+    s = sub.add_parser("publish", help="Publish a source package to a local registry", formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("--registry", required=True, metavar="DIR")
+    s.add_argument("--version", required=True, metavar="X.Y.Z")
+    s.add_argument("--license", required=True, metavar="ID")
+    s = sub.add_parser("add", help="Pin a local, Git or registry collection in this project", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("name", metavar="NAME")
     source = s.add_mutually_exclusive_group(required=True)
+    source.add_argument("--registry", metavar="DIR", help="Local package registry")
+    s.add_argument("--version", metavar="RANGE", help="Version requirement for --registry")
     source.add_argument("--git", metavar="URL", help="Fetch a pinned HTTPS repository or read a local Git directory")
     s.add_argument("--rev", metavar="COMMIT", help="Full 40-hex commit ID for --git")
     source.add_argument("--path", metavar="DIR", help="Local directory relative to the current directory")
@@ -792,7 +798,9 @@ def run_command(folders):
     api_view = s.add_mutually_exclusive_group()
     api_view.add_argument("--declared", action="store_true", help="Leave out what the compiler infers from the bodies")
     api_view.add_argument("--effects", action="store_true", help="Show inferred may-effects beside function signatures")
-    s.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
+    comparison = s.add_mutually_exclusive_group()
+    comparison.add_argument("--check", metavar="FILE", help="Print nothing but the difference from this saved copy; exit 1 when there is one")
+    comparison.add_argument("--compare", metavar="OLD_MODULE", help="Compare against earlier source and exit 1 for removals or changes needing review")
     s.add_argument("--target", choices=["native", "wasm"],
                    help="The target whose files are read of a module that has one per target (default: the one in the name of FILE, or native)")
     collection_arguments(s)
@@ -1010,14 +1018,22 @@ def run_command(folders):
                 args.line_table = True
             if args.line_table and (args.target != "wasm" or args.wasm_backend != "direct" or args.release):
                 raise ValueError("--line-table requires --target wasm --wasm-backend direct without --release")
-        if args.command == "add":
+        if args.command in ("add", "publish"):
             from crank_lang.tooling.add_collection import add_command
             try:
+                if args.command == "publish":
+                    from crank_lang.tooling.registry import publish
+                    return publish(args.registry, args.version, args.license)
+                if args.version is not None and args.registry is None:
+                    raise ValueError("--version requires --registry")
                 if args.git is not None:
                     from crank_lang.tooling.git_collection import add_git
                     return add_git(args.name, args.git, args.rev, update=args.update)
                 if args.rev is not None:
                     raise ValueError("--rev requires --git")
+                if args.registry is not None:
+                    from crank_lang.tooling.registry import add_registry
+                    return add_registry(args.name, args.registry, args.version, update=args.update)
                 return add_command(args.name, args.path, update=args.update)
             except Fault as error:
                 return refused(f"error[{error.diagnostic.code}]: {error}")
@@ -1056,7 +1072,7 @@ def run_command(folders):
         if args.command == "api":
             from crank_lang.tooling.module_api import api
             return api(args.file, as_json=args.json, declared=args.declared, check=args.check,
-                       target=args.target, effects=args.effects)
+                       target=args.target, effects=args.effects, compare=args.compare)
         if args.command == "report":
             from crank_lang.tooling.unsafe_report import report_unsafe
             linked = [(option, name) for option in ("--foreign-object", "--foreign-bitcode", "--link-library")

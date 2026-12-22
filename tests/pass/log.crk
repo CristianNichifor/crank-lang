@@ -1,0 +1,59 @@
+import "core:log"
+import "core:json"
+
+fn field(cut: usize, end: usize) -> json.Member {
+    return json.Member { key: json.Span { start: 0, end: cut }, value: json.Span { start: cut, end } }
+}
+
+fn main() -> json.Error!void {
+    let fields = [1]json.Member { field(4, 7) }
+    mut out = [96]u8 { repeat 33 }
+    let n = try log.write(log.Level.Info, "ready", "port443", fields, mut out)
+    assert(out[0..n] == "{\"level\":\"info\",\"message\":\"ready\",\"fields\":{\"port\":\"443\"}}\n")
+    assert_equal(out[n], 33)
+    let root = try json.parse(out[0..n])
+    assert(root.kind == json.Kind.Object)
+}
+
+test "record with a named field" { try main() }
+
+test "control bytes cannot start another line" {
+    let fields = [1]json.Member { field(2, 4) }
+    let data = [4]u8 { '"', 10, 0, 92 }
+    mut out = [128]u8 { repeat 33 }
+    let n = try log.write(log.Level.Warn, "é\r\n", data, fields, mut out)
+    assert(out[0..n] == "{\"level\":\"warn\",\"message\":\"é\\u000d\\u000a\",\"fields\":{\"\\\"\\u000a\":\"\\u0000\\\\\"}}\n")
+    for byte in out[0..n - 1] { assert(byte != 10 and byte != 13) }
+    assert_equal(live_allocations(), 0)
+}
+
+test "all short sizes leave the buffer untouched and allow an exact retry" {
+    let expected = "{\"level\":\"debug\",\"message\":\"\",\"fields\":{\"key\":\"\\u000a\"}}\n"
+    let fields = [1]json.Member { field(3, 4) }
+    mut out = [96]u8 { repeat 42 }
+    for n in 0..expected.len {
+        let written = log.write(log.Level.Debug, "", "key\n", fields, mut out[0..n]) catch |why| {
+            assert(why == json.Error.NoRoom)
+            continue
+        }
+        assert_equal(written, 0)
+        assert(false)
+    }
+    for byte in out { assert_equal(byte, 42) }
+    let n = try log.write(log.Level.Debug, "", "key\n", fields, mut out[0..expected.len])
+    assert_equal(n, expected.len)
+    assert(out[0..n] == view(expected))
+    assert_equal(out[n], 42)
+}
+
+test "invalid UTF-8 and invalid spans preserve an earlier record" {
+    mut out = [96]u8 { repeat 42 }
+    let n = try log.line(log.Level.Error, "retry", mut out)
+    let invalid = [1]u8 { 255 }
+    let fields = [1]json.Member { field(0, 1) }
+    assert_equal(log.write(log.Level.Info, "", invalid, fields, mut out) catch 0, 0)
+    assert_equal(log.write(log.Level.Info, "", "", fields, mut out) catch 0, 0)
+    assert_equal(log.line(log.Level.Info, invalid, mut out) catch 0, 0)
+    assert(out[0..n] == "{\"level\":\"error\",\"message\":\"retry\",\"fields\":{}}\n")
+    for byte in out[n..] { assert_equal(byte, 42) }
+}
