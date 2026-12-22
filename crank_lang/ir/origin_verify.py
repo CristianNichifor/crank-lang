@@ -137,46 +137,64 @@ def _descriptor_flow(body, mutable, visit, after=None):
     walk(body, {identity: frozenset({identity}) for identity in mutable})
 
 
-def returned_slice(ir, call):
-    """Recover the argument and ordered subslices of a straight-line helper."""
+def returned_slices(ir, call):
+    """Yield every recoverable caller argument with its own sequence of crops.
+
+    Track reaching definitions at the use, including early exits. Do not
+    collapse alternatives by parameter: two arms can return different parts
+    of the same input. A foreign result supplies no independent evidence.
+    """
     if call.attrs.get("indirect"):
-        return None, ()
+        return
     callee, args = ir.call_parts(call)
     if callee == "view" and len(args) == 1:
-        return args[0], ()
+        yield args[0], ()
+        return
     fn = ir.functions.get(callee)
     if fn is None or not fn.children or len(fn.children) > 128:
-        return None, ()
-    stmt = fn.children[-1]
-    if stmt.kind != "return" or not stmt.children:
-        return None, ()
+        return
+    arguments = {p.attrs["binding"]: arg for p, arg in zip(fn.attrs["params"], args)
+                 if p.attrs["type"].name == "slice" and "binding" in p.attrs}
+    if not arguments:
+        return
 
-    # Only immutable view definitions can be substituted without replaying
-    # branches or writes. Walk backwards so each binding is consumed once.
-    source = stmt.children[0]
-    crops = []
-    definitions = reversed(fn.children[:-1])
-    while True:
-        while source.kind == "slice":
-            if len(crops) >= 128:
-                return None, ()
-            crops.append(source)
-            source = source.children[0]
-        definition = next(definitions, None)
-        if definition is None:
+    immutable, returns = {}, []
+    definitions = None
+
+    def collect(node, state):
+        nonlocal definitions
+        if node.kind == "return" and node.children:
+            returns.append(node.children[0])
+        elif (node.kind == "bind" and node.children and "binding" in node.attrs
+              and not node.attrs.get("mutable") and not node.attrs.get("alias_mutable")
+              and node.attrs["resolved"].name == "slice"):
+            immutable[node.attrs["binding"]] = node.children[0]
+        elif node.kind == "assign" and definitions is None:
+            definitions = DescriptorDefinitions(fn)
+
+    _descriptor_flow(fn.children, (), collect)
+    pending = [(value, (), frozenset()) for value in returns]
+    # Distinct reaches through a loop may revisit a descriptor at a different
+    # offset. Do not assume one iteration describes all later iterations.
+    for _ in range(1024):
+        if not pending:
             break
-        if (definition.kind != "bind" or definition.attrs.get("mutable")
-                or definition.attrs.get("alias_mutable") or not definition.children
-                or definition.attrs["resolved"].name != "slice"):
-            return None, ()
-        if (source.kind == "name" and "binding" in source.attrs
-                and source.attrs["binding"] == definition.attrs.get("binding")):
-            source = definition.children[0]
-    if source.kind == "name" and "binding" in source.attrs:
-        for param, arg in zip(fn.attrs["params"], args):
-            if param.attrs.get("binding") == source.attrs["binding"] and param.attrs["type"].name == "slice":
-                return arg, tuple(reversed(crops))
-    return None, ()
+        source, crops, seen = pending.pop()
+        if id(source) in seen or len(seen) >= 128:
+            continue
+        seen = seen | {id(source)}
+        if source.kind == "slice":
+            pending.append((source.children[0], (source,) + crops, seen))
+        elif source.kind == "name":
+            key = source.attrs.get("binding")
+            values = definitions.reaching(source) if definitions is not None else ()
+            if not values:
+                values = (immutable.get(key),)
+            for value in values:
+                if value is not None:
+                    pending.append((value, crops, seen))
+                elif key in arguments:
+                    yield arguments[key], crops
 
 
 class DescriptorDefinitions:

@@ -2,7 +2,7 @@
 from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
-from crank_lang.ir.origin_verify import returned_slice
+from crank_lang.ir.origin_verify import returned_slices
 from crank_lang.ir.pass_verify import failure, nodes
 from crank_lang.semantics.ownership import affine
 
@@ -126,8 +126,7 @@ def _receiver_roots(ir, place, bindings, states):
         elif place.kind == "prefix" and place.value in {"ref", "mut", "move"}:
             pending.append((place.children[0], fields))
         elif place.kind == "call":
-            source, _ = returned_slice(ir, place)
-            if source is not None:
+            for source, _ in returned_slices(ir, place):
                 pending.append((source, fields))
         elif place.kind == "name":
             root = place.attrs.get("binding")

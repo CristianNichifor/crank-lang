@@ -9,7 +9,7 @@ from itertools import combinations
 
 from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
-from crank_lang.ir.origin_verify import DescriptorDefinitions, returned_slice
+from crank_lang.ir.origin_verify import DescriptorDefinitions, returned_slices
 from crank_lang.ir.pass_verify import failure, nodes
 
 
@@ -205,16 +205,16 @@ def _replay(value, descriptors, stable, states, seen, budget):
     if value.kind == "prefix" and value.value in {"ref", "mut", "move"}:
         return _spans(value.children[0], descriptors, stable, states, seen, budget)
     if value.kind == "call":
-        argument, crops = returned_slice(ir, value)
-        if argument is None:
-            return ()
-        spans = _spans(argument, descriptors, stable, states, seen, budget)
-        # Each .len refers to the previous view. Never interpret callee
-        # scalar binding IDs as the caller's immutable variables.
-        for crop in crops:
-            base = _place(crop.children[0])
-            spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
-        return spans
+        alternatives = []
+        for argument, crops in returned_slices(ir, value):
+            spans = _spans(argument, descriptors, stable, states, seen, budget)
+            # Each .len refers to the previous view of this particular arm.
+            # Never interpret callee scalar bindings as caller variables.
+            for crop in crops:
+                base = _place(crop.children[0])
+                spans = tuple(_subspan(crop, {}, base, *span) for span in spans)
+            alternatives.extend(spans)
+        return tuple(alternatives)
     if value.kind == "slice":
         base = _place(value.children[0])
         spans = _spans(value.children[0], descriptors, stable, states, seen, budget)
