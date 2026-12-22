@@ -7,7 +7,7 @@ from crank_lang.frontend.traits import source_name
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 from crank_lang.semantics.task_file_candidates import (
     _file_scope, _implicit_join, _parallel_executor, _read_spawn,
-    mut_name_binding, native_file_parameter, placed_file_groups,
+    mut_name_binding, native_file_parameter, placed_io_groups,
 )
 from crank_lang.semantics.task_file_writes import _literal_bytes, _write_input, _write_spawn
 
@@ -26,6 +26,10 @@ _NETWORK_GRANT_WAIT = "net.wait_grants_interruptible"
 _GRANT_SINGLE = {"net.read_grant_suspending", "net.write_grant_suspending"}
 NETWORK_GRANT_SUSPENDING = _GRANT_SINGLE | {"net.read_exact_grant_suspending", "net.write_all_grant_suspending"}
 _NETWORK_GRANT_OPERATIONS = NETWORK_GRANT_STEPS | NETWORK_GRANT_SUSPENDING | {_NETWORK_GRANT_WAIT}
+_USER_HALVES = {"net.user_read_half", "net.user_write_half"}
+_USER_PIPE = _USER_HALVES | {"net.user_pipe"}
+_USER_GRANT = "net.user_grant"
+_USER_IO = _USER_PIPE | {_USER_GRANT, "user_file"}
 _METADATA = {"size", "kind"}
 _RIGHTS = {"read": 1, "read_at": 1, "write": 2, "sync": 2}
 
@@ -57,7 +61,17 @@ def _forwards_argument(arg, param):
     return binding is not None and arg.kind == "name" and arg.attrs.get("binding") == binding
 
 
+def _user_operation(spawn, ir):
+    from crank_lang.semantics.task_io_functions import user_io_spawn
+    access = user_io_spawn(spawn, ir)
+    return access[0] if access else None
+
+
 def native_io_operation(spawn, ir):
+    return _forwarded_operation(spawn, ir) or _user_operation(spawn, ir)
+
+
+def _forwarded_operation(spawn, ir):
     """Retry only transparent forwarding chains. No prefix or cleanup can run twice."""
     direct = io_operation(spawn, ir)
     if direct is not None or spawn.kind != "bind" or len(spawn.children) != 1: return direct
@@ -91,6 +105,10 @@ def native_io_operation(spawn, ir):
 
 def io_right(spawn, ir):
     operation = io_operation(spawn, ir)
+    if operation is None:
+        from crank_lang.semantics.task_io_functions import user_file_right
+        if _user_operation(spawn, ir) == "user_file":
+            return user_file_right(spawn, ir)
     if operation not in _RIGHTS: raise ValueError("expected a direct file task")
     return _RIGHTS[operation]
 
@@ -263,7 +281,12 @@ def worker_io_site(spawn, ir):
         return (operation, None) if operation in _WORKER_NETWORK else None
     if module == "io" and (stream := _STREAMS.get(source_name(fn.value))) and len(args) == stream[1]:
         return stream[0], None
-    if module != "fs": return None
+    if module != "fs":
+        user = _user_operation(spawn, ir)
+        if user == "user_file":
+            from crank_lang.semantics.task_io_functions import user_file_index
+            return user, user_file_index(spawn, ir)
+        return (user, None) if user else None
     name = source_name(fn.value)
     if name in _METADATA and len(args) == 1: return name, 0
     cancellable = _CANCELLABLE.get(name)
@@ -390,29 +413,32 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     count = len(group) - 1
     if not 2 <= count <= MAX_IO_GROUP: return None
     operations = [operation_of(spawn) for spawn in group[1:]]
-    network_ops = [operation for operation in operations if operation in _WORKER_NETWORK]
+    network_ops = [operation for operation in operations if operation in _WORKER_NETWORK | _USER_PIPE]
     network_count = len(network_ops)
     # The native ABI has one claimed connection. Only its split grants can
     # supply two independent blocking directions.
     if network_count > 1:
         directions = set(network_ops)
-        if network_count != 2 or not (directions & _NETWORK_HALF_READS and directions & _NETWORK_HALF_WRITES):
+        if network_count != 2 or not (directions & (_NETWORK_HALF_READS | {"net.user_read_half"})
+                                       and directions & (_NETWORK_HALF_WRITES | {"net.user_write_half"})):
             return None
-    grant_ops = [operation for operation in operations if operation in _NETWORK_GRANT_OPERATIONS]
+    grant_ops = [operation for operation in operations if operation in _NETWORK_GRANT_OPERATIONS | {_USER_GRANT}]
     if grant_ops and (network_count or grant_ops.count(_NETWORK_GRANT_WAIT) > 1):
         return None
-    if any(operation in NETWORK_GRANT_SUSPENDING for operation in operations):
+    if not native and _USER_GRANT not in operations and any(operation in NETWORK_GRANT_SUSPENDING for operation in operations):
         # The round dispatcher must finish every runnable task before polling.
         # Only suspended grant frames and finite sibling work may enter it.
         allowed = NETWORK_GRANT_SUSPENDING | NETWORK_GRANT_STEPS | {"compute"}
         # Node can finish a regular file read in one turn. The native
         # dispatcher does not admit synchronous calls in its rounds.
         if worker_metadata:
-            allowed |= {"read", "read_at"}
+            allowed |= {"read", "read_at", "user_file"}
         if any(operation not in allowed for operation in operations): return None
     stream_count = sum(operation in _STREAM_OPERATIONS for operation in operations)
     if stream_count > 1 or stream_count and network_count: return None
-    if network_count or stream_count or grant_ops:
+    file_compute = ("compute" in operations and
+                    any(op in _RIGHTS or op == "user_file" for op in operations))
+    if network_count or stream_count or grant_ops or file_compute or "user_file" in operations:
         if not scope.attrs.get("task_join_all"): return None
         if not (_parallel_executor(executor, ir) or _captured_executor(executor, ir)): return None
         # A wait before an admitted spawn may mention pending compute tasks
@@ -433,14 +459,19 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     exclusive, shared = set(), set()
     previous = None
     for spawn, operation in zip(group[1:], operations, strict=True):
-        if operation == _NETWORK_GRANT_WAIT:
+        if operation in _USER_IO:
+            from crank_lang.semantics.task_io_functions import user_io_spawn
+            user = user_io_spawn(spawn, ir)
+            if not user or user[0] != operation: return None
+            access = user[1:]
+        elif operation == _NETWORK_GRANT_WAIT:
             access = _network_grant_wait_spawn(spawn, ir)
         elif operation in _WORKER_NETWORK | NETWORK_GRANT_STEPS | NETWORK_GRANT_SUSPENDING:
             access = _network_spawn(spawn, ir, operation)
         elif operation in _STREAM_OPERATIONS:
             access = _stream_spawn(spawn, ir, operation)
         elif operation == "compute":
-            if not (network_count or stream_count or grant_ops): return None
+            if not (network_count or stream_count or grant_ops or file_compute): return None
             access = _compute_spawn(spawn, ir, executor, worker=bool(stream_count))
         elif operation in _METADATA:
             access = _metadata_spawn(spawn, ir)
@@ -463,6 +494,17 @@ def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
     return group
 
 
+def native_fiber_wait(operations):
+    """Select a readiness domain when re-entering the spawn could repeat work."""
+    ops = set(operations)
+    if ops & (_USER_PIPE | (_WORKER_NETWORK - _NETWORK_SINGLE)):
+        return "uni_net_pipe_wait"
+    if ops & {_USER_GRANT, _NETWORK_GRANT_WAIT} or (ops & NETWORK_GRANT_SUSPENDING and
+                              ops - NETWORK_GRANT_SUSPENDING - NETWORK_GRANT_STEPS - {"compute"}):
+        return "uni_net_grant_wait"
+    return None
+
+
 def native_pipe_steps(operations):
     """The ordinary relay may retry single calls, never an exact transfer's prefix."""
     network = {op for op in operations if op.startswith("net.")}
@@ -470,7 +512,7 @@ def native_pipe_steps(operations):
 
 
 def native_io_groups(body, ir, *, windows_files=False):
-    return placed_file_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files, native=True))
+    return placed_io_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files, native=True))
 
 
 
@@ -550,8 +592,8 @@ def worker_grant_rounds(spawns, ir, workers):
     # Only complete independent groups reach this point. Compute tasks
     # still pass the worker effect checks and, like regular file reads,
     # use one turn. Groups without sockets need no network import.
-    operations = {io_operation(spawn, ir) for spawn in spawns}
-    allowed = NETWORK_GRANT_SUSPENDING | {"read", "read_at", "compute"}
+    operations = {worker_io_site(spawn, ir)[0] for spawn in spawns}
+    allowed = NETWORK_GRANT_SUSPENDING | {"read", "read_at", "compute", "user_file"}
     return bool(operations & NETWORK_GRANT_SUSPENDING) and operations <= allowed
 
 
@@ -562,8 +604,10 @@ def require_worker_network_peers(group, ir, workers):
     # Both I/O directions and any signal-producing task must be able to
     # run while the others wait. Do not leave an operation in a guest queue.
     peers = len(operations) - 1
-    if any(operation in _NETWORK_GRANT_OPERATIONS for operation in operations) and workers < peers:
+    if any(operation in _NETWORK_GRANT_OPERATIONS | {_USER_GRANT} for operation in operations) and workers < peers:
         raise ValueError(f"independent grant group requires at least {peers} Wasm workers")
+    if any(operation in _USER_PIPE for operation in operations) and workers < peers:
+        raise ValueError(f"network task group requires at least {peers} Wasm workers")
     if sum(operation in _WORKER_NETWORK for operation in operations) == 2 and workers < peers:
         raise ValueError(f"split network task group requires at least {peers} Wasm workers")
 
@@ -576,12 +620,13 @@ def worker_io_groups(body, ir, *, cancellation=False, streams=False, network=Fal
         return io_group(scope, ir, worker_cancellation=cancellation,
                         worker_streams=streams, worker_metadata=True)
 
-    return {scope: group for scope, group in placed_file_groups(body, select).items()
+    return {scope: group for scope, group in placed_io_groups(body, select).items()
             if all((site := worker_io_site(spawn, ir)) is not None
-                   and (network or site[0] not in _WORKER_NETWORK)
-                   and (network == "slots" or site[0] not in _NETWORK_GRANT_OPERATIONS) for spawn in group[1:])}
+                   and (network or site[0] not in _WORKER_NETWORK | _USER_PIPE)
+                   and (network == "slots" or site[0] not in _NETWORK_GRANT_OPERATIONS | {_USER_GRANT}) for spawn in group[1:])}
 
 
 def worker_io_right(spawn, ir):
     operation = worker_io_site(spawn, ir)[0]
+    if operation == "user_file": return io_right(spawn, ir)
     return 0 if operation in _METADATA else _RIGHTS[operation]

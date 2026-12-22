@@ -72,6 +72,14 @@ int WriteFile(void *h, const void *data, unsigned long n, unsigned long *sent, s
     return !broken;
 }
 #endif
+#define UNI_TASK_IO_FIBERS 1
+static int fiber_mask;
+static int uni_task_io_active(void) { return fiber_mask != 0; }
+static int uni_task_io_park(int mask, int ms) {
+    if (!fiber_mask) return 0;
+    assert(mask == fiber_mask && ms > 0 && ms <= 8);
+    return -1;
+}
 #include "c_network_windows.h"
 
 static uni_i64 token(void) { return (uni_monotonic_ns() + 50000000 + 2) * 2 + 1; }
@@ -88,6 +96,9 @@ int main(void) {
 #endif
     static uni_u8 bytes[65537] = {42};
     uni_u8 input[2] = {0, 9};
+    fiber_mask = 1;
+    assert(uni_net_read_cancel(input, 2, 0) == -1);
+    fiber_mask = 0;
     uni_i64 cancel = token();
     assert(uni_net_read_cancel(input, 2, cancel) == -2);
     assert(uni_monotonic_ns() >= cancel / 2 - 2 && !input[0]);
@@ -118,6 +129,9 @@ int main(void) {
     assert(!result && received == sent && !_close(uni_net_input));
 #else
     assert(sent == 7 && !mode && !switch_busy);
+    fiber_mask = 2;
+    assert(uni_net_write_cancel(bytes, sizeof(bytes), 0) == -1 && !mode);
+    fiber_mask = 0;
     late = 0;
     broken = 1;
     assert(uni_net_read_cancel(input, 2, token()) == 0);

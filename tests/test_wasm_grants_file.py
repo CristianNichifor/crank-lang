@@ -55,12 +55,27 @@ class MixedGrantTests(unittest.TestCase):
                 with self.subTest(backend=backend, positioned=positioned, refuse=refuse):
                     self.check_two_lanes(backend, positioned, refuse)
 
-    def check_two_lanes(self, backend, positioned, refuse):
+    def test_file_helper_finishes_once_across_socket_rounds(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                self.check_two_lanes(backend, False, False, helper=True)
+
+    def check_two_lanes(self, backend, positioned, refuse, *, helper=False):
         with tempfile.TemporaryDirectory() as folder, pair() as first, pair() as second:
             root = Path(folder)
             # Retrying the sequential read would overwrite the first byte.
             (root / 'payload').write_bytes(b'fx')
             source = SOURCE
+            if helper:
+                source = root / 'helper.crk'
+                text = SOURCE.read_text().replace('fs.read(mut file, mut file_byte)', 'fetch(mut file_byte, mut file)')
+                source.write_text(text + """
+fn fetch(bytes: mut []u8, file: mut host.FileAccess) -> fs.Error!usize {
+    let count = try fs.read(mut file, mut bytes)
+    if count == 0 { return 0 }
+    return count
+}
+""")
             if positioned:
                 source = root / 'positioned.crk'
                 source.write_text(SOURCE.read_text().replace(

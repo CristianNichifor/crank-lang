@@ -442,19 +442,7 @@ static UNI_POOL_WORKER_RESULT uni_pool_worker(void *unused) {
     }
     return 0;
 }
-/* Runs a batch of consecutive spawns and returns when every one has ended:
-   one lock and one broadcast submit all but the first, the caller runs the
-   first, then takes back in one pass the tasks no worker has started. Without
-   the executor of task.parallel(host) the caller runs them all in order. */
-#define UNI_TASK_GROUP_ORDERED 1
-static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned n, uni_u8 executor) {
-    if (!executor || UNI_THREADS < 2 || n < 2) {
-        for (unsigned i = 0; i < n; i++) source[i]->run(source[i]);
-        return;
-    }
-    unsigned queued = 0;
-    for (unsigned i = 0; i < n; i++) { source[i]->batch = source; source[i]->index = i; source[i]->outer = uni_running; }
-    UNI_POOL_LOCK();
+static void uni_pool_start_locked(void) {
     if (!uni_pool.started) {
         uni_pool.started = -1; /* No queue consumer until a worker starts. */
 #ifdef _WIN32
@@ -484,6 +472,21 @@ static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned
         if (initialized) pthread_attr_destroy(&guarded);
 #endif
     }
+}
+/* Runs a batch of consecutive spawns and returns when every one has ended:
+   one lock and one broadcast submit all but the first, the caller runs the
+   first, then takes back in one pass the tasks no worker has started. Without
+   the executor of task.parallel(host) the caller runs them all in order. */
+#define UNI_TASK_GROUP_ORDERED 1
+static void uni_task_group_ordered(uni_task **tasks, uni_task **source, unsigned n, uni_u8 executor) {
+    if (!executor || UNI_THREADS < 2 || n < 2) {
+        for (unsigned i = 0; i < n; i++) source[i]->run(source[i]);
+        return;
+    }
+    unsigned queued = 0;
+    for (unsigned i = 0; i < n; i++) { source[i]->batch = source; source[i]->index = i; source[i]->outer = uni_running; }
+    UNI_POOL_LOCK();
+    uni_pool_start_locked();
     if (uni_pool.started < 0 || (tasks != source && n - 1 > UNI_TASK_QUEUE - uni_pool.count)) {
         UNI_POOL_UNLOCK();
         /* Preserve the task context for trap ordering and nested batches. */

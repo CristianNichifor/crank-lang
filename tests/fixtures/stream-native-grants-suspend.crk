@@ -43,20 +43,22 @@ fn transfer(executor: task.Executor, first: mut net.GrantedConnection, second: m
     }
 }
 
+fn cancel_after_read(connection: mut net.GrantedConnection, bytes: mut []u8, count: mut usize, stop: ref net.CancelSignal, clock: time.Clock, deadline: time.Instant, arrivals: ref atomic.AtomicCell(u32), met: mut bool) -> net.TransferError!void {
+    let keep = net.cancel_signal()
+    met = meet(ref arrivals)
+    try net.read_exact_grant_suspending(mut connection, mut bytes, mut count, ref keep, clock, deadline)
+    net.request_cancel(ref stop)
+}
+
 fn transfer_output(executor: task.Executor, first: mut net.GrantedConnection, second: mut net.GrantedConnection, ready: mut net.GrantedConnection, output: []u8, second_bytes: mut []u8, sent: mut usize, received_second: mut usize, met: mut bool, clock: time.Clock) -> Error!void {
     let stop = net.cancel_signal()
-    let keep = net.cancel_signal()
     let arrivals = atomic.cell(u32, 0)
     let deadline = time.now(clock) + time.from_seconds(6)
     try task_scope group = task.scope(executor, task.Policy.join_all) {
         let a = try spawn group, send(mut first, output, mut sent, ref stop, clock, deadline)
-        let b = try spawn group, net.read_exact_grant_suspending(mut second, mut second_bytes, mut received_second, ref keep, clock, deadline)
+        let b = try spawn group, cancel_after_read(mut second, mut second_bytes, mut received_second, ref stop, clock, deadline, ref arrivals, mut met)
         let marker = try spawn group, net.try_write_grant(mut ready, view("!"))
         let one = try spawn group, meet(ref arrivals)
-        let two = try spawn group, interrupt(ref arrivals, ref stop)
-        let first_met = try task.join(move one)
-        let second_met = try task.join(move two)
-        met = first_met and second_met
     }
 }
 
