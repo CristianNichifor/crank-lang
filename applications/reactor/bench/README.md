@@ -73,3 +73,10 @@ layout, request timing and five-minute holds.
 Use `--users N` and `--seconds S` to change the number of simulated users
 and measurement window. The settings are recorded in `manifest.json`.
 Keep these settings and the seed size fixed across comparisons.
+
+Add `--idle-connections 10000` to hold 10,000 HTTP connections across
+both feed ports for 45 seconds. Each connection must complete a database
+health check before and after the pause on the same socket. This optional
+probe runs after conformance and before the timed trials. It requires a
+file descriptor limit above the requested count for both client and server.
+The result goes in `idle.json`.

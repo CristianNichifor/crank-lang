@@ -1,6 +1,7 @@
 """Loopback smoke comparison with fresh seed clones and mandatory conformance."""
 import argparse
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, ExitStack
 import hashlib
 import http.client
 import json
@@ -126,6 +127,32 @@ def measure(args, tools, app, base, pair, prefix):
     return stats
 
 
+def idle_reuse(pair, count):
+    """Keep both listeners busy without assigning a worker to each idle peer."""
+    ports = [int(port) for port in pair.split(",")]
+
+    def health(client):
+        client.request("GET", "/health")
+        response = client.getresponse()
+        if response.status != 200 or json.loads(response.read()).get("db") != "ok":
+            raise RuntimeError("health check failed")
+        if client.sock is None:
+            raise RuntimeError("server closed a keep-alive connection")
+        return client.sock
+
+    with ExitStack() as cleanup, ThreadPoolExecutor(24) as pool:
+        clients = [http.client.HTTPConnection(HOST, ports[i % len(ports)], timeout=15)
+                   for i in range(count)]
+        for client in clients:
+            cleanup.callback(client.close)
+        original = list(pool.map(health, clients))
+        time.sleep(45)
+        for before, after in zip(original, pool.map(health, clients)):
+            if before is not after:
+                raise RuntimeError("idle connection was replaced")
+    return {"reused": count, "idle_seconds": 45}
+
+
 def compare(args, tools):
     build(args.conduit / "bench", tools / "conformance", "./cmd/conformance")
     for app, workers in CASES:
@@ -135,6 +162,11 @@ def compare(args, tools):
             check(args, tools, app, base, args.output / f"{prefix}.log")
     if args.check_only:
         return
+    if args.idle_connections:
+        print("idle reuse", flush=True)
+        with serve(args, "feed", 4, args.output / "idle-server.log") as (_, pair):
+            reuse = idle_reuse(pair, args.idle_connections)
+        (args.output / "idle.json").write_text(json.dumps(reuse) + "\n")
     build(args.feed / "bench/mload", tools / "mload", ".")
     build(args.conduit / "bench", tools / "loadgen", "./cmd/loadgen")
     results = {}
@@ -156,9 +188,12 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--full-seed", action="store_true")
+    parser.add_argument("--idle-connections", type=int, default=0)
     parser.add_argument("--users", type=int, default=64)
     parser.add_argument("--seconds", type=int, default=8)
     args = parser.parse_args()
+    if args.idle_connections < 0 or (args.check_only and args.idle_connections):
+        parser.error("--idle-connections needs a nonnegative count and a load run")
     if args.users < 1 or args.seconds < 1:
         parser.error("--users and --seconds must be positive")
     if args.full_seed:
@@ -167,7 +202,7 @@ def main():
     os.environ.pop("PGPASSWORD", None)
     args.server = args.server.resolve(strict=True)
     args.output.mkdir()
-    manifest = {"users": args.users, "seconds": args.seconds, "seed_templates": TEMPLATES, "server_sha256": hashlib.sha256(args.server.read_bytes()).hexdigest()}
+    manifest = {"idle_connections": args.idle_connections, "users": args.users, "seconds": args.seconds, "seed_templates": TEMPLATES, "server_sha256": hashlib.sha256(args.server.read_bytes()).hexdigest()}
     for app in TEMPLATES:
         manifest[app] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=getattr(args, app),
                                         text=True).strip()
