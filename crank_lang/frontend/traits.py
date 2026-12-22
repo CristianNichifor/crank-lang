@@ -503,6 +503,10 @@ def _retarget(root, token, sites=None):
         elif isinstance(v, dict): stack.extend(v.values())
 
 
+def missing_method_notes(required, missing):
+    return tuple((f"Required method {name} declared here", required[name].token) for name in missing)
+
+
 def expand(nodes, diagnostics, attrs):
     """Check one module's traits and impls and replace them with functions.
 
@@ -597,7 +601,8 @@ def expand(nodes, diagnostics, attrs):
             provided[m.value] = m
         missing = [name for name in required if name not in provided and not required[name].attrs.get("trait_default")]
         if missing:
-            report("E222", f"Impl of {n.value} for {self_type} is missing {', '.join(missing)}", n.token)
+            diagnostics.append(Diagnostic("E222", f"Impl of {n.value} for {self_type} is missing {', '.join(missing)}",
+                                          n.token, notes=missing_method_notes(required, missing)))
         associated = {}
         for name, m in provided.items():
             if not conforms(_shape(m, self_type), _shape(required[name], self_type), trait.attrs["types"], associated):

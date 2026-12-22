@@ -886,6 +886,7 @@ class Server:
         """Quick fixes for diagnostics in the requested document."""
         from .lsp_imports import auto_import_actions
         from .lsp_match import match_actions
+        from .lsp_trait import trait_actions
 
         only = (params.get("context") or {}).get("only")
         if only and "quickfix" not in only:
@@ -901,6 +902,7 @@ class Server:
                             "edit": {"changes": {uri: [{"range": diagnostic["range"], "newText": replacement}]}}})
         actions.extend(auto_import_actions(self, params))
         actions.extend(match_actions(self, params))
+        actions.extend(trait_actions(self, params))
         return actions
 
     def signature_help(self, params):
