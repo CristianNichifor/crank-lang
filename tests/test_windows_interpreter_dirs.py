@@ -17,6 +17,11 @@ class WindowsComponents(unittest.TestCase):
                 self.assertEqual(win.open_beneath(5, path, False), fs.INVALID_PATH)
         self.assertEqual(win._parts('a/🗂'.encode()), ['a', '🗂'])
 
+    def test_listing_preserves_the_native_cause(self):
+        for status in (fs.DENIED, fs.INVALID_PATH):
+            with self.subTest(status=status), patch.object(win, '_reopen', side_effect=win.Refusal(status)):
+                self.assertEqual(win.listing(4), status)
+
     def test_refused_child_releases_every_intermediate_handle(self):
         with patch.object(win, 'msvcrt', create=True) as crt, \
                 patch.object(win, '_child', side_effect=[11, 12]) as child, \

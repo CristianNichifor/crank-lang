@@ -2234,14 +2234,17 @@ stall a reader. A change opens the directory that holds the last name in the sam
 and acts on that one name in it, so another program that puts a link in the place of a
 name while the call runs cannot lead it outside.
 
-Native builds use `openat` with `O_NOFOLLOW` and fail to compile for Windows.
-The interpreter makes the same calls. Both Wasm backends import the `env.dir_*`
-calls (HOST-ABI.md). The Node host supplies directory operations on Linux
-with `/proc/self/fd`. On macOS, Node can open a file for reading or writing,
-create it or delete its name directly under `Host.files` when the path is
-one name. It refuses nested paths, other directory handles and all other
-directory operations with `Unavailable`. Node on other systems returns
-`Unavailable`. The `host_dir_*` intrinsics and
+Native and interpreter hosts use `openat` with `O_NOFOLLOW` on POSIX.
+Windows hosts walk relative to a retained directory handle and reject
+reparse points along the path. Both Wasm backends import the `env.dir_*`
+calls (HOST-ABI.md). Node uses `/proc/self/fd` on Linux and the optional
+[Node directory addon](HOST-ABI.md#node-directory-support-on-macos-and-windows)
+on macOS and Windows. Without the addon, macOS supports opening a single
+file for reading or writing, creating it or deleting its name directly
+under `Host.files`. Other directory operations there and descriptor-relative
+operations on Windows without the addon return `Unavailable`. Node on
+other systems returns `Unavailable` for descriptor-relative operations.
+The `host_dir_*` intrinsics and
 `core.host.dir_from_handle` and `dir_handle` are reserved to `core.*` modules
 (E204). Fixtures: `tests/fixtures/host-dir.crk`, `tests/fixtures/dir-walk.crk`, `tests/reject/host-dir-*.crk`,
 `tests/test_dir_capabilities.py`, `tests/test_dir_changes.py`.
@@ -4426,7 +4429,7 @@ are integers, floats or booleans. Workers reject nested groups and worker-side
 allocation. The caller has bounded storage for directory paths. Ordinary
 Wasm builds remain sequential.
 
-On Linux and macOS, both Node runners support independent file reads,
+On Linux, macOS and Windows, both Node runners support independent file reads,
 positioned reads, writes, syncs and metadata queries. Use `--read-file PATH`
 for one read-only open of a stable file. Use `--read-dir PATH` or
 `--write-dir PATH` for directory access. Open writable files through a

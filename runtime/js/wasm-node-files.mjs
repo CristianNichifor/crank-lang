@@ -301,7 +301,8 @@ if ((process.platform === 'darwin' || windowsDirectoryAddon) && addon) {
         data = Buffer.alloc(length);
         length = native.list(untag(handle), data);
       }
-      return length < 0 || length > data.length ? null : data.subarray(0, length);
+      if (length < 0) return length;
+      return length > data.length ? null : data.subarray(0, length);
     },
   });
 }

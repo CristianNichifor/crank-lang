@@ -249,6 +249,7 @@ def rename(root, old, new):
             _close(handle)
 
 
+@_status
 def listing(root):
     handle = _reopen(root)
     try:
