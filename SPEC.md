@@ -3548,7 +3548,11 @@ runs it, and its output is ordinary source that is committed.
   arguments, `static` and `inline` functions, macros that are a floating-point
   number (a constant is never a float, E705), `long double`, `char` by
   value, arrays with no length, and each function that needs one of them.
-  Only a 64-bit Linux target is read; another is an error.
+  Bindgen checks the target ABI with Clang. It accepts x86-64 and AArch64
+  Linux (LP64) and Windows MSVC (LLP64). Windows `long` and `unsigned long`
+  are distinct from the fixed-width 32-bit C types and are skipped.
+  A Windows enum without an explicit underlying type must fit signed
+  `int` and maps to `i32`. Use a fixed underlying type for wider values.
 - The output starts with a provenance comment: the header's path, relative to
   the folder of the generated file, and SHA-256,
   the same for each project header it includes, the Clang version, the target,

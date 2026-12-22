@@ -366,20 +366,27 @@ changes.
 | field with explicit numeric `_Alignas(N)` or `__attribute__((aligned(N)))` | `align(N) field: T` for folded alignments up to 4096 bytes |
 | `struct` with no definition, or one from an included header used only behind pointers | `extern "C" type Name;` (opaque handle) |
 | `typedef` of a number, pointer or function pointer | `type name = T` |
-| `enum` constant | `const NAME: u32 = value` (`i32` when a value is negative). Wider Linux enums use `u64` or `i64` when Clang confirms the corresponding `unsigned long` or `long` representation. |
+| Linux `enum` constant | `const NAME: u32 = value` (`i32` when a value is negative). Wider Linux enums use `u64` or `i64` when Clang confirms the corresponding `unsigned long` or `long` representation. |
 | `#define NAME` of the header itself that is one integer | `const NAME: i32 = value` (`u32`, `i64` or `u64` by value and suffix); a floating-point one is skipped, since a constant is never a float (E705) |
 | `T *`, `const T *` | `NullableMutPtr(T)`, `NullablePtr(T)`: a header does not say that a pointer is never null |
 | `void *`, `char *` | pointer to `c.Opaque`, `c.Char` |
 | `R (*)(A)` | `CFn(fn(A) -> R)` |
 
 The full enum determines the type even when `--match` selects a single constant.
-For example, `enum flags { Low = 1u, High = 1ULL << 40, Next };` gives `Low`,
+On Linux, `enum flags { Low = 1u, High = 1ULL << 40, Next };` gives `Low`,
 `High` and `Next` type `u64`. A parameter or record field of type `enum flags`
 also uses `u64`. Bindgen skips packed and incomplete enums with no fixed
 underlying type, and enums whose values cannot fit a single 64-bit integer type.
 
-Integer sizes are those of 64-bit Linux (`long` is `i64`); another target is
-refused. What has no Crank form is left out, with a `// skipped NAME: reason`
+Clang verifies the ABI on x86-64 and AArch64 Linux and Windows MSVC.
+Linux `long` is `i64`. Windows `long` and `unsigned long` are distinct
+from the fixed-width 32-bit C types, so use `int32_t` or `uint32_t`
+where the API permits it. Windows enums default to `i32`. For wider
+values specify a fixed underlying type such as `unsigned long long`.
+Bindgen skips a Windows enum if a value exceeds the default range and
+there is no explicit underlying type.
+
+What has no Crank form is left out, with a `// skipped NAME: reason`
 line in the output and the same on stderr: unions, bit fields, variable
 arguments, `static` or `inline` functions, `long double`, plain `char` by
 value, arrays with no length, and every function that needs one of these.

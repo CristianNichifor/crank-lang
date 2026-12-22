@@ -26,7 +26,6 @@ if sys.platform == "darwin":
 # The causes of the Windows entries.
 WINDOWS_NATIVE = "this native test still needs Windows verification after the switch to COFF linker flags and program.exe"
 WINDOWS_SEP = "reports paths with backslashes where the test expects /"
-WINDOWS_BINDGEN = "bindgen knows integer sizes only for 64-bit Linux"
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
@@ -100,8 +99,6 @@ PLATFORM_GAPS = {
         }),
         # WSL: 1 entries, 12 failing tests
         "tests/test_recipes.py": WINDOWS_WSL,
-        # bindgen: 1 entries, 9 failing tests
-        "tests/test_bindgen.py": WINDOWS_BINDGEN + "; also the native build, not yet traced",
         # gh without a token: 1 entries, 9 failing tests
         "tests/test_ci_reuse_tested_tree.py": WINDOWS_GH,
         # Linux-only os calls: 4 entries, 4 failing tests
@@ -155,8 +152,8 @@ PLATFORM_GAPS = {
             "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": MACOS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_the_sample": MACOS_NODE_DIR,
         }),
-        # bindgen knows integer sizes only for 64-bit Linux: 9 tests
-        "tests/test_bindgen.py::BindgenTest": "bindgen knows integer sizes only for 64-bit Linux",
+        # Darwin bindgen requires explicit experimental opt-in (test_bindgen_macos.py).
+        "tests/test_bindgen.py::BindgenTest": "Darwin bindings require explicit experimental opt-in",
         # native executables differ between two builds on macOS (ld64 output, not yet traced): 8 tests
         "tests/test_build_facts.py::BuildFactsTests::test_two_builds_in_two_folders_write_the_same_bytes": "native executables differ between two builds on macOS (ld64 output, not yet traced)",
         "tests/test_discovery_reuse.py::DiscoveryReuseTests::test_reused_builds_match_fresh_artifacts": "native executables differ between two builds on macOS (ld64 output, not yet traced)",

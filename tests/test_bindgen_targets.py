@@ -119,8 +119,32 @@ type AlignedPayload = aligned_payload
                 self.assertNotIn('fn envelope_take(', text)
                 self.assertIn('fn packet_read(p: NullablePtr(Packet)) -> u64;', text)
 
+    def test_windows_llp64(self):
+        for target in ('x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc'):
+            with self.subTest(target=target):
+                text, skipped = self.generate(target)
+                self.assertIn('fn tick(value: c.LongLong) -> c.LongLong;', text)
+                self.assertNotIn('fn delta(', text)
+                self.assertNotIn('fn count(', text)
+                self.assertTrue(any('Windows long is distinct' in line for line in skipped))
+                self.assertTrue(any('Windows unsigned long is distinct' in line for line in skipped))
+                with self.assertRaisesRegex(Unmapped, 'cannot verify the LLP64 ABI'):
+                    self.generate(target, '-fpack-struct=1')
+
+    def test_windows_enum_range(self):
+        self.header.write_text('enum small { One = 1 }; enum huge { TooWide = 1ULL << 40 };\n'
+                               'enum small echo(enum small v); enum huge bad(enum huge v);\n')
+        for target in ('x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc'):
+            with self.subTest(target=target):
+                text, skipped = self.generate(target)
+                self.assertIn('const One: i32 = 1', text)
+                self.assertIn('fn echo(v: i32) -> i32;', text)
+                self.assertNotIn('fn bad(', text)
+                self.assertNotIn('const TooWide', text)
+                self.assertEqual(len(skipped), 2)
+
     def test_flags_cannot_silently_change_the_data_model(self):
-        for target in ('x86_64-pc-windows-msvc', 'i386-unknown-linux-gnu', 'arm64-apple-macosx14.0'):
+        for target in ('i686-pc-windows-msvc', 'x86_64-w64-windows-gnu', 'i386-unknown-linux-gnu', 'arm64-apple-macosx14.0'):
             with self.subTest(target=target), self.assertRaisesRegex(Unmapped, '64-bit Linux'):
                 self.generate(target)
         with self.assertRaisesRegex(Unmapped, 'cannot verify the LP64 ABI'):
