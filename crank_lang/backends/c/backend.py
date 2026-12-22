@@ -4237,7 +4237,22 @@ class CBackend(NativeBoundsFacts):
                               f"uni_u64 {reader}(void) {{ return {value}; }}")
         if self.watch_stack and self.ir.tests:
             # A test runs inside its host, not under main, and crank test asks for the same watch.
-            bodies.append("#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)\nvoid crank_watch_stack(void) { UNI_WATCH_MAIN(1); }\n#endif")
+            bodies.append(r"""#if !defined(__wasm__) && !defined(UNI_MACOS_TEST_WATCH)
+void crank_watch_stack(void) { UNI_WATCH_MAIN(1); }
+#if defined(_WIN32) && defined(_MSC_VER)
+/* Report after SEH unwinds to the runner frame. All other exceptions
+   continue to ctypes, including access violations and ordinary traps. */
+void crank_run_guarded(void (*test)(void)) {
+    __try { test(); }
+    __except (_exception_code() == 0xc00000fdUL) {
+        fputs("error[R011]: Stack overflow\n", stderr);
+        fflush(stderr);
+        fflush(stdout);
+        __builtin_trap();
+    }
+}
+#endif
+#endif""")
         header=self.runtime_text("c_runtime.h")
         if self.preserved_recursive_functions:
             header = PRESERVE_RECURSIVE + header
@@ -5214,7 +5229,7 @@ def _shared_link_options(native, emitter, manifest, *, require_defined, publishe
             if emitter.memory_limit is not None:
                 names.append("crank_live_bytes")
         if emitter.watch_stack:
-            names.append("crank_watch_stack")
+            names.extend(("crank_watch_stack", "crank_run_guarded"))
     return ["-Wl,/noimplib", *(f"-Wl,/export:{name}" for name in names)]
 
 

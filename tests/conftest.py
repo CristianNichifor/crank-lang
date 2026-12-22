@@ -28,7 +28,6 @@ WINDOWS_NATIVE = "this native test still needs Windows verification after the sw
 WINDOWS_WSL = "runs sh or make, which on Windows starts WSL and fails"
 WINDOWS_TOOL = "go and zig are not installed"
 WINDOWS_GH = "calls gh, which has no token in this job"
-WINDOWS_OTHER = "fails on Windows (not yet traced)"
 WINDOWS_FOREIGN = "foreign object publication validates Linux ELF inputs only"
 WINDOWS_POSIX = "uses Linux-only os calls, signals or instruction counters"
 WINDOWS_NODE_DIR = "descriptor-relative directory operations need the opt-in Windows Node addon"
@@ -73,16 +72,12 @@ PLATFORM_GAPS = {
             "links a sanitized ELF executable with libm",
         "tests/test_native_lto.py::DefaultReleaseLTOTests::test_auto_release_links_thin_with_the_persistent_cache":
             "automatic ThinLTO selection is ELF-only, Windows uses explicit thin or full",
-        "tests/test_test_runner.py": WINDOWS_NATIVE + "; also not yet traced, CRLF output",
         "tests/test_uni_profile.py": WINDOWS_NATIVE + "; also backslash paths",
         # The Windows runner may lack permission to create symlinks.
         "tests/test_semantic_session.py::SemanticSessionTests::test_entry_symlink_retarget_misses":
             "requires creating file symlinks",
         "tests/test_session_eviction.py::SemanticSessionEvictionTests::test_symlink_retarget_supersedes_same_invocation_but_real_path_is_separate":
             "requires creating file symlinks",
-        # not yet traced
-        "tests/test_ci_reference_archive_cache.py": WINDOWS_OTHER,
-        "tests/test_length_and_sum_facts.py": WINDOWS_OTHER + "; also the native build",
         "tests/test_module_cache.py::CacheTests::test_the_key_is_private_and_made_once":
             "Windows stat permission bits cannot verify the cache key's POSIX 0600 privacy",
         # Directory-backed showcase smoke tests run with the Windows addon on shard 0.
@@ -115,8 +110,6 @@ PLATFORM_GAPS = {
         # shards 2 and 3 of run 50260339071
         # remaining native build gaps
         "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
-        "tests/test_parse.py": WINDOWS_OTHER,
         # Linux-only os calls
         "tests/test_wasi_files.py": WINDOWS_POSIX,
     },

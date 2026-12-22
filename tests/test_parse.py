@@ -75,9 +75,10 @@ def cases(count, seed):
 
 def run(backend, source, text=""):
     budget = ["--steps", "100000000"] if backend == "interpreter" else []
+    # The fixture splits bytes at LF. Text mode inserts CR on Windows.
     result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", "--backend", backend, *budget, str(source)],
-                            input=text, capture_output=True, text=True, timeout=300)
-    return result.stdout.splitlines()
+                            input=text.encode("ascii"), capture_output=True, timeout=300, check=True)
+    return result.stdout.decode("ascii").splitlines()
 
 
 class ParseTests(unittest.TestCase):

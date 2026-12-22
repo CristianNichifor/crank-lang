@@ -2840,7 +2840,7 @@ installed before `main` is kept, and then the program has no watch. Static,
 `--no-trap` and AddressSanitizer builds end with the plain segmentation fault,
 as does a frame large enough to step past the guard below its stack.
 
-On macOS, `crank test` reports R011 without a source location when the main
+On macOS and Windows, `crank test` reports R011 without a source location when the main
 thread of an isolated native test exhausts its stack. This watch does not
 cover pool workers, standalone executables or AddressSanitizer builds.
 
