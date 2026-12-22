@@ -744,6 +744,12 @@ call for all of them keeps a long listing from taking quadratic time. The larger
 buffer comes from the allocator of the program and is released at the end; without
 memory for it the listing goes on in more calls.
 
+A host that returns `nosys` or `notsup` for `fd_readdir` yields
+`Unavailable`. A refusal for lack of access or rights yields
+`PermissionDenied`. [Node 24.11.1 on Windows](https://github.com/nodejs/node/blob/v24.11.1/deps/uvwasi/src/uvwasi.c#L18-L20)
+disables this call. Use Wasmtime for WASI directory listings on Windows.
+The hosted Node directory adapter operates independently of WASI.
+
 Wasmtime resolves each name from the open directory, so nothing outside can be
 reached even while another program changes the tree. `node:wasi` resolves a
 directory descriptor by its path, so a directory replaced by a link between two

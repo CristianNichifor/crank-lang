@@ -286,6 +286,21 @@ fn filled(count: usize) -> Error!Box {
 
 
 class BoundsReportTests(unittest.TestCase):
+    def test_resolved_windows_source_below_a_short_working_directory(self):
+        import ntpath
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from crank_lang.tooling import bounds_report
+        paths = SimpleNamespace(isabs=ntpath.isabs, relpath=ntpath.relpath,
+                                realpath=lambda cwd: cwd.replace("RUNNER~1", "runneradmin"))
+        host = SimpleNamespace(path=paths, name="nt", sep=ntpath.sep, pardir=ntpath.pardir,
+                               getcwd=lambda: r"C:\Users\RUNNER~1\app")
+        with patch.object(bounds_report, "os", host):
+            self.assertEqual(bounds_report._shown(r"C:\Users\runneradmin\app\program.crk"), "program.crk")
+            for outside in (r"C:\Users\runneradmin\other.crk", r"D:\other.crk"):
+                self.assertEqual(bounds_report._shown(outside), outside)
+
+
     def report(self, *options, source=SOURCE):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "program.crk"

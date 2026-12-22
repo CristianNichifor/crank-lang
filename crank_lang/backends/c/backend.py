@@ -341,6 +341,7 @@ class CBackend(NativeBoundsFacts):
         self.native_providers = getattr(self.ir, "native_providers", {})
         self.provider_enabled = uses_native_providers(self.ir)
         self.profile = profile
+        self.windows_slice_abi = sys.platform == "win32"
         self.task_file_pair_experiment = TASK_FILE_PAIR_EXPERIMENT and profile == "hosted"
         self.file_read_deadlines = False
         self.task_file_cancel_experiment = self.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
@@ -672,8 +673,20 @@ class CBackend(NativeBoundsFacts):
     def text(self, s):
         return f"(uni_str){{{c_string(s)}, {len(s.encode('utf-8'))}ULL}}"
     def ty(self, n): return n.attrs["resolved"]
+    def windows_slice_locals(self, fn):
+        # The Windows x64 ABI passes a two-word struct indirectly. Clang
+        # can then treat a store through out.data as changing out.len and
+        # lose the trip count. Snapshot the by-value descriptors, leaving
+        # their elements and any permitted aliases untouched.
+        if not self.windows_slice_abi: return ()
+        params = fn.attrs["params"]
+        if not any(p.attrs["mutable"] and p.attrs["type"].name == "slice" for p in params): return ()
+        if not self.has_loop(fn.children): return ()
+        return {p.value for p in params if p.attrs["type"].name == "slice" and not p.attrs.get("readonly")}
+
     def signature(self, fn):
         params = []
+        snapshots = self.windows_slice_locals(fn)
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
             # A mut argument is exclusive for the call (SPEC.md, "Mutable
@@ -686,6 +699,8 @@ class CBackend(NativeBoundsFacts):
                 params.append(f"{self.ctype(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
             elif p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
+            elif p.value in snapshots:
+                params.append(f"{self.ctype(ty)} incoming_{p.value}")
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
@@ -4054,7 +4069,7 @@ class CBackend(NativeBoundsFacts):
                 self.trap_reports, self.release_reports, self.source_folder, self.concurrent,
                 tuple(sorted(self.preserved_recursive_functions)),
                 self.task_file_pair_experiment, self.task_file_cancel_experiment, self.file_read_deadlines,
-                self.parallel_file_writes, self.parallel_io, self.windows_files)
+                self.parallel_file_writes, self.parallel_io, self.windows_files, self.windows_slice_abi)
             self._function_emission_reuse.set_environment(emission_environment)
         for index, fn in enumerate(self.ir.functions.values()):
             helper_accumulator = self.helpers
@@ -4133,11 +4148,15 @@ class CBackend(NativeBoundsFacts):
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
                 self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
                 descriptors = []
+                snapshots = self.windows_slice_locals(fn)
                 for p in fn.attrs["params"]:
-                    if p.attrs["binding"] not in self.passed_buffers(fn): continue
-                    self.env[p.value] = f"arg_{p.value}"
-                    descriptors.append(f"    const {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = "
-                                       f"{{.data=data_{p.value}, .len=len_{p.value}}};")
+                    if p.attrs["binding"] in self.passed_buffers(fn):
+                        self.env[p.value] = f"arg_{p.value}"
+                        descriptors.append(f"    const {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = "
+                                           f"{{.data=data_{p.value}, .len=len_{p.value}}};")
+                    elif p.value in snapshots:
+                        descriptors.append(f"    {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = "
+                                           f"incoming_{p.value};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
                 if self.debug_lines: self.trap_site = fn
@@ -4899,7 +4918,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         emitter.task_file_pair_experiment = (experimental_file_threads >= minimum and memory_limit is None
                                              and sys.platform in ("linux", "darwin"))
         emitter.task_file_cancel_experiment = emitter.task_file_pair_experiment and TASK_FILE_CANCEL_EXPERIMENT
-    if target == "wasm": emitter.task_file_pair_experiment = False
+    if target == "wasm":
+        emitter.task_file_pair_experiment = False
+        emitter.windows_slice_abi = False
     emitter.export_source = (getattr(checker, "source_folder", None), getattr(checker, "source_collections", ()))
     if component and target != "wasm": raise ValueError("--component requires --target wasm")
     emitter.component = component

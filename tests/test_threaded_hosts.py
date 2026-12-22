@@ -549,13 +549,9 @@ class ThreadedHosts(unittest.TestCase):
     def test_native_providers_of_several_threads(self):
         provider, header = self.root / "provider.c", ROOT / "runtime/c"
         provider.write_text(PROVIDER)
-        if WINDOWS:
-            # --foreign-object requires ELF. Link the same allocator with
-            # emitted C on Windows, where the target uses COFF.
-            output = self.build("provided", PROVIDED, "--release", "--emit", "c")
-        else:
-            run("clang", "-std=gnu11", "-fPIC", "-I", header, "-c", provider, "-o", self.root / "provider.o")
-            output = self.build("provided", PROVIDED, "--release", "--foreign-object", self.root / "provider.o")
+        pic = () if WINDOWS else ("-fPIC",)
+        run("clang", "-std=gnu11", *pic, "-I", header, "-c", provider, "-o", self.root / "provider.o")
+        output = self.build("provided", PROVIDED, "--release", "--foreign-object", self.root / "provider.o")
         for compiler, sanitizer in BUILDS:
             program = self.host(output, PROVIDED_HOST, compiler, sanitizer, "-I", header,
                                 objects=[output / "module.c", provider])

@@ -455,7 +455,7 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                         name = "ld64.lld" if host_target() == MACHO else "lld-link"
                         selected = run([command[0], f"-print-prog-name={name}"], check=True,
                                        capture_output=True, text=True, timeout=60).stdout.strip()
-                        linker = Path(shutil.which(selected) or selected)
+                        linker = _driver_linker_path(selected)
                     else:
                         linker = Path(option.split("=", 1)[1])
                     link_identity["linker"] = {"path": str(linker), "resolved_path": str(linker.resolve()),
@@ -952,6 +952,17 @@ def verify_foreign_inputs(inputs):
             raise ValueError(f"Foreign object changed during build: {item['path']}")
 
 
+def _driver_linker_path(executable):
+    """Resolve Clang's linker spelling without redirecting an absolute path to PATH."""
+    path = Path(executable)
+    if not path.is_absolute():
+        path = Path(shutil.which(executable) or executable)
+    # Clang can omit the implicit .exe even in an absolute -### trace.
+    if host_target() == COFF and not path.suffix and not path.is_file():
+        path = path.with_suffix(".exe")
+    return path
+
+
 def link_tool_identity(command, *, cwd=None):
     """Record the actual linker selected by the native compiler driver."""
     trace = run([*command, "-###"], cwd=cwd, check=True, capture_output=True, text=True, timeout=60)
@@ -959,7 +970,7 @@ def link_tool_identity(command, *, cwd=None):
         if not line.lstrip().startswith('"'):
             continue
         executable = shlex.split(line)[0]
-        selected = Path(executable if os.path.isabs(executable) else shutil.which(executable) or executable)
+        selected = _driver_linker_path(executable)
         resolved = selected.resolve(strict=True)
         return {"path": str(selected), "resolved_path": str(resolved), "binary": digest_file(resolved)}
     raise ValueError("Native compiler did not identify its linker")

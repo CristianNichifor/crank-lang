@@ -309,11 +309,10 @@ class CTypesTests(unittest.TestCase):
                 (self.root / 'crank.toml').write_text(f'[permissions]\nproject = {limits}\n')
                 with self.subTest(option=option, value=value, limits=limits):
                     built = self.build('fn main() {}\n', option, value)
-                    if WINDOWS and accepted:
+                    if WINDOWS and accepted and option == '--link-library':
                         # The permission check succeeds before target rejection.
                         self.assertEqual(built.returncode, 1, built.stderr)
-                        message = 'the linker finds no libc' if option == '--link-library' else 'Linux native ELF'
-                        self.assertIn(message, built.stderr)
+                        self.assertIn('the linker finds no libc', built.stderr)
                     else:
                         self.assertEqual(built.returncode, 0 if accepted else 1, built.stderr)
                     self.assertEqual(f'E410]: {option} {value} uses extern' in built.stderr, not accepted, built.stderr)

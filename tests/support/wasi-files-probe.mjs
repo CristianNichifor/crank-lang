@@ -53,6 +53,7 @@ const imports = {
   },
   fd_readdir(...args) {
     listings += 1;
+    if (swap.startsWith('errno:')) return Number(swap.slice(6));
     return target === undefined && listings <= Number(swap) ? 44 : host.fd_readdir(...args);
   },
   fd_close(file) {

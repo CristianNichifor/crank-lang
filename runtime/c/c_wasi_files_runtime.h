@@ -292,6 +292,8 @@ static int uni_host_dir_list(int dir, uni_u8 *out, uni_u32 capacity) {
             if (used<size) { answer=total>0x7fffffffULL ? -1 : (int)total; break; }
             if (!at) break; /* a name longer than the buffer */
         }
+        if (cause==52 || cause==58) answer=UNI_FILE_UNAVAILABLE; /* nosys, notsup */
+        if (cause==2 || cause==63 || cause==69 || cause==76) answer=UNI_FILE_DENIED;
         if (!again && (cause!=44 || ++tries==UNI_WASI_TRIES)) break;
     }
     hint=used<sizeof small ? 0 : size;

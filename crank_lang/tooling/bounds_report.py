@@ -55,10 +55,13 @@ def _position(node):
 def _shown(file):
     """The path as diagnostics would name it: relative when it lies below the working directory."""
     try:
-        relative = os.path.relpath(file)
+        # The frontend resolves source paths. Windows can retain an 8.3
+        # spelling of the same directory as the process working directory.
+        start = os.path.realpath(os.getcwd()) if os.name == "nt" and os.path.isabs(file) else None
+        relative = os.path.relpath(file, start)
     except ValueError:  # Windows cannot form a relative path across drives.
         return file
-    return file if relative.startswith("..") else relative
+    return file if relative == os.pardir or relative.startswith(os.pardir + os.sep) else relative
 
 
 # Keep the stable IDs independent of the legacy diagnostic wording.

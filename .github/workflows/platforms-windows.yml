@@ -101,7 +101,8 @@ jobs:
       # The failed probe still fails this job and the release check.
       - name: Unit tests
         if: "!cancelled() && matrix.part == 'units' && steps.bindings.outcome == 'success'"
-        timeout-minutes: 20
+        # Include the restored native interop, WASI and benchmark suites.
+        timeout-minutes: 30
         env:
           PLATFORM_UNIT_SHARD: ${{ matrix.shard }}/4
         run: |
