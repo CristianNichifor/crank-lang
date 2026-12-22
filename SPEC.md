@@ -7,6 +7,11 @@ not a published Crank release. See [versioning policy](docs/guides/versioning.md
 This specifies the implemented foundational subset. It does not adopt all goals in
 the original proposal or the later v2 suggestions.
 
+For a project built with a different snapshot, follow the
+[migration guide](docs/guides/migration.md) and check the
+[host support matrix](docs/status/production-readiness.md#general-purpose-candidate).
+Editor diagnostics and debugger displays do not change program semantics.
+
 ## Trust boundary and assumptions
 
 This section describes the implemented language. The [proposed additions](docs/design/full-language-spec.md)

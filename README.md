@@ -68,6 +68,14 @@ This is a development snapshot. The [versioning policy](docs/guides/versioning.m
 uses Git commits to identify builds. Syntax, APIs and artifact formats can
 change. The Python compiler remains authoritative.
 
+The [#289 snapshot](https://github.com/CristianNichifor/crank-lang/pull/289)
+(`db437c5e`) includes hosted networking, file metadata, two-stage Linux
+pipelines, Unicode 16.0 and native and Wasm debuggers. This candidate adds
+[project editor tasks](docs/guides/bench.md) and checks the
+[migration walkthrough](docs/guides/migration.md) from an installed toolchain.
+See the [qualification matrix](docs/status/production-readiness.md#general-purpose-candidate)
+for the scope of each check. Earlier snapshots are listed below.
+
 | Snapshot | Available at that point |
 | --- | --- |
 | [#256](https://github.com/CristianNichifor/crank-lang/pull/256) (`a25ef89f`) | Shared trait parameters, structured tasks, guarded native file reads, integer and floating-point SIMD, WASI stream filters and a TCP host for standard streams |
