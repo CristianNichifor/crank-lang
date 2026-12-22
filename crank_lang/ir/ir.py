@@ -102,6 +102,11 @@ class ProgramIR:
     imported: dict = field(default_factory=dict)  # function checked in its own module -> ImportedFunction (interface_facts.py)
     target_restricted_imports: dict = field(default_factory=dict)  # module -> import token for E209
 
+    # Concrete marker evidence survives removal of trait declarations. Host
+    # tokens need consumption on typed-error exits as well as normal exits.
+    must_consume: frozenset = frozenset()
+    must_close: frozenset = frozenset()
+
     @property
     def exports(self):
         """Symbol -> function of each export extern "C" fn, the functions that C and a Wasm host can call."""
@@ -621,7 +626,13 @@ class Lowerer:
         if audit:
             pass_verify.concrete_calls(self.ir, "concrete specialization", self.source_function_names)
         from crank_lang.ir.allocator_lowering import lower_allocators
+        if audit:
+            from crank_lang.ir.allocator_verify import AllocatorEvidence
+            allocations = AllocatorEvidence(self.ir)
         lower_allocators(self.ir, checked.allocating)
+        if audit:
+            allocations.verify(self.ir)
+            del allocations
         from crank_lang.ir.enum_lowering import lower_matches
         if audit:
             from crank_lang.ir.match_verify import MatchEvidence
@@ -637,9 +648,13 @@ class Lowerer:
         with phase("ownership"):
             from crank_lang.semantics.ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)
+            required = must_consume_predicate(self.checker, self.ir.records)
+            if required is not None:
+                self.ir.must_consume = frozenset(name for name in self.ir.records if required(Ty(name)))
+                self.ir.must_close = frozenset(name for name in self.ir.must_consume if required.leaks_on_try(Ty(name)))
             self.checker.warnings = in_source_order([*self.checker.warnings, *check_ownership(
                 self.ir, _analysis_reuse=self._function_reuse,
-                must_consume=must_consume_predicate(self.checker, self.ir.records), has_drop=has_drop)])
+                must_consume=required, has_drop=has_drop)])
             if has_drop is not None:
                 from crank_lang.semantics.ownership import bind_drop_functions
                 bind_drop_functions(self.checker, self.ir)
@@ -656,7 +671,7 @@ class Lowerer:
         if audit:
             from crank_lang.ir.ownership_verify import verify_moves
             verify_moves(self.ir, "bound ownership replay")
-            pass_verify.task_handles(self.ir, "task binding")
+            pass_verify.task_handles(self.ir, "task binding", table=False)
         if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
             analyze_origins(self.ir, _analysis_reuse=self._function_reuse)

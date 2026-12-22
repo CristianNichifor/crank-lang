@@ -1,9 +1,9 @@
 """Read-only replay of function-value signatures and erased receiver loans."""
-from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, dyn_slice_argument, is_function_type
+from crank_lang.frontend.frontend import ENV_POINTER, NUMBERS, Ty, VOID, dyn_slice_argument, expression_children, is_function_type
 from crank_lang.frontend._borrowed_dispatch import _borrowed_result
 from crank_lang.ir.ir_verify import addressable
 from crank_lang.ir.origin_verify import returned_slices
-from crank_lang.ir.pass_verify import failure, nodes
+from crank_lang.ir.pass_verify import failure, nodes, result_payload
 from crank_lang.semantics.ownership import affine
 
 
@@ -18,10 +18,7 @@ def _signature(ir, stage, name, node, signature):
                 and node.children and node.children[0].value == "$get"):
             return signature
     erased = signature.args[:1] == (Ty(ENV_POINTER),)
-    result = signature.elem
-    if erased:
-        while isinstance(result, Ty) and result.name == "error":
-            result = result.elem
+    result = result_payload(ir, stage, name, node, signature.elem) if erased else signature.elem
     for index, part in enumerate((*signature.args, result)):
         output = index == len(signature.args)
         if not isinstance(part, Ty):
@@ -53,6 +50,10 @@ def _signature(ir, stage, name, node, signature):
                     or (ty != part and not erased) or any(f.attrs.get("private") for f in record.children)):
                 failure(stage, name, node, "invalid indirect copy type")
             pending.extend(field.attrs["type"] for field in record.children)
+    record_result = result.name in ir.records
+    if (len(signature.args) + record_result > 1000
+            and (record_result or any(part.name in ir.records for part in signature.args))):
+        failure(stage, name, node, "indirect record signature exceeds 1000 ABI parameters")
     return signature
 
 
@@ -60,9 +61,9 @@ def reference(ir, stage, name, node):
     signature = _signature(ir, stage, name, node, node.attrs.get("resolved"))
     target = ir.functions.get(node.value)
     if target is None:
-        if node.value not in ir.imported:
-            failure(stage, name, node, f"unresolved function value {node.value}")
-        return
+        failure(stage, name, node, f"unresolved function value {node.value}")
+    if target.value != node.value:
+        failure(stage, name, node, "function value names a different declaration")
     params = target.attrs["params"]
     if (target.attrs.get("using") or target.attrs.get("foreign") or
             any(p.attrs.get("mutable") or p.attrs.get("readonly") or p.attrs.get("comptime") for p in params)):
@@ -72,13 +73,34 @@ def reference(ir, stage, name, node):
 
 
 def declarations(fn):
-    """Call heads are outside expression_children and often lack a binding ID."""
+    """Match call heads without binding IDs to declarations visible at the use."""
     result = {}
-    for p in fn.attrs["params"]:
-        result.setdefault(p.value, set()).add(p.attrs["type"])
-    for node in nodes(fn.children):
-        if node.kind == "bind":
-            result.setdefault(node.value, set()).add(node.attrs.get("type") or node.attrs["resolved"])
+    scope = {p.value: p for p in fn.attrs["params"]}
+
+    def block(body):
+        saved = {}
+        for node in body:
+            pending = [node]
+            while pending:
+                current = pending.pop()
+                if current.kind == "call":
+                    if not current.children:
+                        continue
+                    if current.attrs.get("indirect"):
+                        result[id(current)] = scope.get(current.children[0].value)
+                if current.kind == "arm":
+                    block(current.children)
+                    continue
+                pending.extend(expression_children(current))
+                for key in ("arms", "else", "body"):
+                    if current.attrs.get(key):
+                        block(current.attrs[key])
+            if node.kind == "bind":
+                saved.setdefault(node.value, scope.get(node.value))
+                scope[node.value] = node
+        scope.update(saved)
+
+    block(fn.children)
     return result
 
 
@@ -88,7 +110,9 @@ def indirect(ir, stage, fn, node, declared):
         failure(stage, name, node, "invalid indirect call target")
     callee, *args = node.children
     signature = _signature(ir, stage, name, node, callee.attrs.get("resolved"))
-    if callee.value in declared and signature not in declared[callee.value]:
+    local = declared.get(id(node))
+    if (local is None or signature != (local.attrs.get("type") or local.attrs.get("resolved"))
+            or "binding" in callee.attrs and callee.attrs["binding"] != local.attrs.get("binding")):
         failure(stage, name, node, "indirect signature disagrees with local declaration")
     if node.attrs.get("callee") != f"fn value {callee.value}":
         failure(stage, name, node, "indirect call names a different callee")
@@ -157,7 +181,7 @@ def _receiver_roots(ir, place, bindings, states):
                     roots.add(root)
                     continue
             if fields:
-                for source, remaining in states.projected(place, tuple(reversed(fields))):
+                for source, remaining in states.projected(place, tuple(reversed(fields)), receiver=True):
                     if remaining:
                         roots.add(source.attrs["binding"])
                     else:

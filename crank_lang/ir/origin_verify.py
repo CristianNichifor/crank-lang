@@ -221,6 +221,7 @@ class DescriptorDefinitions:
     """
     def __init__(self, fn, ir=None):
         self.before, self.values, self.fixed = {}, {}, {}
+        self.ir, self.aliases = ir, {}
         # A legal field path cannot revisit an inline record type. Also
         # bound malformed cycles that keep prepending the same member.
         self.max_fields = len(ir.records) if ir is not None else 0
@@ -238,11 +239,19 @@ class DescriptorDefinitions:
             while node.kind == "member":
                 fields.append(node.value)
                 node = node.children[0]
-            return node.attrs.get("binding") if node.kind == "name" else None, tuple(reversed(fields))
+            key = node.attrs.get("binding") if node.kind == "name" else None
+            root, prefix = self.aliases.get(key, (key, ()))
+            return root, prefix + tuple(reversed(fields))
 
         for n in nodes(fn.children):
             if n.kind == "bind" and n.children and "binding" in n.attrs:
                 key = n.attrs["binding"]
+                if n.attrs.get("alias_mutable") and not n.attrs.get("mutable") and tracked(n.attrs["resolved"]):
+                    # An exclusive alias follows later writes to its place,
+                    # unlike an ordinary let which snapshots the descriptor.
+                    root, fields = target(n.children[0])
+                    if root is not None and len(fields) <= self.max_fields:
+                        self.aliases[key] = root, fields
                 if not n.attrs.get("mutable"):
                     self.fixed[key] = n.children[0]
                 elif tracked(n.attrs["resolved"]):
@@ -254,7 +263,7 @@ class DescriptorDefinitions:
 
         def visit(node, state):
             for child in nodes(expression_children(node)):
-                if child.kind == "name" and child.attrs.get("binding") in paths:
+                if child.kind == "name" and target(child)[0] in paths:
                     self.before[id(child)] = state
             if node.kind == "bind" and node.children:
                 key, fields = node.attrs.get("binding"), ()
@@ -272,7 +281,9 @@ class DescriptorDefinitions:
 
     def _sources(self, name, fields):
         state = self.before.get(id(name), {})
-        key = name.attrs.get("binding")
+        binding = name.attrs.get("binding")
+        key, prefix = self.aliases.get(binding, (binding, ()))
+        fields = prefix + fields
         # Use the deepest written prefix. Parent writes reset its definition
         # and a sibling write leaves it alone, including across branch joins.
         for depth in range(len(fields), -1, -1):
@@ -280,24 +291,60 @@ class DescriptorDefinitions:
             if tokens:
                 for token in sorted(tokens, key=lambda x: x if isinstance(x, int) else -1):
                     source, skip = self.values.get(token, (None, 0))
-                    yield source, fields[skip:]
+                    if source is None and binding in self.aliases:
+                        yield self.fixed[binding], fields[len(prefix):]
+                    else:
+                        yield source, fields[skip:]
                 return
 
     def reaching(self, name):
         return tuple(source for source, _ in self._sources(name, ()))
 
-    def projected(self, name, fields):
-        """Follow copied records at their definition sites to the selected descriptor."""
-        pending, seen = [(name, fields)], set()
+    def projected(self, name, fields, *, receiver=False):
+        """Follow copies to the selected descriptor. Only roots may ignore slice offsets."""
+        budget = iter(range(1024)) if receiver else None
+        yield from self._projected([name], fields, frozenset(), budget)
+
+    def _returned(self, call, path, active, budget):
+        # Trace the selected field only. A sibling may have an unrelated
+        # lender. Never use the return_origins summary as its own evidence.
+        if self.ir is None or call.attrs.get("indirect") or len(active) >= 32:
+            return
+        callee, args = self.ir.call_parts(call)
+        fn = self.ir.functions.get(callee)
+        if callee in active or fn is None or not fn.children:
+            return
+        params = {p.attrs["binding"]: a for p, a in zip(fn.attrs["params"], args) if "binding" in p.attrs}
+        returns = []
+
+        def collect(node, state):
+            if node.kind == "return" and node.children:
+                returns.append(node.children[0])
+
+        _descriptor_flow(fn.children, (), collect)
+        definitions = DescriptorDefinitions(fn, self.ir)
+        for source, suffix in definitions._projected(returns, path, active | {callee}, budget):
+            actual = params.get(source.attrs.get("binding"))
+            if actual is not None:
+                yield actual, suffix
+
+    def _projected(self, values, fields, active, budget):
+        pending, seen = [(value, fields) for value in values], set()
         while pending:
             value, path = pending.pop()
             key = id(value), path
             if key in seen or len(path) > self.max_fields:
                 continue
             seen.add(key)
-            if not path:
+            if active and next(budget, None) is None:
+                return
+            if not path and not active:
                 yield value, ()
-            elif value.kind == "record":
+            elif budget is not None and value.kind == "call":
+                pending.extend(self._returned(value, path, active, budget))
+            elif active and value.kind == "slice":
+                pending.append((value.children[0], path))
+            elif value.kind == "record" and path:
                 init = value.attrs["fields"].get(path[0])
                 if init is not None:
                     pending.append((init, path[1:]))

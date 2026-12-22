@@ -68,6 +68,12 @@ def decode_structure(code):
 _VECTOR_LANES = (16, 16, 16, 8, 8, 8, 4, 4, 2, 2, 4, 4, 2, 2)
 _VECTOR_BARE = frozenset((0x0f, 0x10, 0x11, 0x12, 0x13, 0x14,  # splat
                           0x24, 0x2e, 0x38, 0xd7, 0x42, 0x48,  # ne
+                          0x23, 0x25, 0x26, 0x29, 0x2a, 0x64,  # i8x16 eq, lt, le, bitmask
+                          0x2d, 0x2f, 0x30, 0x33, 0x34, 0x84,  # i16x8
+                          0x37, 0x39, 0x3a, 0x3d, 0x3e, 0xa4,  # i32x4
+                          0xd6, 0xd8, 0xda, 0xc4,              # i64x2
+                          0x41, 0x43, 0x45, 0x47, 0x49, 0x4b,  # f32x4 and f64x2 eq, lt, le
+                          0x4e, 0x50, 0x51, 0x52,              # and, or, xor, bitselect
                           0x53, 0x6e, 0x8e, 0xae, 0xce,        # any_true, integer add
                           0x6f, 0x70, 0x72, 0x73, 0x8f, 0x90, 0x92, 0x93,  # saturating add/sub
                           0x71, 0x91, 0xb1, 0xd1,              # integer sub
@@ -85,11 +91,15 @@ def _vector_u32(code, position):
 
 def _vector(code, position):
     sub, position = _vector_u32(code, position)
-    if sub in (0x00, 0x0b):  # v128.load and v128.store on memory 0
+    if sub in (0x00, 0x09, 0x0b):  # v128.load, load32_splat and store
         alignment, position = _vector_u32(code, position)
         _, position = _vector_u32(code, position)
-        if alignment > 4:
+        if alignment > (2 if sub == 0x09 else 4):
             raise Unsupported('Invalid SIMD memory operand')
+    elif sub == 0x0c:  # v128.const has 16 uninterpreted bytes
+        if position + 16 > len(code):
+            raise Unsupported('Truncated SIMD constant')
+        position += 16
     elif sub == 0x0d:  # i8x16.shuffle consumes sixteen lane indices
         lanes = code[position:position + 16]
         if len(lanes) != 16 or any(lane >= 32 for lane in lanes):
