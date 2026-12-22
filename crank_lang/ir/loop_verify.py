@@ -1,5 +1,5 @@
 """Read-only replay of range latches and unchecked integer increments."""
-from crank_lang.frontend.frontend import BOOL, Ty, constant_integer
+from crank_lang.frontend.frontend import BOOL, Ty, constant_integer, expression_children
 from crank_lang.integer_types import INTEGER_TYPES
 from crank_lang.ir import pass_verify
 
@@ -11,7 +11,20 @@ def _scope(node):
             and node.children[0].attrs.get("resolved") == BOOL)
 
 
-def _body_evidence(loop, limit, reject):
+def _alias_roots(all_nodes):
+    # Mutable aliases of whole variables share storage. A loan of an
+    # element alone cannot replace its container or change its length.
+    roots = {}
+    for node in all_nodes:
+        if node.kind == "bind" and node.attrs.get("alias_mutable") and node.children:
+            place = node.children[0]
+            if place.kind == "name":
+                identity = place.attrs.get("binding")
+                roots[node.attrs.get("binding")] = roots.get(identity, identity)
+    return roots
+
+
+def _body_evidence(loop, limit, reject, aliases):
     """A range evaluates both endpoints once, even when the body mutates a source."""
     # Specialization materializes integer parameters as typed literals.
     if limit.kind == "cast" and len(limit.children) == 1 and limit.children[0].kind == "literal":
@@ -23,6 +36,7 @@ def _body_evidence(loop, limit, reject):
     binding = limit.attrs.get("binding")
     if limit.kind == "name" and binding is None:
         reject(limit, "missing limit binding")
+    binding = aliases.get(binding, binding)
     pending = [(node, False) for node in loop.attrs["body"]]
     while pending:
         node, nested = pending.pop()
@@ -32,12 +46,13 @@ def _body_evidence(loop, limit, reject):
                 reject(node, "continue bypasses the index step")
         if binding is not None and (node.kind == "assign" or node.kind == "prefix" and node.value in ("mut", "move")):
             place = node.children[0]
-            if place.kind == "name" and place.attrs.get("binding") == binding:
+            target = place.attrs.get("binding")
+            if place.kind == "name" and aliases.get(target, target) == binding:
                 reject(node, "loop body can change the range limit")
         nested = nested or node.kind == "while"
         for key in ("body", "else"):
             pending.extend((child, nested) for child in node.attrs.get(key, ()))
-        pending.extend((child, nested) for child in node.children)
+        pending.extend((child, nested) for child in expression_children(node))
 
 
 def ranges(fn, stage):
@@ -54,12 +69,14 @@ def ranges(fn, stage):
 
     # Collect writes once even for nested loops. The generated index has a
     # fresh binding and its only assignment must be the latch itself.
+    aliases = _alias_roots(all_nodes)
     writes = {}
     for node in all_nodes:
         if node.kind == "assign" or node.kind == "prefix" and node.value in ("mut", "move"):
             place = node.children[0]
             if place.kind == "name":
-                writes.setdefault(place.attrs.get("binding"), []).append(node)
+                target = place.attrs.get("binding")
+                writes.setdefault(aliases.get(target, target), []).append(node)
 
     for scope in all_nodes:
         if not scope.attrs.get("range_scope"):
@@ -101,7 +118,7 @@ def ranges(fn, stage):
                 reject(latch, "invalid continue target")
             candidates.pop(id(latch), None)
         index, end = guard.children
-        _body_evidence(loop, end, reject)
+        _body_evidence(loop, end, reject, aliases)
         if end.kind == "literal" and (type(end.value) is not int
                                      or not INTEGER_TYPES[ty.name].low <= end.value <= INTEGER_TYPES[ty.name].high):
             reject(guard, "loop limit outside the induction type")

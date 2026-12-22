@@ -98,6 +98,13 @@ class AllocatorHookTests(unittest.TestCase):
                 evidence = json.loads((output / "module.freestanding.json").read_text())
                 self.assertEqual(evidence["trap_instructions"], 0)
 
+    def test_hosted_address_operands_and_failure_code(self):
+        fixture = ROOT / "tests" / "fixtures" / "hosted-arena-address.crk"
+        result = subprocess.run([sys.executable, str(ROOT / "crank"), "test", str(fixture), "--backend", "all"],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS [direct-wasm]", result.stdout + result.stderr)
+
     def test_hosted_run_reports_allocation_failure(self):
         result = subprocess.run([sys.executable, str(ROOT / "crank"), "run", str(self.EXAMPLE)],
                                 capture_output=True, text=True, timeout=120)

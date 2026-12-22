@@ -37,7 +37,7 @@ def _entry(ir, stage, fn, concrete, tag, exclusive):
     _require(stage, fn, fn, params and params[0].attrs["type"] == _ENV and len(fn.children) == 1
              and fn.attrs.get("indirect_target"), "invalid entry")
     if dyn_loan_result(fn.attrs["return"]):
-        _require(stage, fn, fn, not exclusive and fn.attrs.get("dyn_loan") == "adapter"
+        _require(stage, fn, fn, fn.attrs.get("dyn_loan") == "adapter"
                  and all(p.attrs["type"].name != "slice" for p in params), "invalid borrowed adapter")
     statement = fn.children[0]
     _require(stage, fn, statement, len(statement.children) == 1, "missing implementation call")
@@ -58,7 +58,7 @@ def _entry(ir, stage, fn, concrete, tag, exclusive):
     _require(stage, fn, call, method == tag and receiver.attrs["type"] == concrete
              and impl.attrs.get("trait_self", concrete) == concrete, "wrong method or receiver type")
     mutable = bool(receiver.attrs.get("mutable"))
-    _require(stage, fn, call, (exclusive or not mutable) and bool(receiver.attrs.get("readonly")) != mutable,
+    _require(stage, fn, call, (not mutable or (exclusive and not dyn_loan_result(fn.attrs["return"]))) and bool(receiver.attrs.get("readonly")) != mutable,
              "wrong receiver mode")
     place = _operand(stage, fn, operands[0], "prefix", "mut") if mutable else operands[0]
     cast = _operand(stage, fn, place, "deref")
@@ -67,6 +67,7 @@ def _entry(ir, stage, fn, concrete, tag, exclusive):
     address = _erase_call(stage, fn, cast, 3, Ty("ref", concrete))
     _require(stage, fn, cast, cast.children[2].value == concrete.name, "wrong restored receiver type")
     _parameter(stage, fn, address)
+    return mutable
 
 
 def _maker(ir, stage, fn, view, tags, params, checked):
@@ -100,7 +101,14 @@ def _slot(ir, stage, fn, field, slot, concrete, tag, exclusive, suffix):
     _require(stage, fn, fn, entry and slot and slot.kind == "function_ref" and slot.value == name
              and field.value == "code" + suffix and field.attrs["type"] == slot.attrs.get("resolved"),
              "wrong table entry")
-    _entry(ir, stage, entry, concrete, tag, exclusive)
+    mutable = _entry(ir, stage, entry, concrete, tag, exclusive)
+    if exclusive:
+        view = fn.value.split("$make$", 1)[0]
+        caller = ir.functions.get(view + "$call" + suffix)
+        if caller:
+            params = caller.attrs.get("params")
+            _require(stage, fn, caller, params and bool(params[0].attrs.get("dyn_write")) == mutable,
+                     "caller lost the receiver write mode")
 
 
 def _table(ir, stage, fn, table, view, concrete, checked):
@@ -168,6 +176,8 @@ def borrowed_binding(ir, stage, fn, node, args, identity):
         place = place.children[0]
     source = place.attrs.get("binding")
     roots = ir.binding_info.get(source, {}).get("origins", {source})
+    if args[0].attrs.get("resolved", Ty("")).name.startswith("mutdyn$"):
+        roots = roots | {source}
     _require(stage, fn, node, place.kind == "name" and source in ir.binding_info and roots
              and roots.issubset(ir.binding_info.get(identity, {}).get("origins", ())),
              "method result omits the receiver origin")
@@ -193,7 +203,7 @@ def verify(ir, stage):
         tags = view and view.attrs.get("dyn_methods")
         _require(stage, fn, fn, tags and len(fn.children) == 2, "invalid caller")
         if dyn_loan_result(fn.attrs["return"]):
-            _require(stage, fn, fn, not view.attrs.get("dyn_mut") and fn.attrs.get("dyn_loan") == "caller"
+            _require(stage, fn, fn, not params[0].attrs.get("dyn_write") and fn.attrs.get("dyn_loan") == "caller"
                      and all(p.attrs["type"].name != "slice" for p in params)
                      and (not ir.binding_info or fn.attrs.get("return_origins") == [0]),
                      "lost the borrowed method lender")

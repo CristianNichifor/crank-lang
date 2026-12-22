@@ -17,12 +17,27 @@ See the [principles review](full-language-spec.md#fit-with-the-language-principl
 
 ## Implementation and release evidence
 
+[Concurrent I/O](https://github.com/CristianNichifor/crank-lang/pull/280)
+and [borrowed dynamic dispatch](https://github.com/CristianNichifor/crank-lang/pull/281)
+are in the language. [Compiler verification and host parity](https://github.com/CristianNichifor/crank-lang/pull/282)
+passed all 31 PR checks and the [five Windows jobs](https://github.com/CristianNichifor/crank-lang/actions/runs/51104249215).
+These results cover tree `37383a719e2d0f1f8165e86420cfc6102b3aad7d`.
+The release still requires a single candidate with Linux, Windows and
+macOS receipts and a review of every excluded operation.
+
+The [borrowed method rules](../reference/borrowed-dispatch.md) now cover
+typed errors on shared loans and direct shared loans from exclusive views.
+The verifier follows indexed receiver writes, catch order and stable
+projections through direct recursion. Hosted Wasm evaluates the operands
+of an address-backed arena request and returns `OutOfMemory` without
+granting access to a physical address.
+
 | Batch | Implemented | Evidence still needed for release |
 | --- | --- | --- |
 | 0 | The baseline passed in [#268](https://github.com/CristianNichifor/crank-lang/pull/268). | None for that baseline. Run the release checks against the final candidate. |
 | 1 | [#269](https://github.com/CristianNichifor/crank-lang/pull/269) added scoped submissions and compute effect checks. [#270](https://github.com/CristianNichifor/crank-lang/pull/270) adds ordered result slots, editor effect reports and unused-team controls. | Close F23 against the release tree, including actual worker participation, refusal paths and costs when unused. |
 | 2 | [User-defined I/O tasks](threads-and-task-io.md#user-defined-io-tasks) preserve control flow across native waits and run on dedicated Node worker lanes. Native grants support suspension during single and exact transfers. Both Node runners support preconnected TCP and ordered guest requests. Held directories and ordered WASI requests are present. | Check overlap, cancellation, exhaustion and cleanup on each supported host. Record exclusions by operation. |
-| 3 | Checked examples, effect origins, IR audits and per-function budgets are implemented. The [contract comparison](full-language-spec.md#spelling-decision) retains ordinary guards and typed errors. | Complete the ownership, loan and bounds checks listed in the [verification table](full-language-spec.md#ir-semantics-and-verification). |
+| 3 | Checked examples, effect origins, IR audits and per-function budgets are implemented. The [contract comparison](full-language-spec.md#spelling-decision) retains ordinary guards and typed errors. | Run the positive and corruption fixtures in the [verification table](full-language-spec.md#ir-semantics-and-verification) and record the limits of each check. |
 | 4 | The [evidence checker](../../scripts/check_release_evidence.py) validates checkout trees, PR jobs and platform steps. | Publish one tree with all required results, versions, exclusions and cost reports. |
 
 Passing one batch's tests does not establish parity for the others.

@@ -224,5 +224,8 @@ def caller(checker, view, tag, token):
             args.append(part)
     bind = Node("bind", token, "$code", [code], dict(mutable=False, type=None))
     call = Node("call", token, children=[Node("name", token, "$code"), env, *args])
-    return _function(checker, token, name, [_param(token, "$view", view), *params], signature.elem,
+    receiver = _param(token, "$view", view)
+    if checker.trait_dispatch[tag].attrs["params"][1].attrs["mutable"]:
+        receiver.attrs["dyn_write"] = True
+    return _function(checker, token, name, [receiver, *params], signature.elem,
                      call, before=(bind,))

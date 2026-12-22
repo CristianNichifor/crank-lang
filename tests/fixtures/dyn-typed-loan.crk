@@ -1,0 +1,56 @@
+error ReadError { Empty = "empty" }
+type Line { data: [3]i32, bias: i32 }
+trait Read {
+    fn tail(self: ref Self, ok: bool) -> ReadError![]i32
+    fn current(self: ref Self, ok: bool) -> ReadError!ref i32
+}
+impl Read for Line {
+    fn tail(self: ref Self, ok: bool) -> ReadError![]i32 {
+        if !ok { fail ReadError.Empty }
+        return self.data[1..3]
+    }
+    fn current(self: ref Self, ok: bool) -> ReadError!ref i32 {
+        if !ok { fail ReadError.Empty }
+        return ref self.bias
+    }
+}
+fn run(ok: bool, second: bool) -> ReadError!i32 {
+    mut line = Line { data: [3]i32 { 4, 8, 15 }, bias: 3 }
+    let item: ref dyn Read = dyn(Read, ref line)
+    let before = try Read.tail(item, ok)
+    let n = try Read.current(item, second)
+    let total = before[1] + n
+    line.bias += 1
+    return total + line.bias
+}
+fn main() { print(run(true, true) catch -1) }
+test "loan from erased receiver" {
+    assert_equal(run(true, true) catch -1, 22)
+    assert_equal(run(false, true) catch -1, -1)
+    assert_equal(run(true, false) catch -1, -1)
+}
+
+fn peek(item: ref dyn Read, ok: bool) -> ReadError!ref i32 {
+    return Read.current(item, ok)
+}
+fn tail(item: ref dyn Read, ok: bool) -> ReadError![]i32 {
+    return Read.tail(item, ok)
+}
+
+test "forwarded typed results keep their receiver" {
+    mut line = Line { data: [3]i32 { 4, 8, 15 }, bias: 3 }
+    let item: ref dyn Read = dyn(Read, ref line)
+    let before = try tail(item, true)
+    let n = try peek(item, true)
+    assert_equal(before[1] + n, 18)
+    line.bias += 1
+    assert_equal(line.bias, 4)
+}
+
+test "catch selects a separate fallback lender" {
+    mut line = Line { data: [3]i32 { 4, 8, 15 }, bias: 3 }
+    let item: ref dyn Read = dyn(Read, ref line)
+    let backup = [2]i32 { 12, 24 }
+    let fallback = Read.tail(item, false) catch view(backup)
+    assert_equal(fallback[1], 24)
+}

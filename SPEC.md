@@ -5199,13 +5199,17 @@ is an independent copy. No field may contain a view or owner. Any of these
 results may be wrapped in one or more typed error results. Each layer retains its declared error
 type.
 
-A method on a shared view may instead return `ref T` or `[]T` for scalar
-`T`. The receiver is the sole lender. Such a method cannot take a slice
-argument or wrap the loan in an error result. The receiver's backing
-storage stays borrowed through the last use of the result, even if the
-view itself has no further uses. A helper taking a shared trait view
-may return the method's loan to its own caller. The loan stays tied to
-the original receiver across each such call.
+A method taking `ref Self` may lend a `ref T` or `[]T` for scalar `T`.
+The receiver must be the sole lender, so the method cannot take a slice
+argument. The receiver's backing storage stays borrowed through the last
+use of the result, even if the view itself has no further uses.
+
+On a shared view, one typed error layer may wrap the loan. A helper taking
+a shared trait view may return the loan to its own caller. The loan stays
+tied to the original receiver across each such call. On an exclusive
+view, the method must return the loan directly. The loan stays local to
+the borrowing function and suspends mutation and exclusive forwarding
+of the view through the loan's last use.
 
 A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method

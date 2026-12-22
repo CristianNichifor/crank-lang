@@ -32,13 +32,15 @@ class ImportedFunction:
     clears: frozenset   # Brands
     host: tuple         # host_uses.py: the uses it answers for, under a table of permissions
     key_policy: bool    # key_policies.py: whether a key policy may call it
+    projections: tuple = ()  # immutable returned slice transfers for descriptor replay
 
 
-def borrow_facts(origins, summary, slabs, ids, clears):
+def borrow_facts(origins, summary, slabs, ids, clears, projections=()):
     """What a caller must know about memory that the function returns, stores, releases or clears, as plain data."""
     atoms = lambda held: describe({(): held})[0]["roots"]
     return {
         # Where a returned view may come from; None for a result without a view.
+        **({"projections": projections} if projections else {}),
         "view_of": None if origins is None else [{STATIC: "static", -1: UNKNOWN}.get(origin, origin) for origin in origins],
         "result": describe(summary.returned), "result_backing": atoms(summary.return_backing),
         "stores": [{"parameter": index, "path": path, "from": describe(held)} for (index, path), held in sorted(summary.stores.items())],
@@ -115,8 +117,11 @@ class ModuleFacts:
         return held
 
     def _borrow(self, name):
-        return borrow_facts(self.ir.functions[name].attrs.get("return_origins"), self.provenance.summaries[name],
-                            self.brands.requirements[name], self.brands.results[name], self.brands.clears[name])
+        from crank_lang.ir.descriptor_results import projection_summary
+        origins = self.ir.functions[name].attrs.get("return_origins")
+        return borrow_facts(origins, self.provenance.summaries[name],
+                            self.brands.requirements[name], self.brands.results[name], self.brands.clears[name],
+                            projection_summary(self.ir, name) if origins else ())
 
     def _function_effects(self, name):
         summary = self.provenance.summaries[name]
