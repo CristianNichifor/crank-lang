@@ -4581,7 +4581,10 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   A group with at least one of these transfers may also include direct
   `fs.read` or `fs.read_at` on explicitly granted regular files. Each
   file read finishes in one synchronous turn and may outlast a socket
-  deadline. Completed operations are never repeated. If file identity
+  deadline. Independent compute tasks that satisfy the worker effect
+  and loan checks may also run in these rounds. Each must finish without
+  waiting for a sibling. A long computation can delay a deadline check.
+  Completed operations are never repeated. If file identity
   checks refuse parallel execution, the caller runs the rounds alone.
   Other independent grant groups require one lane per task including
   the caller.

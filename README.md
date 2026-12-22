@@ -209,6 +209,7 @@ workload does not establish general performance or safety.
 - [Generational pools](docs/reference/pool.md)
 - [Emitted-C reuse and its limits](docs/internals/emitted-c-reuse.md)
 - [Function effect reports](docs/reference/function-effects.md)
+- [Crank HTTP service](applications/crank_http/README.md) with persistent JSON requests over a granted TCP stream
 - [Linux HTTP reactor](applications/reactor/README.md) with Crank workers, a C11 host and a Go PostgreSQL adapter
 - [HTTP client and server](applications/http_pair/README.md) with an explicitly granted loopback connection
 - [JSON service](applications/json_service/README.md) with session-local resources

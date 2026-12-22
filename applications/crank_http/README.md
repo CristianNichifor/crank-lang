@@ -6,17 +6,16 @@ and frames HTTP/1.1, parses JSON with `core:json`, writes replies with
 A pipelined request stays in the receive buffer until the preceding reply
 has been written.
 
-From the checkout root, run the complete POSIX loopback example and the
-portable parser tests with
+Run the loopback exchanges and parser tests from the checkout root.
 
 ```sh
 python3 tests/test_crank_http.py -v
 ./crank test applications/crank_http/main.crk --backend all
 ```
 
-The Python test reserves the listener and client ports, passes the listener
-to `crank-stream` and acts as the HTTP client. The application runs entirely
-in the native Crank guest. To run with your own supervisor, inherit a
+The Python test grants a connected stream to each of the four engines and
+acts as the HTTP client. On POSIX it also tests an inherited listener with
+the native Crank guest. To run with your own supervisor, inherit a
 listening TCP socket as descriptor 3 and replace both numeric endpoints
 with the listener and the permitted client's exact source address and port.
 

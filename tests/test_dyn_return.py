@@ -76,3 +76,38 @@ class DynReturnTests(unittest.TestCase):
             _, checker, diagnostics, _ = compile_path(path)
             self.assertEqual(diagnostics, [])
             lower(checker)
+
+    def test_imported_field_and_return_keep_independent_last_uses(self):
+        library = API.replace("trait Read", "pub trait Read").replace("type Counter", "pub type Counter")
+        library = library.replace("fn lend", "pub fn lend").replace("fn forward", "pub fn forward")
+        library += """pub type Slot { item: ref dyn Read }
+pub fn make(c: ref Counter) -> Slot { return Slot { item: dyn(Read, ref c) } }
+"""
+        body = """import lib.{Read, Counter, Slot, make, lend, forward}
+fn main() {
+    mut c = Counter { value: 17 }
+    let slot = make(ref c)
+    let first: ref dyn Read = lend(c)
+    let second: ref dyn Read = forward(first)
+    print(Read.get(slot.item))
+    print(Read.get(second))
+    c.value += 1
+}
+"""
+        with TemporaryDirectory() as work, verification("native"):
+            path = Path(work) / "main.crk"
+            path.with_name("lib.crk").write_text(library)
+            path.write_text(body)
+            _, checker, diagnostics, _ = compile_path(path)
+            self.assertEqual(diagnostics, [])
+            lower(checker)
+            for view, code in (("slot.item", "E715"), ("second", "E172")):
+                with self.subTest(view=view):
+                    use = f"print(Read.get({view}))"
+                    path.write_text(body.replace(use, "c.value += 1 " + use))
+                    from crank_lang.frontend.frontend import Fault
+                    _, checker, diagnostics, _ = compile_path(path)
+                    self.assertEqual(diagnostics, [])
+                    with self.assertRaises(Fault) as failed:
+                        lower(checker)
+                    self.assertEqual(failed.exception.diagnostic.code, code)
