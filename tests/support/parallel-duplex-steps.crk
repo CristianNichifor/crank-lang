@@ -7,6 +7,14 @@ fn release(reader: net.Reader, writer: net.Writer) {
     net.discard(move whole)
 }
 
+fn read_once(reader: mut net.Reader, bytes: mut []u8) -> net.Error!usize {
+    return net.read_half(mut reader, mut bytes)
+}
+
+fn receive(reader: mut net.Reader, bytes: mut []u8) -> net.Error!usize {
+    return read_once(mut reader, mut bytes)
+}
+
 fn main(host: Host) -> Error!void {
     let executor = task.parallel(host)
     let connection = net.take(move host) catch |why| { fail Error.Network }
@@ -17,7 +25,7 @@ fn main(host: Host) -> Error!void {
     defer release(move reader, move writer)
     mut bytes = [1]u8 { 0 }
     try task_scope tasks = task.scope(executor, task.Policy.join_all) {
-        let read_task = try spawn tasks, net.read_half(mut reader, mut bytes)
+        let read_task = try spawn tasks, receive(mut reader, mut bytes)
         let write_task = try spawn tasks, net.write_half(mut writer, "hello")
         let received = task.join(move read_task) catch 0
         let sent = task.join(move write_task) catch 0

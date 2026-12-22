@@ -45,6 +45,50 @@ def io_operation(spawn, ir):
     return "compute" if spawn.attrs.get("task_parallel") else None
 
 
+def _forwards_argument(arg, param):
+    # Lowered readonly arguments may have an implicit dereference around ref.
+    prefix = "mut" if param.attrs["mutable"] else "ref" if param.attrs.get("readonly") else None
+    if prefix == "ref" and arg.kind == "deref" and arg.attrs.get("borrowed_projection"):
+        arg = arg.children[0]
+    if prefix:
+        if arg.kind != "prefix" or arg.value != prefix: return False
+        arg = arg.children[0]
+    binding = param.attrs.get("binding")
+    return binding is not None and arg.kind == "name" and arg.attrs.get("binding") == binding
+
+
+def native_io_operation(spawn, ir):
+    """Retry only transparent forwarding chains. No prefix or cleanup can run twice."""
+    direct = io_operation(spawn, ir)
+    if direct is not None or spawn.kind != "bind" or len(spawn.children) != 1: return direct
+    call = spawn.children[0]
+    if call.kind != "call" or "indirect" in call.attrs or not call.attrs.get("task_spawn"): return None
+    target, _ = ir.call_parts(call)
+    seen = set()
+    while target not in seen:
+        seen.add(target)
+        fn = ir.functions.get(target)
+        if fn is None: return None
+        if core_module_path(fn.token) == "net":
+            operation = "net." + source_name(fn.value)
+            return operation if operation in _NETWORK_SINGLE | NETWORK_GRANT_SUSPENDING else None
+        if len(fn.children) != 1 or fn.attrs.get("using"): return None
+        result = fn.children[0]
+        if result.kind != "return" or len(result.children) != 1: return None
+        call = result.children[0]
+        if call.kind != "call" or "indirect" in call.attrs: return None
+        target, args = ir.call_parts(call)
+        callee = ir.functions.get(target)
+        if callee is None or callee.attrs["return"] != fn.attrs["return"]: return None
+        params, forwarded = fn.attrs["params"], callee.attrs["params"]
+        if len(params) != len(args) or len(params) != len(forwarded): return None
+        for param, other, arg in zip(params, forwarded, args, strict=True):
+            if any(param.attrs.get(key) != other.attrs.get(key)
+                   for key in ("type", "mutable", "readonly", "comptime")): return None
+            if not _forwards_argument(arg, param): return None
+    return None
+
+
 def io_right(spawn, ir):
     operation = io_operation(spawn, ir)
     if operation not in _RIGHTS: raise ValueError("expected a direct file task")
@@ -324,14 +368,14 @@ def _metadata_spawn(spawn, ir):
 
 
 def io_group(scope, ir, *, windows_files=False, worker_cancellation=False,
-             worker_streams=False, worker_metadata=False):
+             worker_streams=False, worker_metadata=False, native=False):
     """Select a complete group with independent exclusive and shared roots."""
     if not _file_scope(scope) or scope.attrs.get("latched"): return None
     body = scope.attrs.get("body", ())
     if not body: return None
     executor = body[0]
     def operation_of(node):
-        operation = io_operation(node, ir)
+        operation = native_io_operation(node, ir) if native else io_operation(node, ir)
         if operation is None and (worker_cancellation or worker_streams or worker_metadata) and (site := worker_io_site(node, ir)):
             if site[0] in _STREAM_OPERATIONS:
                 if worker_streams: return site[0]
@@ -426,7 +470,7 @@ def native_pipe_steps(operations):
 
 
 def native_io_groups(body, ir, *, windows_files=False):
-    return placed_file_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files))
+    return placed_file_groups(body, lambda scope: io_group(scope, ir, windows_files=windows_files, native=True))
 
 
 

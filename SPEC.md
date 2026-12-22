@@ -4582,6 +4582,12 @@ try task_scope tasks = task.scope(task.sequential(), task.Policy.fail_fast) {
   waiting for readiness. Each returns the byte count of the first successful
   transfer, including a short transfer. The exact variants retain caller
   progress across steps. A parked frame keeps its loans until join.
+- Native scheduling also recognizes helpers that return one of these four
+  suspending grant operations or a single relay read or write. Each helper
+  in the chain must contain just the return call, forward every parameter
+  unchanged in declaration order and preserve parameter and result types
+  and loan modes. The same group and capture checks apply at the spawn.
+  No helper statement can run twice as a side effect of resuming a transfer.
 - On hosted Windows, the file options require exclusive, stable, synchronous
   local disk files opened in binary mode. Windows compares the volume
   serial and full 128-bit file ID of each held file. Missing or uncertain

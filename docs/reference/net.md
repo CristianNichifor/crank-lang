@@ -290,8 +290,13 @@ with their original signals and deadlines. The task scope supplies bounded
 frames, and each transfer borrows caller-owned buffers and counters until
 join. The dispatcher allocates no heap storage.
 
-Use adjacent direct spawns with disjoint connection and mutable buffer
-loans. A group can also contain independent nonblocking grant transfers
+Use adjacent spawns with disjoint connection and mutable buffer loans.
+A native spawn can call the operation directly or through a chain of
+helpers whose only statement returns the call with all parameters unchanged
+and in order. Each signature must preserve the types and loan modes.
+This keeps the original cancellation signal, deadline and progress counter
+across retries. See the [transfer helpers](../../tests/fixtures/stream-native-grants-suspend.crk).
+A group can also contain independent nonblocking grant transfers
 and eligible compute spawns. Outside such a group each call uses the
 calling execution slot for its bounded waits. This suspension applies
 only to the four grant operations described here.

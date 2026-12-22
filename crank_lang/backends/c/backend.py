@@ -3261,8 +3261,8 @@ class CBackend(NativeBoundsFacts):
                 single = single_read(body, self)
         pipe_steps = ()
         if file_group is not None and self.parallel_io:
-            from crank_lang.semantics.task_io import io_operation, native_pipe_steps
-            pipe_steps = native_pipe_steps(io_operation(spawn, self.ir) for spawn in file_group[1:])
+            from crank_lang.semantics.task_io import native_io_operation, native_pipe_steps
+            pipe_steps = native_pipe_steps(native_io_operation(spawn, self.ir) for spawn in file_group[1:])
         group_context = (file_group, [], deadline, pipe_steps) if file_group is not None else None
         for i, n in enumerate(body):
             key = self.scalar_element_store(n)
@@ -3352,8 +3352,8 @@ class CBackend(NativeBoundsFacts):
         invoke = f"f->result = {forwarded};"
         suspending = False
         if file_executor is not None and self.parallel_io:
-            from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, io_operation
-            suspending = io_operation(n, self.ir) in (pipe_steps or NETWORK_GRANT_SUSPENDING)
+            from crank_lang.semantics.task_io import NETWORK_GRANT_SUSPENDING, native_io_operation
+            suspending = native_io_operation(n, self.ir) in (pipe_steps or NETWORK_GRANT_SUSPENDING)
         if suspending:
             fields += " uni_grant_pause pause;"
             invoke = ("uni_grant_pause *previous = uni_grant_active; "
@@ -3464,8 +3464,8 @@ class CBackend(NativeBoundsFacts):
         network_mask = 0
         file_sites = list(zip(frames, spawns, strict=True))
         if self.parallel_io:
-            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, io_operation
-            operations = [io_operation(spawn, self.ir) for spawn in spawns]
+            from crank_lang.semantics.task_io import NETWORK_GRANT_STEPS, NETWORK_GRANT_SUSPENDING, native_io_operation
+            operations = [native_io_operation(spawn, self.ir) for spawn in spawns]
             resumable = pipe_steps or NETWORK_GRANT_SUSPENDING
             if any(operation in resumable for operation in operations):
                 grant_pauses = [f"&{frame}.pause" if operation in resumable else "0"
