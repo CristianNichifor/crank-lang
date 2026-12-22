@@ -7,9 +7,10 @@ those captures, and every `f(x)` in the clone becomes a direct call. The
 environment is therefore the call's own arguments: no allocation, no
 indirect call, and every backend sees only plain functions.
 """
+from copy import copy
 import re
 
-from crank_lang.frontend.frontend import (FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
+from crank_lang.frontend.frontend import (Binding, FUNCTION_VALUE_SCALARS, VOID, Node, Ty, _numeric_literal, _string_literal, clone_ast, is_function_type,
                       type_operand)
 from crank_lang.frontend.instance_chains import asking
 
@@ -295,9 +296,39 @@ def _display_name(checker, name):
     return getattr(checker, "display_names", {}).get(name, name)
 
 
-def _infer_types(checker, template, n):
-    """Write out the comptime types a call omits, found from its plain arguments
-    as for any generic function, then from the parameters of its literals."""
+def _probe(checker):
+    """Reuse type declarations while keeping speculative checks out of the
+    caller's inferred call report, editor index and specialization list."""
+    probe = copy(checker)
+    probe.index_sink = None
+    probe.diagnostics, probe.inferred_calls, probe.return_candidates = [], [], []
+    probe.instances, probe.allocating, probe.failed_catches = set(), set(), set()
+    probe.generic_calls, probe.generic_numbers = {}, {}
+    return probe
+
+
+def _return_types(checker, literal, params):
+    """Check a scratch body with just the captures and known parameters in
+    scope. The real lifted function still checks all paths and ownership."""
+    probe = _probe(checker)
+    probe.scopes = [{}]
+    probe.caps, probe.loop, probe.loop_labels, probe.unsafe_depth = [], 0, [], 0
+    probe.active_iteration, probe.frozen_iteration = {}, frozenset()
+    probe.previous_statement = None
+    probe.handler_names, probe._disjoint_iteration_names = set(), set()
+    for capture in literal.attrs["captures"]:
+        ty = checker.lookup(capture.value, capture).ty
+        probe.scopes[0][capture.value] = Binding(ty, capture.attrs["mode"] == "mut")
+    for p, ty in zip(literal.attrs["params"], params):
+        probe.scopes[0][p.value] = Binding(ty, False)
+    probe.ret = VOID
+    probe.block(clone_ast(literal).children)
+    return probe.return_candidates
+
+
+def _infer_types(checker, template, n, expected):
+    """Bind concrete runtime arguments, expected result and callback
+    signatures before probing callback bodies with known inputs."""
     callee, args, params = n.children[0], n.children[1:], template.attrs["params"]
     pairs = checker.inference_pairs(template, params, args)
     if pairs is None:
@@ -311,11 +342,40 @@ def _infer_types(checker, template, n):
         if is_ref_fn_param(p) or _numeric_literal(arg) or _string_literal(arg) or "open_data" in arg.attrs: continue
         # The call is checked again with its types, so this look leaves no mark on it.
         actual = clone_ast(arg.children[0] if arg.kind == "prefix" and arg.value == "mut" else arg)
-        bind(p.attrs["type"], checker.read_through(actual, checker.expr(actual, projection_base=True), owning=True), p, arg)
+        probe = _probe(checker)
+        bind(p.attrs["type"], probe.read_through(actual, probe.expr(actual, projection_base=True), owning=True), p, arg)
+    checker.infer_result(template, expected, mapping, unbound, sources, n)
+    pending = []
     for p, arg in pairs:
-        if unbound and is_ref_fn_param(p) and arg.kind == "closure" and len(arg.attrs["params"]) == len(p.attrs["type"].args):
-            for declared, given in zip(p.attrs["type"].args, arg.attrs["params"]):
-                if given.attrs["type"] is not None: bind(declared, given.attrs["type"], p, arg)
+        if not unbound or not is_ref_fn_param(p): continue
+        signature = p.attrs["type"]
+        if arg.kind == "name" and arg.value in checker.functions and not _in_scope(checker, arg.value):
+            got = checker.function_value(Node("name", arg.token, arg.value))
+            for declared, given in zip(signature.args, got.args): bind(declared, given, p, arg)
+            bind(signature.elem, got.elem, p, arg)
+        if arg.kind != "closure" or len(arg.attrs["params"]) != len(signature.args): continue
+        for declared, given in zip(signature.args, arg.attrs["params"]):
+            if given.attrs["type"] is not None: bind(declared, given.attrs["type"], p, arg)
+        if arg.attrs["return"] is not None:
+            bind(signature.elem, arg.attrs["return"], p, arg)
+        else:
+            pending.append((p, arg))
+    # A callback's result may supply the next callback's parameter type.
+    # Each body gets at most one probe and no cyclic constraint is guessed.
+    while unbound and pending:
+        before = len(unbound)
+        deferred = []
+        for p, arg in pending:
+            signature = p.attrs["type"]
+            if not checker.mentions_unbound(signature.elem, unbound): continue
+            if any(checker.mentions_unbound(t, unbound) for t in signature.args):
+                deferred.append((p, arg))
+                continue
+            inputs = [checker.substitute(t, mapping) for t in signature.args]
+            for result in _return_types(checker, arg, inputs):
+                bind(signature.elem, result, p, arg)
+        if len(unbound) == before: break
+        pending = deferred
     for p, arg in pairs:
         if unbound and is_ref_fn_param(p) and arg.kind == "closure" and untyped(arg):
             missing = set().union(*(checker.unbound_in(ty, unbound) for ty in p.attrs["type"].args))
@@ -381,14 +441,18 @@ def _instantiate(checker, spec, mapping):
                 node.children[index] = replacement
 
 
-def specialise_call(checker, n):
+def specialise_call(checker, n, expected=None):
     """Rewrite `callee(..., fn [caps](..) {..}, ...)` into a direct call of a clone."""
     callee = n.children[0]
     template = checker.closure_templates[callee.value]
     params, args = template.attrs["params"], n.children[1:]
     if len(args) != len(params):
-        _infer_types(checker, template, n)
+        _infer_types(checker, template, n, expected)
         args = n.children[1:]
+    if getattr(checker, "return_candidates", None) is not None:
+        # A nested call contributes its signature without emitting a clone.
+        mapping = _type_arguments(checker, template, args)
+        return checker.substitute(template.attrs["return"], mapping)
     if checker.current.kind == "fn" and checker.current.value in checker.closure_templates:
         return _check_in_template(checker, template, n)
     mapping = _type_arguments(checker, template, args)

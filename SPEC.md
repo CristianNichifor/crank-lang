@@ -381,22 +381,26 @@ never ends:
   its argument stays in the range, so it is E181 or E182 at the definition.
 
 A call passes every comptime argument or none. With none, the checker infers the
-whole comptime block from the types of that call's runtime arguments and rewrites
-the call to the explicit form before specialization, so keys, budgets and every
+whole comptime block locally and rewrites the call to the explicit form
+before specialization, so keys, budgets and every
 backend see the program as if the arguments had been written. Matching is exact
 and structural, left to right: a `Type` parameter binds where the declared type
 names it (`T`, `[]T`, `Box(T)`), a `usize` parameter only where it is a bare
 array length (`[N]T`, not `[N + 1]T`). Nothing is widened, viewed or borrowed to
-make a match, and nothing flows from the expected result type. A numeric literal
-binds nothing and is typed after the other arguments. E360 reports a parameter the
-arguments do not determine, or an inferred type with no spelling as a comptime
-argument; E361 reports two arguments that determine different values. Passing only
+make a match. Runtime argument types bind first. A known expected result
+(for example a local annotation, return type or concrete parameter type)
+can fill remaining slots by the same structural match. Thus
+`let x: u8 = keep(7)` can select `keep(u8, 7)` for `keep(comptime T: Type, x: T) -> T`.
+A numeric literal binds nothing and is typed after these facts. E360 reports
+an undetermined parameter or an inferred type with no spelling as a comptime
+argument. E361 reports conflicting bindings. Passing only
 part of the block stays E108. An inferred `Type` argument gets the same bound
 checks as a written one (E223), and once bound it fixes its associated types, so
 a later `fallback: T.Item` argument is checked against them. A function with a
 `for mut` over a comptime type takes its comptime arguments explicitly (E360).
 `crank check --explain-generics` prints each rewritten call. Data constructors
-and type positions are never inferred.
+can take their arguments from an expected type. Type positions still require
+explicit arguments.
 
 `let` prevents mutation through that binding, including its fields/elements. A
 mutable parameter requires `mut` at the call site. Overlapping argument roots are
@@ -3639,9 +3643,13 @@ type: a borrowed callable that the callee may call or pass on to another
   records, slices and `E!T`, since every call is direct.
 - `try` in the body returns from the closure.
 - A call may omit the comptime types of such a function as of any other: they
-  come from its plain arguments, then from the literal's parameter types, in
-  any argument order. A literal without types gives none, so a type that no
-  other argument gives is E360, which names the parameter.
+  come from its plain arguments, expected result and callback signatures.
+  Once a literal's inputs are known, typed returns in its body can determine
+  missing result arguments. Bare numbers and open constructors need context.
+  For example, `option.map(at, fn (i) { return i + 1 })` maps an
+  `option.Option(usize)` to another even without a result annotation.
+  The lifted body must still check against the resulting signature on every
+  path. A cycle with no known input stays E360.
 - A `ref fn` parameter passed on to another `ref fn` parameter becomes, in
   each specialisation, a literal with the same captures that calls the
   original target, so the next callee is specialised in turn.

@@ -1,0 +1,38 @@
+import "core:bytes"
+import "core:option"
+
+fn keep(comptime T: Type, x: T) -> T { return x }
+fn apply(comptime T: Type, count: usize, f: ref fn(usize) -> T) -> T { return f(count) }
+fn small(n: usize) -> u8 { return n as u8 }
+fn separator() -> option.Option(usize) {
+    return option.map(bytes.index_of("x:y", ':'), fn (i) { return i + 1 })
+}
+fn check_results() {
+    let at = bytes.index_of("key=value", '=')
+    let annotated: option.Option(usize) = option.map(at, fn (i) { return i + 1 })
+    let start = option.map(at, fn (i) { return i + 1 })
+    let offset: usize = keep(1)
+    let shifted = option.map(at, fn [copy offset](i) {
+            let next = i + offset
+            if next == 0 { return 0 }
+            return next
+    })
+    let empty: option.Option(usize) = keep(option.Option.None)
+    assert_equal(start, option.map(usize, usize, at, fn (i) { return i + 1 }))
+    assert_equal(annotated, start)
+    assert_equal(shifted, start)
+    assert_equal(option.unwrap_or(start, 0), 4)
+    assert_equal(option.unwrap_or(separator(), 0), 2)
+    assert_equal(option.is_some(empty), false)
+    assert_equal(apply(3, fn [](n: usize) -> u64 { return n as u64 }), 3)
+    assert_equal(apply(5, small), 5)
+    let literal: u64 = apply(3, fn (n) { return 4 })
+    assert_equal(literal, 4)
+}
+fn main() {
+    check_results()
+    print("ok")
+}
+test "expected results and closure returns infer type arguments" {
+    check_results()
+}

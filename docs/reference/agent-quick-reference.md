@@ -70,7 +70,8 @@ test "typed errors" {
 
 Generic data takes `comptime` type parameters in parentheses, and is applied
 the same way: `Pool(T)`, `Buffer(u8)`, `Pair(i32)`. A call passes every
-`comptime` argument or none; with none they are inferred from the other arguments.
+`comptime` argument or none. With none, argument types, a known result type
+and typed returns of closures with known inputs can supply them.
 
 ```crk test
 type Pair(comptime T: Type) { left: T, right: T }

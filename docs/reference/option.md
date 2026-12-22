@@ -10,7 +10,7 @@ import "core:option"
 
 test "find the first byte after the separator" {
     let at = bytes.index_of("key=value", '=')
-    let start = option.map(usize, usize, at, fn (i) { return i + 1 })
+    let start = option.map(at, fn (i) { return i + 1 })
     assert_equal(option.unwrap_or_else(start, fn () { return 0 }), 4)
 }
 ```

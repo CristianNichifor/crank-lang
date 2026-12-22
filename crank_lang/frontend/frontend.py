@@ -3429,8 +3429,10 @@ class Checker(ViewTypes):
         node.kind, node.value = "call", None
         return self.expr(node)
     def expect_data(self, want, node):
-        """Before node is checked: an open constructor of generic data takes its type arguments from want."""
-        if not self.data.has_open or want is None: return
+        """Supply a known type to a call or open constructor before checking it."""
+        if want is None: return
+        if node.kind == "call": node.attrs["expected_result"] = want
+        if not self.data.has_open: return
         if want.name == "error": want = want.elem
         if "open_data" in node.attrs and not self.data.close_constructor(node, want):
             owner = node if node.kind == "record" else node.children[0].children[0]
@@ -4300,6 +4302,10 @@ class Checker(ViewTypes):
             if n.value != "=" and ty.name not in NUMBERS and ty.name not in self.generics: self.fail("E103", "Compound assignment requires numeric operands", n)
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
+            if getattr(self, "return_candidates", None) is not None:
+                if n.children and not _numeric_literal(n.children[0]) and "open_data" not in n.children[0].attrs:
+                    self.return_candidates.append(self.expr(n.children[0]))
+                return
             if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
             if n.children and self.current is not None and self.current.attrs.get("dyn_return"):
                 from crank_lang.frontend.dyn_views import returned
@@ -5359,6 +5365,7 @@ class Checker(ViewTypes):
             if key != Ty("str"): self.expect_type(Ty("slice", Ty("u8")), key, args[1])
         return Ty("error", Ty("buffer", Ty("u8")))
     def call(self, n):
+        expected = n.attrs.pop("expected_result", None)
         if self.distinct:
             from crank_lang.frontend.distinct_types import operation, check_operation
             found = operation(self, n)
@@ -5421,7 +5428,7 @@ class Checker(ViewTypes):
             if template.attrs.get("dyn_params") and any(p.attrs.get("dyn_mut") for p in template.attrs["params"]):
                 from crank_lang.frontend.dyn_views import arguments
                 arguments(self, template, n.children[1:])
-            checked = closures.specialise_call(self, n)
+            checked = closures.specialise_call(self, n, expected)
             if checked is not None: return checked
             callee = n.children[0]
         if callee.kind == "name" and any(callee.value in scope for scope in self.scopes):
@@ -5927,6 +5934,9 @@ class Checker(ViewTypes):
             if p.attrs["mutable"] != explicit:
                 self.fail("E111", f"Parameter {p.value} {'requires' if p.attrs['mutable'] else 'does not accept'} an explicit mut argument", arg,
                           "Every atomic operation takes the cell by ref; drop the mut." if fn.attrs.get("base_atomic") and explicit else "")
+            if unbound and expected is not None and _untyped_argument(p, actual):
+                self.infer_result(fn, expected, mapping, unbound, sources, n)
+                expected = None
             generic = unbound is not None and self.mentions_unbound(p.attrs["type"], comptime_names)
             pending = generic and self.mentions_unbound(p.attrs["type"], unbound)
             want = p.attrs["type"] if pending else self.substitute(p.attrs["type"], mapping)
@@ -5936,7 +5946,7 @@ class Checker(ViewTypes):
                 self.fail("E360", f"Comptime parameter {min(self.unbound_in(want, unbound))} of {self.function_display(name)} is not determined by the call's arguments", arg,
                           "A literal has no type of its own here; write the comptime arguments." if "open_data" not in actual.attrs
                           else "A constructor without type arguments has no type of its own here; write the comptime arguments.")
-            self.expect_data(want, actual)
+            if not pending: self.expect_data(want, actual)
             if readonly:
                 got = self.read_through(actual, self.expr(actual, projection_base=True), owning=True)
                 if not pending and self.owns_value(want): self.borrow_place(actual)
@@ -5999,6 +6009,7 @@ class Checker(ViewTypes):
                               else "Bind the value with let before the call.")
             if bounds: arg.attrs["subslice_span"] = True
             accesses.extend((r, path if r == root else (), explicit, bounds if bounds and r == bounds[0] else None) for r in roots)
+        if unbound: self.infer_result(fn, expected, mapping, unbound, sources, n)
         if unbound is not None: self.rewrite_inferred_call(n, name, params, args, mapping, unbound)
         constraints = fn.attrs.get("constraints", [])
         integer_names = {p.value for p in params if p.attrs["comptime"] and p.attrs["type"] == _USIZE} if constraints else ()
@@ -6102,6 +6113,15 @@ class Checker(ViewTypes):
         return found
     def mentions_unbound(self, ty, unbound):
         return bool(self.unbound_in(ty, unbound))
+    def infer_result(self, fn, expected, mapping, unbound, sources, n):
+        """Only complete missing arguments. Already bound arguments are checked
+        against the result by the ordinary expression checker (including views)."""
+        if expected is None or not unbound: return
+        result = fn.attrs["return"]
+        if expected.name == "error" and result.name != "error": expected = expected.elem
+        if self.mentions_unbound(result, unbound):
+            self.infer_comptime(result, expected, mapping, unbound, sources,
+                               ("expected result", expected), fn.value, n, fn)
     def infer_comptime(self, declared, got, mapping, unbound, sources, source, name, arg, fn):
         """G1.2-G1.5: bind comptime parameters by exact structural match; no conversion, no solving."""
         def bind(parameter, value):
@@ -6111,7 +6131,9 @@ class Checker(ViewTypes):
             elif parameter in sources and mapping[parameter] != value:
                 (first, first_type), first_value = sources[parameter]
                 show = lambda v: self.type_display(v) if isinstance(v, Ty) else str(v)
-                self.fail("E361", f"Arguments {first} and {source[0]} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
+                evidence = (f"Returns of callback {first}" if first == source[0] and arg.kind == "closure"
+                            else f"Arguments {first} and {source[0]}")
+                self.fail("E361", f"{evidence} of {self.function_display(name)} determine different values for comptime parameter {parameter}", arg,
                           f"{first}: {show(first_type)} gives {parameter} = {show(first_value)}; "
                           f"{source[0]}: {show(source[1])} gives {parameter} = {show(value)}.")
         if declared.elem is None and not declared.args and declared.size is None:
@@ -6174,7 +6196,7 @@ class Checker(ViewTypes):
         """G1.7: rewrite a call that omitted its comptime block to the explicit form."""
         if unbound:
             self.fail("E360", f"Comptime parameter {min(unbound)} of {self.function_display(name)} is not determined by the call's arguments", n,
-                      "Only the types of the runtime arguments are consulted; write the comptime arguments.")
+                      "Annotate the result or a closure signature, or write the comptime arguments.")
         explicit = []
         for p in params:
             if not p.attrs["comptime"]: continue
