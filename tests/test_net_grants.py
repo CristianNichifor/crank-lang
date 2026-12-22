@@ -6,7 +6,7 @@ import socket
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_connected_stream import HOST, pair, receive, run
 
@@ -170,6 +170,50 @@ class NativeNetworkGrantTests(unittest.TestCase):
                 finally:
                     if host.poll() is None:
                         host.kill()
+
+    @unittest.skipUnless(os.name == 'nt', 'requires shared Winsock event registration')
+    def test_restore_blocking_with_live_shared_winsock_registration(self):
+        import ctypes
+        ws = ctypes.WinDLL('ws2_32')
+        ws.WSACreateEvent.restype = ctypes.c_void_p
+        ws.WSACloseEvent.argtypes = [ctypes.c_void_p]
+        ws.WSAEventSelect.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_long]
+        with pair() as (stream, _, _), stream.dup() as guest:
+            event = ws.WSACreateEvent()
+            self.assertTrue(event)
+            try:
+                self.assertEqual(ws.WSAEventSelect(guest.fileno(), event, 1), 0)
+                run.restore_windows_grants([stream], True)
+                self.assertTrue(stream.getblocking())
+            finally:
+                ws.WSACloseEvent(event)
+
+    def test_native_cleanup_disarms_all_shared_events_before_restoring_modes(self):
+        # A terminated guest leaves the event registration on the socket.
+        first, second = Mock(), Mock()
+        first.fileno.return_value = 0x100000001
+        second.fileno.return_value = 2
+        winsock = Mock()
+        events = set((first.fileno(), second.fileno()))
+
+        def clear(fd, event, mask):
+            self.assertEqual((event, mask), (None, 0))
+            events.remove(fd)
+            return 0
+
+        winsock.WSAEventSelect.side_effect = clear
+
+        def fail(mode):
+            self.assertNotIn(second.fileno(), events)
+            raise OSError('mode change failed')
+
+        second.setblocking.side_effect = fail
+        with patch('ctypes.WinDLL', return_value=winsock, create=True):
+            with self.assertRaisesRegex(OSError, 'mode change failed'):
+                run.restore_windows_grants([first, second], True)
+        self.assertFalse(events)
+        first.setblocking.assert_called_once_with(True)
+        second.setblocking.assert_called_once_with(True)
 
     def test_darwin_grants_distinguish_local_endpoints_and_reject_aliases(self):
         with socket.socket() as listener, ExitStack() as stack:
