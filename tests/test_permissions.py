@@ -214,7 +214,7 @@ class PermissionsTests(unittest.TestCase):
 
     def symlink(self, path, target):
         try:
-            path.symlink_to(target, target_is_directory=(path.parent / target).is_dir())
+            path.symlink_to(Path(target), target_is_directory=(path.parent / target).is_dir())
         except OSError as error:
             if getattr(error, 'winerror', None) == 1314:
                 self.skipTest("Windows requires the symbolic link privilege")
@@ -350,6 +350,7 @@ class PermissionsTests(unittest.TestCase):
         table = '[permissions]\nproject = []\n'
         self.symlink(self.root / 'app/crank.toml', '../real.toml')
         (self.root / 'real.toml').write_text(table)
+        self.assertTrue((self.root / "app/crank.toml").samefile(self.root / "real.toml"))
         self.assertEqual(self.fault().code, 'E410')
 
     def test_bad_tables(self):
