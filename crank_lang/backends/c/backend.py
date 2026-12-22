@@ -4831,8 +4831,13 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
     snapshots = {}
     if foreign or foreign_inputs:
+        byte_digests = getattr(checker, "source_byte_digests", {})
         for path, text in (source_inputs or {}).items():
-            snapshots[str(Path(path).resolve())] = sha256(text.encode()).hexdigest()
+            digest = byte_digests.get(str(path))
+            if digest and getattr(checker, "source_inputs", {}).get(str(path)) != text:
+                raise ValueError(f"Source changed during build: {path}")
+            snapshots[str(Path(path).resolve())] = (digest.removeprefix("sha256:") if digest
+                                                   else sha256(text.encode()).hexdigest())
         if not source_inputs:
             snapshots.update((str(Path(path).resolve()), digest_file(path))
                              for path in token_paths if Path(path).is_file())

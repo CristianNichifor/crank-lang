@@ -511,7 +511,7 @@ class ModuleLoader:
         self._entry = None
         self._named_collections = None
         self.lock_sha256 = None
-        self.byte_digests = {}  # file -> digest of the bytes read, once a named root is in use
+        self.byte_digests = {}  # original bytes for named roots and translated newlines
         self.permissions = None
         self.library_name = None  # --library-name; the stem of the entry file without it
         self.imports = []  # (importer, module spelling, file, token) of every import of a source file
@@ -530,12 +530,13 @@ class ModuleLoader:
     def read_source(self, path):
         """Source text for a resolved module path; editors overlay unsaved buffers."""
         encoding = "utf-8" if self.item_docs is not None else None
-        if self._named_collections is None: return path.read_text(encoding=encoding)
-        # A build that names roots keeps the digest of the bytes it parses, for crank.lock (E802).
         import io
-        from crank_lang.frontend.lockfile import bytes_digest
         raw = path.read_bytes()
-        self.byte_digests[str(path)] = bytes_digest(raw)
+        # Hash the same bytes we parse. Universal newline translation loses the
+        # exact CR/CRLF layout needed by foreign publication and crank.lock.
+        if self._named_collections is not None or b"\r" in raw:
+            from crank_lang.frontend.lockfile import bytes_digest
+            self.byte_digests[str(path)] = bytes_digest(raw)
         with io.TextIOWrapper(io.BytesIO(raw), encoding=encoding) as stream: return stream.read()
     def named_collections(self):
         """Named roots of this build, read on the first import that needs them."""
@@ -1343,6 +1344,7 @@ class ModuleLoader:
         checker.index_sink = index_sink
         if imported is not None: checker.imported = imported
         checker.source_inputs = dict(self.sources)
+        checker.source_byte_digests = dict(self.byte_digests)
         checker.lock_sha256 = self.lock_sha256
         checker.module_scopes = self.scopes
         # What the backends compare with the target they emit for (target_files.require_target).

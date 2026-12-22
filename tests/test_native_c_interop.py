@@ -556,6 +556,23 @@ extern "C" fn combine(a:i32,b:i32,c:i32)->i32;
         self.assertEqual(self.snapshot(), before)
         self.execute(12)
 
+    def test_foreign_publication_checks_exact_bytes_for_crlf_sources(self):
+        source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
+        obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
+        path = self.root / 'main.crk'
+        path.write_bytes(source.replace('\n', '\r\n').encode())
+        _, checker, diagnostics, sources = compile_path(path)
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(sources[str(path.resolve())], source)
+        ir = lower(checker)
+        build(ir, self.output, target='native', foreign_objects=[obj], source_inputs=sources)
+        self.execute(12)
+        before = self.snapshot()
+        path.write_bytes(source.encode())
+        with self.assertRaisesRegex(ValueError, 'Source changed'):
+            build(ir, self.output, target='native', foreign_objects=[obj])
+        self.assertEqual(self.snapshot(), before)
+
     def test_source_mutation_after_check_or_during_link_aborts_publication(self):
         source = DECL + 'fn main()->i32 {unsafe {return foreign_value(1)}}'
         obj = self.object('int32_t foreign_value(int32_t x) {return x+11;}')
