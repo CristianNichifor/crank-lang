@@ -36,6 +36,10 @@ user programs or compiler cost.
 | split | Calling a writer with two writable subslices. Equal and affine endpoints pass. The nonlinear pair is disjoint wherever its checked endpoints succeed but rejected with E112. | [Span comparison](../../../crank_lang/frontend/frontend.py), `bound_at_most` and `disjoint_spans` |
 | dispatch | Passing 42 through a borrowed trait method. Scalar and flat record arguments work. Nested record and borrowed slice arguments receive E228. | [View admission](../../../crank_lang/frontend/dyn_views.py), `_declare_view`, and [lowering](../../../crank_lang/frontend/dyn_lowering.py) |
 
+The current compiler also accepts nested record and borrowed slice arguments.
+The `dispatch/borrowed` method retains its slice read check because the
+callee has no proof that every input contains at least one element.
+
 `offset/too_weak` deliberately fails to prove the final byte available.
 On a one-byte slice and index zero it would trap, so its retained check
 matters even though the two safe sample inputs agree with the other forms.
