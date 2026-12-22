@@ -112,10 +112,7 @@ PLATFORM_GAPS = {
         # remaining native build gaps
         "tests/test_borrowing_benchmark.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_unsafe_scope.py": WINDOWS_NATIVE + "; also not yet traced",
-        # not yet traced: 6 entries, 22 failing tests
-        "tests/test_fs_metadata.py": WINDOWS_OTHER,
         "tests/test_parse.py": WINDOWS_OTHER,
-        "tests/test_run_folders.py": WINDOWS_OTHER + "; also the native build",
         # backslash paths
         "tests/test_hash_seed_determinism.py": WINDOWS_SEP,
         "tests/test_kv.py": WINDOWS_SEP,

@@ -18,8 +18,86 @@ class FileMetadataTests(unittest.TestCase):
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FIXTURE],
                                      cwd=folder, capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                self.assertEqual(run.stdout, EXPECTED)
+                if sys.platform == 'win32' and backend != 'native':
+                    # The ambient directory must be refused without a descriptor-relative host.
+                    self.assertEqual(run.stdout, b'the host gives the program no file access\n')
+                else:
+                    self.assertEqual(run.stdout, EXPECTED)
                 self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_metadata_with_explicit_file_handles(self):
+        # The Windows interpreter and plain Node runner cannot walk an
+        # ambient directory. Supply just the three name operations from a
+        # private host. Size, resize, reads, writes and close still go
+        # through production backend code on real file descriptors.
+        interpreter = """
+import os, sys
+sys.path.insert(0, sys.argv.pop(1))
+import crank
+from crank_lang.interpreter import os_dirs
+
+def grant(root, name, mode):
+    assert (root, name, mode) == (-1, b'meta.txt', 0)
+    return 'meta.txt'
+
+binary = getattr(os, 'O_BINARY', 0)
+os_dirs.create = lambda *args: os.open(grant(*args), os.O_CREAT | os.O_EXCL | os.O_WRONLY | binary)
+os_dirs.open_beneath = lambda *args: os.open(grant(*args), os.O_RDONLY | binary)
+def remove(root, name, op):
+    assert op == 1
+    os.unlink(grant(root, name, 0))
+    return 0
+os_dirs.change = remove
+crank.run()
+"""
+        node = r"""
+import assert from 'node:assert/strict';
+import {openSync, unlinkSync, readFileSync} from 'node:fs';
+const {instantiate} = await import(process.argv[1]);
+const {nodeFiles} = await import(process.argv[2]);
+function grant(root, name) {
+    assert.equal(root, -1);
+    assert.deepEqual(Buffer.from(name), Buffer.from('meta.txt'));
+    return 'meta.txt';
+}
+const files = {
+    ...nodeFiles,
+    create(root, name, how) {
+        assert.equal(how, 0);
+        return openSync(grant(root, name), 'wx');
+    },
+    openBeneath(root, name, directory) {
+        assert.ok(!directory);
+        return openSync(grant(root, name), 'r');
+    },
+    change(root, name, op) {
+        assert.equal(op, 1);
+        unlinkSync(grant(root, name));
+        return 0;
+    },
+};
+const instance = await instantiate(readFileSync(process.argv[3]), text => process.stdout.write(text), {files});
+process.exitCode = Number(instance.exports.uni_run());
+"""
+        js = ROOT / 'runtime/js'
+        for backend in ('interpreter', 'clang', 'direct'):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder) / 'root'
+                root.mkdir()
+                if backend == 'interpreter':
+                    command = [sys.executable, '-c', interpreter, ROOT, 'run', '--backend', backend, FIXTURE]
+                else:
+                    out = Path(folder) / 'out'
+                    built = subprocess.run([sys.executable, ROOT / 'crank', 'build', FIXTURE, '-o', out,
+                                            '--target', 'wasm', '--wasm-backend', backend],
+                                           capture_output=True, text=True, timeout=180)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    command = ['node', '--input-type=module', '-e', node, (js / 'wasm-runtime.mjs').as_uri(),
+                               (js / 'wasm-node-files.mjs').as_uri(), out / 'module.wasm']
+                run = subprocess.run(command, cwd=root, capture_output=True, timeout=120)
+                self.assertEqual(run.returncode, 1, run.stderr.decode())
+                self.assertEqual(run.stdout, EXPECTED, run.stderr.decode())
+                self.assertEqual(list(root.iterdir()), [])
 
     def test_size_and_resize_agree_under_wasi(self):
         for backend in ('clang', 'direct'):
