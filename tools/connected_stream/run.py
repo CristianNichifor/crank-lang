@@ -262,11 +262,25 @@ def _expire_batch(child, deadline, cancelled):
 class EndpointBatch:
     """One bounded guest session, one live TCP stream, a fixed grant order."""
 
-    def __init__(self, peers, local):
+    def __init__(self, peers, local, dial_retries=0):
+        if not 0 <= dial_retries <= 7 or (dial_retries and local is not None):
+            raise ValueError("expected zero to seven retries for a dial batch only")
+        self.dial_retries = dial_retries
         self.grants = tuple(EndpointGrant(peer, local) for peer in peers)
         if not 2 <= len(self.grants) <= 8:
             raise ValueError('expected two to eight batch grants')
         self.used = False
+
+    def _dial(self, grant, active, remaining):
+        # Retry only a refused setup. Never catch errors from a transfer.
+        for attempt in range(self.dial_retries + 1):
+            try:
+                return active.enter_context(outbound_stream(
+                    grant.peer, _NetworkPolicy(outbound=[grant.peer]), remaining()))
+            except ConnectionRefusedError:
+                if attempt == self.dial_retries:
+                    raise
+                time.sleep(min(0.01 * (2 ** attempt), remaining()))
 
     def serve(self, child, timeout):
         if self.used:
@@ -364,8 +378,7 @@ class EndpointBatch:
                         if index == len(self.grants):
                             server.close()
                     else:
-                        stream = active.enter_context(outbound_stream(
-                            grant.peer, _NetworkPolicy(outbound=[grant.peer]), remaining()))
+                        stream = self._dial(grant, active, remaining)
                     reply(b'\0')
                     continue
                 if opcode == b'\5':
@@ -1367,6 +1380,8 @@ def main():
                         help='grant another independently connected socket (Linux or macOS native or Wasm workers, up to 7)')
     parser.add_argument('--grant-shared', action='append', metavar='PEER',
                         help='grant another socket in a framed Windows socket.share handoff (up to 7)')
+    parser.add_argument('--dial-retries', type=int, default=0, choices=range(8),
+                        help='extra attempts per refused guest dial in an ordered batch')
     parser.add_argument('--also-peer', action='append', metavar='PEER',
                         help='authorize another exact peer in this guest batch (up to 7 times)')
     parser.add_argument('--scratch-files', action='store_true',
@@ -1489,6 +1504,8 @@ def main():
         parser.error('use an fd between 3 and 2147483647')
     if args.request_bytes is not None and not 0 <= args.request_bytes < 1 << 64:
         parser.error('use a request size between 0 and 18446744073709551615 bytes')
+    if args.dial_retries and not (args.guest_dial and args.also_peer):
+        parser.error('--dial-retries requires --guest-dial and --also-peer')
     if args.also_peer:
         if not request:
             parser.error('--also-peer requires --guest-dial or --guest-listen')
@@ -1511,7 +1528,7 @@ def main():
         with ExitStack() as session:
             stream = grant = None
             if args.also_peer:
-                grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen)
+                grant = EndpointBatch([args.peer, *args.also_peer], args.guest_listen, args.dial_retries)
             elif request:
                 grant = EndpointGrant(args.peer, args.guest_listen)
             elif args.connect is None:
