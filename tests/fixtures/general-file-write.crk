@@ -1,0 +1,35 @@
+import "core:dir"
+import "core:fs"
+import "core:host" as core_host
+import "core:path"
+
+error Error { include fs.Error, include task.Error, include path.Error }
+
+fn flush(file: mut core_host.FileAccess, second: bool) -> fs.Error!void {
+    if second { try fs.write(mut file, "B") }
+    else { try fs.write(mut file, "A") }
+    try fs.sync(mut file)
+}
+
+fn pair(host: ref Host, left: mut core_host.FileAccess, right: mut core_host.FileAccess) -> Error!void {
+    try task_scope tasks = task.scope(task.parallel(host), task.Policy.join_all) {
+        let first = try spawn tasks, flush(mut left, false)
+        let second = try spawn tasks, flush(mut right, true)
+    }
+}
+
+fn write_pair(host: ref Host) -> Error!i32 {
+    let output = try dir.open_path(host.anywhere, "output")
+    defer dir.discard(move output)
+    mut heap = system_allocator()
+    let p = try path.parse(mut heap, "left")
+    let q = try path.parse(mut heap, "right")
+    mut left = try dir.append(ref output, ref p)
+    defer fs.discard(move left)
+    mut right = try dir.append(ref output, ref q)
+    defer fs.discard(move right)
+    try pair(ref host, mut left, mut right)
+    return 17
+}
+
+fn main(host: Host) -> i32 { return write_pair(ref host) catch 19 }
