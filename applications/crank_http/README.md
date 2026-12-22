@@ -1,7 +1,7 @@
 # HTTP over a granted connection
 
 The Crank entry point owns one TCP connection from `net.take`. It reads
-and frames HTTP/1.1, parses JSON with `core:json`, writes replies with
+and frames HTTP/1.1 with the [incremental reader](../../docs/reference/http-stream.md), parses JSON with `core:json`, writes replies with
 `net.write_all` and closes the connection. Each request runs sequentially.
 A pipelined request stays in the receive buffer until the preceding reply
 has been written.

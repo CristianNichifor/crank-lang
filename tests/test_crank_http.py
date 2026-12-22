@@ -104,6 +104,16 @@ class Loopback(unittest.TestCase):
             self.reply(stream, 400, {"error": "invalid request"}, close=True)
 
     @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
+    def test_exact_head_limit_and_partial_next_head(self):
+        prefix = HEALTH[:-2] + b"X: "
+        exact = prefix + b"a" * (4096 - len(prefix) - 4) + b"\r\n\r\n"
+        with session() as (peer, stream):
+            peer.sendall(exact + HEALTH[:-1])
+            peer.shutdown(socket.SHUT_WR)
+            self.reply(stream, 200, {"status": "ok"})
+            self.reply(stream, 400, {"error": "invalid request"}, close=True)
+
+    @unittest.skipUnless(os.name == "posix", "uses the POSIX inherited listener grant")
     def test_clean_eof(self):
         with session() as (peer, stream):
             peer.sendall(HEALTH)

@@ -1,0 +1,79 @@
+import "core:http"
+import "core:http_stream"
+
+fn main() -> http_stream.Error!void {
+    mut reader = http_stream.new(128)
+    let first = try http_stream.feed(mut reader, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r")
+    assert(!first.complete)
+    let rest = view("\nabcHTTP/1.1")
+    let next = try http_stream.feed(mut reader, rest)
+    assert(next.complete)
+    assert(rest[next.consumed..] == view("abcHTTP/1.1"))
+}
+
+test "all two-part splits preserve the body and next request" {
+    let wire = view("POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\n\r\n\r\n\r\nGET /")
+    let size = wire.len - 9
+    let req = try http.request_head(wire[0..size], size, 4)
+    assert_equal(req.length, 4)
+    mut split: usize = 0
+    while split <= wire.len {
+        mut reader = http_stream.new(size)
+        let first = try http_stream.feed(mut reader, wire[0..split])
+        assert_equal(first.complete, split >= size)
+        let next = try http_stream.feed(mut reader, wire[split..])
+        assert(next.complete)
+        assert_equal(first.consumed + next.consumed, size)
+        let end = try http_stream.finish(ref reader)
+        assert_equal(end, size)
+        assert(wire[end + req.length..] == view("GET /"))
+        split += 1
+    }
+}
+
+test "one byte at a time with overlapping prefixes and empty chunks" {
+    let wire = view("x\r\n\r\r\n\r\n")
+    mut reader = http_stream.new(wire.len)
+    mut i: usize = 0
+    while i < wire.len {
+        let empty = try http_stream.feed(mut reader, "")
+        assert(!empty.complete)
+        let step = try http_stream.feed(mut reader, wire[i..i + 1])
+        i += 1
+        assert_equal(step.consumed, 1)
+        assert_equal(step.complete, i == wire.len)
+        assert_equal(http_stream.length(ref reader), i)
+    }
+}
+
+fn limited(reader: mut http_stream.Reader, chunk: []u8) -> bool {
+    let step = http_stream.feed(mut reader, chunk) catch |why| { return why == http_stream.Error.HeadLimit }
+    return false
+}
+
+fn unfinished(reader: ref http_stream.Reader, expected: http_stream.Error) -> bool {
+    let end = http_stream.finish(ref reader) catch |why| { return why == expected }
+    return false
+}
+
+test "missing terminator at the bound is terminal even on empty input" {
+    mut reader = http_stream.new(3)
+    assert(limited(mut reader, "\r\n\r\n"))
+    assert_equal(http_stream.length(ref reader), 3)
+    assert(limited(mut reader, ""))
+    assert(unfinished(ref reader, http_stream.Error.HeadLimit))
+    mut zero = http_stream.new(0)
+    assert(limited(mut zero, ""))
+}
+
+test "truncated input at every partial terminator" {
+    let wire = view("\r\n\r\n")
+    mut reader = http_stream.new(4)
+    mut i: usize = 0
+    while i < wire.len {
+        assert(unfinished(ref reader, http_stream.Error.Truncated))
+        let step = try http_stream.feed(mut reader, wire[i..i + 1])
+        i += 1
+    }
+    assert_equal(try http_stream.finish(ref reader), 4)
+}
