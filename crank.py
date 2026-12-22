@@ -499,9 +499,15 @@ def run_command(folders):
     # An explicit prog skips formatting the parent usage (it has no positionals).
     sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
+    project_commands = {"check", "run", "test", "build", "doc"}
+    entry_help = "Source file (default main.crk beside the nearest crank.toml)"
     for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
         s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
-        s.add_argument("file", help="A source file; with run, -- and the arguments of the program may follow the options")
+        if command in project_commands:
+            suffix = ". Pass program arguments after --" if command == "run" else ""
+            s.add_argument("file", nargs="?", help=entry_help + suffix)
+        else:
+            s.add_argument("file", help="A source file")
         s.add_argument("--json", action="store_true", help="Emit machine-readable diagnostics and results")
         if command in {"check", "run", "test"}:
             s.add_argument("--strict-unsafe", action="store_true", help=strict_help)
@@ -586,7 +592,8 @@ def run_command(folders):
     s.add_argument("--stderr", "--allow-stderr", action="store_true", help="Grant output to inherited stderr")
     collection_arguments(s)
     s = sub.add_parser("build", help="Compile a complete program and scalar exports through C/Clang", formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file"); s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
+    s.add_argument("file", nargs="?", help=entry_help)
+    s.add_argument("-o", "--output", help="Folder for the result; without it, a folder for this source file in outputs/build")
     s.add_argument("--check-items", action="store_true",
                    help="Validate item documentation in the built source modules without running examples")
     s.add_argument("--target", choices=["both", "native", "wasm", "windows-msvc"], default="both",
@@ -686,7 +693,7 @@ def run_command(folders):
     s.add_argument("directory"); s.add_argument("name"); s.add_argument("args", nargs="*")
     s = sub.add_parser("doc", help="Inspect checked item documentation without running examples",
                        formatter_class=DeferredColorHelpFormatter)
-    s.add_argument("file")
+    s.add_argument("file", nargs="?", help=entry_help)
     s.add_argument("--json", action="store_true", help="Report items, diagnostics and example identities as JSON")
     s.add_argument("--target", choices=["native", "wasm", "windows-msvc"],
                    help="Select target-specific module files")
@@ -836,6 +843,20 @@ def run_command(folders):
             create_project(args.path, args.name, new=args.command == "new")
             print(f"Created crank.toml and main.crk in {args.path}")
             return 0
+        if args.command in project_commands and args.file is None:
+            from crank_lang.tooling.project_entry import project_entry
+            try:
+                args.file = str(project_entry(Path.cwd()))
+            except (ValueError, OSError) as error:
+                if not getattr(args, "json", False):
+                    raise
+                result = dict(ok=False, diagnostics=[str(error)])
+                if args.command == "doc":
+                    result.update(items=[], examples=[])
+                else:
+                    result.update(output=[], issues=[], warnings=[])
+                print(json.dumps(result))
+                return 1
         if args.command == "run-wasi-filter":
             from crank_lang.tooling.wasm_held_streams import run_filter
             return run_filter(args, filter_parser)
