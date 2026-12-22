@@ -83,6 +83,11 @@ def node_command(module, args, root):
     return ["node", str(ROOT / "tools/wasi-run.mjs"), f"--dir={root}::.", str(module), *args]
 
 
+def missing_listing(command):
+    # uvwasi compiles out fd_readdir on Windows (HOST-ABI.md).
+    return os.name == "nt" and command[0] == "node"
+
+
 class WasiFileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -134,7 +139,8 @@ class WasiFileTests(unittest.TestCase):
                 with self.subTest(backend=backend, host=host.__name__):
                     root = self.tree(portable=True)
                     command = host(self.built[backend], cases, root)
-                    self.assertEqual(self.answers(command, root, len(cases)), self.expect(cases))
+                    expected = {**cases, "lempty": "Unavailable", "lsub": "Unavailable"} if missing_listing(command) else cases
+                    self.assertEqual(self.answers(command, root, len(cases)), self.expect(expected))
                     self.assertEqual(outside(root), {"secret": b"secret\n"})
 
     @unittest.skipIf(os.name == "nt", "requires POSIX FIFO, permission bits and symbolic links")
@@ -209,12 +215,14 @@ class WasiFileTests(unittest.TestCase):
                     given = {request: text for request, text in given.items() if not request.endswith("data/")}
                     given.pop("r/", None)
                     command = wasi_command(self.built[backend], list(given), folder=root, guest=guest)
+                    if missing_listing(command):
+                        given = {k: "Unavailable" if k.startswith("o") else v for k, v in given.items()}
                     self.assertEqual(self.answers(command, root, len(given)), self.expect(given))
 
-    def probe(self, module, root, swap, *cases):
+    def probe(self, module, root, swap, *cases, status=0):
         run = subprocess.run(["node", str(PROBE), str(self.built[module]), str(root), swap, *cases],
                              capture_output=True, text=True, timeout=60)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.returncode, status, run.stderr)
         return run.stdout, json.loads(next(line for line in run.stderr.splitlines() if line.startswith("{")))  # node:wasi warns too
 
     def test_every_handle_is_closed_and_asks_for_the_rights_it_uses(self):
@@ -224,9 +232,19 @@ class WasiFileTests(unittest.TestCase):
         for backend in BACKENDS:
             for module, cases in ((backend, [*SHARED, *REFUSED]), (backend, changes), (backend + "-reads", [])):
                 with self.subTest(module=module, changes=cases is changes):
-                    _, seen = self.probe(module, self.tree(), "", *cases)
+                    root = self.tree()
+                    refused = not cases and os.name == "nt"
+                    output, seen = self.probe(module, root, "", *cases, status=int(refused))
                     self.assertEqual(seen["left"], 0)
-                    self.assertGreater(len(seen["opened"]), 3)
+                    if refused:
+                        self.assertEqual(output, "the host gives the program no file access\n")
+                        self.assertEqual((len(seen["opened"]), seen["listings"]), (1, 1))
+                        command = wasi_command(self.built[module], folder=root)
+                        if not missing_listing(command):
+                            walk = "a\nplain.txt\nsub/inner/deep.txt\nend\n"
+                            self.assertEqual(self.answers(command, root, 0), walk * 2)
+                    else:
+                        self.assertGreater(len(seen["opened"]), 3)
                     for request in seen["opened"]:
                         self.assertEqual(request["follow"], 0)
                         self.assertNotIn("/", request["name"])
@@ -269,13 +287,23 @@ class WasiFileTests(unittest.TestCase):
                         self.assertEqual((output, seen["left"]), (text, 0))
                         self.assertEqual(outside(root), {"secret": b"secret\n"})
 
+    def test_listing_errors_retain_the_host_cause(self):
+        for backend in BACKENDS:
+            for cause, error in ((52, "Unavailable"), (58, "Unavailable"), (2, "PermissionDenied"),
+                                 (63, "PermissionDenied"), (69, "PermissionDenied"), (76, "PermissionDenied"),
+                                 (29, "ReadFailed")):
+                with self.subTest(backend=backend, cause=cause):
+                    output, seen = self.probe(backend, self.tree(), f"errno:{cause}", "lsub")
+                    self.assertEqual((output, seen["listings"], seen["left"]), (f"Failure.{error}\n", 1, 0))
+
     def test_a_listing_starts_again_when_an_entry_goes_away(self):
-        listing = "dinner\n\n" if os.name == "nt" else "dinner\nlup\n\n"
+        listing = "Failure.Unavailable\n" if os.name == "nt" else "dinner\nlup\n\n"
         for backend in BACKENDS:
             for times, text in (("3", listing), ("15", listing), ("16", "Failure.ReadFailed\n")):
                 with self.subTest(backend=backend, times=times):
                     output, seen = self.probe(backend, self.tree(), times, "lsub")
                     self.assertEqual((output, seen["left"]), (text, 0))
+                    self.assertEqual(seen["listings"], min(16, int(times)) + (0 if times == "16" else 1 if os.name == "nt" else 2))
 
     @unittest.skipIf(os.name == "nt", "requires Linux renameat2")
     def test_names_that_become_links_lead_nowhere(self):
@@ -294,9 +322,16 @@ class WasiFileTests(unittest.TestCase):
             with self.subTest(backend=backend):
                 output, seen = self.probe(backend, root, "", "lempty", "lsub")
                 listing = "dinner\n\n" if os.name == "nt" else "dinner\nlup\n\n"
-                self.assertEqual(output, "".join(f"f{name}\n" for name in names) + "\n" + listing)
-                # Two that fill and one that holds all, then that size at once; and two for sub.
-                self.assertEqual(seen["listings"], 6)
+                expected = "".join(f"f{name}\n" for name in names) + "\n" + listing
+                if os.name == "nt":
+                    self.assertEqual((output, seen["listings"]), ("Failure.Unavailable\n" * 2, 2))
+                    command = wasi_command(self.built[backend], ["lempty", "lsub"], folder=root)
+                    if not missing_listing(command):
+                        self.assertEqual(self.answers(command, root, 2), expected)
+                else:
+                    self.assertEqual(output, expected)
+                    # Two that fill and one that holds all, then that size at once; and two for sub.
+                    self.assertEqual(seen["listings"], 6)
 
     def test_a_listing_without_memory_to_grow(self):
         root = self.tree()
@@ -309,7 +344,8 @@ class WasiFileTests(unittest.TestCase):
                 result = build(FIXTURE, out, "--target", "wasm", "--wasi", "--wasm-backend", backend, "--memory-limit", "60KiB")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for command in (wasi_command(out / "module.wasm", ["lempty"], folder=root), node_command(out / "module.wasm", ["lempty"], root)):
-                    self.assertEqual(self.answers(command, root, 1), "".join(f"f{name}\n" for name in names) + "\n")
+                    expected = "".join(f"f{name}\n" for name in names) + "\n"
+                    self.assertEqual(self.answers(command, root, 1), "Failure.Unavailable\n" if missing_listing(command) else expected)
 
     def test_a_long_listing_crosses_the_buffer(self):
         root = self.tree()
@@ -321,7 +357,7 @@ class WasiFileTests(unittest.TestCase):
             for command in (wasi_command(self.built[backend], ["lempty"], folder=root),
                             node_command(self.built[backend], ["lempty"], root)):
                 with self.subTest(backend=backend, host=command[0]):
-                    self.assertEqual(self.answers(command, root, 1), expected)
+                    self.assertEqual(self.answers(command, root, 1), "Failure.Unavailable\n" if missing_listing(command) else expected)
 
     @unittest.skipIf(os.name == "nt", "requires POSIX FIFO and device files")
     def test_the_directory_and_error_fixtures_agree_with_native(self):
