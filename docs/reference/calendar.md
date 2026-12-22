@@ -40,3 +40,5 @@ Fixed offsets carry no named zone rules or daylight saving transitions.
 Leap seconds are excluded.
 
 See [the calendar fixture](../../tests/pass/calendar.crk) for boundary cases.
+
+For clock changes, see [time zone conversions](timezone.md).

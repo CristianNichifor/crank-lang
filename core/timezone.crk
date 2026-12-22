@@ -1,0 +1,78 @@
+module core.timezone
+
+import "core:calendar"
+
+/// Half-open UTC interval with a constant offset in seconds east of UTC.
+pub type Span { start: i64, end: i64, offset: i32 }
+pub type Reading { local: calendar.DateTime, offset: i32 }
+/// Both instants are equal for an unambiguous reading.
+pub type Instants { earlier: i64, later: i64 }
+
+pub error Error {
+    include calendar.Error,
+    InvalidTable = "invalid time zone intervals",
+    TooLarge = "more than 1024 time zone intervals",
+    OutsideTable = "time outside supplied time zone coverage",
+    Gap = "clock skipped this local time",
+}
+
+export fn validate(zone: []Span) -> Error!void {
+    if zone.len == 0 { fail Error.InvalidTable }
+    if zone.len > 1024 { fail Error.TooLarge }
+    mut previous_start: i64 = 0
+    mut previous_end: i64 = 0
+    mut older_end: i64 = 0
+    for i in 0..zone.len {
+        let span = zone[i]
+        // Gregorian range with a day of padding for applying the offset.
+        if span.start < -62135683200 or span.end > 253402387200 or span.start >= span.end {
+            fail Error.InvalidTable
+        }
+        if span.offset <= -86400 or span.offset >= 86400 { fail Error.InvalidOffset }
+        let start = span.start + (span.offset as i64)
+        let end = span.end + (span.offset as i64)
+        // Keep local boundaries ordered. Only adjacent spans may overlap.
+        if i > 0 {
+            if zone[i - 1].end != span.start or start < previous_start or end < previous_end {
+                fail Error.InvalidTable
+            }
+        }
+        if i > 1 and start < older_end { fail Error.InvalidTable }
+        older_end = previous_end
+        previous_start = start
+        previous_end = end
+    }
+}
+
+export fn from_epoch_seconds(zone: []Span, seconds: i64) -> Error!Reading {
+    try validate(zone)
+    for span in zone {
+        if seconds >= span.start and seconds < span.end {
+            let local = try calendar.from_epoch_seconds(seconds + (span.offset as i64), 0)
+            return Reading { local, offset: span.offset }
+        }
+    }
+    fail Error.OutsideTable
+}
+
+export fn resolve(zone: []Span, local: calendar.DateTime) -> Error!Instants {
+    try validate(zone)
+    let wall = try calendar.to_epoch_seconds(local, 0)
+    mut found = false
+    mut earlier: i64 = 0
+    for span in zone {
+        let candidate = wall - (span.offset as i64)
+        if candidate < span.start {
+            if found { return Instants { earlier, later: earlier } }
+            if span.start == zone[0].start { fail Error.OutsideTable }
+            fail Error.Gap
+        }
+        if candidate < span.end {
+            if found { return Instants { earlier, later: candidate } }
+            found = true
+            earlier = candidate
+        }
+    }
+    if found { return Instants { earlier, later: earlier } }
+    fail Error.OutsideTable
+}
