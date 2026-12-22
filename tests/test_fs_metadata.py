@@ -1,4 +1,5 @@
 """core.fs size and resize: the same answers on every backend and under --wasi."""
+import os
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,8 @@ class FileMetadataTests(unittest.TestCase):
                 run = subprocess.run([sys.executable, ROOT / 'crank', 'run', '--backend', backend, FIXTURE],
                                      cwd=folder, capture_output=True, timeout=300)
                 self.assertEqual(run.returncode, 1, run.stderr.decode())
-                if sys.platform == 'win32' and backend != 'native':
+                if (sys.platform == 'win32' and backend in ('wasm', 'direct-wasm')
+                        and not os.environ.get('CRANK_NODE_DIR_ADDON')):
                     # The ambient directory must be refused without a descriptor-relative host.
                     self.assertEqual(run.stdout, b'the host gives the program no file access\n')
                 else:
@@ -26,7 +28,7 @@ class FileMetadataTests(unittest.TestCase):
                 self.assertEqual(list(Path(folder).iterdir()), [])
 
     def test_metadata_with_explicit_file_handles(self):
-        # The Windows interpreter and plain Node runner cannot walk an
+        # The plain Windows Node runner cannot walk an
         # ambient directory. Supply just the three name operations from a
         # private host. Size, resize, reads, writes and close still go
         # through production backend code on real file descriptors.

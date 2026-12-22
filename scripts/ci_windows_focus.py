@@ -48,6 +48,7 @@ ADDON_PROBES = (
     'test_worker_grant_parity.WorkerGrantParityTests.test_windows_refuses_directory_grants',
     'test_worker_grant_parity.WorkerGrantParityTests.test_cross_mode_duplicate_rejects_and_closes_preopens',
     'test_worker_grant_parity.WorkerGrantParityTests.test_read_grants_refuse_directory_and_ungranted_file',
+    'test_fs_metadata.FileMetadataTests.test_size_and_resize_agree_on_all_backends',
     'test_general_file_io.GeneralFileIOTests.test_workers_write_and_sync_independent_handles',
     'test_host_capabilities.HostCapabilityTests.test_windows_wasm_directory_file_operations',
     'test_search.SearchTests.test_the_sample',
