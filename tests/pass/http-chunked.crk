@@ -1,3 +1,4 @@
+import "core:http"
 import "core:http_chunked" as chunks
 
 fn main() -> chunks.Error!void {
@@ -90,4 +91,26 @@ test "exact fit, no partial write, terminal chunk and binary round trip" {
     let result = try chunks.feed(mut reader, view(wire), mut out[0..])
     assert(result.done and result.consumed == wire.len and result.written == 26)
     assert(view(out) == view(payload))
+}
+
+fn rejected(head: []u8) -> bool {
+    let reply = http.chunked_response_head(head, head.len) catch |why| { return why == http.Error.Invalid }
+    return false
+}
+
+test "chunked heads require one coding and no content length or trailers" {
+    let request = view("POST /data HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: CHUNKED\r\n\r\n")
+    let req = try http.chunked_request_head(request, request.len)
+    assert_equal(req.method_end, 4)
+    assert(request[req.method_end + 1..req.target_end] == view("/data"))
+    let reply = view("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+    let meta = try http.chunked_response_head(reply, reply.len)
+    assert(meta.status == 200 and meta.close)
+    assert(rejected("HTTP/1.1 200 OK\r\n\r\n"))
+    assert(rejected("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"))
+    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n"))
+    assert(rejected("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n"))
+    assert(rejected("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: more\r\n\r\n"))
 }

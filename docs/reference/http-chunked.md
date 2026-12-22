@@ -1,14 +1,23 @@
 # HTTP/1.1 chunked body framing
 
-Import `"core:http_chunked"` to decode a body after a separate HTTP parser
-has established chunked framing. This module has no socket or allocator
-requirements. It leaves header validation to the caller. The existing
-[request parser](http.md) continues to reject Transfer-Encoding.
+Use `http.chunked_request_head(head, head_limit)` for a request or
+`http.chunked_response_head(head, head_limit)` for an ordinary response
+with a body. Each requires one Transfer-Encoding field containing only
+`chunked`. Both reject Content-Length and advertised trailers. The response
+parser also rejects informational replies, 204, 205 and 304. Use the
+[fixed-length APIs](http.md) for ordinary lengths and HEAD metadata.
+
+The head parser supplies no bound on a decoded body. Set separate chunk
+and total limits on the decoder. Neither step needs a socket or allocator.
 
 ```crk test
+import "core:http"
 import "core:http_chunked" as chunks
 
 test "a chunk split across two reads" {
+    let head = view("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+    let response = try http.chunked_response_head(head, 128)
+    assert_equal(response.status, 200)
     mut reader = chunks.new(8, 32)
     mut body = [4]u8 { repeat 0 }
     let first = try chunks.feed(mut reader, "4\r\nWi", mut body[0..])

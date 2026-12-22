@@ -48,7 +48,8 @@ Check remaining buffer space before adding a length to an offset.
 
 Malformed, incomplete and unsupported heads and trailing bytes give
 `http.Error.Invalid`. On framing failure the service closes the connection.
-Chunked bodies are unsupported.
+For chunked messages, choose the [chunked head and body APIs](http-chunked.md)
+explicitly. The fixed-length service refuses those messages.
 
 ## Responses
 

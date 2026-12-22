@@ -41,6 +41,18 @@ fn end_line(data: []u8, start: usize) -> Error!usize {
 
 /// Parse one complete ASCII HTTP/1.1 request head, including the final blank line.
 export fn request_head(head: []u8, head_limit: usize, body_limit: usize) -> Error!Request {
+    return parse_request(head, head_limit, body_limit, false)
+}
+
+pub type ChunkedRequest { method_end: usize, target_end: usize, close: bool }
+
+/// Require one chunked coding and no declared length. Bound the decoded body separately.
+export fn chunked_request_head(head: []u8, head_limit: usize) -> Error!ChunkedRequest {
+    let req = try parse_request(head, head_limit, 0, true)
+    return ChunkedRequest { method_end: req.method_end, target_end: req.target_end, close: req.close }
+}
+
+fn parse_request(head: []u8, head_limit: usize, body_limit: usize, chunked: bool) -> Error!Request {
     if head.len > head_limit { fail Error.HeadLimit }
     let line = try end_line(head, 0)
     if line < 12 or head[line - 9..line] != view(" HTTP/1.1") { fail Error.Invalid }
@@ -49,13 +61,14 @@ export fn request_head(head: []u8, head_limit: usize, body_limit: usize) -> Erro
     while method_end < target_end and head[method_end] >= 'A' and head[method_end] <= 'Z' { method_end += 1 }
     if method_end == 0 or method_end + 1 >= target_end or head[method_end..method_end + 2] != view(" /") { fail Error.Invalid }
     for b in head[method_end + 2..target_end] { if b == 32 or b == '#' { fail Error.Invalid } }
-    let fields = try parse_fields(head, line + 2, body_limit, true)
+    let fields = try parse_fields(head, line + 2, body_limit, true, chunked)
     return Request { method_end, target_end, length: fields.length, has_length: fields.has_length, close: fields.close }
 }
 
 type Fields { length: usize, has_length: bool, close: bool }
 
-fn parse_fields(head: []u8, offset: usize, body_limit: usize, request: bool) -> Error!Fields {
+fn parse_fields(head: []u8, offset: usize, body_limit: usize, request: bool, chunked: bool) -> Error!Fields {
+    mut coding_seen = false
     mut host_seen = false
     mut length_seen = false
     mut close = false
@@ -64,7 +77,7 @@ fn parse_fields(head: []u8, offset: usize, body_limit: usize, request: bool) -> 
     while start < head.len {
         let end = try end_line(head, start)
         if end == start {
-            if end + 2 != head.len or (request and !host_seen) { fail Error.Invalid }
+            if end + 2 != head.len or (request and !host_seen) or coding_seen != chunked { fail Error.Invalid }
             return Fields { length: size, has_length: length_seen, close }
         }
         mut colon = start
@@ -84,7 +97,7 @@ fn parse_fields(head: []u8, offset: usize, body_limit: usize, request: bool) -> 
             if host_seen or value.len == 0 { fail Error.Invalid }
             host_seen = true
         } else if named(name, "content-length") {
-            if length_seen or value.len == 0 { fail Error.Invalid }
+            if chunked or length_seen or value.len == 0 { fail Error.Invalid }
             length_seen = true
             for b in value {
                 if b < '0' or b > '9' { fail Error.Invalid }
@@ -95,7 +108,10 @@ fn parse_fields(head: []u8, offset: usize, body_limit: usize, request: bool) -> 
         } else if named(name, "connection") {
             if named(value, "close") { close = true }
             else if !named(value, "keep-alive") { fail Error.Invalid }
-        } else if named(name, "transfer-encoding") or named(name, "expect") or named(name, "upgrade") {
+        } else if named(name, "transfer-encoding") {
+            if !chunked or coding_seen or !named(value, "chunked") { fail Error.Invalid }
+            coding_seen = true
+        } else if (chunked and named(name, "trailer")) or named(name, "expect") or named(name, "upgrade") {
             fail Error.Invalid
         }
         start = end + 2
@@ -113,15 +129,23 @@ pub type Response {
 
 /// Parse the response to an ordinary request. Use [response_to_head] for HEAD.
 export fn response_head(head: []u8, head_limit: usize, body_limit: usize) -> Error!Response {
-    return parse_response(head, head_limit, body_limit, false)
+    return parse_response(head, head_limit, body_limit, false, false)
 }
 
 /// Parse a HEAD reply. Content-Length describes the representation only.
 export fn response_to_head(head: []u8, head_limit: usize, length_limit: usize) -> Error!Response {
-    return parse_response(head, head_limit, length_limit, true)
+    return parse_response(head, head_limit, length_limit, true, false)
 }
 
-fn parse_response(head: []u8, head_limit: usize, body_limit: usize, head_only: bool) -> Error!Response {
+pub type ChunkedResponse { status: u16, close: bool }
+
+/// Require a chunked body on an ordinary reply. Excludes HEAD and protocol upgrades.
+export fn chunked_response_head(head: []u8, head_limit: usize) -> Error!ChunkedResponse {
+    let reply = try parse_response(head, head_limit, 0, false, true)
+    return ChunkedResponse { status: reply.status, close: reply.close }
+}
+
+fn parse_response(head: []u8, head_limit: usize, body_limit: usize, head_only: bool, chunked: bool) -> Error!Response {
     if head.len > head_limit { fail Error.HeadLimit }
     let line = try end_line(head, 0)
     if line < 13 or head[0..9] != view("HTTP/1.1 ") or head[12] != 32 { fail Error.Invalid }
@@ -131,9 +155,11 @@ fn parse_response(head: []u8, head_limit: usize, body_limit: usize, head_only: b
         status = status * 10 + (b - '0') as u16
     }
     if status < 100 or status > 599 or status == 101 { fail Error.Invalid }
-    let fields = try parse_fields(head, line + 2, body_limit, false)
+    let fields = try parse_fields(head, line + 2, body_limit, false, chunked)
     mut body_length = fields.length
-    if status < 200 or status == 204 {
+    if chunked {
+        if status < 200 or status == 204 or status == 205 or status == 304 { fail Error.Invalid }
+    } else if status < 200 or status == 204 {
         if fields.has_length { fail Error.Invalid }
     } else if head_only or status == 304 {
         body_length = 0
