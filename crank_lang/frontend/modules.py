@@ -610,6 +610,8 @@ class ModuleLoader:
                         self.trait_table[ids[tag[0]]][tag[1]] = n
                         # Cleanup traits are known by the module that declares them, never by spelling.
                         if builtin_module: n.attrs["trait_module"] = builtin_module
+            if n.attrs.get("dyn_return"):
+                n.attrs["dyn_return"] = resolve(n.attrs["dyn_return"], n.token)
             if n.attrs.get("dyn_params"):
                 for p in n.attrs["params"]:
                     if "dyn_trait" in p.attrs:
@@ -951,6 +953,8 @@ class ModuleLoader:
                         qualified(*symbol.split(".", 1), context.token)
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
+            if context.attrs.get("dyn_return") and t.name.startswith("dyn$"):
+                return Ty("dyn$" + context.attrs["dyn_return"])
             if context.attrs.get("dyn_trait"):
                 if context.kind in {"bind", "field"}:
                     trait = context.attrs["dyn_trait"]

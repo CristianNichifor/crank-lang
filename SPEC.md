@@ -5174,8 +5174,8 @@ body, including for inherited methods. A generic implementation is
 specialized for the concrete receiver.
 
 An immutable local may borrow a named record in a non-generic function
-with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation and direct
-constructor are required. The shared loan prevents writes and exclusive
+with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation is required. A shared view may also come from a
+function returning a shared trait view. The shared loan prevents writes and exclusive
 borrows of `c` through the last use of `s`, including deferred uses (E172).
 For each exit, deferred uses count in the order the deferred statements
 run. A deferred write can follow the final deferred read if no other live
@@ -5196,6 +5196,20 @@ The record follows stored-view rules. Its copies borrow the same storage
 through their last uses, including deferred reads (E715). The record may
 be returned when the receiver is a caller-owned `ref` parameter. A local
 receiver or by-value parameter cannot back a returned record (E713).
+
+A non-generic ordinary function may return a shared trait view tied to
+its sole shared parameter. With a plain record parameter, every return
+must construct the view directly from that parameter, as in
+`fn lend(c: ref Circle) -> ref dyn Shape { return dyn(Shape, ref c) }`.
+With a matching shared view parameter, return the parameter itself, as in
+`fn forward(s: ref dyn Shape) -> ref dyn Shape { return s }`.
+A local or shadowing binding cannot supply the returned loan (E713).
+Bind the result to an annotated immutable local using a named lender of
+the exact parameter type, as in `let s: ref dyn Shape = lend(c)`.
+Forwarding the result retains the same storage through the last use of
+every resulting view, including deferred reads. An unannotated binding,
+temporary lender or nested result call is rejected (E171). Exclusive
+views cannot be returned.
 
 A view contains two words. The first is the borrowed
 address. For a single method the second word is its typed function reference.

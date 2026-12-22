@@ -19,6 +19,31 @@ def declare(checker):
             trait = p.attrs.get("dyn_trait")
             if not trait: continue
             _declare_view(checker, p)
+        if fn.attrs.get("dyn_return"):
+            trait = fn.attrs["dyn_return"]
+            _declare_view(checker, Node("result", fn.token, attrs={"dyn_trait": trait}))
+            params = fn.attrs["params"]
+            if len(params) != 1 or not (params[0].attrs.get("readonly") or
+                                        params[0].attrs.get("dyn_trait") == trait and not params[0].attrs.get("dyn_mut")):
+                checker.fail("E171", "A borrowed trait result requires one shared parameter", fn)
+
+
+def returned(checker, value):
+    """Tie every return to the same parameter binding, even under shadowing."""
+    fn = checker.current
+    param, = fn.attrs["params"]
+    if param.attrs.get("dyn_trait"):
+        place = value
+        value.attrs["dyn_argument"] = True
+    else:
+        if value.kind != "call":
+            checker.fail("E171", "Return a direct dyn borrow of the shared parameter", value)
+        result = Node("result", fn.token, attrs={"dyn_trait": fn.attrs["dyn_return"], "type": fn.attrs["return"]})
+        argument(checker, result, value, [value], [result])
+        place = value.children[1]
+    if (place.kind != "name" or place.value != param.value
+            or checker.lookup(place.value, place) is not checker.scopes[0][param.value]):
+        checker.fail("E713", "A returned trait view must borrow the caller's shared parameter", value)
 
 
 def _declare_view(checker, p):
@@ -60,7 +85,7 @@ def _declare_view(checker, p):
 
 
 def local(checker, binding):
-    """Only explicit constructors can initialize a scoped trait loan."""
+    """A scoped trait loan starts at a constructor or a checked shared-result call."""
     if any(p.attrs["comptime"] for p in checker.current.attrs.get("params", ())):
         checker.fail("E228", "Local trait views require a non-generic function", binding)
     if not hasattr(checker, "dyn_layouts"):
@@ -70,7 +95,15 @@ def local(checker, binding):
     if init.kind != "call":
         mode = "mut" if binding.attrs.get("dyn_mut") else "ref"
         checker.fail("E171", f"Initialize a local trait view directly with dyn(Trait, {mode} value)", init)
-    argument(checker, binding, init, [init], [binding])
+    target = checker.functions.get(init.children[0].value) if init.children[0].kind == "name" else None
+    if target and target.attrs.get("dyn_return") and target.attrs["return"] == binding.attrs["type"]:
+        if len(init.children) != 2 or init.children[1].kind != "name":
+            checker.fail("E171", "A returned trait view requires one named lender", init)
+        place = init.children[1]
+        if checker.lookup(place.value, place).ty != target.attrs["params"][0].attrs["type"]:
+            checker.fail("E171", "A returned trait view requires a matching lender without conversion", place)
+    else:
+        argument(checker, binding, init, [init], [binding])
     init.attrs["dyn_local"] = True
 
 

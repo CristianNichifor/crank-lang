@@ -1,0 +1,38 @@
+trait Read { fn get(self: ref Self) -> i32 }
+type Counter { value: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+
+fn lend(c: ref Counter) -> ref dyn Read { return dyn(Read, ref c) }
+fn forward(v: ref dyn Read) -> ref dyn Read { return v }
+
+fn run() -> i32 {
+    mut c = Counter { value: 7 }
+    let first: ref dyn Read = lend(c)
+    let second: ref dyn Read = forward(first)
+    let before = Read.get(second)
+    c.value += 1
+    return before + c.value
+}
+
+fn main() { print(run()) }
+
+test "read through a returned shared view" {
+    assert_equal(run(), 15)
+}
+
+trait Pair: Read { fn twice(self: ref Self) -> i32 }
+impl Pair for Counter { fn twice(self: ref Self) -> i32 { return 2 * self.value } }
+fn borrow_pair(c: ref Counter) -> ref dyn Pair { return dyn(Pair, ref c) }
+fn check_pair(v: ref dyn Pair, expected: i32) {
+    assert_equal(Read.get(v), expected)
+    assert_equal(Pair.twice(v), 2 * expected)
+}
+
+test "two returned tables keep independent receivers through defer" {
+    let a = Counter { value: 8 }
+    let b = Counter { value: 13 }
+    let left: ref dyn Pair = borrow_pair(a)
+    defer check_pair(left, 8)
+    let right: ref dyn Pair = borrow_pair(b)
+    check_pair(right, 13)
+}

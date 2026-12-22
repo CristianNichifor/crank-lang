@@ -1899,7 +1899,19 @@ class Parser:
             arrow = bool(self.accept("->"))
             mut_return = arrow and bool(self.accept("mut"))
             self.result_position, self.mut_result_parsed = arrow and not mut_return, False
-            ret = self.typ() if arrow else VOID
+            dyn_return = None
+            if (self.result_position and self.t.text == "ref" and self.tokens[self.pos + 1].text == "dyn"
+                    and self.tokens[self.pos + 2].kind == "id"):
+                from crank_lang.frontend.traits import trait_path
+                if foreign or getattr(self, "in_trait", False):
+                    raise Fault("E228", "Borrowed trait returns require an ordinary function", self.t)
+                self.take()
+                self.take()
+                dyn_return = trait_path(self)
+                dyn_params = True
+                ret = Ty("dyn$" + dyn_return)
+            else:
+                ret = self.typ() if arrow else VOID
             self.result_position = False
             using = self.ident().text if self.accept("using") else None
             constraints, bounds = [], {}
@@ -1913,6 +1925,7 @@ class Parser:
                     if not self.accept(","): break
             attrs = {"params": params, "return": ret, "using": using, "constraints": constraints}
             if dyn_params: attrs["dyn_params"] = True
+            if dyn_return: attrs["dyn_return"] = dyn_return
             if bounds: attrs["bounds"] = bounds
             if mut_return: attrs["mut_return"] = True
             if self.mut_result_parsed: attrs["mut_result"] = True
@@ -4218,6 +4231,9 @@ class Checker(ViewTypes):
             if n.value[:-1] in {"&", "|", "^", "<<", ">>", "%"} and ty.name.startswith("f"): self.fail("E103", "Operator requires integer operands", n)
         elif n.kind == "return":
             if self.current is not None and self.current.attrs.get("mut_result") and n.children: self.mut_result_place(n.children[0])
+            if n.children and self.current is not None and self.current.attrs.get("dyn_return"):
+                from crank_lang.frontend.dyn_views import returned
+                returned(self, n.children[0])
             if n.children: self.expect_data(self.ret, n.children[0])
             got = (self.typed_constant(n.children[0], self.ret.elem if self.ret.name == "error" else self.ret)
                    or self.expr(n.children[0], readonly_slice=self.ret.name == "slice" or fallible_view(self.ret))) if n.children else VOID
@@ -5762,6 +5778,8 @@ class Checker(ViewTypes):
             self.fail("E101", f"Unknown function {name}", n, f"Did you mean {hint[0]}?" if hint else "")
         if self.index_sink is not None:
             self.index_sink.reference(n.children[0].token, name, fn, None)
+        if fn.attrs.get("dyn_return") and not n.attrs.get("dyn_local"):
+            self.fail("E171", "Bind a borrowed trait result to an annotated ref dyn local", n)
         if fn.attrs.get("instance_checked"):
             from crank_lang.frontend.traits import instance_call
             name, fn, args = instance_call(self, n, fn, args)

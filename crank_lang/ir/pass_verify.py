@@ -61,7 +61,7 @@ def concrete_calls(ir, stage, source_functions=()):
     if ir.imported:
         from crank_lang.ir.origin_verify import imported_origins
         imported_origins(ir, stage)
-    from crank_lang.ir import indirect_verify
+    from crank_lang.ir import dyn_return_verify, indirect_verify
 
     for name, fn in ir.functions.items():
         declared = states = None
@@ -73,6 +73,8 @@ def concrete_calls(ir, stage, source_functions=()):
                     bindings[identity] = node
                 if node.children[0].kind == "call":
                     bound_calls[id(node.children[0])] = identity
+            if node.kind == "return" and fn.attrs.get("dyn_return"):
+                dyn_return_verify.returned(ir, stage, fn, node)
             if node.kind == "function_ref":
                 indirect_verify.reference(ir, stage, name, node)
             if node.kind != "call":
@@ -92,6 +94,8 @@ def concrete_calls(ir, stage, source_functions=()):
                 if callee in source_functions and callee not in ir.foreign_functions and callee not in ir.imported:
                     failure(stage, name, node, f"unresolved concrete instance of {callee}")
                 continue  # primitives and separately declared foreign or imported calls
+            if target.attrs.get("dyn_return"):
+                dyn_return_verify.bound(ir, stage, name, node, args, bound_calls.get(id(node)))
             params = target.attrs["params"]
             if len(args) != len(params):
                 failure(stage, name, node, f"concrete call to {callee} has the wrong arity")

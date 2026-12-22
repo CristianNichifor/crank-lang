@@ -50,6 +50,19 @@ read-only through the last use of the view, including any deferred call.
 In the test above, moving the increment before the second call through
 `item` would fail with E172.
 
+## Returning a shared view
+
+A function may lend its sole shared parameter to the caller. For example,
+`fn lend(c: ref Counter) -> ref dyn Read { return dyn(Read, ref c) }`
+borrows the caller's counter. Bind it with
+`let item: ref dyn Read = lend(c)`. A matching shared parameter may also
+be returned directly, as in
+`fn forward(v: ref dyn Read) -> ref dyn Read { return v }`.
+The [runnable example](../../tests/pass/dyn-return.crk) forwards the shared
+loan and writes to the original counter after the final read. A temporary
+argument has no named lender (E171). Returning a view of a local copy
+would outlive that copy (E713).
+
 ## Multiple methods and supertraits
 
 Qualify each method with its declaring trait. A single shared receiver can
