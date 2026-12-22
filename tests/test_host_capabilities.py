@@ -361,7 +361,7 @@ class HostCapabilityTests(unittest.TestCase):
             for child in [*expression_children(node), *node.children, *node.attrs.get('body', [])]: walk(child)
         for fn in checker.functions.values(): walk(fn)
         literals = list({id(n): n for n in literals}.values())
-        self.assertEqual({(n.token.file or '').rsplit('/', 1)[-1] for n in literals}, {'host.crk'})
+        self.assertEqual({Path(n.token.file or '').name for n in literals}, {'host.crk'})
         self.assertEqual([sorted(n.attrs['fields']) for n in literals], [['input', 'output']] * len(literals))
         self.assertIn(len(literals), (1, 2))
 
