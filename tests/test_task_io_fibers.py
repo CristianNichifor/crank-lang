@@ -135,23 +135,11 @@ int main(void) {
 """
 
 
-def runtime():
-    # Match the emitter's extraction of the normal pool startup code.
-    header = (RUNTIME / "c_runtime.h").read_text()
-    start = header.index("    if (!uni_pool.started) {")
-    end = header.index("    if (uni_pool.started < 0", start)
-    function = "static void uni_pool_start_locked(void) {\n" + header[start:end] + "}\n"
-    header = header[:start] + "    uni_pool_start_locked();\n" + header[end:]
-    marker = "static void uni_task_group_ordered("
-    return header.replace(marker, function + marker)
-
-
 class IoFiberTests(unittest.TestCase):
     def test_stackful_rounds_and_refusal(self):
         with tempfile.TemporaryDirectory() as work:
             source = Path(work) / "fibers.c"
             exe = Path(work) / "fibers.exe"
-            source.with_name("c_runtime.h").write_text(runtime())
             source.write_text(HARNESS)
             flags = [] if sys.platform == "win32" else ["-pthread"]
             subprocess.run(["clang", "-O2", "-std=c11", *flags, "-I", RUNTIME, source,
