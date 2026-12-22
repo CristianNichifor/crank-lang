@@ -748,6 +748,11 @@ def run_command(folders):
     s.add_argument("--list", action="store_true", help="Print the rules and exit")
     s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
     s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
+    s = sub.add_parser("bench", help="Time repeated native executions of one output-only program",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("file", nargs="?", help=entry_help)
+    s.add_argument("--repeat", type=int, required=True, help="Timed executions (1 to 100)")
+    s.add_argument("--json", action="store_true", help="Emit timings and output fingerprints")
     s = sub.add_parser("workspace", help="Check, test or build declared workspace members",
                        formatter_class=DeferredColorHelpFormatter)
     actions = s.add_subparsers(dest="action", required=True, prog="crank workspace")
@@ -870,6 +875,9 @@ def run_command(folders):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "bench":
+            from crank_lang.tooling.bench import bench_command
+            return bench_command(args)
         if args.command == "workspace":
             from crank_lang.tooling.workspace import workspace_command
             try:
