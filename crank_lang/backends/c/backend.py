@@ -436,6 +436,18 @@ class CBackend(NativeBoundsFacts):
     # A debug build maps its C to source lines for a debugger. Each C line ends in a mark
     # until the text is complete, so whatever reads or moves it in between sees no #line.
     debug_lines = False
+    def debug_binding(self, node, parameter=False):
+        """Keep C identifiers from lowering. Never forward a C expression to a debugger."""
+        place = self.env[node.value]
+        indirect = place.startswith("(*") and place.endswith(")")
+        name = place[2:-1] if indirect else place
+        # The result slot of a parallel spawn is uninitialized until a wait.
+        if not name.isidentifier() or node.attrs.get("task_parallel"):
+            name = None
+        ty = node.attrs["type" if parameter else "resolved"]
+        self.debug_bindings.append(dict(name=node.value, type=str(ty), line=node.token.line,
+                                        c_name=name, indirect=indirect, parameter=parameter))
+
     def mark_line(self, text):
         token = self.trap_site.token
         if not token.file or token.line < 1: return text
@@ -3604,6 +3616,12 @@ class CBackend(NativeBoundsFacts):
         start = scope.mark()
         try:
             self.emit_statement(n, file_group=file_group, previous=previous)
+            if self.debug_lines:
+                if n.kind == "bind":
+                    self.debug_binding(n)
+                elif n.kind == "destructure":
+                    for binding in n.attrs["bindings"]:
+                        self.debug_binding(binding)
             if n.kind not in {"return", "break", "continue"}:
                 self.release_temporaries(scope, start)
         finally:
@@ -4064,6 +4082,7 @@ class CBackend(NativeBoundsFacts):
         signatures = [self.signature(fn) + ";" for fn in self.ir.functions.values()]
         bodies = []
         native_modules = {}
+        self.debug_functions = {}
         emission_environment = None
         if self._function_emission_reuse is not None:
             emission_environment = (
@@ -4163,7 +4182,14 @@ class CBackend(NativeBoundsFacts):
                                            f"incoming_{p.value};")
                 if fn.attrs.get("using"): self.caps=[(fn.attrs["using"],"u_context")]
                 self.public_entry = fn.value in self.external_functions
-                if self.debug_lines: self.trap_site = fn
+                if self.debug_lines:
+                    self.trap_site = fn
+                    self.debug_bindings = []
+                    self.debug_functions[self.function_symbols[fn.value]] = dict(
+                        name=self.names.text(fn.value), file=str(fn.token.file), line=fn.token.line,
+                        bindings=self.debug_bindings)
+                    for param in fn.attrs["params"]:
+                        self.debug_binding(param, parameter=True)
                 self.line(signature)
                 self.current_signature = signature
                 header = self.lines[-1]
@@ -5750,12 +5776,18 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
+    if emitter.debug_lines:
+        typed["c_debug"] = dict(functions=emitter.debug_functions)
     folder, collections = getattr(emitter, "input_roots", (None, ()))
     if folder is not None:
         # As the trap reports of a release library name a file: from the root file's folder, or COLLECTION:path.
         from crank_lang.backends.c.build_facts import name_files
         import functools
         name_files(typed, functools.cache(lambda file: release_source_name(file, folder, collections)))
+    if emitter.debug_lines:
+        # A record may have a field named "file". Its type is never a path.
+        from crank_lang.debug_inspect import describe_types
+        typed["c_debug"]["types"] = describe_types(emitter.program)
     (output/"module.ir.json").write_text(json.dumps(typed,indent=2)+"\n")
     (output/"module.layouts.json").write_text(json.dumps(emitter.layout_manifest(),indent=2)+"\n")
     imports_header = emitter.foreign_header() if emitter.foreign_functions or emitter.provider_enabled else ""
