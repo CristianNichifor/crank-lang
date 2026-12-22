@@ -13,6 +13,7 @@ from test_worker_grant_parity import BACKENDS, NODE_FILE_GRANTS, WINDOWS_DIRECTO
 
 ROOT = Path(__file__).resolve().parents[1]
 READ = ROOT / 'tests/fixtures/general-file-io.crk'
+PLAIN = ROOT / 'tests/fixtures/general-file-plain.crk'
 WRITE = ROOT / 'tests/fixtures/general-file-write.crk'
 CRANK = [sys.executable, ROOT / 'crank']
 
@@ -71,6 +72,7 @@ class GeneralFileIOTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform in ('linux', 'darwin', 'win32'), 'needs native thread support')
     def test_native_user_file_functions(self):
         self.execute(self.native(READ), 131)
+        self.execute(self.native(PLAIN), 186)
         self.execute(self.native(WRITE), 17)
         self.assertEqual((self.left.read_bytes(), self.right.read_bytes()), (b'LA', b'RB'))
 
@@ -114,6 +116,13 @@ fn check_read(file: mut core_host.FileAccess, dest: mut []u8) -> fs.Error!void {
             with self.subTest(backend=backend):
                 row = self.workers(backend, READ, '--read-file', 'left', '--read-file', 'right')
                 self.assertEqual((row['result'], row['submissions'], row['fileReadsByLane']), (131, 1, [2, 2]))
+
+    @unittest.skipUnless(NODE_FILE_GRANTS, 'needs Node file grants')
+    def test_workers_place_plain_void_and_scalar_frames_with_nonleading_files(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                row = self.workers(backend, PLAIN, '--read-file', 'left', '--read-file', 'right')
+                self.assertEqual((row['result'], row['submissions'], row['fileReadsByLane']), (186, 1, [1, 1]))
 
     @unittest.skipUnless(NODE_FILE_GRANTS and (sys.platform == 'linux' or WINDOWS_DIRECTORY),
                          'needs Node descriptor-relative directory operations')
