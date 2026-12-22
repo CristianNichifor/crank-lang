@@ -5134,28 +5134,39 @@ and module-qualified owners remain open.
 
 ## Borrowed trait parameters
 
-A non-generic ordinary function may take a shared `ref dyn Shape` or
-exclusive `mut dyn Shape` parameter. Pass `dyn(Shape, ref c)` or
-`dyn(Shape, mut c)` directly at the call site. The name `c` must denote a
-plain record implementing the trait and its supertraits (E223 for a
-missing implementation). A mutable view needs a writable place (E110) and
-the usual exclusive loan of that place (E172). The view cannot change
-receiver mode.
+A function may take a shared `ref dyn Shape` or exclusive `mut dyn Shape`
+parameter. The trait must be known at declaration time. An ordinary
+function can be generic over other types. Write `dyn(Shape, ref c)` or
+`dyn(Shape, mut c)` for a named plain record or a stable field of a plain
+record. A field projection retains the enclosing record's loan. Shared
+dispatch may also borrow a named storable owning record without views or
+capabilities. Its owner retains responsibility for cleanup. A move before
+the last use of the shared view is rejected. The
+concrete type must implement the trait and all supertraits (E223).
+A mutable view needs writable storage (E110) and exclusive access (E172).
 
 Forward a shared view `s` as `consume(s)` and an exclusive one as
-`consume(mut s)` to the same trait and mode. Qualify each method with its
+`consume(mut s)`. A shared view or shared field can also supply a declared
+supertrait parameter. The conversion preserves the receiver and selects
+slots by declaring trait, including in a diamond hierarchy. There is no
+downcast or conversion to an unrelated trait. Qualify each method with its
 declaring trait, including inherited methods. Write `Shape.area(s)` for a
 `ref Self` receiver and `Shape.resize(mut s, size)` for a `mut Self`
 receiver. Only a mutable view permits the latter (E228). A shared view
 requires that all methods, including inherited ones, use `ref Self`.
 
+A call may borrow several receivers. Every exclusive loan must be
+independent of all the others, including through aliases and forwarded
+views. Repeating an exclusive receiver is E171. Overlap found through
+the backing storage is E172.
+
 Other arguments in a call creating a shared view must be names or literals.
 For a `ref fn` parameter, a callback literal may capture by `copy` or `ref`.
 A mutable capture is rejected (E171). These restrictions apply in either
 argument order, before implicit conversions and constant folding.
-When creating or forwarding an exclusive view, other arguments must be
-by-value scalars or named plain records with the same field restrictions
-as method arguments below. A record argument cannot read the exclusive
+When creating or forwarding an exclusive view, arguments besides the
+trait views must be by-value scalars or named plain records with the same
+field restrictions as method arguments below. A record argument cannot read the exclusive
 receiver (E171) or overlap its loan through an alias (E172). A separate
 copy bound before the call is allowed. A method call through an exclusive
 view also accepts named records. Scalar arguments may use names, literals,
@@ -5165,8 +5176,10 @@ cannot read through a live alias of the exclusively borrowed record (E172).
 
 The trait must have at least one method. Each method takes `ref Self` or
 `mut Self`. Additional arguments are by-value integers, floats, booleans
-or nonempty plain records. Each field must be public and contain one of
-those scalars or another such record. The caller evaluates each argument
+and nonempty plain records, including concrete generic specializations.
+A method may also accept a read-only slice of plain scalar elements.
+A slice argument retains its backing loan for the call. A record field
+must be public and contain a scalar or another such record. The caller evaluates each argument
 once in source order. The slot takes its scalar leaves in depth-first
 declaration order, including each occurrence of a repeated record type.
 A method taking or returning records may have at most 998
@@ -5176,50 +5189,57 @@ The result may be a scalar, `void` or a nonempty plain record with
 public fields following the same nesting rules as arguments. The record
 is an independent copy. No field may contain a view or owner. Any of these
 results may be wrapped in one or more typed error results. Each layer retains its declared error
-type. A capability requirement, another occurrence of `Self`, an associated
+type.
+
+A method on a shared view may instead return `ref T` or `[]T` for scalar
+`T`. The receiver is the sole lender. Such a method cannot take a slice
+argument or wrap the loan in an error result. The receiver's backing
+storage stays borrowed through the last use of the result, even if the
+view itself has no further uses. A helper taking a shared trait view
+may return the method's loan to its own caller. The loan stays tied to
+the original receiver across each such call.
+
+A capability requirement, another occurrence of `Self`, an associated
 type in the signature or a compile-time argument rules out the method
 (E228). Each slot selects the same implementation as a direct call on the
 concrete receiver. A matching override takes precedence over a default
 body, including for inherited methods. A generic implementation is
 specialized for the concrete receiver.
 
-An immutable local may borrow a named record in a non-generic function
-with `let s: ref dyn Shape = dyn(Shape, ref c)`. The annotation is required. A shared view may also come from a
-function returning a shared trait view. The shared loan prevents writes and exclusive
-borrows of `c` through the last use of `s`, including deferred uses (E172).
+Declare a shared local with `let s: ref dyn Shape = dyn(Shape, ref c)`.
+The annotation is required. The initializer may also be a matching shared
+view, a shared trait field of a named record or a function returning a
+shared view. Every copy retains the backing loan. A write to the receiver
+before the last use of any copy, including a deferred use, is E172.
 For each exit, deferred uses count in the order the deferred statements
 run. A deferred write can follow the final deferred read if no other live
 loan prevents the write. A returned reference remains live during cleanup.
 A local declared with `let s: mut dyn Shape = dyn(Shape, mut c)` holds
 an exclusive loan of the writable record through the last use of `s`,
 including deferred uses. Until then, access to the record must go through
-`s` (E172). The binding itself stays immutable. A local view cannot be copied into another binding,
-captured or sent to a task (E171). An exclusive view cannot be stored
-or returned.
+`s` (E172). The binding itself stays immutable. An exclusive descriptor
+cannot be copied. Local trait views cannot be captured or sent to tasks.
 
-A non-generic record can declare a shared field such as
-`type Slot { item: ref dyn Read }`. Initialize it directly with
-`Slot { item: dyn(Read, ref counter) }`. Use the field of a named record
-as a qualified method receiver or pass it to a matching shared parameter.
-The erased descriptor cannot be extracted into a standalone value (E171).
-The record follows stored-view rules. Its copies borrow the same storage
-through their last uses, including deferred reads (E715). The record may
-be returned when the receiver is a caller-owned `ref` parameter. A local
-receiver or by-value parameter cannot back a returned record (E713).
+Ordinary and generic records may declare trait fields. Initialize a shared
+field with a constructor such as `Slot { item: dyn(Read, ref counter) }`.
+A record containing shared views follows stored-view rules. Its copies
+retain the loans (E715). It may be returned when backed by the caller's
+shared storage. A local or by-value lender cannot escape (E713). A record
+with a `mut dyn` field must be constructed directly in an immutable local.
+It cannot be copied, returned, captured or sent to a task. Call through
+the field or forward it explicitly with `mut`.
 
-A non-generic ordinary function may return a shared trait view tied to
-its sole shared parameter. With a plain record parameter, every return
-must construct the view directly from that parameter, as in
-`fn lend(c: ref Circle) -> ref dyn Shape { return dyn(Shape, ref c) }`.
-With a matching shared view parameter, return the parameter itself, as in
-`fn forward(s: ref dyn Shape) -> ref dyn Shape { return s }`.
-A local or shadowing binding cannot supply the returned loan (E713).
-Bind the result to an annotated immutable local using a named lender of
-the exact parameter type, as in `let s: ref dyn Shape = lend(c)`.
-Forwarding the result retains the same storage through the last use of
-every resulting view, including deferred reads. An unannotated binding,
-temporary lender or nested result call is rejected (E171). Exclusive
-views cannot be returned.
+A function returning `ref dyn Shape` may choose among shared parameters
+of concrete types or matching shared trait views. Return the view parameter
+itself or construct a view of the shared parameter or its plain field.
+All candidate loans stay live through the last result use, even when a
+branch selects just one. An exclusive result requires exactly one mutable
+lender, a concrete record or matching exclusive view. Both forms allow
+scalar inputs. A local or shadowing binding cannot supply the returned
+loan (E713). Bind the result to an annotated immutable local. Lenders
+must be stable named places. A temporary or nested result call cannot
+back the returned loan (E171). A returned exclusive reborrow suspends
+its parent until the child's final use, including any deferred use.
 
 A view contains two words. The first is the borrowed
 address. For a single method the second word is its typed function reference.

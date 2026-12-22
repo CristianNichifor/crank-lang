@@ -1,0 +1,56 @@
+type Sample(comptime T: Type) { value: T, ok: bool }
+type Pair(comptime T: Type) { first: T, second: T }
+type Counter { total: i64 }
+error Change { Invalid }
+
+trait Update {
+    fn apply(self: mut Self, batch: Pair(Sample(i64))) -> Change!Pair(Sample(i64))
+    fn inspect(self: ref Self) -> Sample(i32)
+}
+
+impl Update for Counter {
+    fn apply(self: mut Self, batch: Pair(Sample(i64))) -> Change!Pair(Sample(i64)) {
+        if !batch.first.ok or !batch.second.ok { fail Change.Invalid }
+        let before = Sample(i64) { value: self.total, ok: true }
+        self.total += batch.first.value - batch.second.value
+        let after = Sample(i64) { value: self.total, ok: true }
+        return Pair(Sample(i64)) { first: before, second: after }
+    }
+
+    fn inspect(self: ref Self) -> Sample(i32) {
+        return Sample(i32) { value: 7, ok: self.total > 0 }
+    }
+}
+
+fn advance(viewer: mut dyn Update, data: Pair(Sample(i64))) -> Change!Pair(Sample(i64)) {
+    return try Update.apply(mut viewer, data)
+}
+
+fn main() {
+    mut counter = Counter { total: 17 }
+    let item = Sample(i64) { value: 1, ok: true }
+    let pair = Pair(Sample(i64)) { first: item, second: item }
+    let result = advance(dyn(Update, mut counter), pair) catch pair
+    print(result.first.value)
+}
+
+test "specialized argument and fallible result preserve repeated field order and copies" {
+    mut counter = Counter { total: 4294967299 }
+    let viewer: mut dyn Update = dyn(Update, mut counter)
+    let x = Sample(i64) { value: 9, ok: true }
+    let y = Sample(i64) { value: 2, ok: true }
+    let good = Pair(Sample(i64)) { first: x, second: y }
+    let bad = Pair(Sample(i64)) { first: x, second: Sample(i64) { value: 4, ok: false } }
+    let first = try advance(mut viewer, good)
+    let next = try advance(mut viewer, good)
+    let fallback = advance(mut viewer, bad) catch first
+    let small = Update.inspect(viewer)
+    assert_equal(first.first.value, 4294967299)
+    assert_equal(first.second.value, 4294967306)
+    assert_equal(next.first.value, first.second.value)
+    assert_equal(next.second.value, 4294967313)
+    assert_equal(fallback.second.value, first.second.value)
+    assert_equal(small.value, 7)
+    assert(small.ok)
+    assert_equal(counter.total, next.second.value)
+}

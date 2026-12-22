@@ -236,7 +236,10 @@ from the fields; you never write `impl` for them (E238). After
 Both shared and exclusive trait views can live in explicitly typed locals
 through their last use. Only the exclusive view can access its receiver
 during the loan. Use qualified
-method calls and pass a named record. See [borrowed dispatch](borrowed-dispatch.md).
+method calls and pass a named record or a plain field. A shared
+result can retain multiple candidate lenders. An exclusive result borrows
+one mutable parameter. Bind either result with an explicit type and finish
+using it before touching the backing storage. See [borrowed dispatch](borrowed-dispatch.md).
 
 ```crk test
 trait Value { fn get(self: ref Self) -> i32 }

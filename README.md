@@ -33,7 +33,8 @@ test "borrow a ticket for one call" {
 
 Save this as `ticket.crk` and run `./crank test ticket.crk --backend all`.
 [Borrowed dispatch](docs/reference/borrowed-dispatch.md) explains the
-receiver restrictions. [Ownership and cleanup](docs/reference/operational-contract.md)
+rules for shared and exclusive returns, generic records, and passing a
+view to a supertrait parameter. [Ownership and cleanup](docs/reference/operational-contract.md)
 covers moves and loans. A recoverable error runs cleanup. A trap terminates
 execution without unwinding owners or defers.
 

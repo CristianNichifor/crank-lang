@@ -953,8 +953,8 @@ class ModuleLoader:
                         qualified(*symbol.split(".", 1), context.token)
                         self.error("E705", f"{symbol} is not an integer constant", context.token)
                 return t
-            if context.attrs.get("dyn_return") and t.name.startswith("dyn$"):
-                return Ty("dyn$" + context.attrs["dyn_return"])
+            if context.attrs.get("dyn_return") and t.name.startswith(("dyn$", "mutdyn$")):
+                return Ty(t.name.partition("$")[0] + "$" + context.attrs["dyn_return"])
             if context.attrs.get("dyn_trait"):
                 if context.kind in {"bind", "field"}:
                     trait = context.attrs["dyn_trait"]

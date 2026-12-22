@@ -24,7 +24,7 @@ class RuleInventoryTests(unittest.TestCase):
 
     def test_outputs_and_rejections(self):
         expected = {"loop": "0 131", "offset": "66 0", "split": "4 2", "dispatch": "42"}
-        required = {"split/overlap": "E112", "dispatch/borrowed": "E228"}
+        required = {"split/overlap": "E112"}
         for name, row in self.rows.items():
             with self.subTest(case=name):
                 if name in required:
@@ -35,6 +35,11 @@ class RuleInventoryTests(unittest.TestCase):
                 else:
                     self.assertEqual(row["output"], [expected[name.split("/")[0]]])
                     self.assertGreater(row["interpreter_steps"], 0)
+
+    def test_borrowed_argument_keeps_its_slice_check(self):
+        case = self.rows["dispatch/borrowed"]
+        self.assertEqual((case["emitted"], case["proven"]), (1, 0))
+        self.assertEqual(case["kept"][0]["kind"], "slice read")
 
     def test_insufficient_guard_retains_the_element_check(self):
         weak = self.rows["offset/too_weak"]
