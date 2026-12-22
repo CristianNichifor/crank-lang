@@ -270,9 +270,17 @@ When a group has more tasks than execution lanes, both runners can rotate
 direct spawns of `net.read_grant_suspending`, `net.write_grant_suspending`,
 `net.read_exact_grant_suspending` and `net.write_all_grant_suspending`.
 The group must contain at least one such transfer. The remaining spawns
-may also be direct `fs.read` or `fs.read_at` calls. The host checks file
-rights and identities once before publishing work. If the check refuses
-parallel execution, the caller runs the rounds alone. The runner still
+may also be direct `fs.read` or `fs.read_at` calls or independent compute
+tasks. A compute task runs once to completion under the usual worker
+effect and loan checks. Avoid waiting for a sibling inside it. A long
+computation can delay the next round and its deadline checks.
+The [checksum example](../../tests/fixtures/worker-grant-compute.crk)
+stalls two reads and queues a write. An atomic counter checks that the
+checksum runs exactly once across all rounds.
+
+The host checks file rights and identities once before publishing work.
+If the check refuses parallel execution, the caller runs the rounds alone.
+The runner still
 reports `no parallel group executed` if no other group used workers.
 Each turn stops at completion or a wait. After joining the round, the caller pauses for
 one millisecond before retrying unfinished calls with the original buffer,

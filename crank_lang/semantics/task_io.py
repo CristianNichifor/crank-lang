@@ -503,10 +503,12 @@ def worker_grant_rounds(spawns, ir, workers):
     # progress counter and deadline all survive in the original spawn frame.
     if len(spawns) <= workers + 1:
         return False
-    # Regular reads finish on their first turn, even on failure. Keep
-    # file-only groups on the normal dispatcher without a network import.
+    # Only complete independent groups reach this point. Compute tasks
+    # still pass the worker effect checks and, like regular file reads,
+    # use one turn. Groups without sockets need no network import.
     operations = {io_operation(spawn, ir) for spawn in spawns}
-    return bool(operations & NETWORK_GRANT_SUSPENDING) and operations <= NETWORK_GRANT_SUSPENDING | {"read", "read_at"}
+    allowed = NETWORK_GRANT_SUSPENDING | {"read", "read_at", "compute"}
+    return bool(operations & NETWORK_GRANT_SUSPENDING) and operations <= allowed
 
 
 def require_worker_network_peers(group, ir, workers):
