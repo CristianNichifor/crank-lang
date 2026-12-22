@@ -1,0 +1,42 @@
+import "core:host"
+import "core:net"
+
+fn resume(grants: mut net.Grants, first: mut net.GrantedConnection, second: mut net.GrantedConnection, clock: time.Clock) -> net.TransferError!bool {
+    let probe = net.wait_grants(mut grants, net.GrantReady { readable: 3, writable: 2 }, 0) catch return false
+    if probe.readable != 1 or probe.writable != 2 { return false }
+    let signal = net.cancel_signal()
+    mut data = [2]u8 { 0, 0 }
+    mut count: usize = 0
+    let short = time.now(clock) + time.from_millis(100)
+    net.read_exact_grant_suspending(mut first, mut data, mut count, ref signal, clock, short) catch |why| {
+        if why != net.TransferError.DeadlineExceeded { return false }
+    }
+    if count != 1 or data[0] != 'a' { return false }
+    let long = time.now(clock) + time.from_seconds(5)
+    let marker = try net.write_grant_suspending(mut second, view("!"), ref signal, clock, long)
+    if marker != 1 { return false }
+    try net.read_exact_grant_suspending(mut first, mut data, mut count, ref signal, clock, long)
+    if count != 2 or data[0] != 'a' or data[1] != 'b' { return false }
+    net.request_cancel(ref signal)
+    let ignored = net.read_grant_suspending(mut first, mut data, ref signal, clock, long) catch |why| {
+        return why == net.TransferError.Cancelled
+    }
+    return false
+}
+
+fn main(system: host.Host) -> i32 {
+    let clock = time.monotonic(system)
+    mut grants = net.take_grants(move system)
+    mut first = net.claim_grant(mut grants, 0) catch return 1
+    defer net.discard_grant(move first)
+    mut second = net.claim_grant(mut grants, 1) catch return 2
+    let ok = resume(mut grants, mut first, mut second, clock) catch false
+    net.close_grant(move second) catch return 3
+    if !ok { return 4 }
+    let invalid = net.claim_grant(mut grants, 1) catch |why| {
+        if why == net.Error.NotGranted { return 0 }
+        return 5
+    }
+    net.discard_grant(move invalid)
+    return 6
+}

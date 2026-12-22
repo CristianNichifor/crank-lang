@@ -1901,11 +1901,14 @@ Hosted WASI commands select one [socket adapter](HOST-ABI.md#wasi-socket).
 `--wasi-socket` enables one `net.take` claim on a preconnected stream
 at descriptor 3. `--wasi-requests` enables one `net.dial` or
 `net.accept_once` request through a dedicated host channel at descriptor 4.
-The host must match the requested operation and endpoints to its exact
-grant before making contact. A claim of the wrong kind, including a batch
-claim, fails with `NotGranted`. Missing, nonblocking, non-stream or
-insufficiently authorized descriptors also give `NotGranted`.
-Combining either adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
+`--wasi-batch` enables ordered requests through descriptor 5.
+`--wasi-grants` enables `net.take_grants` with independent nonblocking
+streams at descriptors 6 through 13. The first three adapters use blocking
+descriptors at claim time. The host must match requests to the exact
+grants before making contact and validate preconnected sockets before
+launch. A wrong claim kind, missing socket, wrong blocking mode or
+insufficient read/write rights gives `NotGranted`. Combining any socket
+adapter with WASI filesystem operations is **E214**. Reachable network calls in freestanding
 native builds are **P001**.
 
 - `net.take(move system)` claims a preconnected stream from the

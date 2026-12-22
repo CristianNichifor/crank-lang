@@ -16,6 +16,7 @@ or an embedder implementing the [descriptor contract](../../HOST-ABI.md#wasi-soc
 | `--wasi-requests` | `net.dial` | `--guest-dial --peer PEER` |
 | `--wasi-requests` | `net.accept_once` | `--guest-listen LOCAL --peer PEER` |
 | `--wasi-batch` | `net.batch` | `--guest-dial` or `--guest-listen LOCAL`, plus `--peer FIRST --also-peer NEXT` |
+| `--wasi-grants` | `net.take_grants` | `--connected-fd N --peer FIRST` plus one to seven `--grant-fd FD,PEER` arguments on POSIX |
 
 Ordinary `--wasi` builds still reject `core:net` with E209.
 

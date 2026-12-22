@@ -4269,10 +4269,13 @@ class CBackend(NativeBoundsFacts):
                 header += "\n#define UNI_NET_SUSPEND 1\n"
             grant_header = ("c_worker_grants.h" if getattr(self, "worker_network", False) == "slots"
                             else "c_network_grants.h")
-            header += "\n" + self.runtime_text(grant_header)
+            if getattr(self, "wasi_socket", False) != "grants":
+                header += "\n" + self.runtime_text(grant_header)
             if getattr(self, "wasi_socket", False):
                 mode = WASI_SOCKET_MODES[self.wasi_socket][0]
                 header += f"\n#define UNI_SOCKET_MODE {mode}\n" + self.runtime_text("c_wasi_socket.h")
+                if self.wasi_socket == "grants":
+                    header += "\n" + self.runtime_text("c_wasi_grants.h")
             else:
                 network = self.runtime_text("c_network_runtime.h")
                 header += "\n" + network.replace('#include "c_network_windows.h"', self.runtime_text("c_network_windows.h"))
@@ -4857,7 +4860,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                 raise ValueError(f"E214 {flag} cannot share the WASI filesystem descriptor table")
             raise ValueError("E214 --wasi-socket and WASI filesystem access both require descriptor 3")
         if not wasi_socket and getattr(emitter, "uses_network", False):
-            raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests or --wasi-batch")
+            raise ValueError("E209 core:net on WASI requires --wasi-socket, --wasi-requests, --wasi-batch or --wasi-grants")
         from crank_lang.backends.shared.wasi_target import wasi_c_source
         source = wasi_c_source(source, manifest)
         if trap_reports: source = "#define UNI_TRAP_WASI 1\n" + source

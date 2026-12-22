@@ -86,13 +86,14 @@ def other_files(path):
 TARGET_RESTRICTED_MODULES = {"process": "core:process", "net": "core:net"}  # file stem: import spelling
 
 
-WASI_SOCKET_MODES = {True: (0, "--wasi-socket"), "requests": (1, "--wasi-requests"), "batch": (2, "--wasi-batch")}
+WASI_SOCKET_MODES = {True: (0, "--wasi-socket"), "requests": (1, "--wasi-requests"), "batch": (2, "--wasi-batch"),
+                     "grants": (3, "--wasi-grants")}
 
 
 def require_wasi_socket(wasi_socket, *, wasi, target="wasm", profile="hosted", component=False):
     """Validate the selected Preview 1 socket descriptor and claim mode."""
     if type(wasi_socket) is not bool and (type(wasi_socket) is not str or wasi_socket not in WASI_SOCKET_MODES):
-        raise ValueError("E214 expected a boolean WASI socket grant, 'requests', or 'batch'")
+        raise ValueError("E214 expected a boolean WASI socket grant, 'requests', 'batch' or 'grants'")
     if wasi_socket and (not wasi or target != "wasm" or profile != "hosted" or component):
         _, flag = WASI_SOCKET_MODES[wasi_socket]
         raise ValueError(f"E214 {flag} requires --wasi --target wasm and a hosted core module")
@@ -113,7 +114,7 @@ def require_target_modules(checker, target, *, wasi=False, wasi_socket=False, pr
             else:
                 continue
             raise Fault("E209", f"core:net is not available on {host}: connected streams require a host grant", token,
-                        "Use --wasi-socket for a preconnected stream, --wasi-requests for one guest request, --wasi-batch for ordered requests, a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
+                        "Use --wasi-socket for a preconnected stream, --wasi-requests for one guest request, --wasi-batch for ordered requests, --wasi-grants for independent streams, a hosted Wasm or native build, or core:net_address for portable numeric addresses.")
         raise Fault("E209", f"{module_name} is not available on Wasm: it starts other programs, which Wasm and WASI cannot", token,
                     "Build this program with --target native, or leave the module out of what the Wasm build imports.")
 

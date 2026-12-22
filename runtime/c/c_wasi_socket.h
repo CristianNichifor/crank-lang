@@ -21,7 +21,7 @@ static int uni_socket_claimed, uni_socket_active, uni_socket_flags;
 typedef struct { const uni_u8 *base; uni_u32 len; } uni_socket_iovec;
 
 static int uni_net_take(void) {
-    if (uni_socket_claimed) return -1;
+    if (UNI_SOCKET_MODE == 3 || uni_socket_claimed) return -1;
     uni_socket_claimed = 1;
     uni_u64 stat[3] = {0};
     /* SOCKET_STREAM, no NONBLOCK, and both FD_READ and FD_WRITE. */

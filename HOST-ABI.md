@@ -683,6 +683,18 @@ Each transfer carries up to 65,535 bytes. Denial, expiry or socket failure
 ends the batch and closes its sockets. A single monotonic deadline bounds
 all socket operations in the batch.
 
+Build with `--wasi --wasi-grants` for two to eight simultaneous preconnected
+streams. Slot `i` maps to descriptor `6 + i`. The host must bind each to a
+distinct approved TCP connection. Each descriptor must report `SOCKET_STREAM`,
+`NONBLOCK`, `FD_READ` and `FD_WRITE` and support polling. Claims and close
+are per slot. A retired slot cannot be reclaimed. Transfers use one iovec
+of at most 65,536 bytes and map `AGAIN` to `WouldBlock`. A readiness wait
+submits one relative monotonic clock and up to sixteen read/write
+subscriptions to `poll_oneoff`. Their userdata values are zero for the clock
+and one bit per interest, bits 0–7 for reads and 8–15 for writes. A zero
+timeout probes the requested sockets once. A host must return ready sockets
+even when the relative timeout is zero for this probe.
+
 ### WASI files
 
 Files (`runtime/c/c_wasi_files_runtime.h`, `crank_lang/backends/direct_wasm/wasi_files.py`)
