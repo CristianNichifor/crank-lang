@@ -97,7 +97,8 @@ passed on each of #263 and #264. Nightly changes have separate tests.
 | --- | --- | --- |
 | Understand a diagnostic | [`./crank --explain E172`](docs/reference/diagnostic-explanations.md) | Add `--json` for editor integration. Some codes have several meanings. |
 | Find a retained bounds check | `./crank --explain-checks FILE --json` | Reports native element accesses. The [source-shape inventory](tools/checks/rule_inventory/README.md) compares equivalent programs across spellings. |
-| Read an HTTP request | [Request head](docs/reference/http.md) · [TCP service](applications/crank_http/README.md) | Supply a complete ASCII HTTP/1.1 head and bound both header and body sizes. |
+| Exchange HTTP messages | [HTTP client and server](applications/http_pair/README.md) · [Split reads](docs/guides/http-exchange.md) | The loopback pair uses fixed lengths. [Chunked decoding](docs/reference/http-chunked.md) requires explicit chunk and body limits. |
+| Check output and measure a program | [Snapshots](docs/guides/snapshots.md) · [Benchmarks](docs/guides/bench.md) | Snapshot updates are explicit. Benchmarks time repeated process executions after one native release build. |
 | Write structured events | [JSON Lines logs](docs/reference/log.md) · [Calendar](docs/reference/calendar.md) | Supply the output buffer and choose a sink. Calendar conversion supports UTC and fixed offsets. |
 | Reproduce a failed property | [Deterministic replay](docs/reference/property.md) | Keep the seed and trial index to run one case again. |
 | Queue work with fixed storage | [Deque](docs/reference/deque.md) · [Priority queue](docs/reference/priority-queue.md) | The deque stores copyable values. The priority queue accepts owners and pops the smallest item first. |

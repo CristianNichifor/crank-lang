@@ -1,4 +1,4 @@
-# Bounded HTTP/1.1 request heads
+# Bounded HTTP/1.1 request and response heads
 
 Use `core:http` to parse a complete request head from a caller-owned byte
 slice. The parser needs no allocator, connection or host grant. The
@@ -48,4 +48,47 @@ Check remaining buffer space before adding a length to an offset.
 
 Malformed, incomplete and unsupported heads and trailing bytes give
 `http.Error.Invalid`. On framing failure the service closes the connection.
-The parser handles neither response heads nor chunked bodies.
+For chunked messages, choose the [chunked head and body APIs](http-chunked.md)
+explicitly. The fixed-length service refuses those messages.
+
+## Responses
+
+Use `response_head` for ordinary requests and `response_to_head` when
+the request method was HEAD. Both take the complete response head,
+a head byte limit and a limit on the advertised length, including
+representation metadata. The [HTTP pair](../../applications/http_pair/README.md)
+applies a stricter application contract after parsing.
+
+```crk test
+import "core:http"
+
+test "read only the body bytes due on this stream" {
+    let head = view("HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n")
+    let ordinary = try http.response_head(head, 128, 42)
+    assert_equal(ordinary.status, 200)
+    assert_equal(ordinary.body_length, 42)
+    let metadata = try http.response_to_head(head, 128, 42)
+    assert(metadata.has_length and metadata.length == 42)
+    assert_equal(metadata.body_length, 0)
+}
+```
+
+The status line requires `HTTP/1.1`, one space, a three-digit code from
+100 through 599, one space and a printable ASCII reason phrase which may
+be empty. Field syntax and connection handling follow the request
+profile above. Host is optional. Read exactly `body_length` bytes before
+moving on. The `length` field holds the advertised Content-Length, or
+zero if absent. Check `has_length` to distinguish an explicit zero.
+
+| Reply | Content-Length | Body bytes |
+| --- | --- | --- |
+| 1xx except 101 | Forbidden | Zero. Expect another head and cap the number of interim replies. |
+| 204 | Forbidden | Zero |
+| 304 or remaining replies to HEAD | Optional metadata | Zero |
+| 205 for an ordinary request | Required zero | Zero |
+| Other ordinary replies | Required | Advertised length |
+
+A close-delimited body, status 101 and protocol upgrades are unsupported.
+Do not use these functions for CONNECT tunnels. A successful parse
+does not imply a successful status. Check the code before consuming
+a payload and close after a response carrying `Connection: close`.

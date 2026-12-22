@@ -1,0 +1,124 @@
+module core.http_chunked
+
+pub error Error {
+    Invalid = "invalid chunk framing",
+    ChunkLimit = "chunk exceeds configured size",
+    BodyLimit = "decoded body exceeds configured size",
+    Truncated = "incomplete chunked body",
+    Inactive = "chunked reader already failed or finished",
+    OutputTooSmall = "insufficient space for complete chunk",
+}
+
+enum Phase { Size, SizeLF, Data, DataCR, DataLF, FinalCR, FinalLF, Done, Failed }
+impl Equal for Phase from fields
+
+pub type Reader {
+    private phase: Phase,
+    private remaining: usize,
+    private digits: usize,
+    private limit: usize,
+    private budget: usize
+}
+
+pub type Progress { consumed: usize, written: usize, done: bool }
+
+export fn new(chunk_limit: usize, body_limit: usize) -> Reader {
+    return Reader { phase: Phase.Size, remaining: 0, digits: 0, limit: chunk_limit, budget: body_limit }
+}
+
+fn hex(b: u8) -> Error!usize {
+    if b >= '0' and b <= '9' { return (b - '0') as usize }
+    if b >= 'a' and b <= 'f' { return (b - 'a' + 10) as usize }
+    if b >= 'A' and b <= 'F' { return (b - 'A' + 10) as usize }
+    fail Error.Invalid
+}
+
+/// Consume framing and decode as much payload as fits. Keep the unconsumed suffix.
+export fn feed(reader: mut Reader, input: []u8, output: mut []u8) -> Error!Progress {
+    mut phase = reader.phase
+    if phase == Phase.Done or phase == Phase.Failed { fail Error.Inactive }
+    reader.phase = Phase.Failed
+    mut i: usize = 0
+    mut n: usize = 0
+    while i < input.len {
+        let b = input[i]
+        if phase == Phase.Data {
+            if n == output.len { break }
+            output[n] = b
+            n += 1
+            reader.remaining -= 1
+            if reader.remaining == 0 { phase = Phase.DataCR }
+        } else if phase == Phase.Size {
+            if b == 13 {
+                if reader.digits == 0 { fail Error.Invalid }
+                phase = Phase.SizeLF
+            } else {
+                if reader.digits == 16 { fail Error.Invalid }
+                let digit = try hex(b)
+                // At most sixteen hexadecimal digits fit the 64-bit usize.
+                reader.remaining = reader.remaining * 16 + digit
+                if reader.remaining > reader.limit { fail Error.ChunkLimit }
+                if reader.remaining > reader.budget { fail Error.BodyLimit }
+                reader.digits += 1
+            }
+        } else if phase == Phase.SizeLF {
+            if b != 10 { fail Error.Invalid }
+            reader.digits = 0
+            reader.budget -= reader.remaining
+            phase = Phase.Data
+            if reader.remaining == 0 { phase = Phase.FinalCR }
+        } else if phase == Phase.DataCR {
+            if b != 13 { fail Error.Invalid }
+            phase = Phase.DataLF
+        } else if phase == Phase.DataLF {
+            if b != 10 { fail Error.Invalid }
+            phase = Phase.Size
+        } else if phase == Phase.FinalCR {
+            if b != 13 { fail Error.Invalid }
+            phase = Phase.FinalLF
+        } else {
+            if b != 10 { fail Error.Invalid }
+            phase = Phase.Done
+            i += 1
+            break
+        }
+        i += 1
+    }
+    reader.phase = phase
+    return Progress { consumed: i, written: n, done: phase == Phase.Done }
+}
+
+/// Check that the stream ended after the terminal empty line.
+export fn finish(reader: ref Reader) -> Error!void {
+    if reader.phase == Phase.Failed { fail Error.Inactive }
+    if reader.phase != Phase.Done { fail Error.Truncated }
+}
+
+/// Write one complete frame. Empty data writes the terminal frame.
+export fn write_chunk(output: mut []u8, data: []u8) -> Error!usize {
+    mut digits: usize = 1
+    mut value = data.len
+    while value >= 16 {
+        digits += 1
+        value /= 16
+    }
+    if output.len < data.len or output.len - data.len < digits + 4 { fail Error.OutputTooSmall }
+    let alphabet = view("0123456789abcdef")
+    value = data.len
+    mut i = digits
+    while i > 0 {
+        i -= 1
+        output[i] = alphabet[value % 16]
+        value /= 16
+    }
+    output[digits] = 13
+    output[digits + 1] = 10
+    i = digits + 2
+    for b in data {
+        output[i] = b
+        i += 1
+    }
+    output[i] = 13
+    output[i + 1] = 10
+    return i + 2
+}

@@ -11,9 +11,9 @@ fn uppercase(bytes: mut []u8) {
 
 fn exchange(system: ref host.Host) -> Problem!i32 {
     mut body = [1024]u8 { repeat 0 }
-    let size = try receive(ref system.stdin, "POST /upper HTTP/1.1\r\nHost: crank.local\r\nContent-Length: ", mut body)
+    let size = try receive(ref system.stdin, false, mut body)
     uppercase(mut body[0..size])
-    try send(ref system.stdout, "HTTP/1.1 200 OK\r\nContent-Length: ", body[0..size])
+    try send(ref system.stdout, true, body[0..size])
     return 0
 }
 

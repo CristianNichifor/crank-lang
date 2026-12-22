@@ -1,0 +1,118 @@
+module core.http_write
+
+pub error Error {
+    Invalid = "invalid or unsupported HTTP/1.1 field",
+    NoRoom = "HTTP head exceeds output capacity",
+}
+
+fn authority(host: []u8) -> bool {
+    mut label: usize = 0
+    mut i: usize = 0
+    while i < host.len and host[i] != ':' {
+        let b = host[i]
+        if b == '.' {
+            if label == 0 or host[i - 1] == '-' { return false }
+            label = 0
+        } else {
+            if b == '-' {
+                if label == 0 { return false }
+            } else if (b < 'A' or b > 'Z') and (b < 'a' or b > 'z') and (b < '0' or b > '9') { return false }
+            label += 1
+            if label > 63 { return false }
+        }
+        i += 1
+    }
+    if i > 253 or label == 0 or host[i - 1] == '-' { return false }
+    if i == host.len { return true }
+    i += 1
+    if host.len - i > 5 { return false }
+    mut port: usize = 0
+    while i < host.len {
+        let b = host[i]
+        if b < '0' or b > '9' { return false }
+        port = port * 10 + (b - '0') as usize
+        i += 1
+    }
+    return port > 0 and port <= 65535
+}
+
+fn width(n: usize) -> usize {
+    mut value = n
+    mut count: usize = 1
+    while value >= 10 {
+        value = value / 10
+        count += 1
+    }
+    return count
+}
+
+fn decimal(out: mut []u8, at: usize, n: usize) -> usize {
+    let end = at + width(n)
+    mut i = end
+    mut value = n
+    while i > at {
+        i -= 1
+        out[i] = '0' + (value % 10) as u8
+        value = value / 10
+    }
+    return end
+}
+
+fn put(out: mut []u8, start: usize, data: []u8) -> usize {
+    mut at = start
+    for b in data {
+        out[at] = b
+        at += 1
+    }
+    return at
+}
+
+fn suffix(close: bool) -> str {
+    if close { return "\r\nConnection: close\r\n\r\n" }
+    return "\r\n\r\n"
+}
+
+fn field() -> str { return "\r\nContent-Length: " }
+
+/// Write a complete request head into caller storage. Errors leave the output unchanged.
+export fn request_head(method: []u8, target: []u8, host: []u8, length: usize, close: bool, out: mut []u8) -> Error!usize {
+    if method.len == 0 or target.len == 0 or target[0] != '/' or !authority(host) { fail Error.Invalid }
+    for b in method { if b < 'A' or b > 'Z' { fail Error.Invalid } }
+    for b in target { if b < 33 or b > 126 or b == '#' { fail Error.Invalid } }
+    let middle = " HTTP/1.1\r\nHost: "
+    let end = suffix(close)
+    let fixed = 1 + middle.len + field().len + width(length) + end.len
+    if fixed > out.len or method.len > out.len - fixed { fail Error.NoRoom }
+    let left = out.len - fixed - method.len
+    if target.len > left or host.len > left - target.len { fail Error.NoRoom }
+    mut at = put(mut out, 0, method)
+    at = put(mut out, at, " ")
+    at = put(mut out, at, target)
+    at = put(mut out, at, view(middle))
+    at = put(mut out, at, host)
+    at = put(mut out, at, view(field()))
+    at = decimal(mut out, at, length)
+    return put(mut out, at, view(end))
+}
+
+/// Write a response head. Informational and 204 responses omit Content-Length.
+export fn response_head(status: u16, reason: []u8, length: usize, close: bool, out: mut []u8) -> Error!usize {
+    if status < 100 or status > 599 or status == 101 { fail Error.Invalid }
+    let omit = status < 200 or status == 204
+    if (omit or status == 205) and length != 0 { fail Error.Invalid }
+    for b in reason { if b < 32 or b > 126 { fail Error.Invalid } }
+    let start = "HTTP/1.1 "
+    let end = suffix(close)
+    mut fixed = start.len + 4 + end.len
+    if !omit { fixed += field().len + width(length) }
+    if fixed > out.len or reason.len > out.len - fixed { fail Error.NoRoom }
+    mut at = put(mut out, 0, view(start))
+    at = decimal(mut out, at, status as usize)
+    at = put(mut out, at, " ")
+    at = put(mut out, at, reason)
+    if !omit {
+        at = put(mut out, at, view(field()))
+        at = decimal(mut out, at, length)
+    }
+    return put(mut out, at, view(end))
+}

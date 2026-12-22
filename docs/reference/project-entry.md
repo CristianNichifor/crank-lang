@@ -10,6 +10,7 @@ crank run -- first second
 crank test --backend all
 crank build --target native -o artifacts
 crank doc --json
+crank bench --repeat 5 --json
 ```
 
 Crank looks for the nearest `crank.toml`, starting in the working directory
@@ -29,3 +30,7 @@ Pass a path to choose a different source or test another document.
 For example, `crank test docs --docs` still checks examples in the given
 directory. `crank test` alone runs the selected entry's tests. It does
 not search the project for other test files.
+
+[Benchmarking](../guides/bench.md) requires an output-only program.
+[Snapshot comparison](../guides/snapshots.md) also uses the project entry
+when you supply only a snapshot name.

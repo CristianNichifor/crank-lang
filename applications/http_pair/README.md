@@ -18,6 +18,12 @@ success. The server uppercases ASCII letters in place and preserves every
 other byte. The runner prints `Verified HTTP reply: HELLO CRANK!` when both
 sides succeed. Other backend choices are `interpreter`, `wasm` and `direct-wasm`.
 
+Both peers encode a head in 128 bytes of caller storage. On receipt they
+scan one byte at a time to the blank line, leaving the body on the stream.
+The [HTTP parser](../../docs/reference/http.md) checks framing and body
+limits. The pair then compares the head with its own encoding to require
+the canonical spelling below. See [the shared wire code](wire.crk).
+
 ## Wire contract
 
 This pair supports one deliberately narrow HTTP/1.1 exchange per connection.

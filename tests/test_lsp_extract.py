@@ -28,7 +28,7 @@ class ExtractTests(unittest.TestCase):
             "context": {"diagnostics": [], "only": only}}})
 
     def apply(self, source, selected, only):
-        action, = self.request(source, selected, only)
+        action, = [a for a in self.request(source, selected, only) if a["title"].startswith("Extract variable")]
         self.assertEqual(action["kind"], "refactor.extract")
         edit, = action["edit"]["changes"][self.uri]
         self.assertEqual(self.server.documents[str(self.file)], source)
@@ -79,3 +79,45 @@ class ExtractTests(unittest.TestCase):
         source = ('import "base:cleanup"\ntype File { bytes: Buffer(u8) }\n'
                   'impl cleanup.MustConsume for File {}\nfn unused(file: File) {}\n' + source)
         self.assertEqual(self.request(source, "a + 1"), [])
+
+    def extract_function(self, source, selected):
+        actions = self.request(source, selected, ["refactor.extract"])
+        action, = [a for a in actions if a["title"].startswith("Extract function")]
+        edits = action["edit"]["changes"][self.uri]
+        self.assertEqual(len(edits), 2)
+        self.server.handle({"method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": self.uri},
+            "contentChanges": [{"range": e["range"], "text": e["newText"]} for e in reversed(edits)]}})
+        self.assertFalse(any(self.server.analysis(str(self.file)).grouped.values()))
+        return self.server.documents[str(self.file)]
+
+    def test_function_uses_first_occurrence_order_and_keeps_contextual_types(self):
+        source = ("fn f(a: u8, b: u8) -> bool {\r\n    let x = a + 1\r\n"
+                  "    return b - x > b\r\n}\r\n")
+        edited = self.extract_function(source, "b - x > b")
+        self.assertEqual(edited, source.replace("b - x > b", "extracted_fn(b, x)") +
+                         "\r\nfn extracted_fn(b: u8, x: u8) -> bool {\r\n    return b - x > b\r\n}\r\n")
+
+    def test_function_appends_after_unsaved_buffer_and_avoids_name_collision(self):
+        source = "fn f(extracted_fn: i32) -> i32 {\n    let t = extracted_fn * 3\n    return t\n}"
+        edited = self.extract_function(source, "extracted_fn * 3")
+        self.assertIn("let t = extracted_fn1(extracted_fn)", edited)
+        self.assertIn("\n\nfn extracted_fn1(extracted_fn: i32) -> i32", edited)
+        self.assertEqual(self.file.read_text(), "")
+
+    def test_function_refuses_unsafe_or_incomplete_extractions(self):
+        for signature, expr, selected in [
+            ("a: ref i32", "a + 1", "a + 1"),
+            ("a: mut i32", "a + 1", "a + 1"),
+            ("a: i32", "a + 1 + 2", "a + 1"),
+            ("a: i32", "a + 1", "a +"),
+            ("a: i32", "a + f(a)", "a + f(a)"),
+            ("a: i32", "1 + 2", "1 + 2"),
+            ("a: i32", "a > 0 and a < 4", "a > 0 and a < 4"),
+        ]:
+            with self.subTest(signature=signature, expr=expr):
+                ret = "bool" if "and" in expr else "i32"
+                source = f"fn f({signature}) -> {ret} {{\n    return {expr}\n}}\n"
+                self.assertFalse(any(a["title"].startswith("Extract function")
+                                     for a in self.request(source, selected)))
+                self.assertFalse(any(self.server.analysis(str(self.file)).grouped.values()))

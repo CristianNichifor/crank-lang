@@ -1,5 +1,8 @@
 import "core:host"
 import "core:io"
+import "core:http"
+import "core:http_stream"
+import "core:http_write"
 
 pub error Problem {
     include io.Error,
@@ -17,65 +20,66 @@ fn fill(input: ref host.Stream, into: mut []u8) -> Problem!void {
     }
 }
 
-// Read only the expected literal. Neither peer needs to close its write
-// side before the other can finish reading the message.
-fn expect_bytes(input: ref host.Stream, expected: []u8) -> Problem!void {
-    mut data = [128]u8 { repeat 0 }
-    if expected.len > data.len { fail Problem.Invalid }
-    try fill(input, mut data[0..expected.len])
-    if data[0..expected.len] != expected { fail Problem.Invalid }
-}
-
-fn length(digits: []u8) -> Problem!usize {
-    if digits.len == 0 or (digits.len > 1 and digits[0] == '0') { fail Problem.Invalid }
-    mut n: usize = 0
-    for byte in digits {
-        if byte < '0' or byte > '9' { fail Problem.Invalid }
-        n = n * 10 + (byte - '0') as usize
-        if n > 1024 { fail Problem.TooLarge }
-    }
-    return n
-}
-
-pub fn receive(input: ref host.Stream, prefix: []u8, body: mut []u8) -> Problem!usize {
-    try expect_bytes(input, prefix)
-    mut digits = [5]u8 { repeat 0 }
+// Read to the boundary without consuming body bytes or waiting for EOF.
+fn read_head(input: ref host.Stream, head: mut []u8) -> Problem!usize {
+    mut reader = http_stream.new(head.len)
     mut used: usize = 0
-    while used < digits.len {
-        try fill(input, mut digits[used..used + 1])
-        if digits[used] == 13 { break }
+    while used < head.len {
+        try fill(input, mut head[used..used + 1])
+        let progress = http_stream.feed(mut reader, head[used..used + 1]) catch |why| { fail Problem.Invalid }
         used += 1
+        if progress.complete { return used }
     }
-    if used == digits.len { fail Problem.TooLarge }
-    let size = try length(digits[0..used])
-    if size > body.len { fail Problem.TooLarge }
-    try expect_bytes(input, "\nConnection: close\r\n\r\n")
+    fail Problem.Invalid
+}
+
+fn encode(response: bool, size: usize, out: mut []u8) -> Problem!usize {
+    if size > 1024 { fail Problem.TooLarge }
+    if response {
+        return http_write.response_head(200, "OK", size, true, mut out) catch |why| { fail Problem.Invalid }
+    }
+    return http_write.request_head("POST", "/upper", "crank.local", size, true, mut out) catch |why| { fail Problem.Invalid }
+}
+
+fn payload_size(head: []u8, response: bool, limit: usize) -> Problem!usize {
+    mut size: usize = 0
+    if response {
+        let reply = http.response_head(head, 128, limit) catch |why| { fail Problem.Invalid }
+        if reply.status != 200 { fail Problem.Invalid }
+        size = reply.body_length
+    } else {
+        let req = http.request_head(head, 128, limit) catch |why| { fail Problem.Invalid }
+        size = req.length
+    }
+    // This application accepts only the canonical head it would send.
+    mut expected = [128]u8 { repeat 0 }
+    let count = try encode(response, size, mut expected)
+    if expected[0..count] != head { fail Problem.Invalid }
+    return size
+}
+
+pub fn receive(input: ref host.Stream, response: bool, body: mut []u8) -> Problem!usize {
+    mut head = [128]u8 { repeat 0 }
+    let used = try read_head(input, mut head)
+    let size = try payload_size(head[0..used], response, body.len)
     try fill(input, mut body[0..size])
     return size
 }
 
-pub fn send(output: ref host.Stream, prefix: []u8, body: []u8) -> Problem!void {
-    if body.len > 1024 { fail Problem.TooLarge }
-    mut digits = [4]u8 { repeat 0 }
-    mut at: usize = digits.len
-    mut left = body.len
-    while true {
-        at -= 1
-        digits[at] = (48 + left % 10) as u8
-        left = left / 10
-        if left == 0 { break }
-    }
-    try io.write_stream(output, prefix)
-    try io.write_stream(output, digits[at..])
-    try io.write_stream(output, "\r\nConnection: close\r\n\r\n")
+pub fn send(output: ref host.Stream, response: bool, body: []u8) -> Problem!void {
+    mut head = [128]u8 { repeat 0 }
+    let count = try encode(response, body.len, mut head)
+    try io.write_stream(output, head[0..count])
     if body.len > 0 { try io.write_stream(output, body) }
 }
 
-test "only canonical decimal lengths up to 1024" {
-    assert_equal(try length(view("0")), 0)
-    assert_equal(try length(view("1024")), 1024)
-    assert_equal(length(view("")) catch 2000, 2000)
-    assert_equal(length(view("01")) catch 2000, 2000)
-    assert_equal(length(view("+1")) catch 2000, 2000)
-    assert_equal(length(view("1025")) catch 2000, 2000)
+test "both peers enforce the canonical spelling and payload limit" {
+    mut data = [128]u8 { repeat 0 }
+    let request = try encode(false, 0, mut data)
+    assert_equal(try payload_size(data[0..request], false, 1024), 0)
+    let reply = try encode(true, 1024, mut data)
+    assert_equal(try payload_size(data[0..reply], true, 1024), 1024)
+    assert_equal(payload_size(data[0..reply], true, 1023) catch 2000, 2000)
+    assert_equal(payload_size("HTTP/1.1 200 OK\r\nContent-Length: 01\r\nConnection: close\r\n\r\n", true, 1024) catch 2000, 2000)
+    assert_equal(encode(false, 1025, mut data) catch 2000, 2000)
 }

@@ -14,6 +14,9 @@ by revision. Use the reference for the checkout you build.
 5. [Exercise offline builds and permission checks](../applications/package_client/README.md).
 6. [Check, test and build several projects](reference/workspace.md) with separate permissions.
 
+Use [byte snapshots](guides/snapshots.md) to check program output and
+[benchmark a native program](guides/bench.md) from a terminal or editor.
+
 ## Start with a working program
 
 | Task | Source | Contract |
@@ -37,7 +40,12 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 
 - [Explicit allocator authority](reference/allocator-authority.md)
 - [Quick reference for coding agents](reference/agent-quick-reference.md)
-- [Parse a bounded HTTP request](reference/http.md)
+- [Parse HTTP requests and responses](reference/http.md)
+- [Write fixed-length HTTP heads](reference/http-write.md)
+- [Read fragmented HTTP heads](reference/http-stream.md)
+- [Decode and encode chunked bodies](reference/http-chunked.md)
+- [Preserve adjacent responses across reads](guides/http-exchange.md)
+- [Extract a function](reference/extract-function.md)
 - [Calendar dates, Unix timestamps and fixed offsets](reference/calendar.md)
 - [Write structured JSON Lines logs](reference/log.md)
 - [Replay a property check](reference/property.md)
