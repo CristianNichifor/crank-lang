@@ -302,6 +302,11 @@ nonmetadata archive member.
 
 - Linux requires an ELF relocatable (`ET_REL`) with matching class, machine
   and byte order.
+- Windows accepts ordinary COFF relocatables for x64 or ARM64 matching
+  the host CPU. Compile with `clang -c source.c -o source.o`. The compiler
+  checks section, relocation, line, symbol and string table bounds. The
+  linker resolves symbols and relocations. Import objects and bigobj
+  inputs are unsupported.
 - macOS accepts thin 64-bit little-endian Mach-O relocatables (`MH_OBJECT`)
   for the host CPU (arm64 or x86_64). Use Clang C objects with a macOS
   `LC_BUILD_VERSION` command. The compiler checks the load commands and
@@ -309,8 +314,8 @@ nonmetadata archive member.
   Universal binaries, iOS objects and other CPU subtypes are rejected.
 
 Thin archives, shared libraries, LLVM bitcode and cross-architecture objects
-are unsupported as `--foreign-object` inputs. Use position-independent C
-objects (`-fPIC`) for shared outputs.
+are unsupported as `--foreign-object` inputs. On Linux and macOS use
+position-independent C objects (`-fPIC`) for shared outputs.
 
 The build resolves each input path, hashes its bytes with SHA-256, copies it into
 private staging, verifies the staged hash and links the staged copy. It rechecks

@@ -3274,7 +3274,8 @@ system's own one. With a `[permissions]` table, `--foreign-object`,
 `--foreign-bitcode` and `--link-library` need `extern` for `project` (E410), called
 or not, because native code can run as it loads. Each object, including every
 archive object member, must match the native target. Linux accepts ELF
-relocatables. macOS accepts thin arm64 or x86_64 Mach-O relocatables with
+relocatables. Windows accepts standard x64 or ARM64 COFF relocatables for
+the host CPU. macOS accepts thin arm64 or x86_64 Mach-O relocatables with
 a macOS build version. Thin archives, bitcode and malformed archives are
 rejected as `--foreign-object` inputs. Unsupported engines reject declarations and
 unsafe scopes before execution/emission. Objects are hashed and staged before
