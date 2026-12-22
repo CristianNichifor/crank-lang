@@ -11,9 +11,9 @@ from xml.etree import ElementTree as ET
 import zipfile
 
 if __package__:
-    from .check_release_evidence import LINUX_REQUIRED, TEAM_CASES
+    from .check_release_evidence import EXPORT_PROBES, LINUX_REQUIRED, TEAM_CASES, WINDOWS_REQUIRED
 else:
-    from check_release_evidence import LINUX_REQUIRED, TEAM_CASES
+    from check_release_evidence import EXPORT_PROBES, LINUX_REQUIRED, TEAM_CASES, WINDOWS_REQUIRED
 
 
 def host(job):
@@ -29,7 +29,8 @@ def host(job):
 
 def category(platform, row):
     test, reason = row["test"], row["reason"]
-    if test in TEAM_CASES or (platform.startswith("Linux") and test in LINUX_REQUIRED):
+    required = WINDOWS_REQUIRED if platform == "Windows" else TEAM_CASES
+    if test in required or (platform.startswith("Linux") and test in LINUX_REQUIRED):
         return "required test blocked"
     if "not yet traced" in reason or row.get("outcome") == "expected_failure":
         return "unexplained failure"
@@ -101,6 +102,7 @@ def operation_review(witnesses, exclusions):
             for test in LINUX_REQUIRED:
                 probes.setdefault(test, "WASI TCP")
         if platform == "Windows":
+            probes.update({test.removeprefix("tests."): "Wasm C exports" for test in EXPORT_PROBES})
             probes[GRANTS + "test_windows_held_directory_rights_identity_and_cursor"] = "held directory"
         probes.update({test: operation for operation, test in OPERATIONS.items()})
         for test, operation in sorted(probes.items()):
