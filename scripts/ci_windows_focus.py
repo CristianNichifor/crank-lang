@@ -53,6 +53,7 @@ ADDON_PROBES = (
     'test_host_capabilities.HostCapabilityTests.test_windows_wasm_directory_file_operations',
     'test_search.SearchTests.test_the_sample',
     'test_kv.StoreTests.test_every_command_and_the_same_bytes_on_every_backend',
+    'test_kv.StoreTests.test_unit_tests_pass_on_every_backend',
     'test_link_check.LinkCheckTests.test_every_backend_prints_the_same',
     *(probe.removeprefix('tests.') for probe in WORKER_PROBES if '.test_wasm_worker_io_cancel.' in probe),
 )

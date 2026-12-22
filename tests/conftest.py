@@ -86,6 +86,7 @@ PLATFORM_GAPS = {
             "tests/test_search.py::SearchTests::test_the_sample": WINDOWS_NODE_DIR,
             "tests/test_search.py::SearchTests::test_output_larger_than_one_piece": WINDOWS_NODE_DIR,
             "tests/test_kv.py::StoreTests::test_every_command_and_the_same_bytes_on_every_backend": WINDOWS_NODE_DIR,
+            "tests/test_kv.py::StoreTests::test_unit_tests_pass_on_every_backend": WINDOWS_NODE_DIR,
             "tests/test_kv.py::StoreTests::test_a_cut_at_every_byte_of_the_last_record_loses_that_record_alone": WINDOWS_NODE_DIR,
             "tests/test_kv.py::StoreTests::test_zeros_at_the_end_are_an_unfinished_write": WINDOWS_NODE_DIR,
             "tests/test_kv.py::StoreTests::test_every_changed_byte_is_damage_and_nothing_is_written": WINDOWS_NODE_DIR,
