@@ -3388,6 +3388,12 @@ instead of the ones above.
   parameters and a list under `--profile freestanding` have no component form
   yet: **E217**, before any file is written.
 
+A leading `Host` on an exported entry permits `time.now` and `time.sleep`
+on the host monotonic clock in hosted components. The generated world
+declares the WASI 0.2.3 monotonic clock interface when needed and also
+declares the poll interface for sleep. Timer resources stay inside the
+adapter. Other host imports, including the wall clock, remain unsupported.
+
 [HOST-ABI.md](HOST-ABI.md), "Component exports", has the core signatures.
 
 ### base:c types, pointers and callbacks

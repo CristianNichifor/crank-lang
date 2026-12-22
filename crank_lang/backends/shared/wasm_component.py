@@ -233,7 +233,11 @@ def encode_component(core_module, exports, *, memory="memory", realloc=REALLOC):
     component = _Component()
     component.add("core module", bytes(core_module))
     component.add("core instance", b"\0" + uleb(0) + _vec([]))
-    def alias(sort, name): component.add("alias", sort + b"\x01" + uleb(0) + _name(name))
+    return _lift_exports(component, exports, memory, realloc, 0, 0)
+
+
+def _lift_exports(component, exports, memory, realloc, instance, first_func):
+    def alias(sort, name): component.add("alias", sort + b"\x01" + uleb(instance) + _name(name))
     for export in exports: alias(_CORE_FUNC, export.core_name)
     options = []
     if needs_memory(exports):
@@ -241,8 +245,8 @@ def encode_component(core_module, exports, *, memory="memory", realloc=REALLOC):
         options.append(b"\x03" + uleb(0))
     if needs_realloc(exports):
         alias(_CORE_FUNC, realloc)
-        options.append(b"\x04" + uleb(len(exports)))
-    for index, export in enumerate(exports):
+        options.append(b"\x04" + uleb(first_func + len(exports)))
+    for index, export in enumerate(exports, first_func):
         core_signature(export)
         params = _vec([_name(label) + component.valtype(ty) for label, ty in export.params])
         result = b"\x01\0" if export.result is None else b"\0" + component.valtype(export.result)

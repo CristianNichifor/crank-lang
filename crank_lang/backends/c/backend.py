@@ -5593,8 +5593,7 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
                      hardening=None):
     if emitter.component:
         # Before any compiler runs: E217 for an export that WIT cannot state.
-        from crank_lang.frontend.export_surface import world_wit
-        wit = world_wit(emitter.world)
+        world = emitter.world
     cfile=output/"module.c"; cfile.write_text(source)
     (output/"module.json").write_text(json.dumps(manifest,indent=2)+"\n")
     typed = {**emitter.program.dump(), "c_symbols": emitter.function_symbols}
@@ -5628,7 +5627,6 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
         (output / "module_ctypes.py").write_text(python_module(emitter))
         artifacts.insert(3, output / "module_ctypes.py")
     if emitter.component:
-        (output / "module.wit").write_text(wit)
         artifacts.append(output / "module.wit")
     if emitter.foreign_functions or emitter.provider_enabled:
         artifacts.append(output / "module.imports.h")
@@ -5700,9 +5698,11 @@ def _build_artifacts(emitter, source, manifest, compiler, output, target, optimi
             verify_wasi_imports(dest.read_bytes())
         artifacts.append(dest)
         if emitter.component:
-            from crank_lang.backends.shared.wasm_component import encode_component
+            from crank_lang.backends.shared.wasm_clock_component import build_component
             artifacts.append(output / "module.component.wasm")
-            artifacts[-1].write_bytes(encode_component(dest.read_bytes(), emitter.world.exports))
+            wrapped, wit = build_component(dest.read_bytes(), world)
+            artifacts[-1].write_bytes(wrapped)
+            (output / "module.wit").write_text(wit)
         if emitter.profile == "freestanding" or wasm_memory_pages is not None:
             binary = dest.read_bytes()
         if emitter.profile == "freestanding":
