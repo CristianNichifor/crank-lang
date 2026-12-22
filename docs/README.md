@@ -8,11 +8,11 @@ by revision. Use the reference for the checkout you build.
 ## Work outside the checkout
 
 1. [Install the toolchain](guides/local-install.md) and [create a project](reference/project-creation.md).
-2. [Run the project](reference/project-entry.md) or name a file.
+2. [Run the project](reference/project-entry.md), set [build defaults](reference/build-defaults.md) or name a file.
 3. Add a [local collection](guides/local-dependencies.md) or [pinned Git source](guides/git-dependencies.md).
 4. [Publish a local release](guides/local-registry.md) and [select a compatible version](guides/registry-versions.md).
 5. [Exercise offline builds and permission checks](../applications/package_client/README.md).
-6. [Check, test and build several projects](reference/workspace.md) with separate permissions.
+6. [Run workspace commands](reference/workspace.md) with separate permissions and [check project changes in an editor](guides/editor-projects.md).
 
 Use [byte snapshots](guides/snapshots.md) to check program output and
 [benchmark a native program](guides/bench.md) from a terminal or editor.

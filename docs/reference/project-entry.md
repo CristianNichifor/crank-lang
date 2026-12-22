@@ -1,6 +1,6 @@
 # Running a project
 
-Inside a project with `crank.toml` and `main.crk` in the same directory,
+Inside a project with `crank.toml` and a configured or default entry,
 omit the source path for these commands. Here `crank` is on the command
 search path.
 
