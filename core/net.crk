@@ -58,6 +58,11 @@ export fn take(system: host.Host) -> Error!Connection {
     return claim(move system, host_net_take(), 0)
 }
 
+// The UDP adapter owns the framed control channel exclusively.
+pub(package) fn datagram_channel(system: host.Host) -> Error!Connection {
+    return claim(move system, host_net_take(), 3)
+}
+
 // Never write a setup request on a preconnected stream, or let a plain
 // take expose the control channel. A mismatched claim consumes the grant.
 fn claim(system: host.Host, kind: i32, expected: i32) -> Error!Connection {

@@ -17,7 +17,7 @@ def write(data):
 
 
 def main(path):
-    request = 2 if sys.argv[2:3] == ['--batch'] else sys.argv[2:3] == ['--request']
+    request = {'--request': 1, '--batch': 2, '--udp': 3}.get(sys.argv[2] if len(sys.argv) > 2 else '', 0)
     args = sys.argv[3 if request else 2:]
     scratch = args[:1] == ['--scratch-files']
     if scratch:

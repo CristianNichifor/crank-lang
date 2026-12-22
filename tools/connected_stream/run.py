@@ -565,7 +565,7 @@ def command(path, backend, folder, pipes=None, request=False, scratch=False, clo
     if read_files and workers is None:
         raise ValueError('--read-file requires --workers')
     if backend == 'interpreter':
-        mode = ['--batch'] if request == 2 else ['--request'] if request else []
+        mode = [{1: '--request', 2: '--batch', 3: '--udp'}[request]] if request else []
         if scratch:
             mode.append('--scratch-files')
         if clock:

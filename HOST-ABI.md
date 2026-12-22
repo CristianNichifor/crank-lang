@@ -154,7 +154,7 @@ reject the import with E209. WASI Preview 1 uses the separate
 
 | Import | Core signature | Result |
 | --- | --- | --- |
-| `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch |
+| `net_take` | `() -> i32` | `-1` for no grant, 0 for a preconnected stream, 1 for a single endpoint request, 2 for an ordered batch, 3 for a [UDP channel](docs/reference/udp.md) |
 | `net_read` | `(i32 pointer, i32 capacity) -> i32` | Bytes read, zero at EOF or `-1` on failure |
 | `net_write` | `(i32 pointer, i32 length) -> i32` | Bytes accepted by the channel or `-1` on failure |
 | `net_read_cancel` | `(i32 pointer, i32 capacity, i64 cancel) -> i32` | As for `net_read`, plus `-2` on deadline expiry |

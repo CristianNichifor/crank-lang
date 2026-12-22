@@ -1,0 +1,44 @@
+import "core:host"
+import "core:net_address"
+import "core:udp"
+
+fn exchange(socket: mut udp.Socket) -> udp.Error!i32 {
+    mut heap = system_allocator()
+    let large = buffer.fill(mut heap, 65508, 0 as u8) catch return 9
+    udp.send(mut socket, view(large)) catch |why| {
+        if why != udp.Error.TooLarge { fail why }
+        return try packets(mut socket)
+    }
+    return 10
+}
+
+fn packets(socket: mut udp.Socket) -> udp.Error!i32 {
+    try udp.send(mut socket, "")
+    mut bytes = [4]u8 { repeat 7 }
+    if try udp.receive(mut socket, mut bytes[0..0]) != 0 { return 11 }
+    try udp.send(mut socket, "next")
+    let n = udp.receive(mut socket, mut bytes) catch |why| {
+        if why != udp.Error.TooLarge { fail why }
+        if bytes[0] != 7 { return 12 }
+        let count = try udp.receive(mut socket, mut bytes)
+        if count != 4 { return 13 }
+        try udp.send(mut socket, bytes)
+        return 0
+    }
+    return 14
+}
+
+fn main(system: host.Host) -> i32 {
+    let peer = net_address.parse_endpoint("127.0.0.1:8080") catch return 1
+    mut socket = udp.connect(move system, peer) catch |why| {
+        if why == udp.Error.NotGranted { return 77 }
+        return 2
+    }
+    let result = exchange(mut socket) catch 3
+    udp.close(move socket) catch return 4
+    return result
+}
+
+test "common payload bound fits a minimum IPv4 header and UDP header" {
+    assert_equal(udp.max_payload() + 20 + 8, 65535)
+}

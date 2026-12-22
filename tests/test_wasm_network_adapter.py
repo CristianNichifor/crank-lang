@@ -77,7 +77,7 @@ class NetworkAdapterTests(unittest.TestCase):
                 assert.equal(guest.write(0, 1), -1);
                 assert.equal(guest.close(1), -1);
             }
-            for (const mode of [-1, 0, 1, 2]) {
+            for (const mode of [-1, 0, 1, 2, 3]) {
                 let takes = 0, closes = 0;
                 const io = {network: {...grant, take() { takes++; return mode; },
                     close(h) { closes++; assert.equal(h, 1); return -1; }}};
@@ -154,7 +154,7 @@ class NetworkAdapterTests(unittest.TestCase):
 
     def test_reject_invalid_async_and_memory_changing_callbacks(self):
         self.run_guest("""
-            for (const [op, args, bad] of [['take', [], 3], ['close', [1], 1],
+            for (const [op, args, bad] of [['take', [], 4], ['close', [1], 1],
                                           ['read', [0, 1], 2], ['write', [0, 1], 2]]) {
                 for (const result of [bad, -2, 0.1, null, NaN, 2 ** 32, '0', false, 1n, undefined, 'async']) {
                     const guest = await load({network: {...grant, [op](bytes) {
