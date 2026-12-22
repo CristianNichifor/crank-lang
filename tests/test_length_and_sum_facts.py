@@ -6,8 +6,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from crank_lang.backends.c.backend import CBackend
+from crank_lang.frontend.frontend import compile_source
 from crank_lang.frontend.modules import compile_path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,11 +41,26 @@ class LengthAndSumFacts(unittest.TestCase):
                                   'unequal': 1, 'four_more': 1, 'rebound': 1})
 
     @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
+    def test_windows_indirect_slice_arguments_keep_the_loop_bound(self):
+        # Compile just the fixture's kernel without a Windows SDK or CRT.
+        kernel = re.search(r'fn scaled\(.*?\n\}', FIXTURE.read_text(), re.S)[0]
+        _, _, checker, diagnostics = compile_source('export extern "C" ' + kernel)
+        self.assertEqual(diagnostics, [])
+        with patch.object(sys, 'platform', 'win32'):
+            source, _ = CBackend(checker, profile='freestanding').generate()
+        done = subprocess.run(['clang', '--target=x86_64-pc-windows-msvc', '-O3', '-S', '-emit-llvm',
+                               '-x', 'c', '-', '-o', '-', '-Rpass=loop-vectorize'],
+                              input=keep_loops(source), capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('remark: vectorized loop', done.stderr)
+        self.assertRegex(done.stdout, r'load <\d+ x double>')
+
+    @unittest.skipUnless(shutil.which('clang'), 'Clang is required')
     def test_clang_vectorises_the_loops(self):
         source, _ = self.emitted()
         with tempfile.TemporaryDirectory() as folder:
             unit = Path(folder) / 'module.c'
-            unit.write_text(re.sub(r'static inline __attribute__\(\(unused\)\) (?=\S+ u_function_)', '__attribute__((noinline, used)) ', source))
+            unit.write_text(keep_loops(source))
             done = subprocess.run(['clang', '-O3', '-c', unit, '-o', Path(folder) / 'module.o', '-Rpass=loop-vectorize',
                                    '-fdiagnostics-format=clang', '-fno-color-diagnostics'],
                                   capture_output=True, text=True)
@@ -53,6 +70,10 @@ class LengthAndSumFacts(unittest.TestCase):
                   for name in re.findall(r'u_function_(\w+?)_[0-9a-f]{12}\([^;]*\)$', line)]
         vectorised = {max(start for start in starts if start[0] <= line)[1] for line in lines if line >= starts[0][0]}
         self.assertLessEqual({'scaled', 'sum_i32', 'sum_u32', 'wide', 'wide_u32', 'bytes'}, vectorised)
+
+
+def keep_loops(source):
+    return re.sub(r'static inline __attribute__\(\(unused\)\) (?=\S+ u_function_)', '__attribute__((noinline, used)) ', source)
 
 
 def unit_lines(source): return source.split('\n')

@@ -672,8 +672,20 @@ class CBackend(NativeBoundsFacts):
     def text(self, s):
         return f"(uni_str){{{c_string(s)}, {len(s.encode('utf-8'))}ULL}}"
     def ty(self, n): return n.attrs["resolved"]
+    def windows_slice_locals(self, fn):
+        # The Windows x64 ABI passes a two-word struct indirectly. Clang
+        # can then treat a store through out.data as changing out.len and
+        # lose the trip count. Snapshot the by-value descriptors, leaving
+        # their elements and any permitted aliases untouched.
+        if sys.platform != "win32": return ()
+        params = fn.attrs["params"]
+        if not any(p.attrs["mutable"] and p.attrs["type"].name == "slice" for p in params): return ()
+        if not self.has_loop(fn.children): return ()
+        return {p.value for p in params if p.attrs["type"].name == "slice" and not p.attrs.get("readonly")}
+
     def signature(self, fn):
         params = []
+        snapshots = self.windows_slice_locals(fn)
         for p in fn.attrs["params"]:
             ty = p.attrs["type"]
             # A mut argument is exclusive for the call (SPEC.md, "Mutable
@@ -686,6 +698,8 @@ class CBackend(NativeBoundsFacts):
                 params.append(f"{self.ctype(ty.elem)} *data_{p.value}, uni_u64 len_{p.value}")
             elif p.attrs.get("readonly"):
                 params.append(f"const {self.ctype(ty)} *arg_{p.value}")
+            elif p.value in snapshots:
+                params.append(f"{self.ctype(ty)} incoming_{p.value}")
             else:
                 params.append(f"{self.ctype(ty)}{pointer}arg_{p.value}")
         cap = fn.attrs.get("using")
@@ -4133,7 +4147,10 @@ class CBackend(NativeBoundsFacts):
                     self.env[p.value] = f"(*arg_{p.value})" if p.attrs.get("readonly") or (p.attrs["mutable"] and p.attrs["type"].name != "slice") else f"arg_{p.value}"
                 self.slice_length_facts = [self.env[p.value] for p in fn.attrs["params"] if p.attrs["type"].name == "slice"]
                 descriptors = []
+                snapshots = self.windows_slice_locals(fn)
                 for p in fn.attrs["params"]:
+                    if p.value in snapshots:
+                        descriptors.append(f"    {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = incoming_{p.value};")
                     if p.attrs["binding"] not in self.passed_buffers(fn): continue
                     self.env[p.value] = f"arg_{p.value}"
                     descriptors.append(f"    const {self.ctype(p.attrs['type'])} arg_{p.value} __attribute__((unused)) = "
