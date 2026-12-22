@@ -49,3 +49,23 @@ class COFFObjects(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(ValueError, "COFF target"):
                     self.inputs(lib, "AMD64")
+
+
+class COFFLinkerIdentity(unittest.TestCase):
+    def test_driver_trace_can_omit_exe_on_an_absolute_linker_path(self):
+        import json
+        from crank_lang.backends.c import native_build
+
+        with tempfile.TemporaryDirectory() as directory:
+            linker = Path(directory).resolve() / "Program Files" / "LLVM" / "bin" / "lld-link.exe"
+            linker.parent.mkdir(parents=True)
+            linker.write_bytes(b"selected linker")
+            with patch.object(native_build, "host_target", return_value=native_build.COFF), \
+                    patch.object(native_build, "run") as run:
+                for name in (linker.with_suffix(""), linker):
+                    with self.subTest(name=name):
+                        run.return_value.stderr = ' ' + json.dumps(str(name), ensure_ascii=False) + ' "/out:program.exe"\n'
+                        identity = native_build.link_tool_identity(["clang", "-fuse-ld=lld"])
+                        self.assertEqual(identity["path"], str(linker))
+                        self.assertEqual(identity["resolved_path"], str(linker.resolve()))
+                        self.assertEqual(identity["binary"], sha256(linker.read_bytes()).hexdigest())
