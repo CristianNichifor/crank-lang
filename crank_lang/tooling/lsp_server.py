@@ -480,9 +480,13 @@ class OverlayLoader(ModuleLoader):
 
     def read_source(self, path):
         text = self.overlay.get(str(path))
-        if text is not None:
-            return text
-        return path.read_text(encoding="utf-8" if self.item_docs is not None else None)
+        if text is None:
+            return super().read_source(path)
+        # A pinned import must match the bytes we analyse. Without this
+        # digest the lock checker falls back to the saved file on disk.
+        from crank_lang.frontend.lockfile import bytes_digest
+        self.byte_digests[str(path)] = bytes_digest(text.encode("utf-8"))
+        return text
 
 
 class Analysis:
@@ -1333,6 +1337,12 @@ class Server:
                       "textDocument/didSave", "textDocument/didClose"}:
             document = params["textDocument"]
             path = path_from_uri(document["uri"])
+            if Path(path).name.lower() in {"crank.toml", "crank.lock"}:
+                # The CLI consumes saved configuration. Unsaved config text
+                # is neither Crank source nor authority to change policy.
+                if method == "textDocument/didSave":
+                    self._refresh_entries(set(), rediscover=True)
+                return None
             if method == "textDocument/didOpen":
                 self.documents[path] = document["text"]
             elif method == "textDocument/didChange":
