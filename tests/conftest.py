@@ -59,7 +59,6 @@ PLATFORM_GAPS = {
         # Remaining native build gaps
         "tests/test_bounds_report.py": WINDOWS_NATIVE + "; also backslash paths",
         "tests/test_c_bool_fields.py": "requires native C and Clang Wasm builds",
-        "tests/test_c_export_errors.py::WasmErrorTests": "requires Windows Wasm toolchain verification",
         "tests/test_c_export_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_export_host_gaps.py": WINDOWS_NATIVE + "; also not yet traced",
         "tests/test_c_interop.py": WINDOWS_NATIVE + "; also not yet traced",
