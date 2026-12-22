@@ -102,7 +102,41 @@ def indirect(ir, stage, fn, node, declared):
             failure(stage, name, node, "indirect result lost its receiver origin")
 
 
-def receiver(ir, stage, name, call, args, binding):
+def _receiver_root(ir, place, bindings):
+    """Follow storage projections and immutable descriptors, ignoring advertised origins."""
+    seen = set()
+    while True:
+        if place.kind in {"member", "index", "enum_borrow", "slice", "deref"}:
+            # Crossing a stored descriptor requires field-sensitive replay.
+            if place.kind == "member" and place.attrs.get("resolved", VOID).name in {"ref", "slice"}:
+                return None
+            place = place.children[0]
+        elif place.kind == "prefix" and place.value in {"ref", "mut"}:
+            place = place.children[0]
+        elif place.kind == "name":
+            root = place.attrs.get("binding")
+            decl = bindings.get(root)
+            if decl is None:
+                info = ir.binding_info.get(root, {})
+                if info.get("kind") == "parameter" and not info.get("mutable"):
+                    return root
+                if info.get("kind") == "local" and not info.get("origins"):
+                    return root
+                return None
+            if root in seen:
+                return None
+            if (decl.attrs["resolved"].name not in {"ref", "slice"}
+                    and not decl.attrs.get("borrow_alias") and not decl.attrs.get("alias_mutable")):
+                return root
+            if decl.attrs.get("mutable"):
+                return None  # The descriptor may have been redirected.
+            seen.add(root)
+            place = decl.children[0]
+        else:
+            return None
+
+
+def receiver(ir, stage, name, call, args, binding, bindings):
     """Match the concrete receiver behind an erased code/environment pair."""
     if len(args) < 2 or args[0].kind != "function_ref" or not _borrowed_result(call.attrs.get("resolved", VOID)):
         return
@@ -128,12 +162,10 @@ def receiver(ir, stage, name, call, args, binding):
             or reads[0].children[1].attrs.get("binding") != target.attrs["params"][0].attrs.get("binding")):
         failure(stage, name, call, "borrowed dispatch receiver does not match the adapter")
 
-    # A directly bound reference to an unaliased local must retain that
-    # local. Projections and alias chains require a more general origins pass.
-    place = loan.children[0]
-    if binding is not None and place.kind == "name" and signature.elem.name == "ref":
-        root = place.attrs.get("binding")
-        info = ir.binding_info.get(root, {})
-        if (info.get("kind") == "local" and not info.get("origins")
-                and root not in ir.binding_info.get(binding, {}).get("origins", ())):
+    result = signature.elem
+    while result.name == "error":
+        result = result.elem
+    if binding is not None and result.name == "ref":
+        root = _receiver_root(ir, loan.children[0], bindings)
+        if root is not None and root not in ir.binding_info.get(binding, {}).get("origins", ()):
             failure(stage, name, call, "borrowed dispatch result omits the receiver origin")

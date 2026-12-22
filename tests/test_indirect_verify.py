@@ -84,6 +84,59 @@ class IndirectVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(IRInvariantError, "omits the receiver origin"):
             concrete_calls(ir, "borrowed dispatch")
 
+    def test_projected_and_aliased_receivers_retain_the_original_storage(self):
+        source = """type Counter { value: i32 }
+type Holder { counter: Counter }
+error Check { Skipped }
+trait Read {
+    fn current(self: ref Self) -> ref i32
+    fn checked(self: ref Self) -> Check!ref i32
+}
+impl Read for Counter {
+    fn current(self: ref Self) -> ref i32 { return ref self.value }
+    fn checked(self: ref Self) -> Check!ref i32 { return ref self.value }
+}
+fn inspect(param: ref Holder, counters: []Counter) {
+    let from_param = Read.current(param.counter)
+    let from_param_index = Read.current(counters[0])
+    print(from_param, from_param_index)
+}
+fn main() {
+    let holder = Holder { counter: Counter { value: 1 } }
+    let items = [1]Counter { Counter { value: 2 } }
+    let alias = ref holder.counter
+    let chain = ref alias
+    let view = items[0..]
+    inspect(ref holder, view)
+    let field = Read.current(holder.counter)
+    let element = Read.current(items[0])
+    let from_chain = Read.current(chain)
+    let from_slice = Read.current(view[0])
+    let fallible = Read.checked(chain) catch { return }
+    print(field, element, from_chain, from_slice, fallible)
+}
+"""
+        with TemporaryDirectory() as folder, verification("native"):
+            path = Path(folder) / "main.crk"
+            path.write_text(source)
+            checker = compile_path(path)[1]
+            original = lower(checker, borrowed_dispatch=BorrowedDispatch("Read", ("Counter",)))
+            before = original.dump()
+            concrete_calls(original, "replay")
+            self.assertEqual(original.dump(), before)
+        for label in ("field", "element", "from_chain", "from_slice", "@catch_", "from_param", "from_param_index"):
+            with self.subTest(binding=label):
+                ir = deepcopy(original)
+                name = "inspect" if label.startswith("from_param") else "main"
+                bindings = {n.value: n.attrs["binding"] for n in nodes(ir.functions[name].children)
+                            if n.kind == "bind"}
+                target = (next(v for k, v in bindings.items() if k.startswith("@catch_"))
+                          if label == "@catch_" else bindings[label])
+                # A nonempty but unrelated descriptor is not the owning storage.
+                ir.binding_info[target]["origins"] = {bindings.get("chain", target)}
+                with self.assertRaisesRegex(IRInvariantError, "omits the receiver origin"):
+                    concrete_calls(ir, "borrowed dispatch")
+
     def test_typed_success_borrow_keeps_the_receiver(self):
         for defect in ("loan", "environment", "adapter"):
             with self.subTest(defect):
