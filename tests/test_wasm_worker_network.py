@@ -201,7 +201,8 @@ syncBuiltinESMExports();
                             end = time.monotonic() + 10
                             while not set(expected).issubset(events := trace.read_bytes()):
                                 if host.poll() is not None or time.monotonic() >= end:
-                                    self.fail(f'worker transfer rendezvous stalled: {events!r}')
+                                    self.fail(f'worker transfer rendezvous stalled: {events!r}, '
+                                              f'launcher status {host.poll()!r}')
                                 time.sleep(0.01)
                             if mode == b'c':
                                 # No suffix until the guest has joined the cancelled
@@ -291,6 +292,52 @@ syncBuiltinESMExports();
                         self.assertEqual(client.recv(1), b'')
                     out, err = host.communicate(timeout=10)
                     self.assertEqual((host.returncode, out, err), (1, b'', b'no parallel group executed\n'))
+
+    def test_windows_read_commit_survives_busy_count_marker(self):
+        # Exercise the Windows publication protocol even on POSIX. Inject a
+        # sharing violation after readSync consumes the first two bytes.
+        module = (run.ROOT / 'runtime/js/wasm-task-network.mjs').as_uri()
+        probe = """
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+const {rmdirSync} = fs;
+let failures = 1;
+let attempts = 0;
+fs.rmdirSync = path => {
+    ++attempts;
+    if (failures-- > 0) throw Object.assign(new Error('busy count'), {code: 'EBUSY'});
+    rmdirSync(path);
+};
+syncBuiltinESMExports();
+const {networkImports} = await import(process.argv[1]);
+const memory = new WebAssembly.Memory({initial: 1, maximum: 1, shared: true});
+const bytes = Buffer.from(memory.buffer);
+const reader = fs.openSync('input', 'r');
+const writer = fs.openSync('output', 'w');
+const grant = {words: new Int32Array(new SharedArrayBuffer(16)), reader, writer, ready: 'ready', mode: 0};
+const owner = networkImports(memory, grant);
+const other = networkImports(memory, structuredClone(grant));
+assert.equal(owner.net_take(), 0);
+fs.mkdirSync('ready/2');
+assert.equal(owner.net_read(0, 4), 2);
+assert.equal(attempts, 2);
+assert.equal(bytes.toString('ascii', 0, 2), 'ab');
+assert.deepEqual(fs.readdirSync('ready'), []);
+fs.mkdirSync('ready/2');
+failures = Infinity;
+assert.equal(other.net_read(2, 4), 2);
+assert.equal(bytes.toString('ascii', 0, 4), 'abcd');
+assert.equal(owner.net_read(4, 2), -1);
+assert.equal(fs.readFileSync(reader, 'ascii'), 'ef');
+assert.equal(owner.net_close(1), 0);
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, 'ready').mkdir()
+            Path(folder, 'input').write_bytes(b'abcdef')
+            script = subprocess.run([NODE, '--input-type=module', '-e', probe, module],
+                                    cwd=folder, capture_output=True, timeout=5)
+            self.assertEqual(script.returncode, 0, script.stderr)
 
     def test_two_instances_cannot_consume_the_same_grant(self):
         module = (run.ROOT / 'runtime/js/wasm-task-network.mjs').as_uri()

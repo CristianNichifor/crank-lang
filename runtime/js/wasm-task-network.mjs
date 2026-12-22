@@ -4,7 +4,7 @@ import {closeSync, fstatSync, readdirSync, rmdirSync, readSync, writeSync} from 
 import {operationCancellation} from './wasm-task-cancel.mjs';
 
 const available = 0, claimed = 1, closed = 2;
-const state = 0, readBusy = 1, writeBusy = 2;
+const state = 0, readBusy = 1, writeBusy = 2, stale = 3;
 const invalid = -1;
 const transferLimit = 65536;
 
@@ -17,7 +17,7 @@ export function openNetwork(reader, writer, windowsNowait, ready, mode = 0) {
         : !windowsNowait && !ready && privateFd(reader) && privateFd(writer) && reader !== writer;
     if (![0, 1, 2].includes(mode) || !valid || (!windows && ![reader, writer].every(fd => fstatSync(fd).isFIFO())))
         throw new Error('invalid preconnected worker pipe grant');
-    const words = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
+    const words = new Int32Array(new SharedArrayBuffer((windows ? 4 : 3) * Int32Array.BYTES_PER_ELEMENT));
     const network = {reader, writer, words, windowsNowait, ready, mode};
     return {network, dispose: () => close(network)};
 }
@@ -30,6 +30,25 @@ function close({words, reader, writer}) {
         catch { result = invalid; }
     }
     return result;
+}
+
+// A Windows pipe read commits bytes before its count marker is removed.
+// A sharing violation during removal must never discard that progress or
+// cause another read using the stale count. Only the readBusy holder enters.
+function acknowledge(words, path) {
+    for (let attempt = 0; ; ++attempt) {
+        try {
+            rmdirSync(path);
+            return;
+        } catch (error) {
+            if (attempt === 4 || !['EBUSY', 'EPERM', 'EACCES', 'EINTR'].includes(error.code)) {
+                // Refuse subsequent reads on every lane. Close remains valid.
+                Atomics.store(words, stale, 1);
+                return;
+            }
+            Atomics.wait(words, stale, 0, 1 << attempt);
+        }
+    }
 }
 
 export function networkImports(memory, network, laneCancelled) {
@@ -61,6 +80,7 @@ export function networkImports(memory, network, laneCancelled) {
                     if (reading && ready) {
                         // Only the holder of readBusy can consume a published
                         // count. A timeout leaves the entry for the next read.
+                        if (Atomics.load(words, stale)) return invalid;
                         const [entry] = readdirSync(ready);
                         if (entry !== undefined) {
                             const available = Number(entry);
@@ -69,7 +89,7 @@ export function networkImports(memory, network, laneCancelled) {
                             const status = cancellation.status();
                             if (status) return status === -2 ? -2 : invalid;
                             const received = readSync(reader, bytes.subarray(0, available));
-                            rmdirSync(join(ready, entry));
+                            acknowledge(words, join(ready, entry));
                             return received;
                         }
                     } else {
