@@ -1067,7 +1067,7 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
         # Unchecked element arithmetic: in bounds or one past is the author's contract (U4).
         checker.check_as(Ty("i64"), args[1])
         from crank_lang.frontend.unsafe_advice import offset
-        offset(checker, *args)
+        offset(checker, n, *args)
         n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
         n.attrs = {"type": pointer, "c_offset": True}
         return pointer
@@ -1076,6 +1076,8 @@ def check_unsafe_c_operation(checker, n, operation, args, c_records):
                      "Cast the pointer first: c.cast(p, u8) reads a char as its byte." if pointee.name == C_CHAR else "")
     if operation in ("slice_from", "mut_slice_from"):
         return check_c_slice_from(checker, n, operation, args, pointer)
+    from crank_lang.frontend.unsafe_advice import check_size
+    check_size(checker, args[0])
     if operation == "write":
         if pointer.name not in WRITABLE_POINTER_TYPES:
             checker.fail("E103", f"c.write needs a MutPtr, found {pointer}", args[0])
@@ -1099,6 +1101,8 @@ def check_c_slice_from(checker, n, operation, args, pointer):
     if operation == "mut_slice_from" and pointer.name not in WRITABLE_POINTER_TYPES:
         checker.fail("E103", f"c.mut_slice_from needs a MutPtr, found {pointer}", args[0])
     checker.check_as(Ty("u64"), args[1])
+    from crank_lang.frontend.unsafe_advice import check_size
+    check_size(checker, args[0], args[1])
     result = Ty("slice", pointer.args[0])
     n.kind, n.value, n.children = "cast", None, [args[0], args[1]]
     n.attrs = {"type": result, "c_slice_from": True, "raw_slice": True,

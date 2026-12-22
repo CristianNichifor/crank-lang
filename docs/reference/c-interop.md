@@ -398,6 +398,13 @@ offsets (W378 becomes E378) and simultaneous slice arguments with a
 raw view and a writable loan (W379 becomes E379). The same switch works
 on source files with `build`, `run` and `test`.
 
+The checker follows immutable pointer copies, literal offsets and `c.cast`
+through fixed storage with known element sizes. For example, advancing
+one `i32` and then four `u8` elements reaches byte eight. A view starting
+there can follow a writable view of the first two `i32` elements. Starting
+at byte seven instead triggers W379. A raw access extending beyond the
+known allocation triggers W378.
+
 Prefer indexing a checked slice to moving a pointer by a dynamic count.
 When a call needs two regions, derive checked disjoint subslices from
 one view. A guard around raw arithmetic or disjoint foreign allocations

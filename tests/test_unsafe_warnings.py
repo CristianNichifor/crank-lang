@@ -77,6 +77,21 @@ fn main() {
 '''
 
 
+CAST_PAIR = '''import "base:c"
+fn combine(a: mut []i32, b: []u8) {}
+fn main() {
+    mut data = [4]i32 { 4, 5, 6, 7 }
+    unsafe {
+        let p = c.pointer_of(mut data)
+        let q = c.offset(p, 1)
+        let r = c.cast(q, u8)
+        let z = c.offset(r, 4)
+        combine(mut c.mut_slice_from(p, 2), c.slice_from(z, 8))
+    }
+}
+'''
+
+
 class UnsafeAdviceTests(unittest.TestCase):
     def cli(self, source, command, *args):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,6 +99,30 @@ class UnsafeAdviceTests(unittest.TestCase):
             path.write_text(source)
             return subprocess.run([sys.executable, ROOT / "crank.py", command, path, *args],
                                   cwd=directory, text=True, capture_output=True, timeout=30)
+
+    def test_cast_and_offset_use_original_byte_coordinates(self):
+        for start, expected in ((4, []), (3, ["W379"])):
+            with self.subTest(start=start):
+                source = CAST_PAIR.replace("r, 4", f"r, {start}")
+                self.assertEqual(warnings_of(source), expected)
+                result = self.cli(source, "check", "--target", "native", "--strict-unsafe")
+                self.assertEqual(result.returncode, int(bool(expected)), result.stderr)
+                if expected:
+                    self.assertIn("E379", result.stderr)
+        self.assertEqual(warnings_of(CAST_PAIR.replace("z, 8", "z, 9")), ["W378", "W379"])
+        distinct = CAST_PAIR.replace("unsafe {", "mut extra = [4]i32 { 0, 0, 0, 0 }\n    unsafe {")
+        distinct = distinct.replace("let q = c.offset(p, 1)", "let q = c.pointer_of(mut extra)")
+        self.assertEqual(warnings_of(distinct), [])
+
+    def test_offset_chain_and_retyped_access(self):
+        chain = OFFSET.replace("let q = p", "let q = ptr.offset(p, 1)")
+        self.assertEqual(warnings_of(chain.replace("q, i", "q, 1")), ["W378"])
+        larger = chain.replace("[2]i32 { 4, 5 }", "[3]i32 { 4, 5, 6 }")
+        self.assertEqual(warnings_of(larger.replace("q, i", "q, 1")), [])
+        for start, expected in ((8, []), (9, ["W378"])):
+            source = CAST_PAIR.split("        combine(")[0]
+            source += "        print(c.read(c.cast(z, i32)))\n    }\n}\n"
+            self.assertEqual(warnings_of(source.replace("r, 4", f"r, {start}")), expected)
 
     def test_dynamic_and_known_offsets(self):
         for count, expected in (("i", ["W378"]), ("2", ["W378"]), ("0", []), ("1", [])):

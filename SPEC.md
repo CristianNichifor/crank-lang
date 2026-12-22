@@ -3469,11 +3469,14 @@ pointer operation below is **E212** on every other target, with or without an
   **W370**.
 - **W378** advises on `ptr.offset` and `c.offset` unless the count is
   literal zero or a literal within a known fixed extent. The checker
-  follows direct array addresses and immutable pointer copies. It can warn
+  follows direct fixed storage addresses, immutable pointer copies, literal
+  offsets and `c.cast` in bytes. It also warns on a scalar read, write or
+  literal-length raw view extending past a known allocation. It can warn
   on valid guarded offsets and on legal one-past pointers.
 - **W379** advises when a call takes simultaneous slice arguments including
   a raw-derived view and a writable loan. It recognizes direct raw views
-  and local bindings. A direct literal zero-length raw view is ignored.
+  and immutable local copies. It skips literal zero-length raw views and
+  ranges shown separate by storage identity or byte offsets.
   Neither warning establishes allocation validity or disjointness.
 - On source files, `check`, `build`, `run` and `test` accept `--strict-unsafe`
   to reject these sites as **E378** and **E379**. Ordinary errors stay

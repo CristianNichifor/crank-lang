@@ -2495,7 +2495,7 @@ class Binding:
     literal_start: object = None
     # A local bound with let x = mut to a mut-result call.
     writable_result: bool = False
-    raw_extent: int | None = field(default=None, compare=False, repr=False)
+    raw_span: object = field(default=None, compare=False, repr=False)
     # Shared only by exact let copies of an immutable integer.
     slice_symbol: str | None = field(default=None, compare=False, repr=False)
 
@@ -2623,6 +2623,7 @@ class Checker(ViewTypes):
         # Bindings that hold a c.slice_from view, by Binding identity (E371). It keeps them
         # alive: the id of a freed one can become that of a variable in a later function.
         self.raw_slice_bindings = {}
+        self.raw_offsets = {}  # Checker-only addresses before ptr.offset lowers to arithmetic.
         self.pointer_operand = 0
         # True while a callback's C signature is checked (c_interop).
         self.c_boundary = False
@@ -4138,9 +4139,12 @@ class Checker(ViewTypes):
             source = (self.slice_binding(init.value) if init.kind == "name" and not n.attrs["mutable"]
                       and want.name in LANGUAGE_INTEGERS else None)
             bound = Binding(want, n.attrs["mutable"], view_sources=sources)
-            if self.unsafe_depth and want.name in RAW_POINTER_TYPES and not bound.mutable:
-                from crank_lang.frontend.unsafe_advice import extent
-                bound.raw_extent = extent(self, init)
+            if not bound.mutable and want.name in RAW_POINTER_TYPES:
+                from crank_lang.frontend.unsafe_advice import address
+                bound.raw_span = address(self, init)
+            elif self.unsafe_depth and not bound.mutable and want.name == "slice" and self.raw_derived_slice(init):
+                from crank_lang.frontend.unsafe_advice import view_span
+                bound.raw_span = view_span(self, init)
             self.scopes[-1][n.value] = bound
             if (source is not None and source.ty == want and not source.mutable and not source.borrowed_alias
                     and not source.loop_index and "loop_index" not in n.attrs):
@@ -4909,7 +4913,7 @@ class Checker(ViewTypes):
         if count.name not in NUMBERS or count.name.startswith("f"):
             self.fail("E103", f"ptr.offset counts elements with an integer, found {count}", args[1])
         from crank_lang.frontend.unsafe_advice import offset
-        offset(self, *args)
+        offset(self, n, *args)
         token, trap = n.token, {"raw_access_trap": "R031"}
         def word(child, **attrs):
             return Node("cast", token, None, [child], {"type": Ty("usize"), **attrs})
@@ -5059,6 +5063,8 @@ class Checker(ViewTypes):
                       "Reads and writes access plain scalars; Opaque has no size.")
         if operation == "write":
             self.check_as(pointee, args[1])
+        from crank_lang.frontend.unsafe_advice import check_size
+        check_size(self, args[0])
         token = n.token
         address = Node("cast", token, None, [args[0]], {"type": Ty("usize"), "raw_address": True})
         one = Node("cast", token, None, [Node("literal", token, 1)], {"type": Ty("usize")})
