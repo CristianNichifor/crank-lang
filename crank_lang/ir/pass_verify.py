@@ -61,7 +61,8 @@ def concrete_calls(ir, stage, source_functions=()):
     if ir.imported:
         from crank_lang.ir.origin_verify import imported_origins
         imported_origins(ir, stage)
-    from crank_lang.ir import dyn_rebind_verify, dyn_return_verify, indirect_verify
+    from crank_lang.ir import dyn_dispatch_verify, dyn_rebind_verify, dyn_return_verify, indirect_verify
+    dyn_dispatch_verify.verify(ir, stage)
 
     for name, fn in ir.functions.items():
         declared = states = None
