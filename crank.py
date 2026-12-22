@@ -741,6 +741,16 @@ def run_command(folders):
     s.add_argument("--list", action="store_true", help="Print the rules and exit")
     s.add_argument("--check", action="store_true", help="Write nothing; list the places and exit 1 when there are any")
     s.add_argument("--diff", action="store_true", help="Write nothing; print the change")
+    s = sub.add_parser("workspace", help="Check, test or build declared workspace members",
+                       formatter_class=DeferredColorHelpFormatter)
+    actions = s.add_subparsers(dest="action", required=True, prog="crank workspace")
+    actions.add_parser("check", formatter_class=DeferredColorHelpFormatter)
+    tests = actions.add_parser("test", formatter_class=DeferredColorHelpFormatter)
+    tests.add_argument("--backend", choices=["interpreter", "native", "wasm", "direct-wasm", "all"],
+                       default="interpreter")
+    builds = actions.add_parser("build", formatter_class=DeferredColorHelpFormatter)
+    builds.add_argument("--target", choices=["both", "native", "wasm"], default="both")
+    builds.add_argument("-o", "--output", help="Destination directory (default outputs/workspace at the workspace root)")
     for command, summary in (("new", "Create a project in a new directory"),
                              ("init", "Initialize an existing directory without replacing files")):
         s = sub.add_parser(command, help=summary, description=summary, formatter_class=DeferredColorHelpFormatter)
@@ -845,6 +855,12 @@ def run_command(folders):
     platform = None
     if getattr(args, "target", None) == "windows-msvc": platform, args.target = args.target, "native"
     try:
+        if args.command == "workspace":
+            from crank_lang.tooling.workspace import workspace_command
+            try:
+                return workspace_command(args)
+            except Fault as error:
+                return refused(f"error[{error.diagnostic.code}]: {error}")
         if args.command in ("new", "init"):
             from crank_lang.tooling.project_init import create_project
             create_project(args.path, args.name, new=args.command == "new")

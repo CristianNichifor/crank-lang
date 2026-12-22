@@ -14,7 +14,7 @@ from crank_lang.frontend.frontend import Fault, Token
 
 SECTION = "permissions"
 # Every table that the compiler reads from crank.toml.
-TABLES = ("collections", "package", SECTION)
+TABLES = ("collections", "package", "workspace", SECTION)
 
 
 @dataclass(frozen=True)
@@ -76,6 +76,22 @@ def parse_permissions(entry, config, raw=None, token=None):
         if name not in TABLES:
             near = difflib.get_close_matches(name.lower(), TABLES, 1, 0.75)
             bad(f"unknown table {name}", f"Write [{near[0]}]." if near else "The tables are " + ", ".join(f"[{t}]" for t in TABLES[:-1]) + f" and [{TABLES[-1]}].", name)
+    if "workspace" in document:
+        workspace = document["workspace"]
+        hint = 'Write [workspace] with members = ["app", "tools/client"].'
+        if not isinstance(workspace, dict) or set(workspace) != {"members"}:
+            bad("[workspace] requires only members", hint, "workspace")
+        members = workspace["members"]
+        if not isinstance(members, list) or not members:
+            bad("workspace.members must be a nonempty array", hint, "workspace")
+        seen = set()
+        for member in members:
+            if (not isinstance(member, str) or any(c in member for c in ("\\", ":", "\0"))
+                    or any(part in ("", ".", "..") for part in member.split("/"))):
+                bad("workspace members must be relative paths below the root", hint, "workspace")
+            if member in seen:
+                bad(f"duplicate workspace member {member}", hint, "workspace")
+            seen.add(member)
     if "package" in document:
         # Checked on every build, so a misspelled key is E800 also in a program that imports no named root.
         from crank_lang.frontend.lockfile import read_package
