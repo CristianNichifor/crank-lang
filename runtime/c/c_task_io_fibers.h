@@ -92,7 +92,8 @@ static inline void uni_task_io_trap_turn(void) {
     if (!uni_io_current) return;
     uni_task *task = uni_io_current->task;
     for (unsigned i = 0; i < task->index; ++i)
-        while (!task->batch[i]->ended) uni_task_io_park(0, 10);
+        while (!__atomic_load_n(&task->batch[i]->ended, __ATOMIC_ACQUIRE))
+            uni_task_io_park(0, 10);
 }
 
 #ifdef _WIN32
@@ -138,8 +139,32 @@ static int uni_io_prepare(uni_io_fiber *fiber) {
 #endif
 }
 
-static inline void uni_task_io_fibers(uni_task **tasks, unsigned count, uni_u8 executor,
-                                      int (*wait_ready)(int, int)) {
+/* Only finite work enters the pool. Publish it all under one lock, after
+   every source-order link and fallback stack is ready. A nested group cannot
+   assume a free worker, since its caller may already be the last one. */
+static uni_u32 uni_io_submit(uni_task **tasks, unsigned count, uni_u32 network_mask) {
+    uni_u32 finite = (~network_mask) & (~(uni_u32)0 >> (32 - count));
+    if (!finite || uni_running || UNI_THREADS < 2) return 0;
+    unsigned slots = (unsigned)__builtin_popcount(finite);
+    UNI_POOL_LOCK();
+    uni_pool_start_locked();
+    if (uni_pool.started < 1 || slots > UNI_TASK_QUEUE - uni_pool.count) {
+        UNI_POOL_UNLOCK();
+        return 0;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        if (!(finite & ((uni_u32)1 << i))) continue;
+        tasks[i]->state = 0;
+        uni_pool.queue[(uni_pool.head + uni_pool.count) % UNI_TASK_QUEUE] = tasks[i];
+        ++uni_pool.count;
+    }
+    UNI_POOL_WAKE_ALL(work);
+    UNI_POOL_UNLOCK();
+    return finite;
+}
+
+static inline void uni_task_io_mixed(uni_task **tasks, unsigned count, uni_u8 executor,
+                                     int (*wait_ready)(int, int), uni_u32 network_mask) {
     if (!executor || count < 2 || count > 32 || uni_io_current) {
         uni_task_group(tasks, count, 0);
         return;
@@ -169,10 +194,12 @@ static inline void uni_task_io_fibers(uni_task **tasks, unsigned count, uni_u8 e
             tasks[i]->state = 1;
             tasks[i]->ended = 0;
         }
+        uni_u32 submitted = uni_io_submit(tasks, count, network_mask);
         int result = 1;
         for (;;) {
             int mask = 0, timeout_ms = 10, pending = 0;
             for (unsigned i = 0; i < count; ++i) {
+                if (submitted & ((uni_u32)1 << i)) continue;
                 if (tasks[i]->ended) continue;
                 uni_io_fiber *fiber = &fibers[i];
                 fiber->result = result;
@@ -191,6 +218,15 @@ static inline void uni_task_io_fibers(uni_task **tasks, unsigned count, uni_u8 e
                signal or deadline may have changed without a socket event. */
             result = mask && wait_ready(mask, timeout_ms) < 0 ? -1 : 1;
         }
+        /* ended governs trap ordering. Wait for state 2 as well, since the
+           worker still touches the frame under the lock after uni_run_task. */
+        if (submitted) {
+            UNI_POOL_LOCK();
+            for (unsigned i = 0; i < count; ++i)
+                if (submitted & ((uni_u32)1 << i))
+                    while (tasks[i]->state != 2) UNI_POOL_WAIT(done);
+            UNI_POOL_UNLOCK();
+        }
     }
     for (unsigned i = 0; i < prepared; ++i) {
 #ifdef _WIN32
@@ -203,6 +239,11 @@ static inline void uni_task_io_fibers(uni_task **tasks, unsigned count, uni_u8 e
     if (!ConvertFiberToThread()) __builtin_trap();
 #endif
     if (prepared != count) uni_task_group(tasks, count, 0);
+}
+
+static inline void uni_task_io_fibers(uni_task **tasks, unsigned count, uni_u8 executor,
+                                      int (*wait_ready)(int, int)) {
+    uni_task_io_mixed(tasks, count, executor, wait_ready, ~(uni_u32)0);
 }
 
 #if defined(__APPLE__)

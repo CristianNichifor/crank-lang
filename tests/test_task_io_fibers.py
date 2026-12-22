@@ -75,6 +75,44 @@ static void run(int enabled) {
     if (!serial) for (unsigned i = 0; i < 32; ++i)
         assert(frames[i].ended && frames[i].state == 2);
 }
+/* Both the first finite operation and the coordinator wait must be live.
+   Neither a sequential caller nor a coordinator running the file can pass. */
+static int worker_entered, coordinator_entered, fallback, finite_count;
+static int rendezvous(int mask, int timeout) {
+    assert(mask == 1 && timeout == 5 && !uni_task_io_active() && !uni_running);
+    __atomic_store_n(&coordinator_entered, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&worker_entered, __ATOMIC_ACQUIRE)) UNI_POOL_YIELD();
+    return 1;
+}
+static void mixed(uni_task *task) {
+    assert(uni_running == task && !task->outer && task->batch[task->index] == task);
+    if (task->index == 1) {
+        assert(uni_task_io_active() && uni_task_io_park(1, 5) == 1);
+        assert(__atomic_load_n(&worker_entered, __ATOMIC_ACQUIRE));
+        uni_task_io_trap_turn();
+        uni_trap_turn();
+    } else {
+        assert(uni_task_io_active() == fallback);
+        if (!task->index) {
+            __atomic_store_n(&worker_entered, 1, __ATOMIC_RELEASE);
+            if (!fallback)
+                while (!__atomic_load_n(&coordinator_entered, __ATOMIC_ACQUIRE)) UNI_POOL_YIELD();
+        }
+        ++finite_count;
+    }
+}
+static void run_mixed(void) {
+    uni_task frames[3] = {0};
+    uni_task *tasks[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        tasks[i] = &frames[i];
+        frames[i].run = mixed;
+    }
+    worker_entered = coordinator_entered = finite_count = 0;
+    uni_task_io_mixed(tasks, 3, 1, rendezvous, 2);
+    assert(finite_count == 2 && coordinator_entered && !uni_running);
+    for (unsigned i = 0; i < 3; ++i) assert(frames[i].ended && frames[i].state == 2);
+}
 int main(void) {
     serial = 1;
     run(0);
@@ -86,9 +124,26 @@ int main(void) {
     serial = 0;
     run(1);
     run(1);
+    fallback = 1;
+    uni_pool.started = -1;
+    run_mixed();
+    uni_pool.started = 0;
+    fallback = 0;
+    for (int i = 0; i < 132; ++i) run_mixed();
     return 0;
 }
 """
+
+
+def runtime():
+    # Match the emitter's extraction of the normal pool startup code.
+    header = (RUNTIME / "c_runtime.h").read_text()
+    start = header.index("    if (!uni_pool.started) {")
+    end = header.index("    if (uni_pool.started < 0", start)
+    function = "static void uni_pool_start_locked(void) {\n" + header[start:end] + "}\n"
+    header = header[:start] + "    uni_pool_start_locked();\n" + header[end:]
+    marker = "static void uni_task_group_ordered("
+    return header.replace(marker, function + marker)
 
 
 class IoFiberTests(unittest.TestCase):
@@ -96,6 +151,7 @@ class IoFiberTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             source = Path(work) / "fibers.c"
             exe = Path(work) / "fibers.exe"
+            source.with_name("c_runtime.h").write_text(runtime())
             source.write_text(HARNESS)
             flags = [] if sys.platform == "win32" else ["-pthread"]
             subprocess.run(["clang", "-O2", "-std=c11", *flags, "-I", RUNTIME, source,
