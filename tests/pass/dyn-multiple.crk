@@ -1,0 +1,30 @@
+trait Read { fn get(self: ref Self) -> i32 }
+trait Write { fn put(self: mut Self, n: i32) }
+
+type Counter { value: i32 }
+impl Read for Counter { fn get(self: ref Self) -> i32 { return self.value } }
+impl Write for Counter { fn put(self: mut Self, n: i32) { self.value = n } }
+
+fn distribute(input: ref dyn Read, left: mut dyn Write, right: mut dyn Write) {
+    let n = Read.get(input)
+    Write.put(mut left, n)
+    Write.put(mut right, n + 1)
+}
+
+fn relay(input: ref dyn Read, left: mut dyn Write, right: mut dyn Write) {
+    distribute(input, mut left, mut right)
+}
+
+fn run() -> i32 {
+    let src = Counter { value: 10 }
+    mut a = Counter { value: 0 }
+    mut b = Counter { value: 0 }
+    relay(dyn(Read, ref src), dyn(Write, mut a), dyn(Write, mut b))
+    return a.value + b.value
+}
+
+fn main() { print(run()) }
+
+test "independent erased loans survive forwarding" {
+    assert_equal(run(), 21)
+}

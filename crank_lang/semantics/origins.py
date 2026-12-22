@@ -786,6 +786,16 @@ class Origins:
             roots = self.expression(actual, seen_held, seen_writes)
             self.settled = outer_settled
             actual_origins.append(roots)
+            if parameter and parameter.attrs.get("dyn_trait"):
+                # The erased descriptor travels by value, but its lender
+                # stays borrowed until every argument has been consumed.
+                if parameter.attrs.get("dyn_mut"):
+                    if self.enforce and roots & (held | writes):
+                        self.fail("E172", "Exclusive trait arguments overlap another live loan", argument)
+                    writes.update(roots)
+                else:
+                    self.check_read(roots, writes, argument)
+                    held.update(roots)
             if mutable:
                 self.require_writable_redirect(actual)
                 outer_calling, self.calling = self.calling, node
@@ -821,7 +831,7 @@ class Origins:
         if name == "view" and arguments[0].attrs["resolved"].name == "str":
             return {STATIC}  # every str is a literal (SPEC.md, "String bytes"; tests/test_str_views.py)
         # A local trait view borrows the maker’s sole, named receiver.
-        if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local"):
+        if name in {"view", "arena_from_slice", "allocator_of"} or node.attrs.get("dyn_local") or node.attrs.get("dyn_made"):
             return actual_origins[0]
         if name in self.summaries:
             result = set() if self.enforce or self.summaries[name] else {UNKNOWN}

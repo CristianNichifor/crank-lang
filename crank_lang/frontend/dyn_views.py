@@ -123,7 +123,7 @@ def _exclusive_arguments(checker, arg, args, params):
     # Between creating the erased loan and returning from its consumer, no
     # other argument may hold a place, capture a loan or run another call.
     for sibling, param in zip(args, params):
-        if sibling is arg:
+        if sibling is arg or param.attrs.get("dyn_trait"):
             continue
         ty = param.attrs["type"]
         if not (param.attrs.get("readonly") or param.attrs["mutable"]):
@@ -151,6 +151,20 @@ def arguments(checker, fn, args):
     """
     params = fn.attrs["params"]
     if len(args) != len(params): return  # ordinary arity diagnostic
+    # Recognize the same source name before erasure. Origin analysis also
+    # compares the backing loans of distinct names after lowering.
+    seen = {}
+    for param, arg in zip(params, args):
+        if not param.attrs.get("dyn_trait"): continue
+        place = arg
+        if place.kind == "call" and place.children and (place.attrs.get("dyn_made") or place.children[0].value == "dyn"):
+            place = place.children[-1]
+        if place.kind == "prefix": place = place.children[0]
+        if place.kind != "name": continue
+        exclusive = param.attrs.get("dyn_mut", False)
+        if place.value in seen and (exclusive or seen[place.value]):
+            checker.fail("E171", "An exclusive trait argument needs a distinct receiver", place)
+        seen[place.value] = exclusive
     for param, arg in zip(params, args):
         if "dyn_trait" in param.attrs:
             argument(checker, param, arg, args, params)
@@ -187,7 +201,7 @@ def argument(checker, param, arg, args, params):
     loan = arg.children[2]
     if loan.kind != "prefix" or loan.value != mode or loan.children[0].kind != "name":
         checker.fail("E171", f"A borrowed trait argument requires {mode} of a named record", loan)
-    if not exclusive and any(a is not arg and not _shared_argument(a, p) for a, p in zip(args, params)):
+    if not exclusive and any(a is not arg and not p.attrs.get("dyn_trait") and not _shared_argument(a, p) for a, p in zip(args, params)):
         checker.fail("E171", "Bind other arguments before borrowing a trait receiver", arg)
     place = loan.children[0]
     # The generated maker consumes the exclusive loan inside a nested call.
