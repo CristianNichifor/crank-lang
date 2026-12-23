@@ -130,6 +130,10 @@ def _nested(statement):
     return []
 
 
+_NESTING = frozenset({"if", "while", "for", "unsafe", "with", "match"})  # the kinds _nested answers for
+_SHORT_CIRCUIT = frozenset({"&&", "||", "and", "or", "catch"})
+
+
 def _operands(expression):
     yield from expression.children
     yield from expression.attrs.get("fields", {}).values()
@@ -158,15 +162,15 @@ def _sets_deadline(program):
     stack = [program]
     while stack:
         node = stack.pop()
-        if isinstance(node, list):
-            stack.extend(node)
-            continue
-        if not isinstance(node, Node): continue
-        if _time_call(node, "cancel_after", 3): return True
-        stack.extend(node.children)
-        for value in node.attrs.values():
-            if isinstance(value, (list, Node)): stack.append(value)
-            elif isinstance(value, dict): stack.extend(value.values())
+        if isinstance(node, Node):
+            if node.kind == "call" and _time_call(node, "cancel_after", 3): return True
+            if node.children: stack.extend(node.children)
+            if node.attrs:
+                for value in node.attrs.values():
+                    if isinstance(value, list): stack.extend(value)
+                    elif isinstance(value, Node): stack.append(value)
+                    elif isinstance(value, dict): stack.extend(value.values())
+        elif isinstance(node, list): stack.extend(node)
     return False
 
 
@@ -241,9 +245,11 @@ def _opens_scope(function):
     pending = list(function.children)
     while pending:
         node = pending.pop()
-        if node.kind == "task_scope": return True
-        pending.extend(node.children)
-        for inner in _nested(node): pending.extend(inner)
+        kind = node.kind
+        if kind == "task_scope": return True
+        if node.children: pending.extend(node.children)
+        if kind in _NESTING:
+            for inner in _nested(node): pending.extend(inner)
     return False
 
 
@@ -374,7 +380,9 @@ class _Rewriter:
                 if follow: after[index] = follow
                 continue
             statement.children = [self.expression(child, scope, top) for child in statement.children]
-            for inner in _nested(statement): self.statements(inner, scope, False, shadow)
+            if statement.kind in _NESTING:
+                for inner in _nested(statement): self.statements(inner, scope, False, shadow)
+        if not after and not before: return
         for index in sorted(set(after) | set(before), reverse=True):
             body[index + 1:index + 1] = after.get(index, [])
             body[index:index] = before.get(index, [])
@@ -539,8 +547,13 @@ class _Rewriter:
         return self.team_operations.get(node.children[0].value)
 
     def expression(self, node, scope, top):
-        if node.attrs.get("team_scope_checked"): return node  # The IR cleanup pass checks the lowered program again.
-        if self.team_operation(node) == "finish":
+        # The forms below are tested in one fixed order. A node's kind and, for a call, its
+        # task.member(count) shape decide which of them can match, so the others are skipped.
+        attrs = node.attrs
+        if attrs and attrs.get("team_scope_checked"): return node  # The IR cleanup pass checks the lowered program again.
+        kind = node.kind
+        operations = self.team_operations
+        if operations and kind == "call" and self.team_operation(node) == "finish":
             operand = node.children[1] if len(node.children) == 2 else None
             pending = operand.children[0] if operand is not None and operand.kind == "prefix" and operand.value == "move" else None
             if (scope is None or not top or self.conditional or pending is None
@@ -548,40 +561,73 @@ class _Rewriter:
                 raise Fault("E303", "work.finish consumes a submission in its enclosing task_scope", node.token)
             node.attrs["team_scope_checked"] = True
             return node
-        if self.team_operations and node.kind == "name" and node.value in self.team_operations:
-            raise Fault("E303", "Use work.submit and work.finish on a named submission in its task_scope", node.token)
-        if scope is not None:
-            if node.kind == "prefix" and node.value == "ref":
+        if kind == "name":
+            if operations and node.value in operations:
+                raise Fault("E303", "Use work.submit and work.finish on a named submission in its task_scope", node.token)
+            if scope is not None:
+                if scope.submission_scope(node.value) is not None:
+                    raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
+                                "Borrow its jobs by ref or restore the team with work.finish(move submission).")
+                if scope.owns(node.value):
+                    raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
+                                "A scope is named only by spawn; a handle is consumed only by task.join(move handle).")
+        elif kind == "call":
+            callee = node.children[0]
+            namespace = callee.children[0] if callee.kind == "member" else None
+            if namespace is not None and namespace.kind == "name":
+                if namespace.value == "task":
+                    form = self.task_form(node, callee.value, len(node.children) - 1, scope, top)
+                    if form is not None: return form
+                elif namespace.value == "time":
+                    return self.time_form(node, scope, top)
+        elif kind == "prefix":
+            if scope is not None and node.value == "ref":
                 field = node.children[0]
                 if (field.kind == "member" and field.value == "jobs" and field.children[0].kind == "name"
                         and scope.submission_scope(field.children[0].value) is not None):
                     return node  # The ordinary origins pass checks every worker loan of the field.
-            if node.kind == "name" and scope.submission_scope(node.value) is not None:
-                raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
-                            "Borrow its jobs by ref or restore the team with work.finish(move submission).")
-
-        if _task_call(node, "never_cancelled", 0): return self.never_cancelled(node.token)
-        if _task_call(node, "sequential", 0): return self.sequential(node.token)
-        if _task_call(node, "parallel", 1): return self.parallel(node.token, self.expression(node.children[1], scope, top))
-        if _task_call(node, "parallel", 0):
-            raise Fault("E309", "task.parallel takes the Host capability: task.parallel(host)", node.token,
-                        "Declare fn main(host: Host) and pass host; task.sequential() needs no capability.")
-        if node.kind == "call" and node.children[0].kind == "member" and node.children[0].children[0].kind == "name" \
-                and node.children[0].children[0].value == "time":
-            return self.time_form(node, scope, top)
-        if _task_call(node, "cancel_token", 1):
-            raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", node.token)
-        if _task_call(node, "request_cancel", 1):
-            raise Fault("E309", "task.request_cancel(scope) is a statement of a task_scope block", node.token)
-        if _task_call(node, "check", 1):
-            node.children[1] = self.expression(node.children[1], scope, top)
-            return self.check(node)
-        if node.kind == "task_scope":
+        elif kind == "task_scope":
             raise Fault("E306", "The result of a task_scope block is ignored", node.token, "Write try task_scope.")
-        if node.kind == "spawn":
+        elif kind == "spawn":
             if scope is None: self.misplaced_spawn(node, scope)
             raise Fault("E151", "spawn is error-valued", node.token, "Bind the task with let name = try spawn scope, f(...).")
-        if _task_call(node, "join", 1):
+        children = node.children
+        if kind == "binary" and node.value in _SHORT_CIRCUIT:
+            outer = self.conditional
+            first = self.expression(children[0], scope, top)
+            self.conditional = True  # a join there does not end the task on every path
+            node.children = [first, *(self.expression(child, scope, top) for child in children[1:])]
+            self.conditional = outer
+        elif children:
+            expression = self.expression
+            node.children = [expression(child, scope, top) for child in children]
+        else:
+            node.children = []
+        if attrs:
+            fields = attrs.get("fields")
+            if fields:
+                for name in fields: fields[name] = self.expression(fields[name], scope, top)
+        return node
+
+    def task_form(self, node, member, count, scope, top):
+        """What the call task.member(count arguments) becomes, or None when it is no compiler form."""
+        if count == 0:
+            if member == "never_cancelled": return self.never_cancelled(node.token)
+            if member == "sequential": return self.sequential(node.token)
+            if member == "parallel":
+                raise Fault("E309", "task.parallel takes the Host capability: task.parallel(host)", node.token,
+                            "Declare fn main(host: Host) and pass host; task.sequential() needs no capability.")
+            return None
+        if count != 1: return None
+        if member == "parallel": return self.parallel(node.token, self.expression(node.children[1], scope, top))
+        if member == "cancel_token":
+            raise Fault("E309", "This slice binds task.cancel_token(scope) with let at the top level of that scope's block", node.token)
+        if member == "request_cancel":
+            raise Fault("E309", "task.request_cancel(scope) is a statement of a task_scope block", node.token)
+        if member == "check":
+            node.children[1] = self.expression(node.children[1], scope, top)
+            return self.check(node)
+        if member == "join":
             operand = node.children[1]
             handle = operand.children[0] if operand.kind == "prefix" and operand.value == "move" else None
             if scope is None or handle is None or handle.kind != "name" or handle.value not in scope.handles:
@@ -591,21 +637,7 @@ class _Rewriter:
             scope.handles[handle.value] = True
             if not self.conditional: operand.attrs["task_join"] = scope.numbers[handle.value]
             return operand
-        if scope is not None and node.kind == "name" and scope.owns(node.value):
-            raise Fault("E303", f"{node.value} cannot leave its task_scope block", node.token,
-                        "A scope is named only by spawn; a handle is consumed only by task.join(move handle).")
-        if node.kind == "binary" and node.value in {"&&", "||", "and", "or", "catch"}:
-            outer = self.conditional
-            first = self.expression(node.children[0], scope, top)
-            self.conditional = True  # a join there does not end the task on every path
-            node.children = [first, *(self.expression(child, scope, top) for child in node.children[1:])]
-            self.conditional = outer
-        else:
-            node.children = [self.expression(child, scope, top) for child in node.children]
-        fields = node.attrs.get("fields")
-        if fields:
-            for name in fields: fields[name] = self.expression(fields[name], scope, top)
-        return node
+        return None
 
     def scope(self, node, outer):
         token = node.token

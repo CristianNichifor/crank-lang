@@ -532,6 +532,10 @@ class ModuleLoader:
         # Lexical facts about paths, asked once per import. They read no file, so they cannot go stale.
         self._core_paths = {}
         self._bundled_files = {}
+        # The file each import spelling named in this load: (spelling, target[, importer folder]) -> file.
+        # Only an answer is kept, never a fault, and the table dies with the loader.
+        self._resolved_imports = {}
+        self._enum_files = {}  # core.name of an enum a builtin fails with -> its file for this target
         self.modules = {}
         self.read_for_enum = False  # a module was read for the enum of a builtin, see drop_unimported
         self.unnamed_imports = set()  # modules that are part of the program although no import names them
@@ -566,7 +570,14 @@ class ModuleLoader:
         self._certify_source_call = _certify_source_call
         self._scalar_call_bodies = set()
     def resolve_import(self, importer, module_name, token=None):
-        return resolve_import(importer, module_name, named=self.named_collections, target=self.target, token=token)
+        # A collection import names one file whatever imports it; a file import one per importing folder.
+        key = ((module_name, self.target) if ':' in module_name
+               else (module_name, self.target, os.path.dirname(str(importer))))
+        found = self._resolved_imports.get(key)
+        if found is None:
+            found = self._resolved_imports[key] = resolve_import(
+                importer, module_name, named=self.named_collections, target=self.target, token=token)
+        return found
     def check_target_files(self, path):
         """Record that path is for one target, and compare its interface with the module's other files."""
         if path in self.target_files: return
@@ -693,7 +704,10 @@ class ModuleLoader:
         return scope, checks
     def real(self, path):
         found = self._real_paths.get(path)
-        if found is None: found = self._real_paths[path] = Path(path).resolve()
+        if found is None:
+            found = self._real_paths[path] = Path(path).resolve()
+            # A resolved path is its own answer: visit asks again with it.
+            self._real_paths.setdefault(found, found)
         return found
     def source_exists(self, path):
         return path.is_file()
@@ -762,7 +776,7 @@ class ModuleLoader:
             # reported syntax errors in an imported test; its body is never checked.
             program.children = [n for n in program.children if n.kind != "test"]
         for node in program.children: node.attrs["module_id"] = index
-        if self.real(path) == _BASE_ATOMIC:
+        if path == _BASE_ATOMIC:
             # Cell access outside the atomic operations is E764, not the generic E206.
             for node in program.children: node.attrs["base_atomic"] = True
         decls = {n.value:n for n in program.children if n.kind in {"fn","foreign_allocator","type","context","enum"}}
@@ -888,26 +902,33 @@ class ModuleLoader:
             # Prelude: Host and stdio need no import. Bound only when the module
             # names them, so modules that do not use them load nothing extra.
             declared = program.attrs.get("traits", {})
+            # The substring test is a plain scan; the word test runs only for a spelling that occurs.
             wanted = [name for name in PRELUDE_NAMES if name not in imported and name not in renamed
-                      and name not in declared and re.search(rf"\b{name}\b", source)]
+                      and name not in declared and name in source and re.search(rf"\b{name}\b", source)]
         else:
             # Core modules see Equal without an import too; Host and stdio stay outside core.
             declared = program.attrs.get("traits", {})
-            wanted = [] if "Equal" in imported or "Equal" in declared or not re.search(r"\bEqual\b", source) else ["Equal"]
+            wanted = [] if ("Equal" not in source or "Equal" in imported or "Equal" in declared
+                            or not re.search(r"\bEqual\b", source)) else ["Equal"]
         if wanted:
             token = program.children[0].token if program.children else None
             for module in dict.fromkeys(PRELUDE_MODULES[name] for name in wanted):
                 prelude = self.resolve_import(path, module)
-                if Path(prelude).resolve() == Path(path).resolve(): continue
-                self.unnamed_imports.add(self.real(prelude))
+                # path is already real, and real() keeps one answer per spelling in this load.
+                real_prelude = self.real(prelude)
+                if real_prelude == path: continue
+                self.unnamed_imports.add(real_prelude)
                 symbols = self.visit(prelude, import_token=token)
                 for name in wanted:
                     if PRELUDE_MODULES[name] == module: imported[name] = symbols[name]
         # The enums that the builtins called here fail with; no name is bound.
         enums_read = program.attrs.get("enums_read", ())
         for module in sorted(name for name in enums_read if name.startswith("core.") and name != "core.Error"):
-            declared = select_file(BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX), self.target)
-            if declared.resolve() != Path(path).resolve():
+            declared = self._enum_files.get(module)
+            if declared is None:
+                declared = self._enum_files[module] = select_file(
+                    BUNDLED_CORE.parent.joinpath(*module.split(".")).with_suffix(SOURCE_SUFFIX), self.target)
+            if self.real(declared) != path:
                 self.visit(declared)
                 self.read_for_enum = True
         if path.parent != COMPILER_ENUMS:
@@ -1434,7 +1455,7 @@ class ModuleLoader:
         from crank_lang.tooling.compiler_profile import phase
         checker=Checker(program, _source_body_reuse=_source_body_reuse,
                         _owned_generic_data=_owned_generic_data)
-        checker.source_folder = Path(self._entry).resolve().parent if self._entry else None
+        checker.source_folder = self.real(self._entry).parent if self._entry else None
         checker.source_collections = self.collection_table()
         checker.index_sink = index_sink
         if imported is not None: checker.imported = imported
