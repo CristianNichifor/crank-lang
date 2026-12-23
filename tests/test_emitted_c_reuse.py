@@ -279,6 +279,7 @@ class EmittedCReuseTests(unittest.TestCase):
             from unittest.mock import patch
 
             path = root / 'main.crk'
+            from crank_lang.frontend.modules import ModuleLoader
             session = CEmissionSession(reuse_unchanged_bundle=False)
             pure = 'fn main()->i32 { return 1 }'
             head = 'import "base:mem"\\nerror Error { include mem.ArenaError }\\n'
@@ -329,7 +330,14 @@ class EmittedCReuseTests(unittest.TestCase):
                         assert tuple(broad.call_args.args[0].functions) == ('main',)
                     assert narrow.call_count == int(expected_flags[0])
                     narrow.reset_mock()
-                    public = backend.CBackend(fresh_ir, profile=profile)
+                    _, checker, diagnostics, _ = ModuleLoader().load(path)
+                    assert not diagnostics, diagnostics
+                    owned = backend.CBackend(checker, profile=profile, _owned_lowering=True)
+                    assert narrow.call_count == int(expected_flags[0])
+                    assert tuple(getattr(owned, name) for name in flag_names) == expected_flags
+                    narrow.reset_mock()
+                    # Passing a flag cannot confer ownership of already-lowered IR.
+                    public = backend.CBackend(fresh_ir, profile=profile, _owned_lowering=True)
                     narrow.assert_called_once()
                 assert tuple(getattr(public, name) for name in flag_names) == expected_flags
                 c, manifest = public.generate()

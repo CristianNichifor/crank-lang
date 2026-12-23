@@ -315,6 +315,7 @@ class CBackend(NativeBoundsFacts):
             from crank_lang.backends.c.emitted_c import _EmissionTransaction
             if type(_function_emission_reuse) is not _EmissionTransaction:
                 raise TypeError("_function_emission_reuse must be a C emission transaction")
+        producer_owned = False
         if borrowed_dispatch is not None:
             if hasattr(checker, "exports") or _function_emission_reuse is not None:
                 raise ValueError("borrowed dispatch needs a checker and uncached emission")
@@ -326,7 +327,9 @@ class CBackend(NativeBoundsFacts):
         else:
             # Owned lowering consumes the checker's function ASTs.
             ir = _lower_owned_fresh(checker) if _owned_lowering else lower(checker)
-        self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse, whole=whole)
+            producer_owned = _owned_lowering
+        self._initialize(ir, profile=profile, _function_emission_reuse=_function_emission_reuse,
+                         _producer_owned=producer_owned, whole=whole)
 
     def emission_program(self, ir):
         return ir
