@@ -1,0 +1,279 @@
+"""Last cleanup of a function body in a module without debug data.
+
+tidy() removes what the other passes and the emitter leave behind and never
+adds an instruction. No load, store, call, comparison of a check or trap that
+can run is removed or moved:
+- instructions behind an unconditional branch, return or unreachable, up to
+  the end or else that closes their region;
+- a block no branch targets, and a branch or return to the point that follows;
+- adjacent constant conversions, tests against zero, additions of zero and
+  values pushed only to be dropped;
+- writes of a local that no instruction reads.
+
+It then drops unused locals and groups the others by type, since
+a declaration takes two bytes for each run of equal types. When a function
+has more than 128, those used most get the indices that take one byte.
+
+That changes offsets and local indices, so a module that carries line marks,
+trap sites or DWARF locations must not use them. Code decode() declines (SIMD
+and worker atomics) is returned unchanged.
+"""
+from crank_lang.backends.direct_wasm.wasm_binary import const
+from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
+                                                       LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
+                                                       MEMORY_FILL, RETURN, UNREACHABLE, Unsupported, _encode_u32,
+                                                       _leb, _signed_leb, _stack_effect, decode)
+
+_OPENERS = (BLOCK, LOOP, IF)
+_LEAVES = (UNREACHABLE, BR, BR_TABLE, RETURN)
+_DROP = 0x1a
+_I32_CONST, _I64_CONST, _I32_EQZ, _I64_EQZ = 0x41, 0x42, 0x45, 0x50
+_WRAP, _EXTEND_S, _EXTEND_U = 0xa7, 0xac, 0xad
+_ZERO = (b'\x41\x00', b'\x42\x00')
+_EQUAL_ZERO = {0x46: _I32_EQZ, 0x51: _I64_EQZ}
+# add, sub, or and xor of i32 and i64: a zero on the right changes nothing.
+_ZERO_IDENTITY = frozenset((0x6a, 0x6b, 0x72, 0x73, 0x7c, 0x7d, 0x84, 0x85))
+_EFFECTS = {_DROP: (1, 0), 0x1b: (3, 1), GLOBAL_SET: (1, 0), 0x01: (0, 0), 0x3f: (0, 1), 0x40: (1, 1),
+            MEMORY_COPY: (3, 0), MEMORY_FILL: (3, 0), BR_IF: (1, 0)}
+
+
+# The second instructions of the pairs _fold() rewrites; the rest pass through.
+_FOLDED = _ZERO_IDENTITY | frozenset((LOCAL_SET, LOCAL_TEE, _DROP, _WRAP, _EXTEND_S, _EXTEND_U, 0x46, 0x47, 0x51))
+
+
+def _op(op):
+    return [op, None, bytes((op,))]
+
+
+def _drop_unreachable(instructions):
+    """instructions without those no path reaches in their own region.
+
+    The operand stack is polymorphic after an unconditional exit, so the end
+    or else that follows is valid with nothing in between."""
+    kept, skipping, depth = [], False, 0
+    for item in instructions:
+        op = item[0]
+        if skipping:
+            if op in _OPENERS:
+                depth += 1
+                continue
+            if depth:
+                depth -= op == END
+                continue
+            if op != END and op != ELSE:
+                continue
+            skipping = False
+        kept.append(item)
+        if op in _LEAVES:
+            skipping = True
+    return kept
+
+
+def _table(raw):
+    count, position = _leb(raw, 1)
+    labels = []
+    for _ in range(count + 1):
+        label, position = _leb(raw, position)
+        labels.append(label)
+    return labels
+
+
+def _unwrap_blocks(instructions):
+    """instructions without the blocks no branch targets; branches that cross
+    one count one label fewer."""
+    stack, targets, blocks = [], set(), set()
+    for at, (op, immediate, raw) in enumerate(instructions):
+        if op in _OPENERS:
+            stack.append(at)
+            if op == BLOCK and immediate is not None:
+                blocks.add(at)
+        elif op == END:
+            stack.pop()
+        elif op == BR or op == BR_IF:
+            if immediate < len(stack):
+                targets.add(stack[-1 - immediate])
+        elif op == BR_TABLE:
+            targets.update(stack[-1 - label] for label in _table(raw) if label < len(stack))
+    removed = blocks - targets
+    if not removed:
+        return instructions
+
+    def moved(label):
+        return label - sum(stack[-1 - inner] in removed for inner in range(label))
+
+    kept = []
+    for at, item in enumerate(instructions):
+        op = item[0]
+        if op in _OPENERS:
+            stack.append(at)
+            if at in removed:
+                continue
+        elif op == END:
+            if stack.pop() in removed:
+                continue
+        elif op == BR or op == BR_IF:
+            label = moved(item[1])
+            if label != item[1]:
+                item = [op, label, bytes((op,)) + _encode_u32(label)]
+        elif op == BR_TABLE:
+            labels = _table(item[2])
+            item = [op, None, bytes((op,)) + _encode_u32(len(labels) - 1)
+                    + b''.join(_encode_u32(moved(label)) for label in labels)]
+        kept.append(item)
+    return kept
+
+
+def _drop_fallthrough(instructions, results, arity):
+    """instructions without a branch to the end it stands in front of, or a
+    return at the end of the function.
+
+    A branch discards operands below the values it carries and falling through
+    does not, so the operand stack must hold exactly those values. An
+    instruction with an unknown stack effect ends the pass."""
+    last = len(instructions) - 1
+    if not (instructions and instructions[last][0] in (BR, RETURN)
+            or any(item[0] == BR and item[1] == 0 and after[0] in (END, ELSE)
+                   for item, after in zip(instructions, instructions[1:]))):
+        return instructions
+    kept, frames, height = [], [(BLOCK, 0, results)], 0
+    for at, item in enumerate(instructions):
+        op, immediate, _ = item
+        if op in _LEAVES:
+            opener, entry, values = frames[-1]
+            closes = at == last if len(frames) == 1 else instructions[at + 1][0] in (END, ELSE)
+            if (closes and height == entry + values
+                    and (op == BR and immediate == 0 and opener != LOOP or op == RETURN and len(frames) == 1)):
+                continue
+        elif op in _OPENERS:
+            if immediate is None:
+                return kept + instructions[at:]
+            height -= op == IF
+            frames.append((op, height, int(immediate != 0x40)))
+        elif op == ELSE:
+            height = frames[-1][1]
+        elif op == END:
+            _, entry, values = frames.pop()
+            height = entry + values
+        else:
+            effect = arity(immediate) if op == CALL else _EFFECTS.get(op) or _stack_effect(op)
+            if effect is None:
+                return kept + instructions[at:]
+            height += effect[1] - effect[0]
+        kept.append(item)
+    return kept
+
+
+def _fold(instructions):
+    """instructions with adjacent pairs and triples replaced by shorter ones.
+    A label is an instruction of its own, so none can stand between them."""
+    read = {item[1] for item in instructions if item[0] == LOCAL_GET}
+    out, last = [], len(instructions) - 1
+    for at, item in enumerate(instructions):
+        op, immediate, _ = item
+        if op not in _FOLDED:
+            out.append(item)
+            continue
+        if op == LOCAL_SET or op == LOCAL_TEE:
+            if out and out[-1][0] == LOCAL_GET and out[-1][1] == immediate:
+                if op == LOCAL_SET:
+                    out.pop()
+                continue
+            if immediate not in read:
+                if op == LOCAL_TEE:
+                    continue
+                op, item = _DROP, _op(_DROP)
+        if not out:
+            out.append(item)
+            continue
+        before, local, raw = out[-1]
+        if op == _DROP:
+            if before == LOCAL_GET or 0x41 <= before <= 0x44:
+                out.pop()
+                continue
+            if before == LOCAL_TEE:
+                out[-1] = [LOCAL_SET, local, bytes((LOCAL_SET,)) + raw[1:]]
+                continue
+        elif op == _WRAP:
+            if before == _EXTEND_S or before == _EXTEND_U:
+                out.pop()
+                continue
+            if before == _I64_CONST:
+                value = _signed_leb(raw) & 0xffffffff
+                out[-1] = [_I32_CONST, None, const(value - (value >> 31 << 32), 'i32')]
+                continue
+        elif op == _EXTEND_S or op == _EXTEND_U:
+            if before == _I32_CONST and (op == _EXTEND_S or _signed_leb(raw) >= 0):
+                out[-1] = [_I64_CONST, None, const(_signed_leb(raw), 'i64')]
+                continue
+        elif raw in _ZERO:
+            if op in _EQUAL_ZERO:
+                out[-1] = _op(_EQUAL_ZERO[op])
+                continue
+            if op in _ZERO_IDENTITY or (op == 0x47 and at < last and instructions[at + 1][0] in (IF, BR_IF)):
+                out.pop()
+                continue
+        out.append(item)
+    return out
+
+
+def _tidied(instructions, results, arity):
+    instructions = _drop_unreachable(instructions)
+    gets = sum([item[0] == LOCAL_GET for item in instructions])
+    while True:
+        unwrapped = _unwrap_blocks(instructions)
+        if unwrapped is not instructions:
+            # An exit can now stand in front of code its block hid.
+            instructions = _drop_unreachable(unwrapped)
+        while True:
+            instructions = _fold(instructions)
+            # Only a dropped read can leave another local unread.
+            before, gets = gets, sum([item[0] == LOCAL_GET for item in instructions])
+            if gets == before:
+                break
+        size = len(instructions)
+        # Only a dropped branch can leave another block without one.
+        instructions = _drop_fallthrough(instructions, results, arity)
+        if len(instructions) == size:
+            return instructions
+
+
+def tidy(code, params, results, locals_, arity):
+    """(code, locals) without the leftovers the module comment lists.
+
+    params and results count what the function takes and returns; arity(index)
+    is what a call pops and pushes."""
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code, locals_
+    return _compact_locals(_tidied(instructions, results, arity), params, locals_)
+
+
+_TYPE_ORDER = {'i32': 0, 'i64': 1, 'f32': 2, 'f64': 3, 'v128': 4}
+
+
+def _compact_locals(instructions, params, locals_):
+    """(code, locals) with unused locals dropped and the others regrouped.
+
+    Every local a function declares starts at zero, wherever it stands, so
+    only the index changes. Parameters keep theirs."""
+    uses = {}
+    for op, local, _ in instructions:
+        if LOCAL_GET <= op <= LOCAL_TEE and local >= params:
+            uses[local] = uses.get(local, 0) + 1
+
+    def grouped(slots):
+        return sorted(slots, key=lambda slot: (_TYPE_ORDER[locals_[slot - params]], slot))
+
+    ranked = sorted(uses, key=lambda slot: (-uses[slot], slot))
+    short = max(128 - params, 0)
+    order = grouped(ranked[:short]) + grouped(ranked[short:])
+    if order == list(range(params, params + len(locals_))):
+        return b''.join([item[2] for item in instructions]), locals_
+    renamed = {}
+    for index, slot in enumerate(order, params):
+        encoded = _encode_u32(index)
+        for op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
+            renamed[op, slot] = bytes((op,)) + encoded
+    code = b''.join([renamed.get((op, local), raw) for op, local, raw in instructions])
+    return code, tuple([locals_[slot - params] for slot in order])

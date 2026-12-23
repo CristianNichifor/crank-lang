@@ -34,6 +34,7 @@ from crank_lang.backends.direct_wasm import wasm_numeric
 from crank_lang.backends.direct_wasm.wasm_frame import forward_frame_cells, merge_frames, promote_frame_cells
 from crank_lang.backends.direct_wasm.wasm_code import (branch_and_exits, complement_tests, drop_masked_range_checks, flatten_or, fold_offsets, forward_loads, mask_tests,
                        remove_local_copies, reuse_checked_byte_loads, tee_pairs, thread_width_chains)
+from crank_lang.backends.direct_wasm.wasm_tidy import tidy
 from crank_lang.backends.direct_wasm import wasm_inline
 from crank_lang.backends.c.native_freestanding import (NO_TRAP_ARTIFACT, literal_count, masked_count, proven_floor_divisor,
                                                        no_trap_wasm_evidence, proven_no_trap_operator, proven_operator)
@@ -824,9 +825,10 @@ class DirectWasmBackend:
             code, cells = _rewritten(function.code, local_count, self.module.function_arity, retained, verify=verify)
             # Debuggers can read source locals even when guest code never does.
             # Keep line-table builds compatible with the standalone DWARF probe.
-            if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
-                code = remove_local_copies(code)
             locals_ = tuple(function.locals) + cells
+            if not (self.trap_reports or self.line_table or self.dwarf_slots is not None):
+                code, locals_ = tidy(remove_local_copies(code), len(function.params),
+                                     int(function.result is not None), locals_, self.module.function_arity)
             lines = ()
             if self.line_ids or self.location_marks:
                 code, lines = self.source_lines(code, names.get(index))

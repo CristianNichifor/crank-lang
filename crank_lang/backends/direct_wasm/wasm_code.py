@@ -336,7 +336,17 @@ def remove_local_copies(code):
         index += 1
     if not replacements:
         return code
-    return b''.join(replacements.get(at, raw) for at, (_, _, raw) in enumerate(instructions))
+    kept = []
+    for at, item in enumerate(instructions):
+        raw = replacements.get(at)
+        if raw is None:
+            kept.append(item)
+        elif raw:
+            # The only replacement that is not a removal reads the source.
+            kept.append([LOCAL_GET, _leb(raw, 1)[0], raw])
+    code = b''.join([item[2] for item in kept])
+    _remember(code, kept)
+    return code
 
 
 _I32_CONST, _I32_ADD = 0x41, 0x6a

@@ -1,0 +1,191 @@
+"""The last Direct Wasm cleanup drops only code that cannot run or has no effect."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from crank_lang.backends.direct_wasm import direct_wasm
+from crank_lang.backends.direct_wasm.direct_wasm import DirectWasmBackend
+from crank_lang.backends.direct_wasm.wasm_binary import OP, call, const, local_get, local_set, local_tee, uleb
+from crank_lang.backends.direct_wasm.wasm_tidy import tidy
+from tools.checks.conformance import checked
+
+NODE = shutil.which("node")
+BLOCK, BLOCK_I32, LOOP, IF, IF_I32 = b"\x02\x40", b"\x02\x7f", b"\x03\x40", b"\x04\x40", b"\x04\x7f"
+ELSE, END, TRAP, RETURN, DROP = b"\x05", b"\x0b", b"\x00", b"\x0f", b"\x1a"
+
+
+def br(depth):
+    return b"\x0c" + uleb(depth)
+
+
+def br_if(depth):
+    return b"\x0d" + uleb(depth)
+
+
+def table(*labels):
+    return b"\x0e" + uleb(len(labels) - 1) + b"".join(map(uleb, labels))
+
+
+def clean(code, params=2, results=0, locals_=(), arity=lambda index: (0, 0)):
+    return tidy(code, params, results, tuple(locals_), arity)
+
+
+class RewriteTests(unittest.TestCase):
+    def same(self, code, **options):
+        self.assertEqual(clean(code, **options)[0], code)
+
+    def test_unreachable_code_ends_at_its_own_region(self):
+        dead = BLOCK + local_get(0) + br_if(0) + END + call(3)
+        guarded = local_get(0) + IF + RETURN
+        for tail in (END, ELSE + call(1) + END):
+            self.assertEqual(clean(guarded + dead + tail + call(2))[0], guarded + tail + call(2))
+
+    def test_guards_and_faulting_operations_stay(self):
+        guard = local_get(0) + local_get(1) + OP["i32.ge_u"] + IF + TRAP + END
+        self.same(guard + call(1))
+        self.same(local_get(0) + b"\x28\x02\x00" + DROP + call(1))
+        self.same(local_get(0) + local_get(1) + OP["i32.div_s"] + DROP + call(1))
+        # An unread result still runs the load and the division.
+        self.assertEqual(clean(local_get(0) + b"\x28\x02\x00" + local_set(2), locals_=("i32",)),
+                         (local_get(0) + b"\x28\x02\x00" + DROP, ()))
+
+    def test_untargeted_blocks_go_and_branches_are_renumbered(self):
+        code = BLOCK + BLOCK + local_get(0) + br_if(1) + call(1) + END + call(2) + END
+        self.assertEqual(clean(code)[0], BLOCK + local_get(0) + br_if(0) + call(1) + call(2) + END)
+        code = BLOCK + LOOP + BLOCK + local_get(0) + table(1, 2) + END + END + END
+        self.assertEqual(clean(code)[0], BLOCK + LOOP + local_get(0) + table(0, 1) + END + END)
+
+    def test_a_loop_keeps_its_back_edge(self):
+        self.same(BLOCK + LOOP + local_get(0) + br_if(1) + call(1) + br(0) + END + END)
+
+    def test_a_branch_that_discards_operands_stays(self):
+        exact = BLOCK_I32 + local_get(0) + local_get(1) + br_if(0) + br(0) + END
+        self.assertEqual(clean(exact, results=1)[0], exact.replace(br(0) + END, END))
+        self.same(BLOCK_I32 + local_get(0) + local_get(1) + local_get(1) + br_if(0) + br(0) + END, results=1)
+        self.assertEqual(clean(local_get(0) + RETURN, results=1)[0], local_get(0))
+        self.same(local_get(0) + local_get(1) + RETURN, results=1)
+
+    def test_folds_keep_the_value(self):
+        for code, folded in (
+                (const(-5, "i32") + b"\xac", const(-5, "i64")), (const(7, "i32") + b"\xad", const(7, "i64")),
+                (const((1 << 32) - 1, "i64") + b"\xa7", const(-1, "i32")),
+                (const(1 << 31, "i64") + b"\xa7", const(-(1 << 31), "i32")),
+                (local_get(0) + const(0, "i32") + b"\x46", local_get(0) + b"\x45"),
+                (local_get(0) + const(0, "i64") + b"\x51", local_get(0) + b"\x50"),
+                (local_get(0) + b"\xad\xa7", local_get(0))):
+            self.assertEqual(clean(code, results=1)[0], folded)
+        # -1 zero-extends to another value, and 2 != 0 is 1 when it is stored.
+        self.same(const(-1, "i32") + b"\xad", results=1)
+        self.same(local_get(0) + const(0, "i32") + b"\x47", results=1)
+
+    def test_locals_are_grouped_and_parameters_keep_their_index(self):
+        code = b"".join(local_get(0) + local_tee(slot) + DROP + local_get(slot) + call(1) for slot in (2, 3, 4, 6))
+        result, locals_ = clean(code, locals_=("i64", "i32", "i64", "f64", "i32"))
+        self.assertEqual(locals_, ("i32", "i32", "i64", "i64"))
+        self.assertEqual(result, b"".join(local_get(0) + local_set(slot) + local_get(slot) + call(1)
+                                          for slot in (4, 2, 5, 3)))
+
+    def test_hot_locals_take_the_short_indices(self):
+        code = b"".join(local_get(slot) + call(1) for slot in range(200)) + (local_get(199) + call(1)) * 3
+        result, locals_ = clean(code, params=0, locals_=("i32",) * 200)
+        self.assertEqual(len(locals_), 200)
+        self.assertTrue(result.endswith((local_get(127) + call(1)) * 3))
+
+    def test_undecodable_code_is_unchanged(self):
+        code = RETURN + b"\xfd\x0c" + bytes(16) + DROP
+        self.assertEqual(clean(code, locals_=("i64", "i32")), (code, ("i64", "i32")))
+
+
+SOURCE = """import "base:mem"
+
+error Fault { Low = "low", High = "high" }
+
+fn pick(items: []i32, at: i32) -> Fault!i32 {
+    if at < 0 { fail Fault.Low }
+    if at > 90 { fail Fault.High }
+    return items[at as usize]
+}
+
+export fn probe(at: i32) -> i32 {
+    let items = [4]i32 { 5, 2147483647, 7, 8 }
+    let value = pick(view(items), at) catch |why| {
+        if why == Fault.Low { return -1 }
+        return -2
+    }
+    return value + 1
+}
+
+fn collect(count: i32) -> mem.Error!i32 {
+    mut heap = system_allocator()
+    mut values = try buffer.reserve(i32, mut heap, 1)
+    mut i = 0
+    while i < count {
+        if i == 7 { return i * 100 }
+        try buffer.push(mut values, i)
+        i += 1
+    }
+    mut total = 0
+    for value in values { total += value }
+    return total
+}
+
+export fn gather(count: i32) -> i32 { return collect(count) catch -9 }
+
+fn main() -> i32 { return probe(0) + gather(3) }
+"""
+
+
+def build(ir, passes=True, **flags):
+    backend = DirectWasmBackend(ir)
+    for name, value in flags.items():
+        setattr(backend, name, value)
+    if passes:
+        return backend.generate()
+    with mock.patch.object(direct_wasm, "tidy", lambda code, params, results, locals_, arity: (code, locals_)):
+        return backend.generate()
+
+
+class ModuleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        source = Path(cls.folder.name) / "tidy.crk"
+        source.write_text(SOURCE)
+        cls.ir = checked(source)
+
+    def test_module_is_smaller_verified_and_deterministic(self):
+        after = build(self.ir, audit_ir=True)[0]
+        self.assertLess(len(after), len(build(self.ir, passes=False)[0]))
+        self.assertEqual(after, build(self.ir)[0])
+
+    def test_debug_modules_do_not_run_the_pass(self):
+        with mock.patch.object(direct_wasm, "tidy", side_effect=AssertionError("debug code was rewritten")):
+            build(self.ir, trap_reports=True)
+            build(self.ir, trap_reports=True, line_table=True)
+
+    @unittest.skipUnless(NODE, "Node.js is required")
+    def test_values_errors_and_traps_match(self):
+        script = """const fs=require('fs');const {instance:{exports:e}}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{});
+const r=[];for(const n of ['uni_probe','uni_gather'])for(const a of [-1,0,1,2,3,4,90,91,7,8])
+{let v;try{v=e[n](a)}catch(x){v=x instanceof WebAssembly.RuntimeError?'trap: '+x.message:String(x)}r.push(n+' '+a+' '+v)}console.log(r.join('\\n'))"""
+        seen = []
+        for passes in (False, True):
+            path = Path(self.folder.name) / f"{passes}.wasm"
+            binary, manifest = build(self.ir, passes)
+            path.write_bytes(binary)
+            text = script.replace("uni_probe", manifest["probe"]["symbol"]).replace("uni_gather", manifest["gather"]["symbol"])
+            run = subprocess.run([NODE, "--input-type=commonjs", "-e", "(async()=>{" + text + "})()", str(path)],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            seen.append(run.stdout)
+        self.assertEqual(seen[0], seen[1])
+        self.assertIn("trap: ", seen[1])
+        self.assertIn("700", seen[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
