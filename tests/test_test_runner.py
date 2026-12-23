@@ -251,6 +251,15 @@ class CompiledRunnerTests(unittest.TestCase):
         self.assertIn("SKIP [direct-wasm] ", out.getvalue())
         self.assertIn("Direct Wasm: unsupported", out.getvalue())
 
+    @unittest.skipUnless(sys.platform == "linux", "Only Linux pipes cores to a collector")
+    def test_children_that_trap_never_feed_a_core_collector(self):
+        # core(5): a piped core ignores a limit of 0, but not a limit of 1.
+        script = ("import resource; from crank_lang.tooling.child_process import no_core_dump\n"
+                  "hard = resource.getrlimit(resource.RLIMIT_CORE)[1]; no_core_dump()\n"
+                  "print(resource.getrlimit(resource.RLIMIT_CORE) == (1 if hard else 0, hard))")
+        run = command([sys.executable, "-c", script], cwd=ROOT)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, b"True"), run.stderr)
+
     @unittest.skipUnless(sys.platform in {"linux", "darwin", "win32"}, "Native test stack watch required")
     def test_native_bad_pointer_does_not_pass_as_stack_overflow(self):
         with tempfile.TemporaryDirectory() as temporary:
