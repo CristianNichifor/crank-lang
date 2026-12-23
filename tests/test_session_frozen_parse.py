@@ -189,6 +189,125 @@ class FrozenParseTreeTests(unittest.TestCase):
         entry, = cache._entries.values()
         self.assertIs(type(entry), _FrozenTree)
 
+    def test_miss_freezes_the_parsed_tree_without_a_live_copy_or_a_load(self):
+        from crank_lang.frontend.modules import _parse_module
+        from crank_lang.incremental import incremental_functions
+        from crank_lang.incremental.incremental_functions import _FrozenTree, _ProgramParseCache
+        cache, calls = _ProgramParseCache(collect_identities=True), []
+        copied, loaded = copy.deepcopy, incremental_functions._ThawTree.load
+
+        def counted_copy(value, *rest):
+            calls.append('copy')
+            return copied(value, *rest)
+
+        def counted_load(self):
+            calls.append('load')
+            return loaded(self)
+        with patch.object(copy, 'deepcopy', counted_copy), \
+                patch.object(incremental_functions._ThawTree, 'load', counted_load):
+            missed, identity = cache.parse_with_identity('m.crk', SOURCE)
+            self.assertEqual(calls, [])  # One write of the bytes, nothing else.
+            entry, = cache._entries.values()
+            self.assertIs(type(entry), _FrozenTree)
+            # The caller rewrites the very tree the bytes were written from.
+            missed.children[0].attrs['changed'] = True
+            missed.children[0].token.text = 'changed'
+            missed.children.reverse()
+            missed.token.line = -1
+            hit, hit_identity = cache.parse_with_identity('m.crk', SOURCE)
+            self.assertEqual(calls, ['load'])
+        self.assertEqual((cache.hits, cache.misses), (1, 1))
+        fresh = _parse_module('m.crk', SOURCE, _identity_sink=lambda program, tokens: None)
+        self.assertEqual(hit, fresh)
+        self.assertEqual(hit.dump(), fresh.dump())
+        self.assertNotEqual(missed, fresh)
+        self.assertIs(hit_identity, identity)
+
+    def test_bytes_of_a_parsed_tree_are_those_of_its_private_copy(self):
+        from crank_lang.frontend.modules import _parse_module
+        from crank_lang.incremental.incremental_functions import _FrozenTree
+        sources = [('m.crk', SOURCE)] + [(str(path), path.read_text()) for path in (
+            ROOT / 'core/text.crk', ROOT / 'core/sort.crk', ROOT / 'base/task.crk')]
+        for lossless in ({}, {'_identity_sink': lambda program, tokens: None}):
+            for path, text in sources:
+                with self.subTest(path=path, lossless=bool(lossless)):
+                    tree = _parse_module(path, text, **lossless)
+                    direct, copied = _FrozenTree.freeze(tree), _FrozenTree.freeze(copy.deepcopy(tree))
+                    self.assertEqual(direct.data, copied.data)
+                    self.assertEqual(len(direct.shared), len(copied.shared))
+                    self.assertTrue(all(a is b for a, b in zip(direct.shared, copied.shared)))
+                    self.assertEqual(copy.deepcopy(direct), tree)
+
+    def test_bytes_that_do_not_load_fall_back_to_a_fresh_parse_kept_live(self):
+        import pickle
+        from crank_lang.frontend.frontend import Node
+        from crank_lang.frontend.modules import _parse_module
+        from crank_lang.incremental import incremental_functions
+        from crank_lang.incremental.incremental_functions import _FrozenTree, _ProgramParseCache
+        fresh = _parse_module('m.crk', SOURCE, _identity_sink=lambda program, tokens: None)
+        for failure in (pickle.UnpicklingError('bad'), RecursionError(), AttributeError('gone'), EOFError()):
+            with self.subTest(failure=type(failure).__name__):
+                cache = _ProgramParseCache(collect_identities=True)
+                cache.parse_with_identity('other.crk', SOURCE)
+                _, identity = cache.parse_with_identity('m.crk', SOURCE)
+                with patch.object(incremental_functions._ThawTree, 'load', side_effect=failure):
+                    found, found_identity = cache.parse_with_identity('m.crk', SOURCE)
+                self.assertEqual((cache.hits, cache.misses), (0, 3))
+                self.assertEqual(found, fresh)
+                self.assertEqual(found_identity, identity)
+                kept = cache._entries[cache._by_path['m.crk']]
+                self.assertIs(type(kept), Node)
+                self.assertIsNot(kept, found)
+                self.assertIsNone(cache._keep_live)
+                # Only that revision stays live; it is reused privately from now on.
+                self.assertIs(type(cache._entries[cache._by_path['other.crk']]), _FrozenTree)
+                found.children.clear()
+                again, again_identity = cache.parse_with_identity('m.crk', SOURCE)
+                self.assertEqual((cache.hits, cache.misses), (1, 3))
+                self.assertEqual(again, fresh)
+                self.assertIsNot(again, kept)
+                self.assertIs(again_identity, found_identity)
+                self.assertEqual(cache.parse('other.crk', SOURCE), _parse_module(
+                    'other.crk', SOURCE, _identity_sink=lambda program, tokens: None))
+                cache.parse('m.crk', SOURCE + '\n')
+                self.assertIs(type(cache._entries[cache._by_path['m.crk']]), _FrozenTree)
+                self.assertEqual(len(cache._entries), 2)
+
+    def test_documented_hits_keep_private_current_metadata(self):
+        from crank_lang.frontend.modules import ModuleLoader
+        from crank_lang.incremental.incremental_functions import _FrozenTree, _ProgramParseCache
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'main.crk'
+            path.write_text('/// First words.\nfn main() {}\n')
+            cache = _ProgramParseCache(collect_identities=True)
+
+            def loaded():
+                cache.begin_request()
+                loader = ModuleLoader(parse_cache=cache, stable_identities=True, item_docs=True)
+                tree, _, diagnostics, _ = loader.load(path)
+                self.assertEqual(diagnostics, [])
+                self.assertTrue(all(type(held) is _FrozenTree for held in cache._entries.values()))
+                return tree, loader.item_docs
+            tree, first = loaded()
+            self.assertEqual(first['comments'][0].text, '/// First words.')
+            self.assertEqual(first['comments'][0].file, str(path))
+            first['comments'][0].text = 'corrupted'
+            first['declarations'].clear()
+            tree.children.clear()
+            hits, misses = cache.hits, cache.misses
+            tree, unchanged = loaded()
+            self.assertEqual((cache.hits - hits, cache.misses - misses), (1, 0))
+            self.assertEqual(unchanged['comments'][0].text, '/// First words.')
+            self.assertTrue(unchanged['declarations'] and tree.children)
+            path.write_text('\n/// Other words.\nfn main() {}\n')
+            hits, misses = cache.hits, cache.misses
+            tree, updated = loaded()
+            self.assertEqual((cache.hits - hits, cache.misses - misses), (0, 1))
+            self.assertEqual(updated['comments'][0].text, '/// Other words.')
+            self.assertEqual(updated['comments'][0].line, 2)
+            self.assertEqual(next(node for node in tree.children if node.kind == 'fn').token.line, 3)
+            self.assertEqual(len(cache._entries), 1)
+
     def test_invalidation_and_diagnostics_match_fresh_compilation(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / 'client.py'

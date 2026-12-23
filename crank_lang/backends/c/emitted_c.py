@@ -8,9 +8,14 @@ complete function-name/mode environment used by emission.
 manifest that produced it. A later ``emit`` whose every recorded input is
 unchanged returns that bundle without parsing or checking. Any difference falls
 back to the ordinary request.
+
+``compile`` and ``emit`` suspend cyclic collection while they build a request.
+The checked tree they drop is cyclic, so the session collects it before it
+builds the next one, or when it is closed, instead of holding both at once.
 """
 from contextlib import contextmanager
 import copy
+import gc
 from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO, TextIOWrapper
@@ -191,6 +196,28 @@ class CEmissionSession:
         self._environment = None
         self._reuse_unchanged_bundle = reuse_unchanged_bundle
         self._bundle = None
+        self._unreclaimed_request = False
+
+    def _reclaim_previous_request(self):
+        # A paused request leaves its parsed and checked tree as unreachable
+        # cycles, successful or not. Automatic collection may not run before
+        # the next request pauses it again, which would keep two requests'
+        # trees allocated together. Collect here, where only the session's
+        # caches and whatever the caller still holds are live. A caller that
+        # disabled collection keeps that choice; the debt stays recorded.
+        if self._unreclaimed_request and gc.isenabled():
+            self._unreclaimed_request = False
+            with phase("session request reclamation"):
+                gc.collect()
+
+    @contextmanager
+    def _paused_request(self):
+        self._reclaim_previous_request()
+        try:
+            with collector_paused():
+                yield
+        finally:
+            self._unreclaimed_request = True
 
     def clear(self):
         self._bodies.clear()
@@ -201,6 +228,7 @@ class CEmissionSession:
     def close(self):
         self.clear()
         self._functions.close()
+        self._reclaim_previous_request()
 
     @contextmanager
     def _guard_runtime(self):
@@ -312,7 +340,7 @@ class CEmissionSession:
         return result
 
     def compile(self, entry, *, profile="hosted"):
-        with collector_paused():
+        with self._paused_request():
             return self._emit_bundle(entry, profile=profile,
                                      snapshot_mode=_SnapshotMode.DEFERRED)
 
@@ -324,7 +352,7 @@ class CEmissionSession:
         reused = self._reuse_bundle(entry, profile)
         if reused is not None:
             return reused
-        with collector_paused():
+        with self._paused_request():
             return self._emit_bundle(entry, profile=profile, snapshot_mode=_SnapshotMode.OMIT,
                                      _allow_parser_replay=True)
 

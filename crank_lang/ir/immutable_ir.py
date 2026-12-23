@@ -21,6 +21,7 @@ unknown Python representations fail explicitly. Public APIs accept no serialized
 """
 from dataclasses import dataclass
 import marshal
+import zlib
 
 from crank_lang.semantics.affine import Affine
 from crank_lang.frontend.frontend import Node, Token, Ty
@@ -332,6 +333,28 @@ def _freeze_function_verified(ir, name):
 # index tuples. The codec never serializes Python classes or application objects.
 _GRAPH_TAGS = {kind: index for index, kind in enumerate(_GRAPH_CLASSES)}
 
+# A retained image is the record table deflated at the fastest level. Record
+# tables repeat key references, handles and small integers, so they shrink to
+# roughly a fifth while every replay still decodes the exact same records. The
+# output depends only on the record bytes, so equal graphs keep equal images
+# within a producer, and the stream checksum rejects a damaged image before any
+# record is decoded.
+_IMAGE_LEVEL = 1
+
+
+def _pack_image(roots, graph):
+    return zlib.compress(marshal.dumps((roots, graph)), _IMAGE_LEVEL)
+
+
+def _image_payload(image):
+    """Return the record-table bytes of a producer-local image, or fail closed."""
+    if type(image) is not bytes:
+        raise TypeError('Lowered-body images are producer-local bytes')
+    try:
+        return zlib.decompress(image)
+    except zlib.error as error:
+        raise SnapshotError('Lowered-body image is damaged') from error
+
 
 class _ImageBuilder(_Builder):
     @classmethod
@@ -339,8 +362,7 @@ class _ImageBuilder(_Builder):
         # The inherited encode defines the format; _encode_image is its
         # specialized equivalent for this hot producer-local path.
         try:
-            roots, graph = _encode_image(values)
-            return marshal.dumps((roots, graph))
+            return _pack_image(*_encode_image(values))
         except RecursionError as error:
             raise SnapshotError('Function snapshot exceeds the traversal depth limit') from error
 
@@ -407,7 +429,7 @@ def _encode_image(values):
 def _thaw_lowered_body(image, *, _validate_node=None):
     # The encoder rejects cycles and emits only exact supported types. Each call
     # reconstructs an independent mutable graph, including aliased state dicts.
-    (root,), records = marshal.loads(image)
+    (root,), records = marshal.loads(_image_payload(image))
     memo = {}
     valid = True
     mutable_classes, mapping_tags, containers = _THAW_MUTABLE, _THAW_MAPPING, _CONTAINERS
@@ -471,7 +493,7 @@ class _CheckedGeneration:
 
     def snapshot(self):
         if self._snapshot is None:
-            roots, records = marshal.loads(self._image)
+            roots, records = marshal.loads(_image_payload(self._image))
             handles = tuple(Handle(i) for i in range(len(records)))
 
             def edge(value):

@@ -860,9 +860,8 @@ class CBackend(NativeBoundsFacts):
             from crank_lang.semantics.arena_provenance import walk
             result = fn.attrs["return"]
             if result.name == "error": result = result.elem
-            nodes = list(walk(fn))
             cache[fn.value] = (result is not None and result.name in {"ref", "slice"}
-                               and len(nodes) <= self.LOOKUP_NODES
+                               and self.function_shape(fn)[0] <= self.LOOKUP_NODES
                                and not self.reaches_itself(fn))
         return cache[fn.value]
     # IR nodes of the largest predicate that is always inlined.
@@ -983,6 +982,22 @@ class CBackend(NativeBoundsFacts):
                 if callee in self.ir.functions and callee not in seen:
                     seen.add(callee); stack.append(callee)
         return False
+    def function_shape(self, fn):
+        """The IR node count of a function and the names its call nodes name.
+
+        Linkage asks for both more than once per function (single-call size,
+        lookup size, growth path). One walk answers all of them. The entry
+        holds its function node, so another node of the same name is walked again."""
+        cache = self.__dict__.setdefault("_function_shape", {})
+        entry = cache.get(fn.value)
+        if entry is None or entry[0] is not fn:
+            from crank_lang.semantics.arena_provenance import walk
+            count, called, call_parts = 0, set(), self.ir.call_parts
+            for node in walk(fn):
+                count += 1
+                if node.kind == "call": called.add(call_parts(node)[0])
+            entry = cache[fn.value] = (fn, count, frozenset(called))
+        return entry[1:]
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
         # themselves and not kept out of line as growth paths. One unit
@@ -997,19 +1012,25 @@ class CBackend(NativeBoundsFacts):
             from crank_lang.semantics.drop_calls import DropCalls
             functions, drops = self.ir.functions, DropCalls(self.ir)
             calls, referenced_values, destroying = {}, set(), set()
+            shapes = self.__dict__.setdefault("_function_shape", {})
             for caller in functions.values():
                 # Destroying a value runs its Cleanup body, so what that body calls is reachable.
                 # One function may destroy at many places, so a Cleanup body never counts as called once.
                 bodies = drops.of_function(caller)
                 destroying.update(bodies)
                 calls.setdefault(caller.value, []).extend(bodies)
+                count, called = 0, set()
                 for node in walk(caller):
+                    count += 1
                     if node.kind == "call":
                         callee = self.ir.call_parts(node)[0]
+                        called.add(callee)
                         if callee in functions:
                             calls.setdefault(caller.value, []).append(callee)
                     elif node is not caller and isinstance(node.value, str) and node.value in functions:
                         referenced_values.add(node.value)
+                # This walk already saw what function_shape() would compute.
+                shapes[caller.value] = (caller, count, frozenset(called))
             roots = ({fn.value for fn in self.ir.tests} | self.native_shared_functions | referenced_values | ({"main"} & functions.keys()))
             reachable, pending = set(roots), list(roots)
             while pending:
@@ -1030,7 +1051,7 @@ class CBackend(NativeBoundsFacts):
             self._single_call = {name for name, count in counts.items()
                                  if count == 1 and name not in recursive and name not in destroying
                                  and not self.grows_storage(functions[name])
-                                 and sum(1 for _ in walk(functions[name])) <= SINGLE_CALL_INLINE_NODES}
+                                 and self.function_shape(functions[name])[0] <= SINGLE_CALL_INLINE_NODES}
         return self._single_call
     def grows_storage(self, fn):
         # A function that calls buffer.grow is a growth slow path (map insert,
@@ -1039,12 +1060,13 @@ class CBackend(NativeBoundsFacts):
         # and out-of-line hash and compare calls. Growth is amortized, so the
         # extra call costs little.
         cache = self.__dict__.setdefault("_grows_storage", {})
-        if fn.value not in cache: cache[fn.value] = self.calls_growth(self.ir, fn)
+        if fn.value not in cache: cache[fn.value] = self.calls_growth(self.ir, fn, self.function_shape(fn)[1])
         return cache[fn.value]
     @staticmethod
-    def calls_growth(ir, fn):
+    def calls_growth(ir, fn, called=None):
+        # called: the names fn's call nodes name, when the caller already walked fn.
         from crank_lang.semantics.arena_provenance import walk
-        called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
+        if called is None: called = {ir.call_parts(n)[0] for n in walk(fn) if n.kind == "call"}
         if "buffer.grow" in called: return True
         # An insert whose push grows by itself is still that slow path when it
         # may also rebuild an index (core.map append, core.key_map append).

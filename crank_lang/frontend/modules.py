@@ -70,6 +70,10 @@ def _project_associated(loader, sites, scope, aliases, program):
             if isinstance(value, Ty): node.attrs[key] = replace(value, node)
 
 
+class _NotRestored(Exception):
+    """A retained parse tree gave no private tree: the cache parses the source again."""
+
+
 class ParseCache:
     """Bounded, process-local cache of unmodified parse trees.
 
@@ -107,14 +111,29 @@ class ParseCache:
         """Reuse only parsed documentation, filling this load's private metadata."""
         return self._parse(path, source, item_docs=item_docs)
 
+    def _retain(self, key, result):
+        """The private form this cache keeps of a tree it is about to hand out.
+
+        Called once per miss, before the caller can change result. The form
+        shares nothing mutable with result. RecursionError leaves it uncached.
+        """
+        return copy.deepcopy(result)
+
+    def _restore(self, key, held):
+        """A private tree for one request from the retained form.
+
+        RecursionError or _NotRestored drops the entry and parses again.
+        """
+        return copy.deepcopy(held)
+
     def _parse(self, path, source, *, item_docs=None):
         key = (str(path), hashlib.sha256(source.encode("utf-8")).digest())
         if key in self._entries and (item_docs is None or key in self._item_docs):
             try:
-                result = copy.deepcopy(self._entries[key])
+                result = self._restore(key, self._entries[key])
                 if item_docs is not None:
                     item_docs.update(copy.deepcopy(self._item_docs[key]))
-            except RecursionError:
+            except (RecursionError, _NotRestored):
                 # Cache reuse must not lower the parser/checker's nesting limit.
                 self._discard(key)
             else:
@@ -136,7 +155,7 @@ class ParseCache:
             result = _parse_module(path, source, **doc_options)
         # Never hand private cached trees or metadata to module rewriting or checking.
         try:
-            snapshot = copy.deepcopy(result)
+            snapshot = self._retain(key, result)
             doc_snapshot = copy.deepcopy(item_docs) if item_docs is not None else None
         except RecursionError:
             return result, identity  # Valid deep trees remain usable without caching.

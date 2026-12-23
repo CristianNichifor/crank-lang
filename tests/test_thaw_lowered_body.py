@@ -15,7 +15,7 @@ PROGRAMS = ("tests/pass/traits-derived-order.crk", "tests/pass/generic-casts.crk
 
 def reference_thaw(image, validate=None):
     """One decode call per edge, atoms included: the definition of the format."""
-    (root,), records = marshal.loads(image)
+    (root,), records = marshal.loads(immutable_ir._image_payload(image))
     memo, valid = {}, [True]
 
     def decode(edge):
@@ -118,6 +118,84 @@ class ThawLoweredBodyTests(unittest.TestCase):
                 self.assertEqual(seen[1], seen[0])
                 self.assertEqual(actual is None, expected is None)
                 self.assertEqual(actual is None, reject is not None)
+
+    def test_retained_images_are_compact_deterministic_bytes(self):
+        path = ROOT / PROGRAMS[0]
+        _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(path)
+        self.assertEqual(diagnostics, [])
+        ir = lower(checker, stable_bindings=True)
+        retained = records = 0
+        for name, function in ir.functions.items():
+            with self.subTest(function=name):
+                image = _ImageBuilder.capture(function)
+                # The reuse session recognizes a lowered-body image by this exact type.
+                self.assertIs(type(image), bytes)
+                self.assertEqual(_ImageBuilder.capture(function), image)
+                payload = immutable_ir._image_payload(image)
+                self.assertEqual(marshal.loads(payload), _encode_image((function,)))
+                retained += len(image)
+                records += len(payload)
+        # Whole lowered bodies repeat keys, handles and small integers.
+        self.assertLess(retained * 2, records)
+
+    def test_checked_generation_retains_one_compact_image_until_expanded(self):
+        path = ROOT / PROGRAMS[0]
+        _, checker, diagnostics, _ = ModuleLoader(stable_identities=True).load(path)
+        self.assertEqual(diagnostics, [])
+        ir = lower(checker, stable_bindings=True)
+        name = max(ir.functions, key=lambda item: len(_ImageBuilder.capture(ir.functions[item])))
+        expected = immutable_ir._freeze_functions_verified(ir, (name,))[0]
+        generation = immutable_ir._CheckedGeneration(ir, name)
+        self.assertIs(type(generation._image), bytes)
+        self.assertLess(len(generation._image), len(immutable_ir._image_payload(generation._image)))
+        snapshot = generation.snapshot()
+        self.assertIsNone(generation._image)
+        self.assertEqual(snapshot.graph, expected.graph)
+        self.assertEqual((snapshot.root, snapshot.binding_info, snapshot.summary_context),
+                         (expected.root, expected.binding_info, expected.summary_context))
+        self.assertEqual(shape(immutable_ir.thaw_function(snapshot)), shape(ir.functions[name]))
+
+    def test_damaged_images_fail_closed_without_affecting_later_replays(self):
+        token = Token("name", "x", 3, 4, 2, 7, "a.crk")
+        shared = {"resolved": Ty("i32")}
+        root = Node("call", token, None, children=[
+            Node("name", token, f"n{index}", attrs=shared) for index in range(64)])
+        image = _ImageBuilder.capture(root)
+        expected = shape(root)
+        flipped = bytearray(image)
+        flipped[len(flipped) // 2] ^= 0x40
+        for damaged in (image[:-1], image[: len(image) // 2], bytes(flipped), b"", b"\x00" * 16,
+                        immutable_ir._image_payload(image)):
+            with self.subTest(length=len(damaged)):
+                with self.assertRaises(immutable_ir.SnapshotError):
+                    _thaw_lowered_body(damaged)
+                with self.assertRaises(immutable_ir.SnapshotError):
+                    _thaw_lowered_body(damaged, _validate_node=lambda node: True)
+        for foreign in (bytearray(image), memoryview(image), None, "text"):
+            with self.subTest(kind=type(foreign).__name__):
+                with self.assertRaises(TypeError):
+                    _thaw_lowered_body(foreign)
+        first, second = _thaw_lowered_body(image), _thaw_lowered_body(image)
+        self.assertEqual(shape(first), expected)
+        self.assertEqual(shape(second), expected)
+        self.assertIsNot(first.children[0].attrs, second.children[0].attrs)
+        self.assertIs(first.children[0].attrs, first.children[63].attrs)
+
+    def test_rejected_captures_leave_no_image_and_do_not_disturb_the_next(self):
+        token = Token("name", "x", 0, 1, 1, 1)
+        leaf = Node("name", token, "leaf")
+        root = Node("block", token, "root", children=[leaf, leaf])
+        image = _ImageBuilder.capture(root)
+        leaf.attrs["cycle"] = root
+        with self.assertRaises(immutable_ir.SnapshotError):
+            _ImageBuilder.capture(root)
+        leaf.attrs["cycle"] = object()
+        with self.assertRaises(TypeError):
+            _ImageBuilder.capture(root)
+        del leaf.attrs["cycle"]
+        self.assertEqual(_ImageBuilder.capture(root), image)
+        body = _thaw_lowered_body(image)
+        self.assertIs(body.children[0], body.children[1])
 
 
 if __name__ == "__main__":
