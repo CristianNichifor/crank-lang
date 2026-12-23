@@ -81,3 +81,21 @@ def create_project(directory, name=None, *, new):
                 except OSError:
                     pass
             raise
+
+
+def _shell_word(text):
+    """One argument for the shell the user most likely pastes into."""
+    if text.startswith("-"):
+        text = os.path.join(".", text)
+    if os.name == "nt":
+        # cmd.exe and PowerShell both take double quotes; neither can carry one inside a name.
+        return text if text and not any(c.isspace() or c in "&|<>^%$`;()'" for c in text) else f'"{text}"'
+    import shlex
+    return shlex.quote(text)
+
+
+def next_commands(directory):
+    """The commands to try after creation, in order. The interpreter runs each without other tools."""
+    path = Path(directory)
+    enter = [] if path == Path(".") or path.absolute() == Path.cwd() else [f"cd {_shell_word(str(path))}"]
+    return [*enter, "crank check", "crank run", "crank test"]

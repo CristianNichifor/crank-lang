@@ -519,9 +519,16 @@ def also_doc_examples(args, status):
 
 def run_command(folders):
     """Parse and run one command; folders holds the output folder it uses until the end."""
-    p = argparse.ArgumentParser(prog="crank", description=__doc__, formatter_class=DeferredColorHelpFormatter)
+    p = argparse.ArgumentParser(prog="crank", usage="crank COMMAND [OPTIONS] (crank --help lists the commands)",
+                                description=__doc__, formatter_class=DeferredColorHelpFormatter)
     # An explicit prog skips formatting the parent usage (it has no positionals).
-    sub = p.add_subparsers(dest="command", required=True, prog=p.prog)
+    sub = p.add_subparsers(dest="command", required=True, prog=p.prog, metavar="COMMAND")
+
+    def grouped_help():
+        # Fixed-width plain text: the same bytes in any terminal.
+        from crank_lang.tooling.cli_help import render
+        return render({action.dest: action.help for action in sub._choices_actions}, __doc__)
+    p.format_help = grouped_help
     strict_help = "Reject unverified raw offsets and potentially overlapping raw slice loans"
     project_commands = {"check", "run", "test", "build", "doc", "snapshot"}
     entry_help = "Source file (default project entry or main.crk beside the nearest crank.toml)"
@@ -532,8 +539,14 @@ def run_command(folders):
     s.add_argument("--update", action="store_true", help="Record successful stdout instead of comparing it")
     s.add_argument("--backend", choices=["interpreter", "native", "wasm", "direct-wasm"], default="interpreter")
     s.add_argument("--memory-limit", type=memory_limit_argument, metavar="BYTES")
-    for command in ["run", "check", "test", "ast", "tokens", "ir", "effects"]:
-        s = sub.add_parser(command, formatter_class=DeferredColorHelpFormatter)
+    for command, summary in (("run", "Run main on the interpreter or a chosen backend"),
+                             ("check", "Check a program and its tests without running them"),
+                             ("test", "Run test blocks; --backend all compares the four backends"),
+                             ("ast", "Print the parsed syntax tree as JSON"),
+                             ("tokens", "Print the tokens of a source file"),
+                             ("ir", "Print the typed intermediate representation as JSON"),
+                             ("effects", "Report the may-effects and host uses of each function as JSON")):
+        s = sub.add_parser(command, help=summary, formatter_class=DeferredColorHelpFormatter)
         if command in project_commands:
             suffix = ". Pass program arguments after --" if command == "run" else ""
             s.add_argument("file", nargs="?", help=entry_help + suffix)
@@ -809,6 +822,11 @@ def run_command(folders):
         s.add_argument("path", **({"nargs": "?", "default": "."} if command == "init" else {}),
                        help="Project directory" + (" (default: current directory)" if command == "init" else ""))
         s.add_argument("--name", help="Package name (default: directory name)")
+    s = sub.add_parser("version", help="Print the toolchain revision and the compiler digest that crank.lock records",
+                       description="Print the revision of this toolchain and the compiler line of crank.lock. "
+                                   "Reads only the toolchain directory: REVISION when installed, .git in a checkout.",
+                       formatter_class=DeferredColorHelpFormatter)
+    s.add_argument("--json", action="store_true", help="Print one JSON object with the schema crank.version")
     s = sub.add_parser("publish", help="Publish a source package to a local registry", formatter_class=DeferredColorHelpFormatter)
     s.add_argument("--registry", required=True, metavar="DIR")
     s.add_argument("--version", required=True, metavar="X.Y.Z")
@@ -890,6 +908,8 @@ def run_command(folders):
         words[0] = "bounds"
     elif words[:1] == ["--explain"]:
         words[0] = "explain"
+    elif words[:1] == ["--version"]:
+        words[0] = "version"
     elif words and words[0].startswith("--explain="):
         words[:1] = ["explain", words[0].partition("=")[2]]
     if words[:1] in (["run"], ["snapshot"]) and "--" in words:
@@ -899,6 +919,9 @@ def run_command(folders):
     if args.command == "explain":
         from crank_lang.tooling.diagnostic_explanations import explain
         return explain(args.code, as_json=args.json)
+    if args.command == "version":
+        from crank_lang.tooling.version_info import version_command
+        return version_command(ROOT, as_json=args.json)
     native_lines = None
 
     def refused(*messages):
@@ -929,9 +952,10 @@ def run_command(folders):
                     return 1
                 return refused(issue)
         if args.command in ("new", "init"):
-            from crank_lang.tooling.project_init import create_project
+            from crank_lang.tooling.project_init import create_project, next_commands
             create_project(args.path, args.name, new=args.command == "new")
             print(f"Created crank.toml and main.crk in {args.path}")
+            print("\n".join(["", "Next commands:", *("  " + line for line in next_commands(args.path))]))
             return 0
         if args.command in project_commands and args.file is None:
             from crank_lang.tooling.project_entry import project_entry

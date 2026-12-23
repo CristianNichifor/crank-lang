@@ -63,3 +63,29 @@ a Python bootstrap compiler can still have an intentional release contract.
 Once numbered releases exist, never move or reuse their tags. Fixes get a new
 release. Release publication and promotion to `main` remain owner-controlled;
 normal changes use branches and PRs targeting `dev`.
+
+## Identify a toolchain
+
+`crank --version` (or `crank version`) prints the source revision and the
+compiler digest. It reads only the toolchain directory. It does not run Git,
+search parent directories or use the network.
+
+```text
+crank revision 0123456789abcdef0123456789abcdef01234567 (install)
+compiler = "crank sha256:..."
+```
+
+- An installed toolchain reports the commit in its `REVISION` file as
+  `install`. A Git checkout reports the commit of `HEAD` as `checkout`.
+  A checkout can contain uncommitted changes that the commit does not name.
+- The revision is `unknown` when neither source gives a full commit ID.
+  The command still exits with status 0.
+- The second line is the `compiler` line that `crank lock` writes. It covers
+  the bundled `base:` and `core:` sources, not the Python compiler. Compare it
+  with a project's `crank.lock` to see whether the lock was written with the
+  same bundled modules.
+
+`crank version --json` prints one object with sorted keys: `schema`
+(`crank.version`), `schema_version` (1), `release` (`null` until a numbered
+release exists), `revision` (a string or `null`), `source` (`install`,
+`checkout` or `null`) and `compiler`.
