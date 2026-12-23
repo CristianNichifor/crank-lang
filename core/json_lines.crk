@@ -15,9 +15,13 @@ export fn new(scratch: mut []u8) -> Reader {
     return Reader { scratch: scratch[0..], used: 0 }
 }
 
-// Lines and fragments up to this size stay in the byte loops. Setting up a
-// vector search or copy costs more than it saves on them.
+// Lines and fragments up to this size stay in the byte loop. Setting up a
+// vector search costs more than it saves on them.
 const PROBE: usize = 8
+
+// A chunk up to this size that continues a line is searched and staged in one
+// pass. From three whole words on, a word or vector search and copy cost less.
+const ONE_PASS: usize = 23
 
 // The end of a line whose first PROBE bytes hold no LF: its LF, or the end of
 // the chunk. An LF may sit one byte past the room, and the search stops there
@@ -35,6 +39,19 @@ fn append(into: mut []u8, part: []u8) {
     for i in 0..part.len { into[i] = part[i] }
 }
 
+// Append the bytes in front of the first LF and return their number.
+fn stage(reader: mut Reader, chunk: []u8) -> usize {
+    mut at: usize = 0
+    mut used = reader.used
+    while at < chunk.len and chunk[at] != 10 {
+        reader.scratch[used] = chunk[at]
+        used += 1
+        at += 1
+    }
+    reader.used = used
+    return at
+}
+
 fn deliver(line: []u8, terminated: bool, visitor: ref fn(json.Value) -> json.Error!bool) -> Error!bool {
     if line.len == 0 or (terminated and line == "\r") { return true }
     let value = try json.parse(line)
@@ -47,6 +64,11 @@ fn deliver(line: []u8, terminated: bool, visitor: ref fn(json.Value) -> json.Err
 /// After an error discard the reader. Earlier callbacks are not rolled back.
 export fn feed(reader: mut Reader, chunk: []u8, last: bool, visitor: ref fn(json.Value) -> json.Error!bool) -> Error!usize {
     mut at: usize = 0
+    // A short chunk that continues a line and cannot exceed its room is
+    // searched and staged in one pass. The loop goes on at the LF, if any.
+    if reader.used != 0 and chunk.len <= ONE_PASS and chunk.len <= reader.scratch.len - reader.used {
+        at = stage(mut reader, chunk)
+    }
     while at < chunk.len or (last and reader.used != 0) {
         let start = at
         let room = reader.scratch.len - reader.used
@@ -67,15 +89,8 @@ export fn feed(reader: mut Reader, chunk: []u8, last: bool, visitor: ref fn(json
         if complete and reader.used == 0 {
             if !try deliver(chunk[start..end], terminated, visitor) { return at }
         } else {
-            if end - start > PROBE {
-                append(mut reader.scratch[reader.used..reader.used + (end - start)], chunk[start..end])
-                reader.used += end - start
-            } else {
-                for i in start..end {
-                    reader.scratch[reader.used] = chunk[i]
-                    reader.used += 1
-                }
-            }
+            append(mut reader.scratch[reader.used..reader.used + (end - start)], chunk[start..end])
+            reader.used += end - start
             if complete {
                 let size = reader.used
                 reader.used = 0
