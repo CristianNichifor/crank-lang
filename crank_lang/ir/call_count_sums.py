@@ -52,10 +52,12 @@ def call_count_additions(fn, functions, call_parts, resolve=lambda ty: ty):
             sums.add(id(n))
             return a + b
         return None
-    for statement in returns:
-        if len(statement.children) != 1: return NONE
-        total = weight(statement.children[0])
-        if total is None or total > 1: return NONE
+    try:
+        for statement in returns:
+            if len(statement.children) != 1: return NONE
+            total = weight(statement.children[0])
+            if total is None or total > 1: return NONE
+    finally: weight = None  # its own closure cell would keep the program until a full collection
     return frozenset(sums)
 
 

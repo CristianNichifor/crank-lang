@@ -44,6 +44,12 @@ def uses(node, memo=None):
     return result
 
 
+def _primitive(value):
+    if value is None or type(value) is str or type(value) is int:
+        return True
+    return type(value) is tuple and all(_primitive(item) for item in value)
+
+
 class Bindings:
     def __init__(self, ir, *, stable=False):
         self.ir = ir
@@ -65,12 +71,7 @@ class Bindings:
 
     @staticmethod
     def _prefix_for_identity(identity):
-        def primitive(value):
-            if value is None or type(value) is str or type(value) is int:
-                return True
-            return type(value) is tuple and all(primitive(item) for item in value)
-
-        if type(identity) is not tuple or not primitive(identity):
+        if type(identity) is not tuple or not _primitive(identity):
             raise ValueError("Stable function identity must be a tuple")
         encoded = json.dumps(identity, separators=(",", ":"), ensure_ascii=True).encode("ascii")
         return (1 << 256) | int.from_bytes(hashlib.sha256(encoded).digest(), "big")
@@ -393,4 +394,5 @@ def insert_last_use_drops(ir, *, record=None):
         parameters = [p.attrs["binding"] for p in function.attrs["params"]
                       if not p.attrs["mutable"] and not p.attrs.get("readonly") and owns(p.attrs["type"], ir.records)]
         function.children = block(function.children, parameters)
+    block = None  # its own closure cell would keep the types of the program until a full collection
     ir.analysis_stats["last_use_drops"] = count

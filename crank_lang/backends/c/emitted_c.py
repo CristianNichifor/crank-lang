@@ -662,6 +662,13 @@ class CEmissionSession:
         self._references = transaction.staged_references
         self._facts = transaction.contents.staged
         self._bundle = bundle
+        # The recorder and the emitter refer to each other, and so do the emitter
+        # and its callback. The request is over: without these two references its
+        # whole program is freed as the request returns, where a cycle would hold
+        # it until the collection before the next request.
+        backend = transaction.fragments.backend
+        transaction.fragments = None
+        vars(backend).pop("declare_shared_for", None)
 
     def _reuse_bundle(self, entry, profile):
         from crank_lang.tooling.compiler_profile import active, phase
