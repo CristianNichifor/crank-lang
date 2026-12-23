@@ -5478,7 +5478,8 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
     """Compile, cache and link the native objects; returns the native artifacts."""
     artifacts = []
     cfile = output/"module.c"
-    from crank_lang.backends.c.native_build import COFF, ELF, MACHO, Hardening, build_objects, host_target, lto_link_options
+    from crank_lang.backends.c.native_build import (COFF, ELF, MACHO, Hardening, SharedObjectCache, build_objects,
+                                                    host_target, lto_link_options)
     if hardening is None: hardening = Hardening()
     native = host_target()
     native_common = common.copy()
@@ -5533,7 +5534,7 @@ def _build_native(emitter, source, manifest, compiler, output, target, optimize,
                                 whole_program=source if whole else None,
                                 stack_watch=watch,
                                 cache_output=output if debug_dir is not None else None,
-                                link_options=link_options)
+                                link_options=link_options, shared=SharedObjectCache.from_environment())
     if native_artifact == "static":
         archive = output / STATIC_LIBRARY
         archive.unlink(missing_ok=True)

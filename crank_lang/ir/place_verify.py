@@ -11,7 +11,8 @@ from crank_lang.frontend.frontend import expression_children
 from crank_lang.integer_types import INTEGER_RANGES
 from crank_lang.ir.descriptor_results import sources as descriptor_sources
 from crank_lang.ir.origin_verify import DescriptorDefinitions
-from crank_lang.ir.pass_verify import failure, nodes
+from crank_lang.ir.pass_verify import failure
+from crank_lang.ir.shared_bodies import listing
 
 
 def _add(a, b, scale=1):
@@ -308,21 +309,40 @@ def _check_descriptors(stage, name, loans, descriptors, stable, ranges, guards, 
                 if base == previous or root != other or not (mutable or exclusive):
                     continue
                 if edges is None:
-                    edges = [e for cond, truth in guards for e in _guards(cond, truth, stable)]
+                    edges = [e for cond, truth in guards() for e in _guards(cond, truth, stable)]
                 if not (_ordered(end, lo, edges, ranges) or _ordered(hi, start, edges, ranges)):
                     failure(stage, name, value, "cannot rederive disjoint descriptor loans")
             spans.append((base, root, lo, hi, mutable))
 
 
-def verify_places(ir, stage):
+# Only these introduce or combine loans, or guard the loans below them.
+_PLACES = ("bind", "for", "destructure", "call", "record", "if")
+
+
+def _paths(body):
+    """The branch conditions enclosing each node, in `pass_verify.nodes` order."""
+    pending = [(n, ()) for n in reversed(body)]
+    while pending:
+        node, guards = pending.pop()
+        yield guards
+        for key in ("arms", "else", "body"):
+            path = guards
+            if node.kind == "if" and key in ("body", "else"):
+                path += ((node.children[0], key == "body"),)
+            pending.extend((c, path) for c in reversed(node.attrs.get(key, ())))
+        pending.extend((c, guards) for c in reversed(expression_children(node)))
+
+
+def verify_places(ir, stage, bodies=None):
     for name, fn in ir.functions.items():
+        body = listing(fn.children) if bodies is None else bodies.of(fn)
         # Keep immutable snapshots separate from reaching assignments.
         redirected = {
-            path[0] for stmt in nodes(fn.children)
+            path[0] for stmt in body
             if stmt.kind == "assign" and stmt.children[0].kind in ("name", "member")
             and (path := _place(stmt.children[0])) is not None
         }
-        states = ir, DescriptorDefinitions(fn, ir)
+        states = ir, DescriptorDefinitions(fn, ir, body)
         descriptors = {}
         stable, ranges = {}, {"len": INTEGER_RANGES["usize"]}
 
@@ -341,9 +361,21 @@ def verify_places(ir, stage):
 
         for param in fn.attrs["params"]:
             remember(param)
-        pending = [(n, ()) for n in reversed(fn.children)]
-        while pending:
-            node, guards = pending.pop()
+        paths, walk = [], _paths(fn.children)
+
+        def guards():
+            # Few loans meet, so most functions never need their branch paths.
+            # Stop at this node: a later malformed one must not hide its failure.
+            while len(paths) <= position:
+                paths.append(next(walk))
+            return paths[position]
+
+        for position, node in enumerate(body):
+            if node.kind not in _PLACES:
+                continue
+            if node.kind == "if":
+                node.children[0]  # A branch without its condition is malformed.
+                continue
             if node.kind in ("bind", "for"):
                 remember(node)
             if node.kind == "bind" and node.children and node.attrs.get("binding") is not None:
@@ -387,14 +419,8 @@ def verify_places(ir, stage):
                             failure(stage, name, b, "cannot separate indexed subslice projections")
                         continue
                     if edges is None:
-                        edges = [edge for guard, truth in guards for edge in _guards(guard, truth, stable)]
+                        edges = [edge for guard, truth in guards() for edge in _guards(guard, truth, stable)]
                     lo, hi, other_lo, other_hi = (_form(c, stable, base)
                                                  for c in (*a.children[1:], *b.children[1:]))
                     if not (_ordered(hi, other_lo, edges, ranges) or _ordered(other_hi, lo, edges, ranges)):
                         failure(stage, name, b, "cannot rederive disjoint subslice loans")
-            for key in ("arms", "else", "body"):
-                path = guards
-                if node.kind == "if" and key in ("body", "else"):
-                    path += ((node.children[0], key == "body"),)
-                pending.extend((c, path) for c in reversed(node.attrs.get(key, ())))
-            pending.extend((c, guards) for c in reversed(expression_children(node)))

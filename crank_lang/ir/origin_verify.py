@@ -171,7 +171,8 @@ class DescriptorDefinitions:
     Use finite definition identities rather than growing offset expressions
     around a back edge. Entry parameters have no defining expression.
     """
-    def __init__(self, fn, ir=None):
+    def __init__(self, fn, ir=None, listed=None):
+        # `listed` holds the nodes of this unchanged body in _walk order.
         self.before, self.values, self.fixed = {}, {}, {}
         self.ir, self.aliases = ir, {}
         self.iterators = {}
@@ -196,7 +197,7 @@ class DescriptorDefinitions:
             root, prefix = self.aliases.get(key, (key, ()))
             return root, prefix + tuple(reversed(fields))
 
-        for n in _walk(fn.children):
+        for n in _walk(fn.children) if listed is None else listed:
             kind = n.kind
             if kind == "for" and "binding" in n.attrs:
                 # An element write updates a value in the borrowed container.
@@ -270,8 +271,9 @@ class DescriptorDefinitions:
 
 
 class OriginEvidence:
-    def __init__(self, ir, stage, *, verify_drops=False):
+    def __init__(self, ir, stage, *, verify_drops=False, bodies=None):
         self.ir, self.stage = ir, stage
+        self.bodies = bodies
         self.backing = {}
         self.view_origins = {}
         self.local_storage = set()
@@ -295,6 +297,11 @@ class OriginEvidence:
             self.block(function.children, {})
             if verify_drops:
                 self.check_drops(function)
+        # The listing belongs to the pass that supplied it, not to the evidence.
+        self.bodies = None
+
+    def listed(self, fn):
+        return _walk(fn.children) if self.bodies is None else self.bodies.of(fn)
 
     def carries_view(self, ty):
         return _carries_view(self.ir, ty, self.view_types)
@@ -314,7 +321,7 @@ class OriginEvidence:
             self.returned[name] = set()
             redirects[name] = {param.attrs["binding"] for param in fn.attrs["params"]
                                if param.attrs["type"].name == "slice" and param.attrs.get("mutable")}
-            for node in _walk(fn.children):
+            for node in self.listed(fn):
                 if node.kind == "call" and not node.attrs.get("indirect"):
                     callers[self.ir.call_parts(node)[0]].add(name)
 
@@ -377,7 +384,7 @@ class OriginEvidence:
     def check_drops(self, function):
         from crank_lang.semantics.liveness import live_block
 
-        original = _walk(function.children)
+        original = self.listed(function)
         if not any(node.kind == "drop" for node in original):
             return
         copied = deepcopy(function.children)

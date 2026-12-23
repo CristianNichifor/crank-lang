@@ -44,12 +44,12 @@ class AllocatorEvidence:
                     failure("allocator lowering", name, node, "allocator rewrite changed operand order")
 
 
-def verify_providers(ir, stage):
+def verify_providers(ir, stage, bodies=None):
     """Recheck retained authorities even when the lowering pass was skipped."""
     from crank_lang.frontend.frontend import ALLOCATOR_NAMES, ALLOCATOR_TYPES
 
     for name, fn in ir.functions.items():
-        for node in nodes(fn.children):
+        for node in nodes(fn.children) if bodies is None else bodies.of(fn):
             if node.kind != "call":
                 continue
             op, args = ir.call_parts(node)
