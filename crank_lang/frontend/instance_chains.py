@@ -6,6 +6,8 @@ TYPE_LEVELS levels. Integer arguments need no limit: the checker refuses a call
 whose integers it cannot prove to stay in their range (E181, E182).
 """
 from dataclasses import dataclass
+from types import MethodType
+from weakref import WeakMethod, ref
 
 TYPE_LEVELS = 64
 
@@ -24,9 +26,28 @@ def asking(checker):
     return f'the test "{checker.current.value}"' if checker.current.kind == "test" else checker.current.value
 
 
+def release_owner(checker):
+    """Let the chains of a checker that has finished refer to it weakly.
+
+    The callback the checker gave them closes over it, so the two hold each other
+    and the whole checked program. Names are still spelled the same way afterwards."""
+    from crank_lang.frontend.closures import display
+    chains = getattr(checker, "chains", None)  # absent when elaboration failed
+    if chains is not None:
+        owner = ref(checker)
+        chains.spell = lambda name: display(owner(), name)
+
+
 class InstanceChains:
     def __init__(self, data, spell):
         self.data = data
+        # The owner of these chains gives its own method. It outlives them, and a strong
+        # reference back would keep its whole program until a full collection.
+        if isinstance(spell, MethodType):
+            method = WeakMethod(spell)
+            def spell(name):
+                owned = method()
+                return name if owned is None else owned(name)  # as the chains of a freed checker
         self.spell = spell  # the name of a function as its source has it
         self.links = {}
 

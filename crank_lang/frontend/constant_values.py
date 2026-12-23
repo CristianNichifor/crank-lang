@@ -97,10 +97,13 @@ def fold_all(checker):
         raise Fault("E705", "A constant takes literals, other constants, and records, enum values and arrays of them", node.token,
                     f"Found a {ty} that is not known when compiling.")
 
-    for key, fn in functions.items():
-        if key in cyclic: continue  # reported once, from its first constant
-        try: fn.attrs["constant"].fill(fn.attrs["return"], table(key, fn))
-        except Fault as fault: checker.diagnostics.append(fault.diagnostic)
+    try:
+        for key, fn in functions.items():
+            if key in cyclic: continue  # reported once, from its first constant
+            try: fn.attrs["constant"].fill(fn.attrs["return"], table(key, fn))
+            except Fault as fault: checker.diagnostics.append(fault.diagnostic)
+    finally:
+        value = None  # table and value hold each other and the checker through their closure cells
 
 
 def drop_functions(checker):

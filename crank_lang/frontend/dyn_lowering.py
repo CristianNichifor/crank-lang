@@ -102,7 +102,8 @@ def _entry(checker, token, name, concrete, slot, signature):
         if not fields: return next(words)
         literal = {f.value: rebuild(f.attrs["type"]) for f in fields}
         return Node("record", token, ty.name, attrs={"fields": literal})
-    args = [rebuild(ty) for ty in _argument_types(checker, slot.method)]
+    try: args = [rebuild(ty) for ty in _argument_types(checker, slot.method)]
+    finally: rebuild = None  # its own closure cell would keep the checker until a full collection
     # The adapter's environment came from a borrowed parameter of exactly this type.
     receiver = Node("call", token, children=[Node("name", token, "closure_env_read"),
                                             Node("name", token, "$address"), Node("name", token, concrete.name)])

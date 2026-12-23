@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from crank_lang.frontend import frontend
-from crank_lang.frontend.frontend import Node, Token, Ty, compile_source
+from crank_lang.frontend.frontend import Node, Token, Ty, clone_ast, compile_source
 
 
 def reference_token_copy(token, memo):
@@ -16,6 +16,29 @@ def reference_token_copy(token, memo):
     memo[id(token)] = result
     result.__dict__ = copy.deepcopy(vars(token), memo)
     return result
+
+
+PROGRAM = """type Shape { side: i32 }
+const UNIT: Shape = Shape { side: 3 }
+fn same(comptime T: Type, value: T) -> T { return value }
+fn check(value: i32) -> i32 {
+    if value > 7 { return 0 }
+    return same(i32, value) + UNIT.side
+}
+fn main() -> i32 { return check(1) }
+"""
+
+
+def graph(value, seen=None):
+    """The shape of a tree with every shared object numbered, so aliases count."""
+    seen = {} if seen is None else seen
+    if value is None or isinstance(value, (str, int, float, bytes, Ty)): return type(value).__name__, value
+    if id(value) in seen: return "again", seen[id(value)]
+    seen[id(value)] = len(seen)
+    if isinstance(value, (Node, Token)): return type(value).__name__, graph(vars(value), seen)
+    if isinstance(value, dict): return "dict", [(graph(k, seen), graph(v, seen)) for k, v in value.items()]
+    if isinstance(value, (list, tuple)): return type(value).__name__, [graph(v, seen) for v in value]
+    return type(value).__name__, repr(value)
 
 
 class AstCopyTests(unittest.TestCase):
@@ -265,6 +288,65 @@ type Pair {second:i32,first:i32}
         self.assertEqual(ast.dump(), original)
         self.assertEqual(other_diagnostics, [])
         self.assertEqual(checker.program.dump(), other_checker.program.dump())
+
+
+class CloneTests(unittest.TestCase):
+    def node(self, name="x"):
+        return Node("name", Token("id", name, 0, 1, 1, 1), name)
+
+    def assert_copies(self, value):
+        expected, copied = copy.deepcopy(value), clone_ast(value)
+        self.assertEqual(graph(copied), graph(expected))
+        self.assertEqual(graph(copied), graph(value))
+        return copied
+
+    def test_shared_containers_and_states_stay_shared(self):
+        first, second = self.node("a"), self.node("b")
+        second.token = first.token
+        second.children = first.children
+        second.attrs = first.attrs
+        first.attrs["self"] = first
+        first.attrs["children"] = first.children
+        for order in ([first, second], [second, first]):
+            copied = self.assert_copies(order)
+            self.assertIs(copied[0].children, copied[1].children)
+            self.assertIs(copied[0].attrs, copied[1].attrs)
+            self.assertIs(copied[0].token, copied[1].token)
+            self.assertIsNot(copied[0].attrs, first.attrs)
+        for held in (vars(first), vars(first.token)):
+            for order in ([first, held], [held, first]):
+                copied = self.assert_copies(order)
+                node, state = copied if order[0] is first else copied[::-1]
+                self.assertIs(state, vars(node) if held is vars(first) else vars(node.token))
+        third = self.node("c")
+        third.__dict__ = vars(first)
+        copied = self.assert_copies([first, third])
+        self.assertIs(vars(copied[0]), vars(copied[1]))
+
+    def test_extensions_and_unusual_shapes_keep_the_general_copy(self):
+        extended = self.node(); extended.extra = [extended]
+        reordered = self.node(); kind = reordered.kind; del reordered.kind; reordered.kind = kind
+        odd = self.node(); odd.attrs = None; odd.children = (self.node(),)
+        token = self.node(); token.token.note = ["mutable"]
+        for value in (extended, reordered, odd, token): self.assert_copies([value, value])
+
+    def test_programs_copy_alike_with_and_without_reference_counts(self):
+        program = compile_source(PROGRAM)[0]
+        lean = self.assert_copies(program)
+        with patch.object(frontend, "_PRIVATE_REFERENCES", 0): general = clone_ast(program)
+        self.assertEqual(graph(lean), graph(general))
+        lean.children[0].attrs["mark"] = True
+        self.assertNotIn("mark", program.children[0].attrs)
+
+    @unittest.skipUnless(frontend._PRIVATE_REFERENCES, "needs CPython reference counts")
+    def test_a_plain_copy_registers_only_nodes_and_tokens(self):
+        root = self.node("root")
+        root.children = [self.node(str(i)) for i in range(20)]
+        lean, general = {}, {}
+        frontend._copy_owned(root, lean)
+        frontend._copy_value(root, general)
+        self.assertEqual(len(lean), 2 * 21)
+        self.assertEqual(len(general), 6 * 21)
 
 
 if __name__ == '__main__':

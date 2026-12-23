@@ -10,8 +10,9 @@ import copy
 import math
 from crank_lang.semantics import affine
 from collections import deque
+from weakref import proxy
 from crank_lang.frontend.frontend import Node, Token, Ty, VOID, Fault, Checker, clone_ast, _TASK_FORMS_PARSED, TYPE_OPERAND_POSITIONS, native_only_feature_token, RAW_POINTER_TYPES
-from crank_lang.frontend.instance_chains import InstanceChains
+from crank_lang.frontend.instance_chains import InstanceChains, release_owner
 from crank_lang.integer_types import INTEGER_RANGES
 ADDRESS_WORD = Ty("usize")
 
@@ -107,6 +108,8 @@ def _copy_template(original, known_tree=False):
 
     try: result = copy_node(original)
     except _NotATree: return None
+    # These two reach themselves through their cells, and every token copied so far with them.
+    finally: copy_node = copy_value = None
     return result if len(set(containers)) == len(containers) else None
 
 
@@ -731,6 +734,8 @@ class Lowerer:
                 except Fault as error:
                     link = self.chains.links.get(fn.value)
                     if link is None or not link.grows or not getattr(error, "long_name", False): raise
+                    # The frame that made this fault holds it, so its traceback would keep this lowering.
+                    error.__traceback__ = None
                     raise self.chains.fault(fn.value, error.diagnostic.token, "whose type names exceed 4096 characters") from None
                 if (fn.attrs.get("base_atomic") and "__compare_exchange__ct_" in fn.value
                         and mapping["T"].name in {"f32", "f64"}):
@@ -755,10 +760,12 @@ class Lowerer:
         checked = Checker(program, _analysis_reuse=self._function_reuse)
         checked.imported = self.ir.imported
         with phase("specialization checking"):
-            errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
+            try: errors = list(self.data.invalid_cells.values()) if self.data.invalid_cells else checked.check()
+            finally: release_owner(checked)
         if errors:
             d = errors[0]
-            raise Fault(d.code, d.message, d.token, d.hint)
+            from crank_lang.frontend.distinct_types import clash
+            raise clash(self.data, errors) or Fault(d.code, d.message, d.token, d.hint)
         if self.data.bounded: self.data.check_bounds(self.checker)
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node, allow_slice=True)
@@ -786,7 +793,10 @@ class Lowerer:
         if audit:
             from crank_lang.ir.match_verify import MatchEvidence
             matches = MatchEvidence(self.ir)
-        lower_matches(self.ir, self.checker)
+        # The recursive helpers of some passes keep what they are given until a full collection.
+        # They reach it only through its attributes, so they get this program and its checker weakly.
+        weak_ir, weak_checker = proxy(self.ir), proxy(self.checker)
+        lower_matches(weak_ir, weak_checker)
         if audit:
             matches.verify(self.ir)
         from crank_lang.frontend.frontend import in_source_order
@@ -797,7 +807,7 @@ class Lowerer:
         with phase("ownership"):
             from crank_lang.semantics.ownership import must_consume_predicate, drop_predicate
             has_drop = drop_predicate(self.checker, self.ir.records)
-            required = must_consume_predicate(self.checker, self.ir.records)
+            required = must_consume_predicate(weak_checker, self.ir.records)
             if required is not None:
                 self.ir.must_consume = frozenset(name for name in self.ir.records if required(Ty(name)))
                 self.ir.must_close = frozenset(name for name in self.ir.must_consume if required.leaks_on_try(Ty(name)))
@@ -823,7 +833,7 @@ class Lowerer:
             pass_verify.task_handles(self.ir, "task binding", table=False)
         if _TASK_FORMS_PARSED[0]: mark_shareable(self.checker, self.ir.records)
         with phase("origins"):
-            analyze_origins(self.ir, _analysis_reuse=self._function_reuse)
+            analyze_origins(weak_ir, _analysis_reuse=self._function_reuse)
         with phase("brands"):
             from crank_lang.semantics.origins import analyze_brands
             brands = analyze_brands(self.ir)
@@ -837,15 +847,17 @@ class Lowerer:
         with phase("drop insertion"):
             if audit:
                 evidence = pass_verify.CleanupEvidence(self.ir)
-                insert_last_use_drops(self.ir, record=evidence.record)
+                insert_last_use_drops(weak_ir, record=evidence.record)
                 evidence.verify(self.ir)
                 verify_moves(self.ir, "drop insertion ownership replay")
                 pass_verify.task_handles(self.ir, "drop insertion")
             else:
-                insert_last_use_drops(self.ir)
+                insert_last_use_drops(weak_ir)
         with phase("cleanup verification"):
             verify_arena_cleanup(self.ir)
-        if endless is not None: raise endless
+        if endless is not None:
+            try: raise endless
+            finally: del endless  # else this frame and the traceback of the fault hold each other
         if self.ir.native_providers:
             from crank_lang.semantics.native_callback_effects import analyze_native_callback_effects
             analyze_native_callback_effects(self.ir)
@@ -875,11 +887,36 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
         raise TypeError("Owned lowering requires a compiler Checker")
     if checker.__dict__.get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
-    checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     from crank_lang.tooling.compiler_profile import phase
+    if checker.data.may_unify:
+        # Lowering may have to start again, so it copies instead.
+        try:
+            with phase("lower"), _readable_faults(checker):
+                return _lower_unified(checker, stable_bindings=stable_bindings, _function_reuse=_function_reuse)[1]
+        finally: checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
+    checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse, _owned_entry=True).lower()
+
+
+def _lower_unified(checker, **options):
+    """The lowerer and its program, once instances that erasure made one type are one.
+
+    A program that lowers with the instances it was written with keeps them. Otherwise
+    those that a copy of a generic function confused become one, and lowering starts
+    again; every round leaves fewer instances.
+    """
+    from crank_lang.frontend.distinct_types import InstanceClash, unify_instances
+    while True:
+        lowerer = Lowerer(checker, **options)
+        try: return lowerer, lowerer.lower()
+        except InstanceClash as found:
+            reuse = options.get("_function_reuse")
+            if reuse is not None and not reuse.disabled: raise  # its producer starts again without reuse
+            identities = found.identities
+        del lowerer
+        unify_instances(checker, identities)
 
 
 @contextmanager
@@ -915,9 +952,8 @@ def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_r
         if _function_reuse is not None:
             raise ValueError("borrowed dispatch cannot rewrite cached function bodies")
     with phase("lower"), _readable_faults(checker):
-        lowerer = Lowerer(checker, stable_bindings=stable_bindings,
-                          _function_reuse=_function_reuse, _observe=_observe)
-        ir = lowerer.lower()
+        lowerer, ir = _lower_unified(checker, stable_bindings=stable_bindings,
+                                     _function_reuse=_function_reuse, _observe=_observe)
         if borrowed_dispatch is not None:
             from crank_lang.ir.borrowed_dispatch import apply_borrowed_dispatch
             apply_borrowed_dispatch(lowerer, borrowed_dispatch)
