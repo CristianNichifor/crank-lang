@@ -95,16 +95,22 @@ def is_distinct(checker, ty):
 
 
 def mentions(checker, ty):
-    """True if ty is or contains a distinct type."""
-    pending = [ty]
+    """True if ty is or contains a distinct type.
+
+    The fields of a record are looked at once: Pair(Pair(Pair(T))) names each level
+    twice, so a walk of every path would double with each level.
+    """
+    pending, entered = [ty], set()
     while pending:
         t = pending.pop()
         if not isinstance(t, Ty): continue
         if t.name in checker.distinct: return True
         if t.elem is not None: pending.append(t.elem)
         pending.extend(t.args)
+        if t.name in entered: continue
         declaration = checker.records.get(t.name)
         if declaration is not None and declaration.attrs.get("display_name"):
+            entered.add(t.name)
             pending.extend(f.attrs["type"] for f in declaration.children)
     return False
 
@@ -199,8 +205,19 @@ def erase(checker):
     answers those without hashing the type's structure again. Its entries keep
     their key alive: a replaced type may lose its last reference during the walk,
     and its id could then name another type. Both tables end with this call.
+
+    Box(Name) and Box(Base) are two instances of generic data in the checker. Where a
+    generic function names Box(T) they are one after it: lowering asks for the instance
+    by the erased T. The one written with Base stays, or else the first of the others,
+    and merged names the rest. No other program can meet the two under one name.
     """
     bases = {name: base_type(n) for name, n in checker.distinct.items()}
+    data = getattr(checker, "data", None)
+    applications = getattr(data, "applications", {})
+    asks = shows = False
+    if _any_named(applications, bases): asks, shows = _copies_use(checker.program, data.templates)
+    if not asks: applications = {}
+    kept, merged = {}, {}  # erased identity -> its instance, name -> the name that stands for it
     types = {}
     by_identity = {}
 
@@ -210,13 +227,25 @@ def erase(checker):
         result = types.get(ty)
         if result is None:
             if ty.elem is None and not ty.args:
-                result = erase_type(bases[ty.name]) if ty.name in bases else ty
+                if ty.name in bases: result = erase_type(bases[ty.name])
+                elif ty.name in applications: result = erase_instance(ty)
+                else: result = ty
             else:
                 elem = erase_type(ty.elem) if ty.elem is not None else None
                 args = tuple(erase_type(a) for a in ty.args)
                 result = ty if elem is ty.elem and args == ty.args else Ty(ty.name, elem, ty.size, args)
             types[ty] = result
         by_identity[id(ty)] = ty, result
+        return result
+
+    def erase_instance(ty):
+        """The instance that stands for ty; its arguments are erased first, however they are declared."""
+        template, arguments = applications[ty.name]
+        erased = tuple(erase_type(a) for a in arguments)
+        if erased == arguments: return ty
+        identity = template, erased
+        result = data.instances.get(identity) or kept.setdefault(identity, ty)
+        if result.name != ty.name: merged[ty.name] = result.name
         return result
 
     seen = {}
@@ -239,6 +268,10 @@ def erase(checker):
             # A type operand such as buffer(UserId, n) names its base.
             erased = erase_type(Ty(value.value))
             if erased.elem is None and not erased.args and erased.size is None: value.value = erased.name
+        if merged:
+            if value.kind in _NAMES_INSTANCE and value.value in merged: value.value = merged[value.value]
+            for k in _INSTANCE_ATTRIBUTES:
+                if attrs.get(k) in merged: attrs[k] = merged[attrs[k]]
         children = value.children
         if type(children) is list:
             # In place, without a frame per list: most nodes have few children or none.
@@ -273,10 +306,13 @@ def erase(checker):
         return value
 
     program = checker.program
-    program.children = [n for n in program.children if n.value not in bases or n.kind != "type"]
     try:
+        if applications:
+            for instance in data.instances.values(): erase_type(instance)
+            if kept or merged: _merge_instances(checker, kept, merged, shows)
+        program.children = [n for n in program.children if n.kind not in _DATA_KINDS
+                            or n.value not in merged and (n.value not in bases or n.kind != "type")]
         walk(program)
-        data = getattr(checker, "data", None)
         if data is not None:
             # IR lowering re-checks generic data and its recorded arguments.
             for name, value in vars(data).items():
@@ -293,8 +329,79 @@ def erase(checker):
                 if name in bases and table is checker.records: del table[name]
                 elif type(table[name]) is Node: walk(table[name])
     finally:
-        erase_type = walk_node = walk = None  # Release recursive closures and visited nodes.
+        erase_type = erase_instance = walk_node = walk = None  # Release recursive closures and visited nodes.
     checker.distinct = {}
 
 
+def _any_named(applications, bases):
+    """True if an instance is applied to a distinct type; only then can erasure make two equal."""
+    pending = [ty for _, arguments in applications.values() for ty in arguments]
+    while pending:
+        ty = pending.pop()
+        if ty.name in bases: return True
+        if ty.elem is not None: pending.append(ty.elem)
+        pending += ty.args
+    return False
+
+
+def _copies_use(program, templates):
+    """(whether a generic function names generic data, whether one prints or compares).
+
+    Copies of the first kind ask for instances, copies of the second show their names.
+    """
+    asks = shows = False
+    pending = [n for n in program.children if n.kind == "fn" and any(p.attrs["comptime"] for p in n.attrs["params"])]
+    seen = set()
+    while pending and not (asks and shows):
+        value = pending.pop()
+        kind = type(value)
+        if kind is Ty:
+            asks = asks or value.name in templates
+            if value.elem is not None: pending.append(value.elem)
+            pending += value.args
+        elif kind is Node:
+            if id(value) in seen: continue
+            seen.add(id(value))
+            if value.kind in _NAMES_INSTANCE:
+                asks = asks or value.value in templates
+                shows = shows or value.value in _SHOWN_BY
+            pending += value.children
+            pending += value.attrs.values()
+        elif kind is list or kind is tuple: pending += value
+        elif kind is dict: pending += value.values()
+    return asks, shows
+
+
+def _merge_instances(checker, kept, merged, shows):
+    """File the instances under their erased arguments and drop those that another stands for.
+
+    The table keeps its length, which numbers the instances that lowering adds. An
+    identity that still names a distinct type comes first, so the last entry of an
+    instance is its own. Instances keep the name they were written with, for messages
+    (a value of one cannot be printed, E405), unless a copy of a generic function can
+    show a Box(Base) that this instance now stands for.
+    """
+    data = checker.data
+    if shows:
+        for (template, arguments), instance in kept.items():  # an argument comes before what it is in
+            try: shown = [data.display_type(a, None) for a in arguments]
+            except Fault: continue  # past the length limit of a display name
+            data.concrete[instance.name].attrs["display_name"] = (
+                f"{data.source_name(data.templates[template])}({', '.join(shown)})")
+    replaced = {instance.name: identity for identity, instance in kept.items()}
+    stale, table = {}, {}
+    for identity, instance in data.instances.items():
+        if instance.name in merged: stale[identity] = Ty(merged[instance.name])
+        else: table[replaced.get(instance.name, identity)] = instance
+    data.instances = {**stale, **table}
+    for name in merged:
+        for held in (data.applications, data.concrete, checker.records): held.pop(name, None)
+
+
 _CONTAINERS = frozenset({Ty, Node, list, tuple, dict})
+_SHOWN_BY = frozenset({"print", "assert_equal"})
+_DATA_KINDS = frozenset({"type", "enum"})
+# Where a node holds the name of an instance as text: a name or record literal by its value,
+# a match arm and a payload constructor in an attribute.
+_NAMES_INSTANCE = frozenset({"name", "record"})
+_INSTANCE_ATTRIBUTES = ("enum", "enum_constructor")
