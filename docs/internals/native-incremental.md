@@ -12,6 +12,22 @@ checks, lowers and emits the complete source program, resolves system includes,
 validates cache contents and links requested binaries. This is native object
 reuse, not incremental frontend checking or incremental linking.
 
+## Sharing objects across output directories
+
+Set `CRANK_NATIVE_OBJECT_CACHE` to an absolute path in a private, trusted
+directory to reuse matching objects across local output directories. Leave
+it unset for the usual per-output cache. The shared directory must be owned
+by the current user and deny group and other writes. Protect its parent
+directories too. A digest detects accidental damage. Anyone who controls
+the cache can replace an object and its receipt.
+
+The shared path supports ELF hosts with a recognized Clang driver, identifiable
+libraries and reproducible includes. Unsupported configurations fall back to
+the per-output path. A shared hit copies the object into the build and still
+links the requested artifacts. The build report records `shared_cache` and
+marks individual shared hits with `"shared": true`. The cache trims old
+entries after insertion with a 1 GiB target.
+
 ## Unit rule
 
 One rule decides how native code is split, by build mode:

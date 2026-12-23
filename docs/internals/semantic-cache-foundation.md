@@ -273,3 +273,15 @@ private same-mtime edits, generic/ownership/origin/privacy failures after a hit,
 source mutation during copying, complete graph isolation and aliases, bounded
 LRU retention, clear/close, target restriction evidence, strict startup refusal,
 stale lazy-import bytecode and permanent compiler-drift invalidation.
+
+## Reading a versioned session
+
+Within one strict bootstrap interpreter, `SemanticSession.read()` accepts the
+same compilation inputs as `compile()` and returns a key, generation and
+caller-owned IR in `result`. Each request reads one published state. Publication
+replaces that state in one assignment. A change to the set of answers, clear,
+or close advances the generation. Counter updates can keep the same generation.
+
+Compare a read's generation with `session.generation` only within the same
+session. A missing generation means the answer could not be published because
+the session changed during the request. The session remains single-threaded.
