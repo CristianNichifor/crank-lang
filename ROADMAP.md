@@ -272,26 +272,54 @@ and the phases below.
 
 ## Performance
 
-Dedicated optimization is deferred to phase A, after portability (phase E).
-The bar, all numbers and their runs are in section 5 of
-[docs/status/completeness.md](docs/status/completeness.md). Source: competitor
-runs 49303788959 (4cb6ae52) and 49342811500 (c4e259a8), both 2026-12-14, shared
-runners, median of per-round ratios (41 rounds medium, 21 large). They predate
-the merges listed above from #193 on, so for phase A a new run
-(`gh workflow run "benchmark competitors" --ref dev`) is due.
+Phase A is active. Keep the language surface steady while improving real
+applications and the Python compiler. Use the same workloads to judge the
+self-hosted compiler later. Revisit language expansion after bootstrapping,
+using measured application needs such as higher-throughput multithreading.
+We can profile and optimize the existing worker runtime throughout Phase A.
 
-- Native against C on large input: 0.83x (binary-trees) to 1.09x (json) on both
-  runners. The 1.25x starter gate holds on every workload; the target is 1.0x.
-- Direct Wasm against Clang Wasm on large input (Xeon): 0.72x (nbody) to 1.48x
-  (group-by); also above 1.3x: config-arena 1.44x, word-count 1.39x, sort 1.33x.
-- Build, native release: 0.96-1.13 s for eight programs, against 0.08-0.13 s for C.
+### Application performance
 
-When phase A begins, in this order:
+Keep the [per-workload target](docs/status/completeness.md) of at most
+1.0× C for both instructions and wall time. Aim to beat the fastest comparable
+implementation on each real workload. Report C, Rust, Go and Zig separately
+where equivalent programs exist. A missing port is an unmeasured comparison.
+Include application workloads such as log processing and configuration validation
+alongside kernels. Compare Direct Wasm with Clang Wasm separately.
 
-1. json, word-count: a wall-time profile.
-2. sort and group-by: the D3 lever of completeness.md.
-3. Direct Wasm against Clang Wasm on group-by, config-arena and word-count.
-4. Build time: smaller emitted C and fewer repeated scans.
+For each comparison, verify the same input, work and output. Record revisions,
+host, compiler flags, thread count, cache state and input size. Alternate run
+order, retain raw samples and publish paired ratios and uncertainty. Call a
+timing win only when the interval is below 1.0 and it repeats on a quiet host.
+Show losses alongside wins. Report peak RSS, binary size and build time
+separately. For parallel workloads include single-thread performance, scaling
+and tail latency where relevant. Keep safety checks and resource limits intact.
+
+The [#290 competitor baseline](https://github.com/CristianNichifor/crank-lang/actions/runs/51210019666)
+shows where to start. On large inputs native N-body and sort each took
+1.04× C time. Direct Wasm expressions took 1.17× Clang Wasm time and group-by
+took 1.11×. These shared-runner timings guide profiling.
+
+### Large builds before self-hosting
+
+Measure the Python compiler on real projects and the generated 10k and 50k
+workloads. Record actual lines, modules, throughput, peak RSS and retained
+memory across edits. Separate startup, parsing, checking, specialization,
+emission, external compilation and benchmark verification. Compare clean
+builds, unchanged builds and leaf edits against fresh compilation. Check
+canonical IR, emitted output and diagnostics for agreement. Include changes
+to shared interfaces when testing invalidation.
+
+The [10k CI baseline](https://github.com/CristianNichifor/crank-lang/actions/runs/51211057632)
+measured the frontend through C emission. Session time relative to fresh was
+1.245× cold, 0.606× unchanged and 0.625× after a leaf edit. Reduce the cold
+penalty and memory cost while preserving edit speed. The
+[50k CI run](https://github.com/CristianNichifor/crank-lang/actions/runs/51210047253)
+exceeded the shared 300-second deadline. Obtain a complete paired run with
+the same deadline and verification before claiming a 50k result.
+
+Carry these measurements into Phase F. Compare successive compiler generations
+on the same sources and hardware. Measure the effect of self-hosting directly.
 
 Also, measured first: `sum` and `dot` for float slices in a fixed pairwise
 order ([numerics F2a](docs/design/numerics-design.md)).
@@ -331,13 +359,11 @@ phases 3 to 5 became C, B and D, and phase 6 became F.
 | C. Library breadth | process, net, random, JSON and regex modules; fs truncate, locks and metadata; small helpers |
 | D. Interop and tooling | WASI 0.2, lockfile, debugger variables and Direct Wasm DWARF, `crank fuzz`, ctypes generator, PGO measurement |
 | E. Portability | Linux, macOS and Windows, built and tested in CI on the free GitHub-hosted runners (`macos-latest`, `windows-latest`); then cross targets |
-| A. Performance | 1.0x C on every workload, instructions and wall time (native instructions today: kv 1.068x, word-count 1.042x, log-summary 1.019x, group-by 0.94x, json 0.98x); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
+| A. Performance | 1.0x C on every workload, instructions and wall time (see the [current baseline](#performance)); win back perf-debt rows; Direct Wasm against Clang Wasm lane; competitor run; SIMD measurement |
 | F. Self-hosting | starts after phase A and only after concurrency, threads, SIMD and the three platforms are done and tested on all four backends (owner, 2026-12-17), and only once we are confident it benefits the language: adding features is easier in the Python compiler now; the switch is incremental; CrankOS after (kernel step K5, [kernel suitability](docs/status/kernel-suitability.md)) |
 
 Owner-approved order (revised 2026-12-22): A2, B, C, D, E, G0–G5, A, F.
-Dedicated optimization waits until the language features, libraries, tooling and
-portability are complete, so phase A can optimize the full language before
-self-hosting. The standing performance and correctness gates apply throughout.
+The [#290 qualification](docs/status/qualification-290.md) opened Phase A. The standing performance and correctness gates apply throughout.
 Starting points for F: [lexer](docs/internals/selfhost-lexer.md),
 [parser](docs/internals/selfhost-parser.md).
 
