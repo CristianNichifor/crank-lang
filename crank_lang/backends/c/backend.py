@@ -4823,21 +4823,14 @@ def _foreign_scan(program, foreign, paths):
     if foreign and not paths:
         return foreign, token_paths
     pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
-    if paths:
-        while pending:
-            node = pending.pop()
-            if node.token.file:
-                token_paths.add(str(node.token.file))
-            foreign |= bool(node.attrs.get("foreign"))
-            pending.extend(expression_children(node))
-            pending.extend(node.attrs.get("body", ()))
-            pending.extend(node.attrs.get("else", ()))
-        return foreign, token_paths
     while pending:
         node = pending.pop()
         attrs = node.attrs
+        if paths and node.token.file:
+            token_paths.add(str(node.token.file))
         if attrs.get("foreign"):
-            return True, token_paths
+            if not paths: return True, token_paths
+            foreign = True
         pending.extend(expression_children(node))
         pending.extend(attrs.get("body", ()))
         pending.extend(attrs.get("else", ()))
@@ -4964,12 +4957,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
     from crank_lang.frontend.frontend import reject_foreign_features
     program = checker if hasattr(checker, "exports") else checker.program
     foreign = bool(getattr(checker, "foreign_functions", {}) or getattr(checker, "native_providers", {}))
-    declarations = foreign
     source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
     # Token paths stand in for loaded source text only: with source_inputs every later
     # reader takes those, so the scan then answers one question and stops once it has.
     foreign, token_paths = _foreign_scan(program, foreign, not source_inputs)
-    declarations |= foreign
+    declarations = foreign
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_providers(program, getattr(checker, "native_providers", None))
     if target != "native":
