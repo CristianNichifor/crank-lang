@@ -8,7 +8,19 @@
       "args": ["test", "${file}", "--backend", "all"],
       "options": {"cwd": "${fileDirname}"},
       "group": "test",
-      "problemMatcher": []
+      "problemMatcher": {
+        "owner": "crank",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^(.+?):([0-9]+):([0-9]+): (error|warning)\\[([A-Z][0-9]+)\\]: (.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
     },
     {
       "label": "Crank benchmark current program",
@@ -25,7 +37,19 @@
       "args": ["test", "--backend", "all"],
       "options": {"cwd": "${fileDirname}"},
       "group": "test",
-      "problemMatcher": []
+      "problemMatcher": {
+        "owner": "crank",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^(.+?):([0-9]+):([0-9]+): (error|warning)\\[([A-Z][0-9]+)\\]: (.+)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
     },
     {
       "label": "Crank benchmark project entry",

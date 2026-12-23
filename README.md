@@ -6,7 +6,7 @@ errors. The compiler checks loans and runs cleanup at last use. Native code
 builds through Clang. WebAssembly builds directly or through Clang. A Python
 interpreter runs the same checked program.
 
-[Try it](#try-it) · [Language specification](SPEC.md) · [Examples](examples/) · [Applications](applications/) · [Documentation](docs/README.md)
+[Start a project](#start-a-project) · [Try it](#try-it) · [Language specification](SPEC.md) · [Examples](examples/) · [Applications](applications/) · [Documentation](docs/README.md)
 
 ## A borrowed interface
 
@@ -51,7 +51,8 @@ crank run
 crank test --backend all
 ```
 
-The program prints `42`. Use [`crank init`](docs/reference/project-creation.md)
+The program prints `42`. [Connect your editor](docs/guides/editor-projects.md)
+to check changes as you type. Use [`crank init`](docs/reference/project-creation.md)
 for an existing directory. Commands find [the nearest project entry](docs/reference/project-entry.md)
 when you omit a filename. Explicit files still work. Try the
 [shipping quote client](applications/package_client/README.md) to add a

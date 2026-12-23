@@ -1,7 +1,33 @@
 # Check project changes in an editor
 
-Start `crank lsp` and open the [project entry](../reference/project-entry.md)
-to check a program under its own permissions. The editor treats each open
+## Connect a language client
+
+Configure your editor's language server client with these settings. The
+client launches the server when you open a Crank source file.
+
+| Setting | Value |
+| --- | --- |
+| Executable | `crank` on your PATH, or the absolute path to the launcher |
+| Arguments | `lsp` |
+| Transport | Standard input and output |
+| File pattern | `*.crk` |
+| Project root | The directory containing the project's `crank.toml` |
+
+If you run the launcher through Python, use Python as the executable and
+pass the full path to the launcher followed by `lsp` as separate arguments.
+The server waits for the client's initialization message. A terminal with
+no client attached will appear idle.
+
+Open the [project entry](../reference/project-entry.md). Temporarily
+misspell a local variable at a use site, then undo the edit. The unknown
+name diagnostic should appear and clear without a build. To run tests
+from VS Code, copy the [task template](../../tools/editor/tasks.json) into
+`.vscode/tasks.json` in a trusted project. Both test tasks use saved files
+and report source locations in the Problems panel.
+
+## Projects and live diagnostics
+
+The editor treats each open
 Crank source as an explicit entry. An imported file can also have diagnostics
 when checked on its own. Opening the parent workspace does not give a member
 another member's collection roots, permissions or lockfile.
