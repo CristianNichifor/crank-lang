@@ -28,6 +28,35 @@ class BackendFeatureWalkTests(unittest.TestCase):
     def typed_node(self, ty):
         return Node("literal", self.token, attrs={"type": ty})
 
+    def test_table_order_and_first_definition_survive_nested_metadata(self):
+        from types import SimpleNamespace
+        from crank_lang.frontend.frontend import static_tables
+
+        def reference(symbol, value):
+            table = SimpleNamespace(symbol=symbol, value=value)
+            return Node("static_table", self.token, attrs={"static_table": table})
+
+        root = Node("statement", self.token,
+                    children=[reference("a", 3), reference("c", 4)],
+                    attrs={"resolved": Ty("i32"), "metadata": {"items": (
+                        [reference("b", 1)], reference("a", 2))}})
+        self.assertEqual([(t.symbol, t.value) for t in static_tables([root])],
+                         [("b", 1), ("a", 2), ("c", 4)])
+
+    def test_address_walk_reaches_fields_and_both_branches(self):
+        from crank_lang.backends.shared.place_addresses import address_taken_bindings
+
+        def borrow(binding):
+            name = Node("name", self.token, attrs={"binding": binding})
+            return Node("prefix", self.token, "mut", children=[name])
+
+        branch = Node("if", self.token, children=[borrow(1)],
+                      attrs={"body": [borrow(2)], "else": [borrow(3)]})
+        record = Node("record", self.token, attrs={"fields": {"x": borrow(4)}})
+        fn = Node("function", self.token, children=[branch, record])
+        for persistent in (False, True):
+            self.assertEqual(address_taken_bindings(fn, ProgramIR(), persistent), {1, 2, 3, 4})
+
     def test_scalar_and_nested_array_types_without_arena_are_false(self):
         ir = ProgramIR(functions={"f": self.function(
             params=[self.typed_node(Ty("i32"))],
