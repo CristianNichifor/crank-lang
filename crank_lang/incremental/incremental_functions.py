@@ -19,7 +19,7 @@ import re
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
-from crank_lang.frontend.modules import ParseCache
+from crank_lang.frontend.modules import ParseCache, _NotRestored
 from crank_lang.ir.immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
 from crank_lang.incremental.liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
@@ -697,6 +697,11 @@ class _ThawTree(pickle.Unpickler):
         return super().find_class(module, name)
 
 
+# What writing or loading the bytes of a tree may raise for a tree that must stay live.
+_FROZEN_TREE_FAILURES = (RecursionError, pickle.PickleError, TypeError, AttributeError,
+                         ValueError, ImportError, IndexError, EOFError)
+
+
 class _FrozenTree:
     """One retained parse tree as immutable bytes instead of a live graph.
 
@@ -707,6 +712,11 @@ class _FrozenTree:
     immutable records that deepcopy returns as themselves (types, affine
     lengths, static tables) stay the same objects: the bytes hold only their
     position in shared.
+
+    Writing the bytes reads the tree and changes nothing in it, and the bytes
+    of a tree are those of its deepcopy, so a tree is frozen directly: no
+    private live copy is made first. The bytes are first loaded by the request
+    that reuses them, not when they are written.
     """
     __slots__ = ('data', 'shared')
 
@@ -730,12 +740,9 @@ class _FrozenTree:
             # Looked up by exact type inside the pickler: no call per ordinary object.
             pickler.dispatch_table = {Ty: position, Affine: position, StaticTable: position}
             pickler.dump(tree)
-            frozen = cls(stream.getvalue(), tuple(shared))
-            copy.deepcopy(frozen)  # Keep bytes only when they are known to load.
-        except (RecursionError, pickle.PickleError, TypeError, AttributeError,
-                ValueError, ImportError, IndexError):
+        except _FROZEN_TREE_FAILURES:
             return None
-        return frozen
+        return cls(stream.getvalue(), tuple(shared))
 
     def __deepcopy__(self, memo):
         return _ThawTree(self).load()
@@ -751,13 +758,17 @@ class _ProgramParseCache(ParseCache):
     evicts its own sources, and the next request starts from the size of the
     last one, so a program that shrank gives the room back. Keys and hashing
     are the inherited ones. A retained tree is held as bytes (_FrozenTree), not
-    as a second live graph: a hit loads a private tree from them. A tree that
-    cannot be frozen stays a live private copy, as in the inherited cache.
+    as a second live graph: a miss writes them from the tree it parsed, before
+    any caller sees that tree, and a hit loads a private tree from them. A tree
+    that cannot be frozen stays a live private copy, as in the inherited cache.
+    Bytes that do not load are dropped by the request that asked for them: it
+    parses the source again and keeps that revision as a live private copy.
     """
     def __init__(self, max_entries=128, *, collect_identities=False):
         super().__init__(max_entries, collect_identities=collect_identities)
         self._floor = max_entries
         self._request_paths = set()
+        self._keep_live = None  # The one key whose bytes just failed to load.
 
     def begin_request(self):
         self.max_entries = max(self._floor, len(self._request_paths))
@@ -767,16 +778,25 @@ class _ProgramParseCache(ParseCache):
     def _parse(self, path, source, *, item_docs=None):
         self._request_paths.add(str(path))
         self.max_entries = max(self.max_entries, len(self._request_paths))
-        found = super()._parse(path, source, item_docs=item_docs)
-        # A miss left the private live copy of this path's tree; freeze that
-        # copy, never the tree just handed to the caller.
-        key = self._by_path.get(str(path))
-        held = self._entries.get(key) if key is not None else None
-        if held is not None and type(held) is not _FrozenTree:
-            frozen = _FrozenTree.freeze(held)
+        return super()._parse(path, source, item_docs=item_docs)
+
+    def _retain(self, key, result):
+        if self._keep_live == key:
+            self._keep_live = None
+        else:
+            frozen = _FrozenTree.freeze(result)
             if frozen is not None:
-                self._entries[key] = frozen
-        return found
+                return frozen
+        return super()._retain(key, result)
+
+    def _restore(self, key, held):
+        if type(held) is not _FrozenTree:
+            return super()._restore(key, held)
+        try:
+            return _ThawTree(held).load()
+        except _FROZEN_TREE_FAILURES as error:
+            self._keep_live = key
+            raise _NotRestored from error
 
 
 class FunctionReuseSession:
