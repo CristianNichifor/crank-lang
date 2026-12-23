@@ -64,17 +64,17 @@ class CodegenBudgetTests(unittest.TestCase):
             ("native", "native", "unchecked_lookup", "bounds", 1),
             ("native", "native", "unchecked_range", "bounds", 1),
             ("native", "native", "counted_range", "bounds", 1),
-            ("direct-wasm", "wasm", "lookup", "locals", 3),
+            ("direct-wasm", "wasm", "lookup", "locals", 0),
         ])
         self.assertTrue(all(r["passed"] and r["profile"] == "hosted" for r in rows))
 
     def test_failed_budgets_report_counts_and_return_one(self):
-        source = FIXTURE.read_text().replace("bounds==1", "bounds==0").replace("locals<=4", "locals<=0")
+        source = FIXTURE.read_text().replace("bounds==1", "bounds==0").replace("locals<=4", "locals==1")
         status, output, error = self.cli(self.fixture(source))
         self.assertEqual((status, error), (1, ""))
         rows = json.loads(output)
         self.assertEqual([r["passed"] for r in rows], [True, False, False, False, False])
-        self.assertEqual([r["actual"] for r in rows], [0, 1, 1, 1, 3])
+        self.assertEqual([r["actual"] for r in rows], [0, 1, 1, 1, 0])
 
     def test_call_result_proof_and_independent_slice_control(self):
         path = FIXTURE.with_name("call-proof.crk")
