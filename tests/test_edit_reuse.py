@@ -90,6 +90,18 @@ class EditReuseWorkloadTests(unittest.TestCase):
             self.assertEqual(tuple(scenarios), harness.SCENARIOS)
             for scenario, row in scenarios.items():
                 reused = arm == "session+bundle" and scenario in unchanged
+                queries = row["dependency_queries"]
+                if reused:
+                    self.assertIsNone(queries)
+                else:
+                    self.assertEqual(queries["functions"], row["functions"])
+                    self.assertEqual(queries["demanded"],
+                                     queries["nodes_reused"] + queries["nodes_extracted"])
+                    self.assertLessEqual(queries["dirty"], queries["demanded"])
+                    if scenario == "cold":
+                        self.assertEqual(queries["nodes_reused"], 0)
+                    elif scenario in unchanged:
+                        self.assertGreater(queries["summaries_reused"], 0)
                 self.assertEqual(row["fresh_ns"], [])
                 self.assertEqual(row["bundle_reused"], reused, (arm, scenario))
                 self.assertEqual("resolution" in row["phases"], not reused, (arm, scenario))
