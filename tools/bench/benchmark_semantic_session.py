@@ -160,6 +160,11 @@ def canonical_ir_sha256(ir):
     buffered and hashed in batches, exact ``str``/``int`` leaves are framed without
     the general JSON encoder, and a record's field dictionary is walked in the
     record's own frame. None of this changes a byte of the stream.
+
+    A StaticTable has slots, so its field dictionary is built here. Each one is
+    held until the traversal ends: object numbers are keyed by id(), and a freed
+    dictionary's address can be handed to the next table's, which would then be
+    written as a reference to the earlier table's fields instead of its own.
     """
     from crank_lang.semantics.affine import Affine
     from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
@@ -168,6 +173,7 @@ def canonical_ir_sha256(ir):
     graph_types = allowed + (dict, list, tuple, set, frozenset)
     digest = hashlib.sha256()
     seen, active = {}, set()
+    table_fields = []  # Keeps every StaticTable field dictionary's id() unique.
     frames = []
     append = frames.append
     escape = json.encoder.encode_basestring_ascii
@@ -248,8 +254,11 @@ def canonical_ir_sha256(ir):
             flush()
         record = None
         if kind in allowed:
-            fields = ({name: getattr(value, name) for name in StaticTable.__slots__}
-                      if kind is StaticTable else vars(value))
+            if kind is StaticTable:
+                fields = {name: getattr(value, name) for name in StaticTable.__slots__}
+                table_fields.append(fields)
+            else:
+                fields = vars(value)
             if type(fields) is not dict:
                 visit(fields)  # Refuses it exactly like any other unsupported field.
                 active.remove(identity)

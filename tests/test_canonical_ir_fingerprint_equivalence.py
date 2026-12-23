@@ -4,6 +4,13 @@
 buffered and str/int leaves were framed directly. It is kept verbatim so every
 change to the benchmark's fingerprint has to stay byte-for-byte equal to it, or
 change this file on purpose.
+
+One purposeful change: the reference can retain each StaticTable's field dictionary.
+The frozen traversal numbers that temporary dictionary by id() and then frees it, so
+a later table's dictionary can reuse the address and be written as a reference to the
+earlier table's fields. With at most one table expanded that cannot happen and the
+frozen and retaining traversals are the same function. With more, only the retaining
+one is a function of the graph, and it is the encoding the benchmark must produce.
 """
 import copy
 import hashlib
@@ -21,12 +28,15 @@ from tools.bench import benchmark_semantic_session as bench
 _SHA256 = hashlib.sha256  # The recorder below replaces hashlib.sha256 while a stream is captured.
 
 
-def reference_canonical_ir_sha256(ir):
+def reference_canonical_ir_sha256(ir, retained=None):
     """Stream complete supported IR graphs, preserving aliases without repr.
 
     Object numbers follow deterministic insertion-order traversal. Active backedges
     fail closed; repeated completed objects emit references rather than duplicate
     potentially large subgraphs. No semantic/dynamic record fields are omitted.
+
+    With ``retained`` left as None this is the frozen traversal. Given a list, every
+    record's field dictionary is appended to it, which keeps the temporary ones alive.
     """
     from crank_lang.semantics.affine import Affine
     from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
@@ -81,7 +91,10 @@ def reference_canonical_ir_sha256(ir):
         active.add(identity)
         emit(type(value).__name__); emit(str(seen[identity]))
         if type(value) in allowed:
-            visit({name: getattr(value, name) for name in StaticTable.__slots__} if type(value) is StaticTable else vars(value))
+            fields = {name: getattr(value, name) for name in StaticTable.__slots__} if type(value) is StaticTable else vars(value)
+            if retained is not None:
+                retained.append(fields)
+            visit(fields)
         elif type(value) is dict:
             emit(str(len(value)))
             for k in value:
@@ -109,11 +122,27 @@ class _Recorder:
         return _SHA256(b''.join(self.chunks)).hexdigest()
 
 
+def retaining_canonical_ir_sha256(ir):
+    """The frozen traversal with distinct numbers for distinct StaticTables' fields."""
+    return reference_canonical_ir_sha256(ir, [])
+
+
 def _stream(function, ir):
     recorder = _Recorder()
     with patch.object(hashlib, 'sha256', return_value=recorder):
         digest = function(ir)
     return b''.join(recorder.chunks), digest
+
+
+def _frames(stream):
+    """Split a hashed stream back into its ``<utf8 length>:<text>`` frames."""
+    frames, at = [], 0
+    while at < len(stream):
+        colon = stream.index(b':', at)
+        end = colon + 1 + int(stream[at:colon])
+        frames.append(stream[colon + 1:end].decode('utf-8'))
+        at = end
+    return frames
 
 
 def _outcome(function, ir):
@@ -133,11 +162,19 @@ def _program(**fields):
 
 class CanonicalFingerprintEquivalenceTests(unittest.TestCase):
     def assert_same_stream(self, ir, label=None):
-        expected, expected_digest = _stream(reference_canonical_ir_sha256, ir)
+        """The benchmark matches the retaining reference for any number of tables.
+
+        The frozen traversal is compared as well wherever it is a function of the graph,
+        which is when at most one StaticTable is reachable.
+        """
+        expected, expected_digest = _stream(retaining_canonical_ir_sha256, ir)
+        if self.static_tables(ir) <= 1:
+            self.assertEqual(_stream(reference_canonical_ir_sha256, ir), (expected, expected_digest), label)
+            self.assertEqual(bench.canonical_ir_sha256(ir), reference_canonical_ir_sha256(ir), label)
         actual, actual_digest = _stream(bench.canonical_ir_sha256, ir)
         self.assertEqual(actual, expected, label)
         self.assertEqual(actual_digest, expected_digest, label)
-        self.assertEqual(bench.canonical_ir_sha256(ir), reference_canonical_ir_sha256(ir), label)
+        self.assertEqual(bench.canonical_ir_sha256(ir), retaining_canonical_ir_sha256(ir), label)
         self.assertEqual(bench.canonical_ir_sha256(ir), hashlib.sha256(expected).hexdigest(), label)
 
     def static_tables(self, ir):
@@ -167,9 +204,6 @@ class CanonicalFingerprintEquivalenceTests(unittest.TestCase):
                 scaling.mutate(work, scenario)
                 for compile_ in (bench.compile_fresh, bench.compile_fresh_stable):
                     ir = compile_(workload.source)
-                    # Each StaticTable's field dictionary is temporary and numbered by id(), so
-                    # with two or more tables neither traversal is a function of the graph.
-                    self.assertLessEqual(self.static_tables(ir), 1, scenario)
                     self.assert_same_stream(ir, scenario)
                     digests.append(bench.canonical_ir_sha256(ir))
         self.assertEqual(len(set(digests[0::2])), 3)  # Each edit still changes the fingerprint.
@@ -191,6 +225,102 @@ class CanonicalFingerprintEquivalenceTests(unittest.TestCase):
         changed.functions['main'].token.col += 1
         self.assert_same_stream(changed)
         self.assertNotEqual(bench.canonical_ir_sha256(changed), bench.canonical_ir_sha256(ir))
+
+    def tables(self, count, prefix='t'):
+        from crank_lang.frontend.frontend import StaticTable, Ty
+        return [StaticTable(prefix + str(n), Ty('array', elem=Ty('i32'), size=2), (n, n + 1), key=('main', prefix + str(n)))
+                for n in range(count)]
+
+    def test_every_static_table_contributes_its_own_fields(self):
+        import gc
+        for count in (2, 3, 17, 300):
+            with self.subTest(tables=count):
+                tables = self.tables(count)
+                ir = _program(statics=tables)
+                self.assertEqual(self.static_tables(ir), count)
+                self.assert_same_stream(ir)
+                stream, digest = _stream(bench.canonical_ir_sha256, ir)
+                frames = _frames(stream)
+                self.assertEqual(frames.count('StaticTable'), count)
+                self.assertNotIn('ref', frames)  # Distinct tables never refer to each other's fields.
+                for table in tables:
+                    self.assertEqual(frames.count(json.dumps(['str', table.symbol], separators=(',', ':'))), 1)
+                # The stream does not depend on which addresses the allocator hands out.
+                churn = [{'k': n} for n in range(64)]
+                del churn[::2]
+                self.assertEqual(_stream(bench.canonical_ir_sha256, ir), (stream, digest))
+                gc.collect()
+                self.assertEqual(bench.canonical_ir_sha256(ir), digest)
+                for table in tables[:20] + tables[-1:]:
+                    for name, value in (('key', ('main', 'renamed')), ('values', (7, 7)), ('symbol', 'other'),
+                                        ('name', 'other'), ('ty', table.ty.elem)):
+                        old = getattr(table, name)
+                        setattr(table, name, value)
+                        try:
+                            self.assert_same_stream(ir)
+                            self.assertNotEqual(bench.canonical_ir_sha256(ir), digest, (table.name, name))
+                        finally:
+                            setattr(table, name, old)
+                    self.assertEqual(bench.canonical_ir_sha256(ir), digest)
+
+    def test_static_table_aliases_and_order_are_kept_across_tables(self):
+        from crank_lang.frontend.frontend import Node, StaticTable, Token
+        first, second = self.tables(2)
+        twin = StaticTable(first.name, first.ty, first.values, key=first.key)  # Equal fields, another object.
+        self.assertEqual(twin.symbol, first.symbol)
+        token = Token('name', 't0', 0, 2, 1, 1)
+        uses = [Node('static_table', token, table.name, [], {'static_table': table}) for table in (first, second, first)]
+        graphs = {
+            'shared': _program(statics=[first, second], functions={'f': [first, second, first, second]}),
+            'twin': _program(statics=[first, second], functions={'f': [twin, second, first, second]}),
+            'swapped uses': _program(statics=[first, second], functions={'f': [second, first, first, second]}),
+            'swapped tables': _program(statics=[second, first], functions={'f': [first, second, first, second]}),
+            'through nodes': _program(statics=[first, second], functions={'f': uses}),
+            'uses before tables': _program(functions={'f': uses, 'tables': [first, second]}),
+            'in tuples and keys': _program(statics=[(first, second), {'a': first, 'b': second}, (first,)]),
+            'nested': _program(statics=[StaticTable('outer', first.ty, (first, second)), second, first]),
+        }
+        digests = {}
+        for label, ir in graphs.items():
+            with self.subTest(graph=label):
+                self.assert_same_stream(ir, label)
+                digests[label] = bench.canonical_ir_sha256(ir)
+        self.assertEqual(len(set(digests.values())), len(digests))
+        frames = _frames(_stream(bench.canonical_ir_sha256, graphs['shared'])[0])
+        self.assertEqual(frames.count('StaticTable'), 2)  # Each table's fields are written once,
+        self.assertEqual(frames.count('ref'), 4)          # and every later use is a reference to its record.
+        records = [frames[at + 1] for at, frame in enumerate(frames) if frame == 'StaticTable']
+        self.assertEqual([frames[at + 1] for at, frame in enumerate(frames) if frame == 'ref'], records * 2)
+        frames = _frames(_stream(bench.canonical_ir_sha256, graphs['twin'])[0])
+        self.assertEqual((frames.count('StaticTable'), frames.count('ref')), (3, 3))
+
+    def test_checked_program_with_several_constant_tables_hashes_the_same_bytes(self):
+        from tools.checks.conformance import checked
+        constants = {'PRIMES': '2, 3, 5, 7', 'EVENS': '2, 4, 6, 8', 'ODDS': '1, 3, 5, 7'}
+
+        def compiled(values):
+            entry = Path(directory) / 'main.crk'  # One path: tokens carry it into the fingerprint.
+            entry.write_text(
+                ''.join('const %s: [4]i32 = [4]i32 { %s }\n' % item for item in values.items())
+                + 'fn pick(n: usize)->i32 { return PRIMES[n] + EVENS[n] + ODDS[n] }\n'
+                'fn main()->i32 { return pick(1) }\n', encoding='utf-8')
+            return checked(entry)
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.check_several_constant_tables(compiled, constants)
+
+    def check_several_constant_tables(self, compiled, constants):
+        ir = compiled(constants)
+        self.assertEqual(self.static_tables(ir), 3)
+        self.assert_same_stream(ir)
+        digest = bench.canonical_ir_sha256(ir)
+        self.assertEqual(bench.canonical_ir_sha256(compiled(constants)), digest)
+        self.assertEqual(_frames(_stream(bench.canonical_ir_sha256, ir)[0]).count('StaticTable'), 3)
+        for name in constants:
+            with self.subTest(changed=name):
+                changed = compiled(dict(constants, **{name: '9, 9, 9, 9'}))
+                self.assert_same_stream(changed)
+                self.assertNotEqual(bench.canonical_ir_sha256(changed), digest)
 
     def test_every_supported_leaf_and_container_shape_hashes_the_same_bytes(self):
         from crank_lang.frontend.frontend import Node, StaticTable, Token, Ty
