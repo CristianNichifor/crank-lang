@@ -31,6 +31,8 @@ def _copy_ast_record(value, memo):
     Register first so shared tokens, metadata aliases and cycles retain their
     identity within the new graph. Types remain immutable through Ty's hook.
     """
+    if type(value) is Node and _COPY_ATOMICS_IGNORE_MEMO and id(value) not in memo:
+        return _copy_value(value, memo)  # the same registrations, on the inlined path
     result = object.__new__(type(value))
     memo[id(value)] = result
     state = vars(value)
@@ -41,6 +43,7 @@ def _copy_ast_record(value, memo):
 
 
 _MISSING = object()
+_NEW = object.__new__
 _TOKEN_FIELDS = ("kind", "text", "start", "end", "line", "col", "file")
 _AFFINE = affine.Affine
 
@@ -53,8 +56,12 @@ def _copy_value(value, memo):
     identities, state dict aliases and cycles are memoized exactly as deepcopy
     does. Originals stay reachable from the root being copied, so their ids
     cannot be reused and they need no keep-alive entries. Atomic types are
-    recognised by identity, never by hashing a value's type. A node costs two
-    frames per nesting level, itself and its child list.
+    recognised by identity, never by hashing a value's type.
+
+    A node copies its own token, lists and dicts (children, attrs) in place,
+    in field order and with the registrations the separate branches make, so
+    a node costs one frame per nesting level. A lexer token is still built by
+    its constructor, so a copy has the layout the Token branch gives it.
     """
     cls = type(value)
     # Callers filter the common atomics, so test the record types first.
@@ -67,17 +74,65 @@ def _copy_value(value, memo):
     if result is not _MISSING:
         return result
     if cls is Node:
-        result = memo[key] = object.__new__(Node)
+        result = memo[key] = _NEW(Node)
         state = value.__dict__
         copied = memo.get(id(state), _MISSING)
         if copied is _MISSING:
-            copied = memo[id(state)] = {}
+            # Populate the new instance's own dictionary so it can share
+            # field names with other nodes. Register it before descending:
+            # metadata may point back to the live state dictionary.
+            copied = memo[id(state)] = result.__dict__
             for k, v in state.items():
                 if type(k) is not str: k = _copy_value(k, memo)
                 kind = type(v)
-                copied[k] = (v if kind is str or kind is int or kind is bool or kind is _NONE_TYPE
-                             else _copy_value(v, memo))
-        result.__dict__ = copied
+                if kind is str or kind is int or kind is bool or kind is _NONE_TYPE:
+                    copied[k] = v
+                    continue
+                if kind is list:
+                    held = memo.get(id(v), _MISSING)
+                    if held is _MISSING:
+                        held = memo[id(v)] = []
+                        for item in v:
+                            kind = type(item)
+                            held.append(item if kind is str or kind is int or kind is bool
+                                        or kind is _NONE_TYPE else _copy_value(item, memo))
+                    copied[k] = held
+                elif kind is dict:
+                    held = memo.get(id(v), _MISSING)
+                    if held is _MISSING:
+                        held = memo[id(v)] = {}
+                        for name, item in v.items():
+                            if type(name) is not str: name = _copy_value(name, memo)
+                            kind = type(item)
+                            if kind is str or kind is int or kind is bool or kind is _NONE_TYPE:
+                                held[name] = item
+                            elif kind is Ty or kind is _AFFINE:
+                                held[name] = memo.get(id(item), item)
+                            else:
+                                held[name] = _copy_value(item, memo)
+                    copied[k] = held
+                elif kind is Token:
+                    held = memo.get(id(v), _MISSING)
+                    if held is _MISSING:
+                        fields = v.__dict__
+                        if len(fields) == 7 and id(fields) not in memo:
+                            kind, text, start, end, line, col, file = fields.values()
+                            if (type(kind) is str and type(text) is str and type(start) is int
+                                    and type(end) is int and type(line) is int and type(col) is int
+                                    and type(file) is str and tuple(fields) == _TOKEN_FIELDS):
+                                # Built as the Token branch builds it: a copied state dict
+                                # is cheaper to make, but larger and slower to read later.
+                                held = memo[id(v)] = Token(kind, text, start, end, line, col, file)
+                                memo[id(fields)] = held.__dict__
+                            else:
+                                held = _copy_value(v, memo)
+                        else:
+                            held = _copy_value(v, memo)
+                    copied[k] = held
+                else:
+                    copied[k] = _copy_value(v, memo)
+        else:
+            result.__dict__ = copied
         return result
     if cls is list:
         result = memo[key] = []
@@ -502,6 +557,21 @@ SETTLED_READ_INTRINSICS = having("settled_read")
 RESERVED_DECLARATIONS = TYPES | having("reserved")
 
 
+def _named_type(types, name):
+    """Ty(name), built once per name in the table of the Parser or Checker that asks.
+
+    The table belongs to that one parser or checker and is dropped with it, so no
+    type outlives the compilation that made it and none is kept for the process.
+    Only a bare name is shared: without an element, size or arguments the name is
+    all there is to a type, and two of them were already equal and hashed alike.
+    """
+    ty = types.get(name)
+    if ty is None:
+        if type(name) is not str: return Ty(name)
+        ty = types[name] = Ty(name)
+    return ty
+
+
 def function_type(params, result):
     """fn(P...) -> R: a non-capturing function value (a code address)."""
     return Ty("fn", result, None, params)
@@ -715,20 +785,21 @@ def construct_units(program):
             if isinstance(value, list): pending.extend((item, False) for item in value if isinstance(item, Node))
 
 
-def type_operand(node, qualified=False, *, parameters=()):
+def type_operand(node, qualified=False, *, parameters=(), types=None):
     """Read an explicit named type operand from call-shaped syntax.
 
     The parser passes qualified=True to accept namespace.Type before module
     resolution; afterwards a namespace member is already a plain name.
     T.Item remains a member and is a type only for a type parameter T.
     The caller checks the associated name against the parameter's bounds.
+    types is the caller's own table of bare named types (_named_type).
     """
     if "projected_operand" in node.attrs:
         return node.attrs["projected_operand"]
     if "simd_type_operand" in node.attrs:
         return node.attrs["simd_type_operand"]
     if node.kind == "name":
-        return Ty(node.value)
+        return Ty(node.value) if types is None else _named_type(types, node.value)
     member = qualified_name(node)
     if member and (qualified or node.children[0].value in parameters):
         return Ty(member)
@@ -738,9 +809,9 @@ def type_operand(node, qualified=False, *, parameters=()):
             if len(node.children) != 3:
                 raise Fault("E108", "simd.Vector expects two arguments", node.token)
             size = affine.expression(node.children[2])
-            element = type_operand(node.children[1], qualified, parameters=parameters)
+            element = type_operand(node.children[1], qualified, parameters=parameters, types=types)
             return Ty(name, element, size if size.symbols else size.constant)
-        args = tuple(type_operand(arg, qualified, parameters=parameters) for arg in node.children[1:])
+        args = tuple(type_operand(arg, qualified, parameters=parameters, types=types) for arg in node.children[1:])
         if name == "Buffer" and len(args) == 1:
             return Ty("buffer", args[0])
         if name == "[]" and len(args) == 1:
@@ -1250,14 +1321,21 @@ def static_tables(nodes):
     found, stack = {}, list(nodes)
     while stack:
         value = stack.pop()
-        if isinstance(value, (list, tuple)): stack.extend(reversed(value)); continue
-        if isinstance(value, dict): stack.extend(value.values()); continue
-        if not isinstance(value, Node): continue
-        if value.kind == "static_table":
-            table = value.attrs["static_table"]
-            found.setdefault(table.symbol, table)
-        stack.extend(reversed(value.children))
-        stack.extend(v for v in value.attrs.values() if isinstance(v, (Node, list, tuple, dict)))
+        if isinstance(value, Node):
+            if value.kind == "static_table":
+                table = value.attrs["static_table"]
+                found.setdefault(table.symbol, table)
+            if value.children:
+                stack.extend(reversed(value.children))
+            # Most attributes are resolved types or scalars. Filter them in
+            # this loop without constructing a generator for every node.
+            for attr in value.attrs.values():
+                if type(attr) is not Ty and isinstance(attr, (Node, list, tuple, dict)):
+                    stack.append(attr)
+        elif isinstance(value, (list, tuple)):
+            stack.extend(reversed(value))
+        elif isinstance(value, dict):
+            stack.extend(value.values())
     return list(found.values())
 
 
@@ -1582,10 +1660,18 @@ LEAVING = frozenset({"fail", "return", "break", "continue"})
 ASSIGNMENTS = frozenset({"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="})
 
 
+# Words that are "id" tokens yet do not start a plain name expression.
+_EXPRESSION_WORDS = frozenset({"true", "false", "try", "mut", "move", "ref", "fn", "own"})
+# Type names that typ() always reads with an operand list.
+_APPLIED_TYPE_NAMES = frozenset({"Buffer", "Slab", "Id"})
+
+
 class Parser:
     PRECEDENCE = {"catch": 1, "or": 2, "and": 3, "==": 4, "!=": 4,
                   "<": 5, ">": 5, "<=": 5, ">=": 5, "|": 6, "^": 7, "&": 8,
                   "<<": 9, ">>": 9, "+": 10, "-": 10, "*": 11, "/": 11, "%": 11}
+    # Every spelling that continues an expression after its first operand.
+    _CONTINUES = frozenset(PRECEDENCE) | {"(", "{", ".", "[", "as"}
     def __init__(self, source, *, symbols=None, file="", internal=False, _lossless=True):
         # internal: source synthesised by the closure lowering, the only
         # place EnvPtr may be named.
@@ -1596,6 +1682,7 @@ class Parser:
         if type(file) is not str: raise TypeError("file must be a string")
         # token_symbols[i] is the SymbolId of tokens[i], or NO_SYMBOL.
         self.symbols = symbols
+        self._named_types = {}  # this parser's bare named types (_named_type)
         self.tokens, self.token_symbols = [], array("I")
         self.lossless, self.diagnostics = lex(source, symbols=symbols, file=file,
                                               _view=(self.tokens, self.token_symbols), _lossless=_lossless)
@@ -1626,25 +1713,43 @@ class Parser:
         if self.tokens[pos].text == text: return self.take()
         return None
     def expect(self, text):
+        # accept() in place for a fixed spelling; anything else takes the general path.
+        symbol = _FIXED_SYMBOLS.get(text)
+        pos = self.pos
+        if symbol is not None and self.token_symbols[pos] == symbol:
+            self.pos = pos + 1
+            return self.tokens[pos]
         t = self.accept(text)
         if t is None: raise Fault("E002", f"Expected {text!r}, found {self.t.text!r}", self.t)
         return t
     def ident(self):
-        if self.t.kind != "id": raise Fault("E002", "Expected an identifier", self.t)
-        if self.t.text == "error" or self.t.text == "fail": raise Fault("E002", f"{self.t.text} is a reserved word", self.t)
-        return self.take()
+        pos = self.pos
+        t = self.tokens[pos]
+        if t.kind != "id": raise Fault("E002", "Expected an identifier", t)
+        text = t.text
+        if text == "error" or text == "fail": raise Fault("E002", f"{text} is a reserved word", t)
+        self.pos = pos + 1  # an "id" token is never EOF
+        return t
     def typ(self, qualified=True):
         # Only the success type of a function's own result may be mut (E!mut V).
         result, self.result_position = getattr(self, "result_position", False), False
-        if self.t.text == "!":
-            raise Fault("E316", "!T does not exist: a fallible function names its error enum", self.t, NAME_THE_ERROR)
-        if self.accept("ref"): return Ty("ref", self.typ())
-        if self.t.text == "own" and self.tokens[self.pos + 1].text == "fn":
+        # The head spelling is read once. A fixed spelling is always an "id" or "op"
+        # token, so comparing it and stepping past is what accept() does.
+        pos = self.pos
+        head = self.tokens[pos]
+        text = head.text
+        if text == "!":
+            raise Fault("E316", "!T does not exist: a fallible function names its error enum", head, NAME_THE_ERROR)
+        if text == "ref":
+            self.pos = pos + 1
+            return Ty("ref", self.typ())
+        if text == "own" and self.tokens[pos + 1].text == "fn":
             self.take()
             thin = self.typ()
             _ESCAPING_PARSED[0] = True
             return Ty("fn", thin.elem, "own", thin.args)
-        if self.accept("fn"):
+        if text == "fn":
+            self.pos = pos + 1
             self.expect("(")
             params = []
             if not self.accept(")"):
@@ -1652,13 +1757,18 @@ class Parser:
                 while self.accept(","): params.append(self.typ())
                 self.expect(")")
             return function_type(tuple(params), self.typ() if self.accept("->") else VOID)
-        if self.accept("["):
+        if text == "[":
+            self.pos = pos + 1
             if self.accept("]"): return Ty("slice", self.typ())
             n = self.expr(record=False)
             length = affine.expression(n)
             self.expect("]")
             return Ty("array", self.typ(), length if length.symbols else length.constant)
         name = self.ident().text
+        text = self.tokens[self.pos].text
+        if text != "." and text != "(" and text != "!" and name not in _APPLIED_TYPE_NAMES:
+            # A bare name: no form below matches without ".", "(" or "!" after it.
+            return _named_type(self._named_types, name)
         if name == "task" and self.accept("."):
             member = self.ident()
             if member.text == "Error":
@@ -1718,9 +1828,9 @@ class Parser:
         if self.accept("!"):
             if result and self.accept("mut"):
                 self.mut_result_parsed = True
-                return Ty("error", Ty("ref", self.typ()), Ty(name))
-            return Ty("error", self.typ(), Ty(name))
-        return Ty(name)
+                return Ty("error", Ty("ref", self.typ()), _named_type(self._named_types, name))
+            return Ty("error", self.typ(), _named_type(self._named_types, name))
+        return _named_type(self._named_types, name)
     def type_parameters(self):
         parameters = []
         if self.accept("("):
@@ -2028,8 +2138,11 @@ class Parser:
     def block(self):
         self.expect("{")
         stmts = []
-        while self.t.kind != "eof" and self.t.text != "}":
+        tokens = self.tokens
+        while True:
             start = self.pos
+            t = tokens[start]
+            if t.kind == "eof" or t.text == "}": break
             outer_caught = len(self.caught)
             try:
                 statement = self.stmt()
@@ -2108,9 +2221,10 @@ class Parser:
     def stmt(self):
         # Keyword dispatch reads the current spelling once; matching a keyword
         # and taking its token is what accept() did for each candidate.
-        t = self.t
+        tokens = self.tokens
+        t = tokens[self.pos]
         text = t.text
-        if t.kind == "id" and self.tokens[self.pos + 1].text == ":":
+        if t.kind == "id" and tokens[self.pos + 1].text == ":":
             return self.labelled_loop()
         if (text == "let" or text == "mut") and self.pattern_head_follows():
             if text == "mut": raise Fault("E002", "Destructuring patterns use let; bindings are immutable", t)
@@ -2215,11 +2329,13 @@ class Parser:
             n = Node("defer", t, children=[self.expr()])
         else:
             lhs = self.expr()
-            if self.t.text in ASSIGNMENTS:
-                op = self.take()
+            op = tokens[self.pos]
+            if op.text in ASSIGNMENTS:
+                self.take()
                 n = Node("assign", op, op.text, [lhs, self.expr()])
             else: n = Node("expr", t, children=[lhs])
-        self.accept(";")
+        pos = self.pos
+        if tokens[pos].text == ";": self.pos = pos + 1
         return n
     def leave(self, record=True, ends=("}", ";")):
         """fail X, return [x], break [label] or continue [label]: a statement, or what catch does on failure."""
@@ -2446,9 +2562,28 @@ class Parser:
 
     def expr(self, minimum=0, record=True, applied_record=True):
         tokens = self.tokens
-        t = self.take()
+        pos = self.pos
+        t = tokens[pos]
         kind, text = t.kind, t.text
-        if kind == "number" and text[0] == "'":
+        if kind != "eof": self.pos = pos + 1
+        if kind == "id" and text not in _EXPRESSION_WORDS:
+            # A plain name, first because it is the usual operand. The words left out
+            # are read by the forms below, or fall to the bare name at their end.
+            n = Node("name", t, text)
+            if record and tokens[self.pos].text == "{" and text[:1].isupper():
+                n = self.record_literal(t)
+            elif (text == "time" or text == "task") and tokens[self.pos].text == ".":
+                _TASK_FORMS_PARSED[0] = True  # time.* and task.* forms lower in task_forms
+            elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
+                scope = self.take(); self.take()
+                init = self.expr(record=False)
+                _TASK_FORMS_PARSED[0] = True
+                return Node("task_scope", t, scope.text, [init], {"body": self.block()})
+            elif text == "spawn" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == ",":
+                scope = self.take(); self.take()
+                _TASK_FORMS_PARSED[0] = True
+                return Node("spawn", t, scope.text, [self.expr(13, record)])
+        elif kind == "number" and text[0] == "'":
             # The number itself; "byte" only makes u8 its type where no other is expected.
             n = Node("literal", t, byte_literal(text), attrs={"byte": True})
         elif kind == "number":
@@ -2457,7 +2592,8 @@ class Parser:
         elif kind == "string":
             try: value = _string_value(t)
             except ValueError: raise Fault("E001", "Invalid string escape", t)
-            if any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
+            # ASCII text holds no surrogate, so only other text is searched for one.
+            if not value.isascii() and any(0xd800 <= ord(c) <= 0xdfff for c in value): raise Fault("E001","Strings must contain valid Unicode scalar values",t)
             n = Node("literal", t, value)
         elif text == "true" or text == "false": n = Node("literal", t, text == "true")
         elif text in {"-", "!", "~", "try", "mut", "move"} or (text == "ref" and self.t.kind == "id" and self.t.text not in {"and", "or", "catch", "as"}):
@@ -2496,38 +2632,34 @@ class Parser:
             raise Fault("E130", "A function type cannot be a generic or element type argument yet", t,
                         "Put the own fn in a record field and use the record type here.")
         elif kind == "id":
+            # ref, fn or own where none of their forms above applies: a variable of that name.
             n = Node("name", t, text)
-            if record and tokens[self.pos].text == "{" and text[:1].isupper():
-                n = self.record_literal(t)
-            elif (text == "time" or text == "task") and tokens[self.pos].text == ".":
-                _TASK_FORMS_PARSED[0] = True  # time.* and task.* forms lower in task_forms
-            elif text == "task_scope" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == "=":
-                scope = self.take(); self.take()
-                init = self.expr(record=False)
-                _TASK_FORMS_PARSED[0] = True
-                return Node("task_scope", t, scope.text, [init], {"body": self.block()})
-            elif text == "spawn" and tokens[self.pos].kind == "id" and tokens[self.pos + 1].text == ",":
-                scope = self.take(); self.take()
-                _TASK_FORMS_PARSED[0] = True
-                return Node("spawn", t, scope.text, [self.expr(13, record)])
         else: raise Fault("E002", f"Expected an expression, found {t.text!r}", t)
+        continues = self._CONTINUES
         while True:
-            t = tokens[self.pos]
+            pos = self.pos
+            t = tokens[pos]
             text = t.text
+            # Nothing below reads a spelling outside this set: its precedence is -1.
+            if text not in continues and minimum >= 0: break
             if text == "(" and 14 >= minimum:
-                self.take(); args = []
-                while self.t.text != ")":
-                    args.append(self.expr())
-                    if not self.accept(","): break
-                self.expect(")")
-                n = Node("call", t, children=[n, *args]); continue
+                self.pos = pos = pos + 1
+                children = [n]
+                while tokens[pos].text != ")":
+                    children.append(self.expr())
+                    pos = self.pos
+                    if tokens[pos].text != ",": break
+                    self.pos = pos = pos + 1
+                if tokens[pos].text == ")": self.pos = pos + 1
+                else: self.expect(")")
+                n = Node("call", t, children=children); continue
             if (text == "{" and record and applied_record and n.kind == "call" and len(n.children) > 1
                     and (n.children[0].kind == "name" or qualified_name(n.children[0]))):
                 n = self.record_literal(n.children[0].token, type_operand(n, qualified=True),
                                         qualified_name(n.children[0]))
                 continue
             if text == "." and 14 >= minimum:
-                self.take(); name = self.ident()
+                self.pos = pos + 1; name = self.ident()
                 qualified = f"{n.value}.{name.text}" if n.kind == "name" else ""
                 if ((qualified in NUMERIC_INTRINSICS or qualified in BUFFER_INTRINSICS or qualified in BYTE_BUILDER_INTRINSICS)
                         and tokens[self.pos].text == "("):
@@ -2544,7 +2676,7 @@ class Parser:
                     n = self.record_literal(name, name=f"{n.value}.{name.text}"); continue
                 n = Node("member", name, name.text, [n]); continue
             if text == "[" and 14 >= minimum:
-                self.take(); idx = self.expr()
+                self.pos = pos + 1; idx = self.expr()
                 if self.accept(".."):
                     if self.accept("]"):
                         # x[a..] is x[a..x.len]; the base is a side-effect-free place.
@@ -2561,7 +2693,7 @@ class Parser:
                 self.take(); n = Node("cast", t, children=[n], attrs={"type": self.typ()}); continue
             p = self.PRECEDENCE.get(text, -1)
             if p < minimum: break
-            self.take()
+            if t.kind != "eof": self.pos = pos + 1
             if text == "catch" and (self.t.text in {"|", "{"} or self.t.text in LEAVING):
                 from crank_lang.frontend.error_handlers import parse_handler
                 n = parse_handler(self, t, n, record); continue
@@ -2669,6 +2801,9 @@ class Checker(ViewTypes):
                    for value in (_analysis_reuse, _source_body_reuse)):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
+        self._named_types = {}  # this checker's bare named types (_named_type)
+        # (generic data, {substituted application -> its resolved type}) of this checker (substitute).
+        self._substituted = (None, {})
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
@@ -4691,7 +4826,7 @@ class Checker(ViewTypes):
             return ty
         if k == "record":
             if "open_data" in n.attrs: self.refuse_open(n)
-            ty = self.resolve_data_type(n.attrs["instance_type"], n) if "instance_type" in n.attrs else Ty(n.value)
+            ty = self.resolve_data_type(n.attrs["instance_type"], n) if "instance_type" in n.attrs else _named_type(self._named_types, n.value)
             decl = self.nominal_declaration(ty, n)
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
@@ -5259,9 +5394,24 @@ class Checker(ViewTypes):
         if isinstance(size, affine.Affine):
             size = size.substitute(mapping, self.current.token)
             if not size.terms: size = size.constant if ty.name == "@simd.Vector" else affine.concrete(size,self.current.token,affine.MAX_ARRAY)
-        result = Ty(ty.name, self.substitute(ty.elem, mapping) if ty.elem else None, size,
-                    tuple(self.substitute(arg, mapping) for arg in ty.args))
-        return self.resolve_data_type(result, self.current) if result.args or result.name == "@simd.Vector" else result
+        elem = self.substitute(ty.elem, mapping) if ty.elem else None
+        args = tuple(self.substitute(arg, mapping) for arg in ty.args)
+        # A type the mapping leaves as it was is that type: nothing new to build.
+        if not args or type(size) not in (int, type(None)):
+            result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
+            return self.resolve_data_type(result, self.current) if result.args or result.name == "@simd.Vector" else result
+        # An application resolves by its parts and the comptime names in scope alone, and
+        # generic data only gains instances, so one that resolved here resolves the same
+        # again. The table is this checker's, for this generic data; a fault is never kept.
+        data, resolved = self._substituted
+        if data is not self.data: data, resolved = self._substituted = self.data, {}
+        key = (ty.name, elem, size, args, frozenset(self.generics))
+        result = resolved.get(key)
+        if result is None:
+            result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
+            result = resolved[key] = self.resolve_data_type(result, self.current)
+        else: self.records.update(data.concrete)  # as resolve_data_type leaves them
+        return result
     def allocation_authority(self, target):
         """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
         if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
@@ -5611,7 +5761,7 @@ class Checker(ViewTypes):
             # A str view borrows the immutable UTF-8 bytes without copying them.
             # Views are never writable through let bindings, and a str is not a
             # mutable place, so no write can reach the read-only data.
-            if ty.name == "str": return Ty("slice", Ty("u8"))
+            if ty.name == "str": return _BYTE_VIEW
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
@@ -5965,7 +6115,7 @@ class Checker(ViewTypes):
                         self.fail("E181", "Cannot prove compile-time argument is within 0..2147483647; add a where constraint",arg)
                     mapping[p.value] = value
                     continue
-                argument_type = type_operand(arg, parameters=self.generics)
+                argument_type = type_operand(arg, parameters=self.generics, types=self._named_types)
                 if mentions_arena(argument_type): self.fail("E172", "Allocation authorities cannot be compile-time type arguments", arg)
                 self.data.check_argument(argument_type, self.generics, arg)
                 argument_type = self.resolve_data_type(argument_type, arg)

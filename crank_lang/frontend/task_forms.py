@@ -266,9 +266,11 @@ class _Rewriter:
         self.helpers = {}
         # task.Error, where the module loader read it.
         self.enum = next((n.value for n in program.children if n.kind == "enum" and _bundled_module(n.token) == "compiler.task"), None)
-        self.live_deadlines = _sets_deadline(program)  # task.check reads the clock only when some scope can arm a deadline
 
     def run(self):
+        # Interface facts use static_cost alone. Only rewriting task.check
+        # needs this scan, and it must see the program before any rewrites.
+        self.live_deadlines = _sets_deadline(self.program)
         for declaration in self.functions.values():
             if _opens_scope(declaration): self.written[declaration.value] = deepcopy(declaration)
         for declaration in list(self.program.children):

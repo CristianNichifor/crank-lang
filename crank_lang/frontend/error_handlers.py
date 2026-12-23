@@ -58,7 +58,14 @@ def nodes_of(root):
         value = stack.pop()
         if isinstance(value, Node):
             yield value
-            stack.extend(value.children); stack.extend(value.attrs.values())
+            if value.children:
+                stack.extend(value.children)
+            # A resolved type and scalar metadata cannot contain syntax.
+            # Push containers in insertion order to retain the same LIFO walk.
+            if value.attrs:
+                for attr in value.attrs.values():
+                    if type(attr) is not Ty and isinstance(attr, (Node, list, tuple, dict)):
+                        stack.append(attr)
         elif isinstance(value, (list, tuple)): stack.extend(value)
         elif isinstance(value, dict): stack.extend(value.values())
 

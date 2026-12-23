@@ -17,9 +17,13 @@ def address_taken_bindings(fn, ir, persistent=False):
     to the index facts (bounds_facts.may_write_wide). A ptr.of root is always
     taken: the pointer outlives the call, so it also blocks index facts."""
     taken = set()
-    pending = [(child, None) for child in fn.children]
+    # Only the persistent query needs to distinguish an immediate call parent.
+    pending = [(child, None) for child in fn.children] if persistent else list(fn.children)
     while pending:
-        node, parent = pending.pop()
+        if persistent:
+            node, parent = pending.pop()
+        else:
+            node = pending.pop()
         if node.kind == "prefix" and node.value in {"mut", "move", "ref"}:
             target = node.children[0]
             lent = persistent and node.value == "mut" and parent is not None and parent.kind == "call"
@@ -38,9 +42,14 @@ def address_taken_bindings(fn, ir, persistent=False):
                 for parameter, argument in zip(function.attrs['params'], args):
                     if parameter.attrs.get('readonly') and argument.kind == 'name' and 'binding' in argument.attrs:
                         taken.add(argument.attrs['binding'])
-        pending.extend((child, node) for child in expression_children(node))
-        pending.extend((child, node) for child in node.attrs.get("body", ()))
-        pending.extend((child, node) for child in node.attrs.get("else", ()))
+        if persistent:
+            pending.extend((child, node) for child in expression_children(node))
+            pending.extend((child, node) for child in node.attrs.get("body", ()))
+            pending.extend((child, node) for child in node.attrs.get("else", ()))
+        else:
+            pending.extend(expression_children(node))
+            pending.extend(node.attrs.get("body", ()))
+            pending.extend(node.attrs.get("else", ()))
     return taken
 
 

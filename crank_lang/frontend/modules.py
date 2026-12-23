@@ -939,8 +939,45 @@ class ModuleLoader:
         # Symbols that a namespace member resolved to. They are generated
         # names (E207 keeps them out of source), so none is a key of mapping.
         resolved_symbols = set()
-        def bind_namespace_members(n):
-            """Replace every namespace.member expression by the symbol it names."""
+        local_binders = frozenset({"bind", "param", "for"})
+        def check_local(node):
+            """Refuse a local name that shadows a module symbol (E205) or a namespace (E293)."""
+            if node.kind in local_binders:
+                if node.value in mapping:
+                    self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
+                if node.value in namespaces and not (task_enum and node.value == "task"):
+                    spelled = namespaces[node.value][0]
+                    self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token,
+                               f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
+            if node.attrs:
+                if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
+                    for binding in node.attrs["pattern"].values():
+                        if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
+                if node.kind == "arm" and node.attrs["payload_name"] in mapping:
+                    self.error("E205", "Pattern binding shadows a module symbol",node.token)
+        def verify_local(node):
+            """The shadowing check alone: every node that can bind a local, in source order."""
+            attrs = node.attrs
+            if (node.kind in local_binders and (node.value in mapping or node.value in namespaces)
+                    or attrs and ("pattern" in attrs or node.kind == "arm")):
+                check_local(node)
+            for c in node.children: verify_local(c)
+            if attrs:
+                for key in ("params", "body", "else", "arms"):
+                    for c in attrs.get(key, ()): verify_local(c)
+        def verify_declaration(n):
+            if n.kind in {"fn","test"}: verify_local(n)
+            for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
+        def bind_namespace_members(n, verify=False, top=False):
+            """Replace every namespace.member expression by the symbol it names.
+
+            With verify, the same walk makes the shadowing check of verify_local for the
+            nodes that check reaches. The caller reports through verify_declaration when
+            this walk fails, so a diagnostic never depends on the two being one walk.
+            """
+            if verify and (n.kind in local_binders and (n.value in mapping or n.value in namespaces)
+                           or n.attrs and ("pattern" in n.attrs or n.kind == "arm")):
+                check_local(n)
             if n.kind == "call" and n.children[0].kind == "member" and n.children[0].value == "location":
                 member = n.children[0]
                 owner = member.children[0]
@@ -979,11 +1016,15 @@ class ModuleLoader:
                 namespace, member = n.attrs["enum"].split(".", 1)
                 n.attrs["enum"] = qualified(namespace, member, n.token)
                 resolved_symbols.add(n.attrs["enum"])
-            for c in n.children: bind_namespace_members(c)
-            if n.attrs:
-                for key in ("params", "type_params", "body", "else", "arms"):
-                    for c in n.attrs.get(key, ()): bind_namespace_members(c)
-                fields = n.attrs.get("fields")
+            for c in n.children: bind_namespace_members(c, verify)
+            attrs = n.attrs
+            if attrs:
+                # verify_local reads neither record fields nor the type parameters of a nested node.
+                for c in attrs.get("params", ()): bind_namespace_members(c, verify)
+                for c in attrs.get("type_params", ()): bind_namespace_members(c, top)
+                for key in ("body", "else", "arms"):
+                    for c in attrs.get(key, ()): bind_namespace_members(c, verify)
+                fields = attrs.get("fields")
                 if fields:
                     for c in fields.values(): bind_namespace_members(c)
         trait_scope, trait_checks = self._resolve_traits(program, index, entry, decls, renamed, imported, mapping, public, qualified,
@@ -1251,27 +1292,15 @@ class ModuleLoader:
         # Import names are not runtime namespace objects. A local binding may not
         # shadow a module declaration/import; this keeps resolution unambiguous.
         for n in program.children:
-            def verify_local(node):
-                if node.kind in {"bind", "param", "for"}:
-                    if node.value in mapping:
-                        self.error("E205", f"Local name {node.value} shadows a module symbol", node.token)
-                    if node.value in namespaces and not (task_enum and node.value == "task"):
-                        spelled = namespaces[node.value][0]
-                        self.error("E293", f"Local name {node.value} shadows an imported namespace", node.token,
-                                   f'Rename the local, or the namespace: import "{spelled}" as {spelled.split(":")[0]}_{node.value}')
-                if node.attrs:
-                    if "pattern" in node.attrs:  # a destructuring let or a match arm with named fields
-                        for binding in node.attrs["pattern"].values():
-                            if binding.value in mapping: self.error("E205", f"Local name {binding.value} shadows a module symbol", binding.token)
-                    if node.kind == "arm" and node.attrs["payload_name"] in mapping:
-                        self.error("E205", "Pattern binding shadows a module symbol",node.token)
-                for c in node.children: verify_local(c)
-                if node.attrs:
-                    for key in ("params", "body", "else", "arms"):
-                        for c in node.attrs.get(key, ()): verify_local(c)
-            if n.kind in {"fn","test"}: verify_local(n)
-            for parameter in n.attrs.get("type_params", ()): verify_local(parameter)
-            if namespaces: bind_namespace_members(n)
+            if not namespaces: verify_declaration(n)
+            else:
+                # One walk checks local names and binds namespace members. Shadowing is reported
+                # before any binding fault of the declaration, in the order of its own walk:
+                # binding removes only namespace names and so nothing that the check reads.
+                try: bind_namespace_members(n, n.kind in {"fn","test"}, True)
+                except Exception:
+                    verify_declaration(n)
+                    raise
             original = n.value
             certifying = certify_node is not None and n.kind == "fn"
             has_calls = False

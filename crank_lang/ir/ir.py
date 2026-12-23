@@ -35,6 +35,11 @@ def _mentions_raw_pointer(ty):
     return ty is not None and (ty.name in RAW_POINTER_TYPES or _mentions_raw_pointer(ty.elem))
 
 _OWNED_LOWERING_CONSUMED = "_ir_owned_lowering_consumed"
+# Exact types Lowerer.subst returns unchanged: none is a Ty, list or dict.
+_SUBST_UNCHANGED = frozenset((str, int, bool, float, type(None), Node))
+# Attributes whose nodes Lowerer.node and _validate_literals descend into.
+_LOWERED_NESTED_KEYS = frozenset(("body", "else", "params", "arms", "fields"))
+_LITERAL_NESTED_KEYS = frozenset(("fields", "else", "body"))
 
 
 def _validate_literals(function):
@@ -58,10 +63,13 @@ def _validate_literals(function):
         if kind=="literal":
             validate_literal(node)
         attrs=node.attrs
-        if "fields" in attrs: pending.extend(reversed(attrs["fields"].values()))
-        if "else" in attrs: pending.extend(reversed(attrs["else"]))
-        if "body" in attrs: pending.extend(reversed(attrs["body"]))
-        pending.extend(reversed(node.children))
+        # Most nodes carry only "resolved": one test replaces three lookups.
+        if not _LITERAL_NESTED_KEYS.isdisjoint(attrs):
+            if "fields" in attrs: pending.extend(reversed(attrs["fields"].values()))
+            if "else" in attrs: pending.extend(reversed(attrs["else"]))
+            if "body" in attrs: pending.extend(reversed(attrs["body"]))
+        children=node.children
+        if children: pending.extend(reversed(children))
 
 
 @dataclass(frozen=True)
@@ -247,8 +255,12 @@ class Lowerer:
             ty = Ty(value.name, self.subst(value.elem, mapping), size,
                     tuple(self.subst(argument, mapping) for argument in value.args))
             return self.data.resolve(ty, Node("type_use", self.token), {}, frozenset()) if ty.args or ty.name == "@simd.Vector" else ty
-        if isinstance(value, list): return [self.subst(v, mapping) for v in value]
-        if isinstance(value, dict): return {k: self.subst(v, mapping) for k, v in value.items()}
+        # A fresh container either way; only its Ty, list and dict members
+        # can change, so the other members are kept without a call each.
+        if isinstance(value, list):
+            return [v if type(v) in _SUBST_UNCHANGED else self.subst(v, mapping) for v in value]
+        if isinstance(value, dict):
+            return {k: v if type(v) in _SUBST_UNCHANGED else self.subst(v, mapping) for k, v in value.items()}
         return value
 
     def _spelled_function(self, name):
@@ -512,6 +524,8 @@ class Lowerer:
                 elif name != "native_allocator": self.node(a, mapping)
             return
         for c in n.children: self.node(c, mapping)
+        # Most nodes carry only "resolved": one test replaces five lookups.
+        if _LOWERED_NESTED_KEYS.isdisjoint(n.attrs): return
         for key in ("body", "else", "params", "arms"):
             for c in n.attrs.get(key, []): self.node(c, mapping)
         for c in n.attrs.get("fields", {}).values(): self.node(c, mapping)
