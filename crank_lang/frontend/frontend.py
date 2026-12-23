@@ -1351,26 +1351,60 @@ def static_table_node(node, table):
     return node
 
 
+# Values that hold no node, by exact type. A liveness list of binding numbers
+# or a dict of effect flags is only such values, so static_tables() never
+# puts it on its stack. A type outside this set is walked as before.
+_TABLE_WALK_LEAVES = frozenset((Ty, int, str, bool, float, _NONE_TYPE, StaticTable))
+
+
 def static_tables(nodes):
     """Distinct static tables referenced from a node tree, in first-use order."""
     found, stack = {}, list(nodes)
+    pop, push, extend = stack.pop, stack.append, stack.extend
+    leaves, only_leaves = _TABLE_WALK_LEAVES, _TABLE_WALK_LEAVES.issuperset
     while stack:
-        value = stack.pop()
-        if isinstance(value, Node):
+        value = pop()
+        kind = type(value)
+        if kind is Node:
             if value.kind == "static_table":
                 table = value.attrs["static_table"]
                 found.setdefault(table.symbol, table)
             if value.children:
-                stack.extend(reversed(value.children))
-            # Most attributes are resolved types or scalars. Filter them in
-            # this loop without constructing a generator for every node.
+                extend(reversed(value.children))
+            # Most attributes are resolved types or scalars, and most lists
+            # are empty or hold binding numbers. Drop those here: a pushed
+            # value costs a pop and a dispatch for it and for each element.
+            for attr in value.attrs.values():
+                kind = type(attr)
+                if kind in leaves: continue
+                if kind is list:
+                    if attr and not only_leaves(map(type, attr)): push(attr)
+                elif kind is Node or isinstance(attr, (Node, list, tuple, dict)):
+                    push(attr)
+        elif kind in leaves:
+            continue
+        elif kind is list or kind is tuple:
+            extend(reversed(value))
+        elif kind is dict:
+            # A dict of lists (effects by parameter) is common; skip the
+            # lists that hold no node, as for an attribute.
+            for item in value.values():
+                kind = type(item)
+                if kind in leaves: continue
+                if kind is not list or item and not only_leaves(map(type, item)): push(item)
+        elif isinstance(value, Node):
+            if value.kind == "static_table":
+                table = value.attrs["static_table"]
+                found.setdefault(table.symbol, table)
+            if value.children:
+                extend(reversed(value.children))
             for attr in value.attrs.values():
                 if type(attr) is not Ty and isinstance(attr, (Node, list, tuple, dict)):
-                    stack.append(attr)
+                    push(attr)
         elif isinstance(value, (list, tuple)):
-            stack.extend(reversed(value))
+            extend(reversed(value))
         elif isinstance(value, dict):
-            stack.extend(value.values())
+            extend(value.values())
     return list(found.values())
 
 
