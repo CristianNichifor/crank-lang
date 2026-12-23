@@ -109,7 +109,7 @@ fn pick(items: []i32, at: i32) -> Fault!i32 {
     return items[at as usize]
 }
 
-export fn probe(at: i32) -> i32 {
+fn probe(at: i32) -> i32 {
     let items = [4]i32 { 5, 2147483647, 7, 8 }
     let value = pick(view(items), at) catch |why| {
         if why == Fault.Low { return -1 }
@@ -132,7 +132,7 @@ fn collect(count: i32) -> mem.Error!i32 {
     return total
 }
 
-export fn gather(count: i32) -> i32 { return collect(count) catch -9 }
+fn gather(count: i32) -> i32 { return collect(count) catch -9 }
 
 fn main() -> i32 { return probe(0) + gather(3) }
 """
@@ -169,22 +169,28 @@ class ModuleTests(unittest.TestCase):
 
     @unittest.skipUnless(NODE, "Node.js is required")
     def test_values_errors_and_traps_match(self):
-        script = """const fs=require('fs');const {instance:{exports:e}}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{});
-const r=[];for(const n of ['uni_probe','uni_gather'])for(const a of [-1,0,1,2,3,4,90,91,7,8])
-{let v;try{v=e[n](a)}catch(x){v=x instanceof WebAssembly.RuntimeError?'trap: '+x.message:String(x)}r.push(n+' '+a+' '+v)}console.log(r.join('\\n'))"""
+        script = """const fs=require('fs');for(const f of process.argv.slice(1)){let v;
+try{v=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(f)),{}).exports.uni_run()}
+catch(x){if(!(x instanceof WebAssembly.RuntimeError))throw x;v='trap: '+x.message}console.log(v)}"""
+        entry = "return probe(0) + gather(3)"
+        calls = [f"probe({at})" for at in (-1, 0, 1, 2, 4, 91)] + [f"gather({count})" for count in (0, 3, 7, 8)]
+        folder, paths = Path(self.folder.name), {False: [], True: []}
+        for number, text in enumerate(calls):
+            source = folder / f"case{number}.crk"
+            source.write_text(SOURCE.replace(entry, f"return {text}"))
+            ir = checked(source)
+            for passes, built in paths.items():
+                built.append(folder / f"case{number}.{passes}.wasm")
+                built[-1].write_bytes(build(ir, passes)[0])
         seen = []
-        for passes in (False, True):
-            path = Path(self.folder.name) / f"{passes}.wasm"
-            binary, manifest = build(self.ir, passes)
-            path.write_bytes(binary)
-            text = script.replace("uni_probe", manifest["probe"]["symbol"]).replace("uni_gather", manifest["gather"]["symbol"])
-            run = subprocess.run([NODE, "--input-type=commonjs", "-e", "(async()=>{" + text + "})()", str(path)],
-                                 capture_output=True, text=True, timeout=60)
+        for built in paths.values():
+            run = subprocess.run([NODE, "-e", script, *map(str, built)], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
-            seen.append(run.stdout)
+            seen.append(run.stdout.splitlines())
         self.assertEqual(seen[0], seen[1])
-        self.assertIn("trap: ", seen[1])
-        self.assertIn("700", seen[1])
+        self.assertEqual([seen[1][at] for at in (0, 1, 3, 5, 6, 7, 8, 9)], ["-1", "6", "8", "-2", "0", "3", "21", "700"])
+        # Signed overflow of the largest value and an index past the array.
+        self.assertTrue(seen[1][2].startswith("trap: ") and seen[1][4].startswith("trap: "), seen[1])
 
 
 if __name__ == "__main__":
