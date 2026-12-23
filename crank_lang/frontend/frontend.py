@@ -1266,14 +1266,21 @@ def static_tables(nodes):
     found, stack = {}, list(nodes)
     while stack:
         value = stack.pop()
-        if isinstance(value, (list, tuple)): stack.extend(reversed(value)); continue
-        if isinstance(value, dict): stack.extend(value.values()); continue
-        if not isinstance(value, Node): continue
-        if value.kind == "static_table":
-            table = value.attrs["static_table"]
-            found.setdefault(table.symbol, table)
-        stack.extend(reversed(value.children))
-        stack.extend(v for v in value.attrs.values() if isinstance(v, (Node, list, tuple, dict)))
+        if isinstance(value, Node):
+            if value.kind == "static_table":
+                table = value.attrs["static_table"]
+                found.setdefault(table.symbol, table)
+            if value.children:
+                stack.extend(reversed(value.children))
+            # Most attributes are resolved types or scalars. Filter them in
+            # this loop without constructing a generator for every node.
+            for attr in value.attrs.values():
+                if type(attr) is not Ty and isinstance(attr, (Node, list, tuple, dict)):
+                    stack.append(attr)
+        elif isinstance(value, (list, tuple)):
+            stack.extend(reversed(value))
+        elif isinstance(value, dict):
+            stack.extend(value.values())
     return list(found.values())
 
 
