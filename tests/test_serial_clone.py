@@ -335,7 +335,7 @@ class FrameTests(unittest.TestCase):
         finally:
             sys.setrecursionlimit(previous)
 
-    def test_a_node_level_costs_one_frame(self):
+    def test_copy_depth_matches_the_selected_copier(self):
         shared = token()
         root = Node('leaf', shared)
         for level in range(self.LEVELS):
@@ -343,7 +343,11 @@ class FrameTests(unittest.TestCase):
                         {'resolved': Ty('i32'), 'operands': [level]})
         for entry in (clone_ast, copy.deepcopy):
             with self.subTest(entry=entry.__name__):
-                cloned = self.with_budget(self.LEVELS + 40, lambda: entry(root))
+                # Python versions that honor atomic memo overrides must use
+                # deepcopy's dict/list recursion. Only the inlined copier
+                # promises one frame per node level.
+                frames = self.LEVELS if frontend._COPY_ATOMICS_IGNORE_MEMO else 10 * self.LEVELS
+                cloned = self.with_budget(frames + 40, lambda: entry(root))
                 depth = 0
                 while cloned.children:
                     self.assertEqual(cloned.token.line, self.LEVELS - 1 - depth)
