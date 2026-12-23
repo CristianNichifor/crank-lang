@@ -66,6 +66,9 @@ class GenericData(ViewTypes):
         self.checked_arguments = []
         self.invalid_cells = {}
         self.bounded = False
+        # Whether an instance is applied to a distinct type, so that erasure can make two
+        # instances one type (distinct_types.clash).
+        self.may_unify = False
         # Whether some constructor leaves out its type arguments (open_constructor).
         self.has_open = False
         # While run rewrites the program: each written type slot rewrite resolved, with its

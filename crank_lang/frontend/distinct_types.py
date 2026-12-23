@@ -7,6 +7,8 @@ erase() replaces Name by Base in every type and each operation by its
 operand, so no backend sees a distinct type and a program without one
 pays nothing.
 """
+import re
+
 from crank_lang.frontend.frontend import Diagnostic, Fault, Node, Ty, borrowed_type, STRING
 
 # The hidden field. "$" is not an identifier character, so source code can
@@ -200,24 +202,29 @@ def check_operation(checker, n, declaration, name):
 def erase(checker):
     """Replace every distinct type by its base and every operation by its operand.
 
+    Box(Name) and Box(Base) stay two instances of generic data, each printed under
+    the name it was written with. Lowering finds out whether a copy of a generic
+    function needs them to be one, and then asks for unify_instances.
+    """
+    bases = {name: base_type(n) for name, n in checker.distinct.items()}
+    applications = getattr(getattr(checker, "data", None), "applications", {})
+    if _any_named(applications, bases): checker.data.may_unify = True
+    _replace(checker, bases)
+    checker.distinct = {}
+
+
+def _replace(checker, bases, names=None):
+    """Rewrite every type of the program named in bases to the type it stands for.
+
+    names does the same for the names of functions and instances that nodes hold as text.
+
     Equal types become one object, the first the walk meets, so a program holds
     few types and most references repeat an object already answered. by_identity
     answers those without hashing the type's structure again. Its entries keep
     their key alive: a replaced type may lose its last reference during the walk,
     and its id could then name another type. Both tables end with this call.
-
-    Box(Name) and Box(Base) are two instances of generic data in the checker. Where a
-    generic function names Box(T) they are one after it: lowering asks for the instance
-    by the erased T. The one written with Base stays, or else the first of the others,
-    and merged names the rest. No other program can meet the two under one name.
     """
-    bases = {name: base_type(n) for name, n in checker.distinct.items()}
     data = getattr(checker, "data", None)
-    applications = getattr(data, "applications", {})
-    asks = shows = False
-    if _any_named(applications, bases): asks, shows = _copies_use(checker.program, data.templates)
-    if not asks: applications = {}
-    kept, merged = {}, {}  # erased identity -> its instance, name -> the name that stands for it
     types = {}
     by_identity = {}
 
@@ -227,25 +234,13 @@ def erase(checker):
         result = types.get(ty)
         if result is None:
             if ty.elem is None and not ty.args:
-                if ty.name in bases: result = erase_type(bases[ty.name])
-                elif ty.name in applications: result = erase_instance(ty)
-                else: result = ty
+                result = erase_type(bases[ty.name]) if ty.name in bases else ty
             else:
                 elem = erase_type(ty.elem) if ty.elem is not None else None
                 args = tuple(erase_type(a) for a in ty.args)
                 result = ty if elem is ty.elem and args == ty.args else Ty(ty.name, elem, ty.size, args)
             types[ty] = result
         by_identity[id(ty)] = ty, result
-        return result
-
-    def erase_instance(ty):
-        """The instance that stands for ty; its arguments are erased first, however they are declared."""
-        template, arguments = applications[ty.name]
-        erased = tuple(erase_type(a) for a in arguments)
-        if erased == arguments: return ty
-        identity = template, erased
-        result = data.instances.get(identity) or kept.setdefault(identity, ty)
-        if result.name != ty.name: merged[ty.name] = result.name
         return result
 
     seen = {}
@@ -268,10 +263,10 @@ def erase(checker):
             # A type operand such as buffer(UserId, n) names its base.
             erased = erase_type(Ty(value.value))
             if erased.elem is None and not erased.args and erased.size is None: value.value = erased.name
-        if merged:
-            if value.kind in _NAMES_INSTANCE and value.value in merged: value.value = merged[value.value]
-            for k in _INSTANCE_ATTRIBUTES:
-                if attrs.get(k) in merged: attrs[k] = merged[attrs[k]]
+        if names:
+            if value.kind in _NAME_KINDS and value.value in names: value.value = names[value.value]
+            for k in _NAME_ATTRIBUTES:
+                if attrs.get(k) in names: attrs[k] = names[attrs[k]]
         children = value.children
         if type(children) is list:
             # In place, without a frame per list: most nodes have few children or none.
@@ -307,11 +302,7 @@ def erase(checker):
 
     program = checker.program
     try:
-        if applications:
-            for instance in data.instances.values(): erase_type(instance)
-            if kept or merged: _merge_instances(checker, kept, merged, shows)
-        program.children = [n for n in program.children if n.kind not in _DATA_KINDS
-                            or n.value not in merged and (n.value not in bases or n.kind != "type")]
+        program.children = [n for n in program.children if n.value not in bases or n.kind not in _DATA_KINDS]
         walk(program)
         if data is not None:
             # IR lowering re-checks generic data and its recorded arguments.
@@ -329,8 +320,7 @@ def erase(checker):
                 if name in bases and table is checker.records: del table[name]
                 elif type(table[name]) is Node: walk(table[name])
     finally:
-        erase_type = erase_instance = walk_node = walk = None  # Release recursive closures and visited nodes.
-    checker.distinct = {}
+        erase_type = walk_node = walk = None  # Release recursive closures and visited nodes.
 
 
 def _any_named(applications, bases):
@@ -344,64 +334,116 @@ def _any_named(applications, bases):
     return False
 
 
-def _copies_use(program, templates):
-    """(whether a generic function names generic data, whether one prints or compares).
+class InstanceClash(Fault):
+    """Lowering met two instances that are one type after erasure, as Box(Key) and Box(u64).
 
-    Copies of the first kind ask for instances, copies of the second show their names.
+    identities holds what they stand for (see _identity), with the instances that these
+    in turn need to be one. The fault is an ordinary type mismatch for anyone else.
     """
-    asks = shows = False
-    pending = [n for n in program.children if n.kind == "fn" and any(p.attrs["comptime"] for p in n.attrs["params"])]
-    seen = set()
-    while pending and not (asks and shows):
-        value = pending.pop()
-        kind = type(value)
-        if kind is Ty:
-            asks = asks or value.name in templates
-            if value.elem is not None: pending.append(value.elem)
-            pending += value.args
-        elif kind is Node:
-            if id(value) in seen: continue
-            seen.add(id(value))
-            if value.kind in _NAMES_INSTANCE:
-                asks = asks or value.value in templates
-                shows = shows or value.value in _SHOWN_BY
-            pending += value.children
-            pending += value.attrs.values()
-        elif kind is list or kind is tuple: pending += value
-        elif kind is dict: pending += value.values()
-    return asks, shows
+    def __init__(self, diagnostic, identities):
+        super().__init__(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
+        self.identities = identities
 
 
-def _merge_instances(checker, kept, merged, shows):
-    """File the instances under their erased arguments and drop those that another stands for.
+def _identity(data, ty):
+    """ty with each instance spelled as its template and arguments, so equal types compare equal."""
+    application = data.applications.get(ty.name)
+    if application is not None:
+        template, arguments = application
+        return Ty(template, args=tuple(_identity(data, a) for a in arguments))
+    if ty.elem is None and not ty.args: return ty
+    return Ty(ty.name, ty.elem and _identity(data, ty.elem), ty.size, tuple(_identity(data, a) for a in ty.args))
 
-    The table keeps its length, which numbers the instances that lowering adds. An
-    identity that still names a distinct type comes first, so the last entry of an
-    instance is its own. Instances keep the name they were written with, for messages
-    (a value of one cannot be printed, E405), unless a copy of a generic function can
-    show a Box(Base) that this instance now stands for.
+
+def clash(data, errors):
+    """The InstanceClash that explains the first error of a lowered program, or None.
+
+    An error that names two instances with one identity is about nothing else: erased,
+    they are the same type. A message holds the compiler's own names until lowering ends.
+    """
+    if not data.may_unify: return None
+    def named(error):
+        found = {}
+        for name in re.findall(r"@data_\d+", error.message):
+            if name in data.applications: found.setdefault(_identity(data, Ty(name)), set()).add(name)
+        return {identity for identity, names in found.items() if len(names) > 1}
+    if not errors or not named(errors[0]): return None
+    members = {}
+    for name in data.applications: members.setdefault(_identity(data, Ty(name)), []).append(name)
+    pending, identities = [i for error in errors for i in named(error)], set()
+    while pending:
+        identity = pending.pop()
+        if identity in identities: continue
+        identities.add(identity)
+        # Where their arguments or fields name different instances, those are one type too.
+        parts = [[*data.applications[name][1], *(f.attrs["type"] for f in data.concrete[name].children)]
+                 for name in members[identity]]
+        for same in zip(*parts):
+            if len(set(same)) > 1: pending += _instances(data, same[0])
+    return InstanceClash(errors[0], identities)
+
+
+def _instances(data, ty):
+    """The identities of the instances that ty names."""
+    if ty.name in data.applications: return [_identity(data, ty)]
+    return [i for part in (ty.elem, *ty.args) if part is not None for i in _instances(data, part)]
+
+
+def unify_instances(checker, identities):
+    """Make the instances of each of these identities one, in a program whose types are erased.
+
+    The instance written without a distinct type stays, or else the first. It is known
+    under its erased arguments, which is how a copy of a generic function asks for it, and
+    it is printed that way: Box(u64) for a Box(Key), whatever else the program declares.
     """
     data = checker.data
-    if shows:
-        for (template, arguments), instance in kept.items():  # an argument comes before what it is in
-            try: shown = [data.display_type(a, None) for a in arguments]
-            except Fault: continue  # past the length limit of a display name
-            data.concrete[instance.name].attrs["display_name"] = (
-                f"{data.source_name(data.templates[template])}({', '.join(shown)})")
-    replaced = {instance.name: identity for identity, instance in kept.items()}
-    stale, table = {}, {}
-    for identity, instance in data.instances.items():
-        if instance.name in merged: stale[identity] = Ty(merged[instance.name])
-        else: table[replaced.get(instance.name, identity)] = instance
-    data.instances = {**stale, **table}
+    groups = {}
+    for name in data.applications:
+        identity = _identity(data, Ty(name))
+        if identity in identities: groups.setdefault(identity, []).append(name)
+    asked = {instance.name: identity for identity, instance in data.instances.items()}  # as written
+    kept = {identity: next((n for n in names if asked[n] == data.applications[n]), names[0])
+            for identity, names in groups.items()}
+    merged = {name: Ty(kept[identity]) for identity, names in groups.items() for name in names if name != kept[identity]}
+    names = {name: ty.name for name, ty in merged.items()}
+    for name in [name for name in checker.functions if "@data_" in name]:
+        # The functions that dyn() makes are named after the receiver.
+        renamed = _RECEIVER.sub(lambda m: m[1] + names.get(m[2], m[2]), name)
+        if renamed != name: names[name] = renamed
+    program = checker.program
+    for name, renamed in names.items():
+        fn = checker.functions.pop(name, None)
+        if fn is None: continue
+        if renamed in checker.functions: program.children = [n for n in program.children if n is not fn]
+        else:
+            fn.value = renamed
+            checker.functions[renamed] = fn
+    _replace(checker, merged, names)
     for name in merged:
         for held in (data.applications, data.concrete, checker.records): held.pop(name, None)
+    for identity, name in kept.items():
+        record = data.concrete[name]
+        try: record.attrs["display_name"] = _display(data, identity)
+        except Fault: pass  # past the length limit of a display name
+    # The table keeps its length, which numbers the instances that lowering adds. The
+    # last entry of an instance is its own.
+    own = {data.applications[name]: Ty(name) for name in kept.values()}
+    stale = {identity: ty for identity, ty in data.instances.items() if identity not in own}
+    data.instances = {**stale, **own}
+
+
+def _display(data, ty):
+    """The name of an identity, as GenericData.instantiate gives it."""
+    if ty.args and ty.name in data.templates:
+        template = data.templates[ty.name]
+        return data.display_application(data.source_name(template), [_display(data, a) for a in ty.args], template)
+    if ty.name == "buffer": return data.display_application("Buffer", [_display(data, ty.elem)], data.program)
+    return data.display_type(ty, None)
 
 
 _CONTAINERS = frozenset({Ty, Node, list, tuple, dict})
-_SHOWN_BY = frozenset({"print", "assert_equal"})
 _DATA_KINDS = frozenset({"type", "enum"})
-# Where a node holds the name of an instance as text: a name or record literal by its value,
-# a match arm and a payload constructor in an attribute.
-_NAMES_INSTANCE = frozenset({"name", "record"})
-_INSTANCE_ATTRIBUTES = ("enum", "enum_constructor")
+_RECEIVER = re.compile(r"(\$(?:make|static)\$)(@data_\d+)(?=\$|$)")
+# Where a node holds the name of an instance or of a function that dyn() made as text.
+_NAME_KINDS = frozenset({"name", "record", "function_ref"})
+_NAME_ATTRIBUTES = ("enum", "enum_constructor", "dyn_table")

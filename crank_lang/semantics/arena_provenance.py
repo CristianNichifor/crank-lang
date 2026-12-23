@@ -1059,8 +1059,10 @@ class ArenaProvenance:
                     for caller in component:
                         if caller in callers[name] and caller not in queued: pending.append(caller); queued.add(caller)
             for name in component: self.enforced(name, faults)
-        for name in functions:
-            if name in faults: raise faults[name]
+        try:
+            for name in functions:
+                if name in faults: raise faults[name]
+        finally: faults.clear()  # else this frame and the traceback of the fault hold each other
         self.enforce = True
         self.ir.analysis_stats['owner_summary_updates'] = updates
 

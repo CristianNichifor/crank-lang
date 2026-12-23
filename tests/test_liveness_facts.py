@@ -151,7 +151,7 @@ def written(ir):
             for node in every_node(ir)]
 
 
-class OpusLivenessTests(unittest.TestCase):
+class LivenessFactsTests(unittest.TestCase):
     def test_random_programs_get_the_plain_facts(self):
         kinds = set()
         for seed in range(250):

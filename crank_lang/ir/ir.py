@@ -764,7 +764,8 @@ class Lowerer:
             finally: release_owner(checked)
         if errors:
             d = errors[0]
-            raise Fault(d.code, d.message, d.token, d.hint)
+            from crank_lang.frontend.distinct_types import clash
+            raise clash(self.data, errors) or Fault(d.code, d.message, d.token, d.hint)
         if self.data.bounded: self.data.check_bounds(self.checker)
         for ty, node in self.data.checked_arguments:
             checked.valid_type(ty, node, allow_slice=True)
@@ -886,11 +887,36 @@ def _lower_owned_fresh(checker, *, stable_bindings=False, _function_reuse=None):
         raise TypeError("Owned lowering requires a compiler Checker")
     if checker.__dict__.get(_OWNED_LOWERING_CONSUMED):
         raise RuntimeError("Checker was already consumed by owned lowering")
-    checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     from crank_lang.tooling.compiler_profile import phase
+    if checker.data.may_unify:
+        # Lowering may have to start again, so it copies instead.
+        try:
+            with phase("lower"), _readable_faults(checker):
+                return _lower_unified(checker, stable_bindings=stable_bindings, _function_reuse=_function_reuse)[1]
+        finally: checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
+    checker.__dict__[_OWNED_LOWERING_CONSUMED] = True
     with phase("lower"), _readable_faults(checker):
         return Lowerer(checker, stable_bindings=stable_bindings,
                        _function_reuse=_function_reuse, _owned_entry=True).lower()
+
+
+def _lower_unified(checker, **options):
+    """The lowerer and its program, once instances that erasure made one type are one.
+
+    A program that lowers with the instances it was written with keeps them. Otherwise
+    those that a copy of a generic function confused become one, and lowering starts
+    again; every round leaves fewer instances.
+    """
+    from crank_lang.frontend.distinct_types import InstanceClash, unify_instances
+    while True:
+        lowerer = Lowerer(checker, **options)
+        try: return lowerer, lowerer.lower()
+        except InstanceClash as found:
+            reuse = options.get("_function_reuse")
+            if reuse is not None and not reuse.disabled: raise  # its producer starts again without reuse
+            identities = found.identities
+        del lowerer
+        unify_instances(checker, identities)
 
 
 @contextmanager
@@ -926,9 +952,8 @@ def lower(checker, *, stable_bindings=False, borrowed_dispatch=None, _function_r
         if _function_reuse is not None:
             raise ValueError("borrowed dispatch cannot rewrite cached function bodies")
     with phase("lower"), _readable_faults(checker):
-        lowerer = Lowerer(checker, stable_bindings=stable_bindings,
-                          _function_reuse=_function_reuse, _observe=_observe)
-        ir = lowerer.lower()
+        lowerer, ir = _lower_unified(checker, stable_bindings=stable_bindings,
+                                     _function_reuse=_function_reuse, _observe=_observe)
         if borrowed_dispatch is not None:
             from crank_lang.ir.borrowed_dispatch import apply_borrowed_dispatch
             apply_borrowed_dispatch(lowerer, borrowed_dispatch)
