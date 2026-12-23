@@ -1,0 +1,84 @@
+// Runs of equal bytes around the length where Direct Wasm stops using a loop.
+// Each run lies between elements of another value, which must stay.
+import "base:mem"
+
+fn bytes_kept(count: usize, value: u8) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut out = try buffer.reserve(u8, mut heap, count + 2)
+    try buffer.push(mut out, 90)
+    try buffer.extend(mut out, count, value)
+    try buffer.push(mut out, 91)
+    assert_equal(out.len, count + 2)
+    assert(out[0] == 90 and out[count + 1] == 91)
+    for i in 1..count + 1 { assert_equal(out[i], value) }
+    let whole = try buffer.fill(mut heap, count, value)
+    assert_equal(whole.len, count)
+    for byte in whole { assert_equal(byte, value) }
+}
+
+fn words_kept(count: usize, value: u64) -> mem.Error!void {
+    mut heap = system_allocator()
+    mut zeros = try buffer.fill(mut heap, 1, 77 as u64)
+    try buffer.extend(mut zeros, count, 0)
+    try buffer.extend(mut zeros, 1, value)
+    try buffer.extend(mut zeros, count, value)
+    assert_equal(zeros.len, 2 * count + 2)
+    assert_equal(zeros[0], 77)
+    for i in 1..count + 1 { assert_equal(zeros[i], 0) }
+    for i in count + 1..zeros.len { assert_equal(zeros[i], value) }
+}
+
+fn constant_counts() -> mem.Error!void {
+    mut heap = system_allocator()
+    let short = try buffer.fill(mut heap, 15, 200 as u8)
+    let long = try buffer.fill(mut heap, 16, 201 as u8)
+    let signed = try buffer.fill(mut heap, 40, -1 as i8)
+    let flags = try buffer.fill(mut heap, 40, true)
+    assert(short[0] == 200 and short[14] == 200 and long[0] == 201 and long[15] == 201)
+    assert(signed[0] == -1 and signed[39] == -1 and flags[0] and flags[39])
+}
+
+fn floats() -> mem.Error!void {
+    mut heap = system_allocator()
+    let zero = try buffer.fill(mut heap, 9, 0.0)
+    let negative = try buffer.fill(mut heap, 9, -0.0)
+    let ones = try buffer.fill(mut heap, 9, 1.0)
+    assert(1.0 / zero[8] > 0.0)
+    assert(1.0 / negative[8] < 0.0)
+    assert(1.0 / negative[0] < 0.0)
+    assert(ones[0] == 1.0 and ones[8] == 1.0)
+}
+
+fn in_arena(count: usize) -> mem.ArenaError!usize {
+    mut heap = system_allocator()
+    mut space = try arena(mut heap, 4096)
+    let room = try buffer.fill(mut space, count, 5 as u8)
+    for byte in room { assert_equal(byte, 5) }
+    return room.len
+}
+
+fn main() {}
+
+test "byte runs of every short length and across the change" {
+    for count in 0..40 { bytes_kept(count, count as u8 + 100) catch assert(false) }
+    bytes_kept(1000, 0) catch assert(false)
+    bytes_kept(1000, 255) catch assert(false)
+    assert_equal(live_allocations(), 0)
+}
+
+test "zero and nonzero words" {
+    for count in 0..20 {
+        words_kept(count, 1) catch assert(false)
+        words_kept(count, 72340172838076673) catch assert(false)
+    }
+    assert_equal(live_allocations(), 0)
+}
+
+test "constant counts, other byte types, floats and arenas" {
+    constant_counts() catch assert(false)
+    floats() catch assert(false)
+    assert_equal(in_arena(0) catch 1, 0)
+    assert_equal(in_arena(15) catch 1, 15)
+    assert_equal(in_arena(300) catch 1, 300)
+    assert_equal(live_allocations(), 0)
+}

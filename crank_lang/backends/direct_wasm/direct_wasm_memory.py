@@ -31,7 +31,8 @@ from crank_lang.backends.shared.place_addresses import address_taken_bindings, s
 from crank_lang.backends.shared.backend_cleanup import (CleanupScheduler, Deferred, ReleaseArena, ReleaseBuffer, OnSuccess,
                              ForEach, ForEachBuffer, DestroyField, OnVariant, ClearTag, CallDrop)
 from crank_lang.backends.direct_wasm.wasm_allocator import CAP
-from crank_lang.backends.direct_wasm.wasm_code import Unsupported, decode, LOCAL_GET, LOCAL_TEE, GLOBAL_GET, GLOBAL_SET
+from crank_lang.backends.direct_wasm.wasm_code import (GLOBAL_GET, GLOBAL_SET, LOCAL_GET, LOCAL_TEE, Unsupported, _leb,
+                                                       _signed_leb, decode)
 
 
 # SIMD128 memargs: 16-byte alignment hint, zero offset. Array conversions
@@ -295,6 +296,10 @@ def store(ty, offset=0):
 # out-of-line engine call at every tier, far costlier than a few stores.
 # Only result construction uses them: elsewhere the smaller fill wins.
 INLINE_ZERO_BYTES = 32
+# Shortest run of equal bytes a buffer fill writes with memory.fill, not a loop.
+BULK_FILL_BYTES = 16
+# Constants whose stored bytes are all zero, whatever the width; -0.0 is not one.
+ZERO_CONSTANTS = frozenset((const(0, "i32"), const(0, "i64"), const(0.0, "f32"), const(0.0, "f64")))
 # Aggregate sizes copied as one load and one store instead of memory.copy.
 WORD_COPIES = {1: ("i32.load8_u", "i32.store8"), 2: ("i32.load16_u", "i32.store16"),
                4: ("i32.load", "i32.store"), 8: ("i64.load", "i64.store")}
@@ -2350,7 +2355,8 @@ class MemoryEmitter(FunctionEmitter):
         part, length = self.capture(count, Ty("usize"))
         code += part
         if name == "buffer.fill":
-            part, seed = self.capture(self.expr(args[1]), buffer_ty.elem)
+            value = self.expr(args[1])
+            part, seed = self.capture(value, buffer_ty.elem)
             code += part
         result = self.slot(ty)
         payload = add_offset(result, self.layout(ty).offset("value"))
@@ -2377,7 +2383,7 @@ class MemoryEmitter(FunctionEmitter):
             end = self.local(Ty("u32"))
             code += local_get(pointer) + local_set(cursor)
             code += local_get(pointer) + size + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
-            fill = self.fill_elements(cursor, end, seed, buffer_ty.elem)
+            fill = self.fill_elements(cursor, end, seed, buffer_ty.elem, value, count)
             # Only an arena gets here with an empty block; the loop runs at least once.
             code += fill if token is None else local_get(length) + OP["i64.eqz"] + OP["i32.eqz"] + OP["if"] + BLOCK_VOID + fill + OP["end"]
         elif name == "buffer":
@@ -2566,11 +2572,25 @@ class MemoryEmitter(FunctionEmitter):
         code += buffer + local_get(index) + store(Ty("usize"), self.layout(buffer_ty).offset("len"))
         return code + OP["end"] + result
 
-    def fill_elements(self, cursor, end, seed, element):
-        """Write seed to every element from cursor up to end, which differ."""
-        code = OP["loop"] + BLOCK_VOID + self.write(local_get(cursor), local_get(seed), element)
-        code += local_get(cursor) + const(self.layout(element).size, "i32") + OP["i32.add"] + local_set(cursor)
-        return code + local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+    def fill_elements(self, cursor, end, seed, element, value, count):
+        """Write seed to every element from cursor up to end, which differ.
+
+        value and count are the code that left seed and the number of
+        elements. When every byte written is the same, a long run is one
+        memory.fill; a short one keeps the loop, which costs less than the
+        engine call. A constant count needs only one of the two."""
+        width = self.layout(element).size
+        loop = OP["loop"] + BLOCK_VOID + self.write(local_get(cursor), local_get(seed), element)
+        loop += local_get(cursor) + const(width, "i32") + OP["i32.add"] + local_set(cursor)
+        loop += local_get(cursor) + local_get(end) + OP["i32.ne"] + OP["br_if"] + uleb(0) + OP["end"]
+        if is_aggregate(element) or (width != 1 and value not in ZERO_CONSTANTS):
+            return loop
+        size = local_get(end) + local_get(cursor) + OP["i32.sub"]
+        bulk = local_get(cursor) + (local_get(seed) if width == 1 else const(0, "i32")) + size + memory_fill()
+        if count[0] == 0x42 and _leb(count, 1)[1] == len(count):
+            return bulk if _signed_leb(count) * width >= BULK_FILL_BYTES else loop
+        long = size + const(BULK_FILL_BYTES, "i32") + OP["i32.ge_u"]
+        return long + OP["if"] + BLOCK_VOID + bulk + OP["else"] + loop + OP["end"]
 
     def truncate_buffer(self, n, destination, count):
         buffer_ty = destination.attrs["resolved"]
@@ -2584,9 +2604,11 @@ class MemoryEmitter(FunctionEmitter):
     def extend_buffer(self, n, destination, count, value):
         ty, buffer_ty = n.attrs["resolved"], destination.attrs["resolved"]
         code, address = self.reuse(self.place(destination), Ty("u32"))
-        part, more = self.capture(self.expr(count), Ty("usize"))
+        count = self.expr(count)
+        part, more = self.capture(count, Ty("usize"))
         code += part
-        part, seed = self.capture(self.expr(value), buffer_ty.elem)
+        value = self.expr(value)
+        part, seed = self.capture(value, buffer_ty.elem)
         code += part
         buffer, layout, width = local_get(address), self.layout(buffer_ty), self.layout(buffer_ty.elem).size
         part, length = self.capture(self.length(buffer, buffer_ty), Ty("usize"))
@@ -2604,7 +2626,7 @@ class MemoryEmitter(FunctionEmitter):
         cursor, end = self.local(Ty("u32")), self.local(Ty("u32"))
         code += self.element(buffer, buffer_ty, local_get(length)) + local_tee(cursor)
         code += local_get(more) + const(width, "i64") + OP["i64.mul"] + OP["i32.wrap_i64"] + OP["i32.add"] + local_set(end)
-        code += self.fill_elements(cursor, end, seed, buffer_ty.elem)
+        code += self.fill_elements(cursor, end, seed, buffer_ty.elem, value, count)
         code += buffer + local_get(length) + local_get(more) + OP["i64.add"] + store(Ty("usize"), layout.offset("len"))
         return code + OP["end"] + result
 
