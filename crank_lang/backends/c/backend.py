@@ -215,10 +215,17 @@ def float_range_test(value, low, high_exclusive):
     lower = f"{value} > {float(below)!r}" if int(float(below)) == below else f"{value} >= {float(low)!r}"
     return f"{lower} && {value} < {float(high_exclusive)!r}"
 
+# The spelling of each UTF-8 byte inside a C string literal, and the bytes that spell themselves.
+_C_STRING_BYTES = tuple(chr(c) if 32 <= c < 127 and chr(c) not in '\\"?' else f"\\{c:03o}" for c in range(256))
+_C_STRING_PLAIN = bytes(c for c in range(256) if len(_C_STRING_BYTES[c]) == 1)
+
 def c_string(text):
     """A C string literal; octal escapes have a bounded length, unlike hexadecimal ones.
     A question mark is escaped because two of them may start a trigraph."""
-    return '"' + ''.join(chr(c) if 32 <= c < 127 and chr(c) not in '\\"?' else f"\\{c:03o}" for c in text.encode("utf-8")) + '"'
+    encoded = text.encode("utf-8")
+    # A trap site is escaped per check and is nearly always plain ASCII: it is then its own spelling.
+    if not encoded.translate(None, _C_STRING_PLAIN): return '"' + text + '"'
+    return '"' + ''.join(map(_C_STRING_BYTES.__getitem__, encoded)) + '"'
 
 
 class LoopFrame:
