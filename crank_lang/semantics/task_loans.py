@@ -112,23 +112,7 @@ def mark_shareable(checker, records):
 
 def spawned_calls(roots):
     """The spawned calls under roots, in the order of every(), without a resume for each node."""
-    pending = list(reversed(roots))
-    pop, extend = pending.pop, pending.extend
-    while pending:
-        node = pop()
-        attrs = node.attrs
-        if "task_spawn" in attrs: yield node
-        # Only a call drops operands and only fields add some: any other node gives its children as they are.
-        children = expression_children(node) if node.kind == "call" or "fields" in attrs else node.children
-        if _NESTED.isdisjoint(attrs):
-            if children: extend(reversed(children))
-            continue
-        arm = node.kind == "arm"
-        if children and not arm: extend(reversed(children))
-        for key in ("body", "else", "arms"):
-            nested = attrs.get(key)
-            if nested: extend(reversed(nested))
-        if children and arm: extend(reversed(children))
+    return _walk(roots, spawned_only=True)
 
 
 _NESTED = frozenset({"body", "else", "arms"})
@@ -137,12 +121,17 @@ _NESTED = frozenset({"body", "else", "arms"})
 def every(roots):
     """The statements and expressions under roots, each once: the blocks a node nests, last key
     first, then its operands. The statements of an arm are its children and come before its blocks."""
+    return _walk(roots, spawned_only=False)
+
+
+def _walk(roots, *, spawned_only):
     pending = list(reversed(roots))
     pop, extend = pending.pop, pending.extend
     while pending:
         node = pop()
-        yield node
         attrs = node.attrs
+        if not spawned_only or "task_spawn" in attrs:
+            yield node
         children = expression_children(node) if node.kind == "call" or "fields" in attrs else node.children
         if _NESTED.isdisjoint(attrs):
             if children: extend(reversed(children))
