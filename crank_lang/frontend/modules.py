@@ -206,7 +206,8 @@ def _parse_module(path, source, *, _identity_sink=None, item_docs=None):
         d = parser.diagnostics[0]
         raise Fault(d.code, d.message, d.token, d.hint, notes=d.notes)
     # One test per distinct spelling; tokens are scanned only to place the error.
-    if any(_RESERVED_NAME.match(text) for text in parser.symbols.texts[FIXED_SYMBOL_COUNT:]):
+    # A reserved name holds "__", so most sources need no test at all.
+    if "__" in source and any(_RESERVED_NAME.match(text) for text in parser.symbols.texts[FIXED_SYMBOL_COUNT:]):
         for token in parser.tokens:
             if token.kind == "id" and _RESERVED_NAME.match(token.text):
                 raise Fault("E207", f"Identifier {token.text} is reserved for compiler-generated names", token)

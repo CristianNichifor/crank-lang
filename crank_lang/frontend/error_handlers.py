@@ -12,7 +12,9 @@ enum_is and enum_take are the match nodes; on an error union their tag is
 "error" or "value". Hoisting A must not change evaluation order, so the catch
 has to be the first thing its statement evaluates.
 """
+from bisect import bisect_left
 from dataclasses import replace
+from operator import attrgetter
 from pathlib import Path
 import re
 from crank_lang.frontend.frontend import ALLOCATOR_FORMS, ALLOCATOR_TYPES, BOOL, LEAVING, VOID, Diagnostic, Fault, Node, STRING, Token, Ty, deepcopy, lex
@@ -439,6 +441,22 @@ def _builtin_failure(node):
 
 _BUILTIN_SPELLINGS = tuple((name, name.split(".")) for name in BUILTIN_FAILURES)
 
+_token_start = attrgetter("start")
+# A name followed by one of these is the start of a longer name.
+_NAME_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789")
+
+
+def _spelling_families():
+    """The builtins under a text that each of them holds: a source without it calls none."""
+    families = {}
+    for name, words in _BUILTIN_SPELLINGS:
+        shared = words[0] if len(words) > 1 else name.split("_")[0]
+        families.setdefault(shared, []).append((words, BUILTIN_FAILURES[name][0]))
+    return tuple(families.items())
+
+
+_BUILTIN_FAMILIES = _spelling_families()
+
 
 def enums_read(source, tokens):
     """What the loader reads for the enums a module fails with but does not import, by its tokens.
@@ -446,27 +464,29 @@ def enums_read(source, tokens):
     The bundled module of each builtin called, "task" for a member of task, and
     "NAME.Error" for an Error taken from a namespace. source, the text of the
     tokens, only tells quickly that a name does not occur."""
-    found, texts = set(), None
+    found, find = set(), source.find
     def places(word):
-        nonlocal texts
-        if word not in source: return
-        if texts is None: texts = [token.text for token in tokens]
-        at = -1
-        while True:
-            try: at = texts.index(word, at + 1)
-            except ValueError: return
-            yield at
-    for name, words in _BUILTIN_SPELLINGS:
-        module = BUILTIN_FAILURES[name][0]
-        if module in found: continue
-        for at in places(words[-1]):
-            if texts[at + 1] == "(" and (len(words) == 1 or texts[max(at - 2, 0):at] == [words[0], "."]):
-                found.add(module)
-                break
+        # Tokens are in source order and EOF starts at the end of source, so the
+        # token at an offset is found without reading the others.
+        at, size = find(word), len(word)
+        while at >= 0:
+            if source[at + size:at + size + 1] not in _NAME_CHARACTERS:
+                index = bisect_left(tokens, at, key=_token_start)
+                if tokens[index].start == at and tokens[index].text == word: yield index
+            at = find(word, at + 1)
+    for shared, spellings in _BUILTIN_FAMILIES:
+        if shared not in source: continue
+        for words, module in spellings:
+            if module in found: continue
+            for at in places(words[-1]):
+                if tokens[at + 1].text == "(" and (len(words) == 1 or at > 1 and tokens[at - 1].text == "."
+                                                   and tokens[at - 2].text == words[0]):
+                    found.add(module)
+                    break
     if any(True for _ in places("closure_in")): found.add("core.mem")
-    if any(texts[at + 1] == "." for at in places("task")): found.add("task")
+    if any(tokens[at + 1].text == "." for at in places("task")): found.add("task")
     for at in places("Error"):
-        if at > 1 and texts[at - 1] == ".": found.add(f"{texts[at - 2]}.Error")
+        if at > 1 and tokens[at - 1].text == ".": found.add(f"{tokens[at - 2].text}.Error")
     return tuple(sorted(found))
 
 
