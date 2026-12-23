@@ -4967,7 +4967,8 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
           native_simd=None, borrowed_dispatch=None, parallel_file_threads=None, file_read_deadlines=False,
           parallel_write_threads=None, parallel_io_threads=None, _network_pipes=None, _network_request=False, _network_grants=None, _windows_network_grants=None, _native_lines=None,
           experimental_simd=False, experimental_narrow_compare=False, experimental_wide_compare=False,
-          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None):
+          experimental_add32=False, experimental_add64=False, experimental_simd_int=False, experimental_file_threads=None,
+          compiler_jobs=1):
     """Compile a checked program into output; returns the files written and the export manifest.
 
     build_facts writes build.json; by default a release (optimize) build writes it and
@@ -4975,6 +4976,9 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
 
     emit="c" writes module.c, module.h and the dependency file module.d, and runs no C
     compiler: the build system that asked compiles them (docs/guides/calling-crank.md).
+
+    compiler_jobs is an experiment: the most processes that may write the C, this one included. The
+    result is the same, and what the parallel emitter refuses is emitted here.
     """
     if parallel_io_threads is not None and (parallel_file_threads is not None or parallel_write_threads is not None
                                             or file_read_deadlines):
@@ -5131,6 +5135,11 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         if target != "native" or not getattr(checker, "include_tests", False):
             raise ValueError("native coverage requires a native test build")
         emitter_type = _native_lines.emitter(CBackend)
+    if parallel := compiler_jobs != 1 and emitter_type is CBackend:
+        # Imported on request only: a serial build pays nothing for the experiment.
+        from crank_lang.backends.c.parallel_emit import MAX_WORKERS, ParallelCBackend
+        from crank_lang.tooling.parallel_budget import budget
+        emitter_type = ParallelCBackend
     emitter=emitter_type(checker, profile=profile, _owned_lowering=_owned_lowering,
                      borrowed_dispatch=borrowed_dispatch,
                      experimental_narrow_add=native_simd or experimental_simd,
@@ -5139,6 +5148,7 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
                      experimental_add32=native_simd or experimental_add32,
                      experimental_add64=native_simd or experimental_add64,
                      experimental_simd_int=native_simd or experimental_simd_int)
+    if parallel: emitter.workers = min(MAX_WORKERS, budget(compiler_jobs))
     emitter.borrowed_dispatch = borrowed_dispatch
     emitter._native_simd = native_simd
     emitter._explicit_native_simd = explicit_native_simd

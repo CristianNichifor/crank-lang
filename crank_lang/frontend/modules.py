@@ -1568,16 +1568,23 @@ def compile_path(path, *, parse_cache=None, target=None, platform=None):
     return ModuleLoader(parse_cache=parse_cache, target=target, platform=platform).load(path)
 
 
-def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None):
+def _compile_path_owned(path, implicit_modules=(), library_name=None, target=None, platform=None, *, compiler_jobs=1):
     """Check a fresh no-cache parse whose AST the caller never sees.
 
     Generic data expansion may consume the parser's declaration graphs, as
     on the unexposed session path. The caller must lower the checker once
-    with owned lowering and then discard it.
+    with owned lowering and then discard it. compiler_jobs is an experiment: the
+    most processes that may parse, this one included.
     """
     loader = ModuleLoader(target=target, platform=platform)
     loader.library_name = library_name
-    program = loader.discover(path, implicit_modules)
+    if compiler_jobs == 1: program = loader.discover(path, implicit_modules)
+    else:
+        from crank_lang.incremental.parallel_parse import ParallelParse
+        # The workers end with the block, so that later phases have the whole budget.
+        with ParallelParse(path, workers=compiler_jobs - 1, target=target, platform=platform) as loader.parse_cache:
+            program = loader.discover(path, implicit_modules)
+        loader.parse_cache = None  # checking takes this for a load without a cache
     checker, diagnostics = loader.check(program, _owned_generic_data=True)
     checker.implicit_symbols = loader.implicit_symbols
     return checker, diagnostics, loader.sources
