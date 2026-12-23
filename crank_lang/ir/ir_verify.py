@@ -406,7 +406,7 @@ def verify_ir(ir):
                 fail('value has no resolved type', node)
             if check_values:
                 _value_contract(node, fn.attrs["return"], ir, fail)
-            if kind == 'name' or kind == 'drop':
+            if kind in {'name', 'drop'}:
                 identity = attrs.get('binding')
                 if kind == 'name' and node.value == 'context':
                     if (capability is None or capability not in ir.contexts or identity is not None
@@ -532,7 +532,7 @@ def verify_ir(ir):
                     stack.extend(reversed(attrs['body']))
                 deferred = inner
             below = operands(node)
-            if below:
+            if below or type(below) is not list:
                 stack.extend(reversed(below))
         if pending_error is not None:
             raise pending_error

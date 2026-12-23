@@ -67,6 +67,15 @@ def failure(action, ir):
 
 
 class BackendBoundaryTests(unittest.TestCase):
+    def test_malformed_leaf_is_not_treated_as_an_empty_operand_list(self):
+        for field, value in (("children", None), ("children", 0), ("children", set()), ("kind", [])):
+            with self.subTest(field=field, value=value):
+                ir = compiled()
+                leaf = names(ir, 'sum', 'total')[-1]
+                setattr(leaf, field, value)
+                with self.assertRaises(TypeError):
+                    verify_ir(ir)
+
     def test_backend_verifies_a_supplied_ir_object_every_time(self):
         ir = compiled()
         with patch.object(ir_verify, 'verify_ir', wraps=verify_ir) as checked:
