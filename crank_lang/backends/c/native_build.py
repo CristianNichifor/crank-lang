@@ -3,6 +3,10 @@
 The emitter supplies structured module bodies and a common ABI/runtime header.
 Only objects with a matching receipt and digest may be reused. Cache entries are
 published after successful compilation; linking remains the caller's job.
+
+CRANK_NATIVE_OBJECT_CACHE=/absolute/folder also shares objects between output
+folders of one user on one machine (SharedObjectCache). It is off when unset or
+empty. The folder is trusted: digests find damage, not a deliberate forgery.
 """
 from crank_lang.backends.c.compiler_process import run, stop_all, worker
 from crank_lang.tooling.compiler_profile import phase
@@ -18,9 +22,11 @@ import platform
 import re
 import shlex
 import shutil
-from subprocess import TimeoutExpired
+import stat
+from subprocess import SubprocessError, TimeoutExpired
 from tempfile import NamedTemporaryFile
 import threading
+import time
 from crank_lang.backends.shared.build_files import digest_file, write_atomic
 
 
@@ -193,6 +199,198 @@ def native_jobs():
     return int(value)
 
 
+OBJECT_CACHE_VARIABLE = "CRANK_NATIVE_OBJECT_CACHE"
+SHARED_FORMAT = "crank.shared-native-object.v1"
+# A build that adds objects removes those used least recently above this size.
+SHARED_CACHE_BYTES = 1 << 30
+SHARED_PREFIX = "crank-v1-"
+SHARED_ENTRY = re.compile(SHARED_PREFIX + r"[0-9a-f]{64}\.obj")
+SHARED_TEMPORARY = ".new-" + SHARED_PREFIX
+
+
+class SharedObjectCache:
+    """Objects that builds with different output folders share, by explicit opt-in.
+
+    An entry is one file, a JSON line and then the object, so one rename publishes
+    it and no reader can pair an object with the receipt of another. Builds copy
+    entries and never link to them: a damaged output cannot reach the shared folder.
+
+    The key holds the key of the object in its output folder and what that key
+    leaves out because the folder is private to one output: the shared libraries
+    of the compiler and the includes of a unit with its own. Where
+    the inputs cannot all be named, `reason` says why and the build compiles as if
+    the option were unset. Failing to read or write an entry is never an error.
+    """
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.reason = None       # why this build does not use the folder
+        self.tools = []          # the files of the compiler and their state
+        self.dependencies = []   # of the common header
+        self.folder = None       # where relative dependency names resolve
+        self._unchanged = None
+        self._added = False
+
+    @classmethod
+    def from_environment(cls):
+        """The cache the user chose, or None. A folder that others can write is an error, not a bypass."""
+        value = os.environ.get(OBJECT_CACHE_VARIABLE)
+        if not value: return None
+        directory = Path(value)
+        if not directory.is_absolute():
+            raise ValueError(f"{OBJECT_CACHE_VARIABLE} must be an absolute path, not {value!r}")
+        cache = cls(directory)
+        if host_target() != ELF:
+            cache.reason = "only ELF hosts are supported"
+            return cache
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            cache.directory = directory.resolve(strict=True)
+            state = cache.directory.stat()
+        except OSError as error:
+            raise ValueError(f"{OBJECT_CACHE_VARIABLE}: cannot use {value!r}: {error.strerror}") from None
+        if not stat.S_ISDIR(state.st_mode) or state.st_uid != os.geteuid() or state.st_mode & 0o022:
+            raise ValueError(f"{OBJECT_CACHE_VARIABLE}: {value!r} must be a folder that you own "
+                             "and that no other user or group can write")
+        return cache
+
+    def prepare(self, command, tool, dependencies, folder):
+        """Name the inputs that every unit has, or record why this build cannot."""
+        self.dependencies, self.folder = dependencies, Path(folder)
+        try:
+            self.reason = self.reason or self._uncertain(command, tool) or self._find_tools(tool)
+        except (OSError, ValueError, SubprocessError) as error:
+            self.reason = f"cannot identify the compiler: {type(error).__name__}"
+
+    def _uncertain(self, command, tool):
+        for name in sorted(os.environ):
+            if name in {"LD_PRELOAD", "LD_AUDIT"} or name.startswith(("CCC_", "CLANG_")):
+                return f"{name} is set"
+        if any(re.fullmatch(r"-m(arch|cpu|tune)=native", option) for option in command):
+            return "the options depend on the CPU of this machine"
+        if "Configuration file:" in tool["driver"]:
+            return "the compiler reads a configuration file"
+        with open(tool["path"], "rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                return "the compiler is a script"  # it may do anything
+        jobs = [shlex.split(line) for line in tool["driver"].splitlines() if line.lstrip().startswith('"')]
+        if len(jobs) != 1 or jobs[0][1:2] != ["-cc1"] or str(Path(jobs[0][0]).resolve()) != tool["path"]:
+            return "the compiler starts other programs"
+        return self._relative(self.dependencies)
+
+    def _relative(self, dependencies):
+        """Only the generated files may be named relative to the output folder."""
+        for path, _ in dependencies:
+            if not os.path.isabs(path) and not re.fullmatch(r"[0-9a-f]{64}\.[ch]", path):
+                return f"the include {path} depends on the output folder"
+        return None
+
+    def _find_tools(self, tool):
+        # A distribution's clang is a small program: the code generator is in libLLVM.
+        listed = run(["ldd", tool["path"]], check=True, capture_output=True, text=True, timeout=60).stdout
+        if "not found" in listed: return "a library of the compiler is missing"
+        paths = {tool["path"], *(os.path.realpath(path) for path in
+                                 re.findall(r"(?:=> |^\s*)(/.*) \(0x[0-9a-f]+\)$", listed, re.MULTILINE))}
+        if len(paths) < 2: return "the libraries of the compiler are unknown"
+        self.tools = [(path, *self._state(path)) for path in sorted(paths)]
+        return None
+
+    @staticmethod
+    def _state(path):
+        # The change time also moves when a package restores the modification time.
+        state = os.stat(path)
+        return state.st_size, state.st_mtime_ns, state.st_ctime_ns
+
+    def unit_key(self, key, name, command, source_path):
+        """The shared key of one unit and its own dependencies; the key is None if it has no safe one."""
+        source = source_path.read_text()
+        if re.search(r"__(DATE|TIME|TIMESTAMP)__", source): return None, []
+        # The scan of the common header covers a unit that only includes that header.
+        # The runtime unit compiles more of it, and the others have includes of their own.
+        own = []
+        if name in {"runtime", "program", "stack watch"} or len(re.findall(r"#\s*(?:include|embed|import)", source)) != 1:
+            own = dependency_identity(command, source_path)
+            if self._relative(own): return None, []
+        return content_key({"format": SHARED_FORMAT, "key": key, "tools": self.tools, "dependencies": own}), own
+
+    def fetch(self, key, folder):
+        """Copy a valid entry to a private temporary in folder: (path, digest), or None."""
+        temporary = None
+        try:
+            entry = os.open(self.directory / (SHARED_PREFIX + key + ".obj"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with open(entry, "rb") as stream:
+                state = os.fstat(entry)
+                if not stat.S_ISREG(state.st_mode) or state.st_uid != os.geteuid() or state.st_mode & 0o022: return None
+                line = stream.readline(4096)
+                receipt = json.loads(line)
+                if (receipt["format"] != SHARED_FORMAT or receipt["key"] != key or receipt["size"] < 1
+                        or state.st_size != len(line) + receipt["size"]): return None
+                digest = sha256()
+                with NamedTemporaryFile(dir=folder, suffix=".o", delete=False) as copy:
+                    temporary = Path(copy.name).absolute()
+                    while block := stream.read(1 << 20):
+                        digest.update(block)
+                        copy.write(block)
+                if digest.hexdigest() != receipt["object"]: return None
+                os.utime(entry)  # the last use, for trim
+            result, temporary = (temporary, receipt["object"]), None
+            return result
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        finally:
+            if temporary is not None: temporary.unlink(missing_ok=True)
+
+    def unchanged(self, dependencies):
+        """Whether files still are what the key says, after the compiler has read them."""
+        try:
+            return all(digest_file(self.folder / path) == digest for path, digest in dependencies)
+        except OSError:
+            return False
+
+    def add(self, key, object_path, digest):
+        """Publish one compiled object. The caller has waited for every compiler."""
+        temporary = None
+        try:
+            if self._unchanged is None:
+                self._unchanged = (self.unchanged(self.dependencies)
+                                   and all(self._state(path) == tuple(state) for path, *state in self.tools))
+            if not self._unchanged: return
+            data = object_path.read_bytes()
+            if sha256(data).hexdigest() != digest: return
+            receipt = json.dumps({"format": SHARED_FORMAT, "key": key, "size": len(data), "object": digest})
+            with NamedTemporaryFile(dir=self.directory, prefix=SHARED_TEMPORARY, delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(receipt.encode() + b"\n")
+                stream.write(data)
+            temporary.replace(self.directory / (SHARED_PREFIX + key + ".obj"))
+            self._added = True
+        except OSError:
+            pass  # a full or read-only disk only loses the reuse
+        finally:
+            if temporary is not None: temporary.unlink(missing_ok=True)
+
+    def trim(self):
+        """Bound the folder. Readers hold an open file, so removing an entry cannot break them."""
+        if not self._added: return
+        entries = []
+        try:
+            with os.scandir(self.directory) as found:
+                for entry in found:
+                    try: state = entry.stat(follow_symlinks=False)
+                    except OSError: continue
+                    if not stat.S_ISREG(state.st_mode): continue
+                    if SHARED_ENTRY.fullmatch(entry.name): entries.append((state.st_mtime_ns, entry.name, state.st_size))
+                    elif entry.name.startswith(SHARED_TEMPORARY) and state.st_mtime < time.time() - 86400:
+                        os.unlink(entry.path)  # left by a build that was killed
+            excess = sum(size for _, _, size in entries) - SHARED_CACHE_BYTES
+            for _, name, size in sorted(entries):
+                if excess <= 0: break
+                os.unlink(self.directory / name)
+                excess -= size
+        except OSError:
+            pass
+
+
 # How long the C compiler may work on one unit, on a link or on a Wasm module.
 COMPILER_SECONDS = 600
 
@@ -247,10 +445,23 @@ def _compile_object(name, compile_command, source_path, cache):
         raise
 
 
-def _compile_now(*args):
+def _compile_shared(name, compile_command, source_path, cache, shared, key):
+    """_compile_object, or a copy of the same object from the shared cache.
+
+    Returns the temporary, its digest, whether it was copied, and the shared key
+    under which the caller may publish a compiled object, if any.
+    """
+    shared_key, own = shared.unit_key(key, name, compile_command, source_path)
+    if shared_key is not None and (found := shared.fetch(shared_key, cache)) is not None:
+        return *found, True, None
+    compiled = _compile_object(name, compile_command, source_path, cache)
+    return *compiled, False, shared_key if shared_key is not None and shared.unchanged(own) else None
+
+
+def _compile_now(compile_unit, *args):
     future = Future()
     try:
-        future.set_result(_compile_object(*args))
+        future.set_result(compile_unit(*args))
     except Exception as error:
         future.set_exception(error)
     return future
@@ -407,13 +618,15 @@ def seed_thinlto_cache(canonical_root, staging_root):
             shutil.copy2(entry, target)
 
 
-def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None, stack_watch=None):
+def build_objects(emitter, output, command, *, cache_output=None, link_options=(), whole_program=None, stack_watch=None,
+                  shared=None):
     """Compile each source module once, reusing valid content-addressed objects.
 
     All objects are PIC, so executable and shared links reuse exactly the same
     objects. Runtime state has one definition, while runtime functions/helpers
     retain local linkage. Generic specializations occur once in their defining
-    module, as selected by the already-monomorphized IR.
+    module, as selected by the already-monomorphized IR. A SharedObjectCache in
+    `shared` supplies objects that this output does not have yet.
     """
     jobs = native_jobs()
     output = Path(output)
@@ -469,6 +682,8 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     emitter.native_tool = compiler_identity  # build.json names the Clang of this build
     base = {"format": FORMAT, "command": command, "tool": compiler_identity,
             "link": link_identity, "dependencies": dependencies}
+    if shared is not None: shared.prepare(command, compiler_identity, dependencies, cache)
+    sharing = shared is not None and shared.reason is None
     include = f'#include "{header.name}"\n'
     # Keep only references to module bodies here. Concatenating every source
     # up front retains a second full copy of the emitted C while objects are
@@ -498,20 +713,22 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
     pool, stop, compiling_started = None, threading.Event(), False
 
     def publish(entry):
-        key, canonical_object = entry["key"], entry["canonical"]
+        key, canonical_object, copied = entry["key"], entry["canonical"], False
         object_path, receipt_path = cache / (key + ".o"), cache / (key + ".json")
         if entry["reused"]:
             object_path = canonical_object
             if active(): active().add_counter("native_objects_reused")
         else:
-            temporary, object_digest = entry["future"].result()
+            temporary, object_digest, *outcome = entry["future"].result()
+            copied, shared_key = outcome or (False, None)
             temporary.replace(object_path)
             write_atomic(receipt_path, json.dumps({"format": FORMAT, "key": key,
                                                    "object": object_digest}) + "\n")
-            if active(): active().add_counter("native_objects_compiled")
+            if shared_key is not None: shared.add(shared_key, object_path, object_digest)
+            if active(): active().add_counter("native_objects_shared" if copied else "native_objects_compiled")
         objects.append(object_path)
-        reports.append({"module": entry["name"], "key": key, "reused": entry["reused"],
-                        "object": str(canonical_object)})
+        reports.append({"module": entry["name"], "key": key, "reused": entry["reused"] or copied,
+                        "object": str(canonical_object), **({"shared": True} if copied else {})})
 
     try:
         with ExitStack() as compiling:
@@ -538,12 +755,14 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                     # every launched compile has finished. Worker threads never
                     # touch the thread-local recorder.
                     compiling.enter_context(phase("native compilation"))
+                compile_unit, arguments = _compile_object, (name, command, source_path, cache)
+                if sharing: compile_unit, arguments = _compile_shared, (*arguments, shared, key)
                 if jobs == 1:
-                    future = _compile_now(name, command, source_path, cache)
+                    future = _compile_now(compile_unit, *arguments)
                 else:
                     if pool is None:
                         pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="uni-native")
-                    future = pool.submit(worker(_compile_object), name, command, source_path, cache)
+                    future = pool.submit(worker(compile_unit), *arguments)
                 future.add_done_callback(
                     lambda done: stop.set() if not done.cancelled() and done.exception() else None)
                 entry["future"] = future
@@ -584,7 +803,10 @@ def build_objects(emitter, output, command, *, cache_output=None, link_options=(
                     and future.exception() is None:
                 future.result()[0].unlink(missing_ok=True)
     write_atomic(cache / "build.json", json.dumps({"format": FORMAT, "command": command,
-                 "link": link_identity, "units": reports}, indent=2) + "\n")
+                 "link": link_identity, "units": reports,
+                 # Only for a build that asked: whether it could use the shared folder.
+                 **({} if shared is None else {"shared_cache": shared.reason or "used"})}, indent=2) + "\n")
+    if sharing: shared.trim()
     return objects
 
 

@@ -32,12 +32,24 @@ def failure(stage, function, node, reason, *, target=None):
 
 def nodes(body):
     pending = list(reversed(body))
+    pop, extend = pending.pop, pending.extend
     while pending:
-        node = pending.pop()
+        node = pop()
         yield node
-        for key in ("arms", "else", "body"):
-            pending.extend(reversed(node.attrs.get(key, ())))
-        pending.extend(reversed(list(expression_children(node))))
+        # Read after the yield: a consumer may have rewritten the node.
+        attrs = node.attrs
+        if "arms" in attrs:
+            extend(reversed(attrs["arms"]))
+        if "else" in attrs:
+            extend(reversed(attrs["else"]))
+        if "body" in attrs:
+            extend(reversed(attrs["body"]))
+        # Only a call or a node with fields has operands besides its children.
+        operands = expression_children(node) if node.kind == "call" or "fields" in attrs else node.children
+        if type(operands) is not list:
+            operands = list(operands)
+        if operands:
+            extend(reversed(operands))
 
 
 def _argument_type(want, got):
@@ -191,15 +203,19 @@ def structural(ir, stage):
         from crank_lang.ir.allocator_verify import verify_providers
         from crank_lang.ir.origin_verify import OriginEvidence
         from crank_lang.ir.place_verify import verify_places
+        from crank_lang.ir.shared_bodies import SharedBodies
 
+        # These replays only read the IR, so they share where its nodes are.
+        # The listing ends with this call: the next one walks the IR again.
+        bodies = SharedBodies()
         # Cached IR can be supplied directly, and even fresh IR has gone
         # through cleanup insertion since the original brand analysis.
-        slab_proofs(ir)
-        verify_providers(ir, stage)
-        verify_places(ir, stage)
-        OriginEvidence(ir, stage, verify_drops=True)
+        slab_proofs(ir, bodies)
+        verify_providers(ir, stage, bodies)
+        verify_places(ir, stage, bodies)
+        OriginEvidence(ir, stage, verify_drops=True, bodies=bodies)
         for fn in ir.functions.values():
-            loop_verify.ranges(fn, stage)
+            loop_verify.ranges(fn, stage, bodies.of(fn))
 
 
 class CleanupEvidence:
@@ -275,10 +291,10 @@ class CleanupEvidence:
             actions = []
 
 
-def slab_proofs(ir):
+def slab_proofs(ir, bodies=None):
     """Derive slab brands on a private copy without trusting existing proof tags."""
     originals = [(name, node) for name, fn in ir.functions.items()
-                 for node in nodes(fn.children) if node.attrs.get("proof") == "slab-brand"]
+                 for node in (nodes(fn.children) if bodies is None else bodies.of(fn)) if node.attrs.get("proof") == "slab-brand"]
     if not originals:
         return
     from crank_lang.semantics.origins import analyze_brands

@@ -432,6 +432,12 @@ class Lowerer:
     def node(self, n, mapping):
         self.token = n.token
         kind, attrs = n.kind, n.attrs
+        # A borrowed projection can consume a newly lowered call. Its
+        # operand needs the concrete checker to restore the result type.
+        if (kind == "deref" and self._function_reuse is not None
+                and self._active_source_function is not None and n.children
+                and (n.children[0].kind == "call" or n.children[0].attrs.get("resolved") is None)):
+            self._function_reuse.needs_operand_types.add(self._active_source_function.value)
         if mapping and kind == "name" and type(mapping.get(n.value)) is int:
             value = mapping[n.value]
             n.kind = "cast"; n.value = None
@@ -538,6 +544,9 @@ class Lowerer:
                         if old_index in injections}
                 args = [a for a, param in zip(args, params) if not param.comptime]
             n.children = [Node("name", n.token, name), *args]
+            # The replacement indirect callee has no signature annotation.
+            if indirect and self._function_reuse is not None and self._active_source_function is not None:
+                self._function_reuse.needs_operand_types.add(self._active_source_function.value)
             n.attrs["callee"] = self.ir.call_parts(n)[0]
             if not indirect and self._active_source_function is not None and name == self._active_source_function.value:
                 self._self_recursive.add(name)

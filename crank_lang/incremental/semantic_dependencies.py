@@ -284,7 +284,7 @@ class _RecordingLoader(ModuleLoader):
             if diagnostics:
                 diagnostic = diagnostics[0]
                 raise Fault(diagnostic.code, diagnostic.message,
-                            diagnostic.token, diagnostic.hint)
+                            diagnostic.token, diagnostic.hint, notes=diagnostic.notes)
             return _lower_owned_fresh(checker, stable_bindings=stable_bindings,
                                       _function_reuse=_function_reuse)
         finally:
@@ -368,7 +368,7 @@ def capture_manifest(entry, *, parse_cache=None, verify_executable_hash=False):
     _, checker, diagnostics, _ = loader.load(entry_path)
     if diagnostics:
         diagnostic = diagnostics[0]
-        raise Fault(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint)
+        raise Fault(diagnostic.code, diagnostic.message, diagnostic.token, diagnostic.hint, notes=diagnostic.notes)
     lower(checker)  # Includes concrete generic recheck and every lifetime pass.
     return _manifest_for_loader(loader, entry_path, resolved_entry, compiler,
                                 _verify_executable_hash=verify_executable_hash)
