@@ -19,6 +19,15 @@ or give each task a disjoint half.
 The first command deliberately fails. Editors can read `issues[].code`
 from `crank check FILE --json` and pass it to `--explain`.
 
+For a stale lock or a project discovery failure, read `diagnostics` even
+when `issues` is empty. A host error such as a missing file can have no
+compiler code. For E160, show the issue at the rejected use and follow
+`issues[].notes` to the move site when available. Run
+`crank --explain E160` for general guidance.
+
+The installer includes the reference pages used by offline explanations.
+The example source files under `tests/` require a checkout.
+
 | Question | Codes | Further reading |
 | --- | --- | --- |
 | Who owns the value after a move? | E160, E331, E332 | [Ownership and cleanup](agent-quick-reference.md) |
