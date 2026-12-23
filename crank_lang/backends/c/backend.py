@@ -173,6 +173,8 @@ _C_INVALID_ORDERS = {"load": frozenset({"release", "acquire_release"}), "store":
 UNUSED_LOCAL = re.compile(r"^(\s+)(?=[A-Za-z_][\w ]*\**\s*\b(u_\w+) = )", re.M)
 UNUSED_PARAMETER = re.compile(r"\b(arg_\w+)(?=[,)])")
 IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+# How many names that occur once mark_unused_names looks up before it scans for declarations instead.
+UNUSED_LOCAL_PROBES = 32
 LINE_MARK = "\0"  # in no C text: c_string escapes it
 
 
@@ -182,9 +184,17 @@ def mark_unused_names(body):
     Lowering emits some bindings unconditionally; the attribute keeps GCC and
     Clang quiet without changing code generation."""
     counts = collections.Counter(IDENTIFIER.findall(body))
-    def local(match):
-        return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
-    body = UNUSED_LOCAL.sub(local, body)
+    # Either scan changes the body only at a name that occurs once: a local
+    # that stands before " = ", or a parameter. Most bodies hold neither and
+    # are returned as they are.
+    once = [name for name, count in counts.items() if count == 1 and name.startswith(("u_", "arg_"))]
+    locals_once = [name for name in once if name.startswith("u_")]
+    # Each test reads the body once more, so a body with many such names is scanned directly.
+    if len(locals_once) > UNUSED_LOCAL_PROBES or any(name + " = " in body for name in locals_once):
+        def local(match):
+            return match.group(1) + ("__attribute__((unused)) " if counts[match.group(2)] == 1 else "")
+        body = UNUSED_LOCAL.sub(local, body)
+    if len(locals_once) == len(once): return body
     signature, newline, rest = body.partition("\n")
     signature = UNUSED_PARAMETER.sub(
         lambda m: m.group(1) + (" __attribute__((unused))" if counts[m.group(1)] == 1 else ""), signature)
