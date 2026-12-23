@@ -1097,3 +1097,45 @@ def branch_and_exits(code):
         instructions[index - base:otherwise + 4] = head + [exit_branch] + arm
         changed = True
     return b''.join(item[2] for item in instructions) if changed else code
+
+
+def complement_tests(code):
+    """code with `integer comparison; i32.eqz` rewritten to the complementary
+    comparison, and `i32.eqz; i32.eqz` dropped in front of br_if or if.
+
+    An integer comparison leaves 0 or 1 and i32.eqz swaps them, which is the
+    value its complement leaves from the same two operands: eq/ne, lt/ge and
+    gt/le of the same width and signedness. Both instructions are adjacent,
+    so no label lies between them and the operands, their loads and their
+    traps are the ones evaluated before. A float comparison is left alone:
+    with a NaN operand both a test and its opposite are false. The eqz tests
+    i32.eqz and i64.eqz have no single complement and stay.
+
+    Two i32.eqz in a row turn any nonzero value into 1, which br_if and if
+    do not distinguish from the value itself, so there the pair is dropped.
+    Elsewhere the pair stays, since the 0 or 1 may be stored or added.
+
+    The exit test of `while a < b` is the common case: one instruction fewer
+    each time the condition is evaluated."""
+    if b"\x45" not in code:
+        return code
+    try:
+        instructions = decode(code)
+    except Unsupported:
+        return code
+    out, changed = [], False
+    for position, item in enumerate(instructions):
+        if item[0] == _I32_EQZ and out:
+            before = out[-1][0]
+            if before in _INVERSE:
+                op = _INVERSE[before]
+                out[-1] = [op, None, bytes([op])]
+                changed = True
+                continue
+            if (before == _I32_EQZ and position + 1 < len(instructions)
+                    and instructions[position + 1][0] in (BR_IF, IF)):
+                out.pop()
+                changed = True
+                continue
+        out.append(item)
+    return b''.join(item[2] for item in out) if changed else code
