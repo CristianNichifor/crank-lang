@@ -66,3 +66,25 @@ inclusive and exclusive wall time. `--memory` adds each phase's peak Python
 heap from tracemalloc (children included); tracing slows the compile, so read
 times from a run without it. Clang and the linker run as subprocesses: their
 time is in the phase that waits for them, their memory is not counted.
+
+## Compiler work per function
+
+To find repeated checks and large generated functions, run this from the
+checkout root with a new output path.
+
+```sh
+python3 tools/profiling/profile_compiler_work.py applications/kv/main.crk \
+  --output outputs/kv-work.json --limit 10
+```
+
+The report counts visits to statements and expressions during checking,
+visits during lowering, distinct nodes, concrete instantiations and emitted
+C bytes. Compare visits to distinct nodes within each pass. A second visit
+can be necessary when a generic function is instantiated with different
+arguments. Use the timing profile above to check how much time those visits
+cost.
+
+By default the tool runs two instrumented compilations and checks that their
+reports and C source agree. It compares the result with an uninstrumented
+compilation as well. Use `--repeat 1` to skip the repeatability check while
+retaining the comparison with ordinary emission.

@@ -379,7 +379,9 @@ def run(path, *, repeat=2, base=ROOT):
     report, c_source = measure(path, base=base)
     text = dumps(report)
     for _ in range(repeat - 1):
-        again, _ = measure(path, base=base)
+        again, repeated_c = measure(path, base=base)
+        if repeated_c != c_source:
+            raise WorkError("emitted C changed between measurements of the same input")
         if dumps(again) != text:
             raise WorkError("the report changed between two measurements of the same input")
     # The counters must not change what the compiler emits.
