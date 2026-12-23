@@ -1024,6 +1024,11 @@ _FIXED_SPELLINGS = (
 _LONE_OPERATORS = r"[{}()\[\],:;~]"
 _SPELLING_ORDER = ("id", "space", _LONE_OPERATORS, "nl", "number", "string", "comment", "op", "bad")
 _SPELLINGS = re.compile("|".join(dict(_LEXEMES).get(kind, kind) for kind in _SPELLING_ORDER))
+# lex scans this many characters and then on to the end of that line before it
+# scans again, so the spellings of one stretch are released before the next is
+# read. No spelling but "nl" holds a newline, so a stretch that ends after one
+# splits no token.
+_SCAN_CHARS = 4096
 _KIND_BY_FIRST = dict.fromkeys(" \t\r", "space")
 _KIND_BY_FIRST["\n"] = "nl"
 _KIND_BY_FIRST.update(dict.fromkeys("0123456789", "number"))
@@ -1123,26 +1128,45 @@ def lex(source, *, symbols=None, file="", _view=None, _lossless=True):
     kind_by_first = _KIND_BY_FIRST.get
     # A column is start - line_base: only a newline updates the line state.
     line, start, line_base = 1, 0, -1
-    for text in _SPELLINGS.findall(source):
-        end = start + len(text)
-        kind = kind_by_first(text[0]) or _kind_of(text)
-        if kind == "id" or kind == "op":
-            symbol = find(text)
-            if symbol is None: symbol = intern(text)
-            t = Token(kind, texts[symbol], start, end, line, start - line_base, file)
-            if _lossless: add_token(t)
-            add_significant(t); add_symbol(symbol)
-        elif kind == "space" or kind == "comment":
-            if _lossless: add_token(Token(kind, text, start, end, line, start - line_base, file))
-        elif kind == "nl":
-            if _lossless: add_token(Token(kind, text, start, end, line, start - line_base, file))
-            line += 1; line_base = start
+    length, find_newline = len(source), source.find
+    scan = _SPELLINGS.findall
+    while start < length:
+        cut = find_newline("\n", start + _SCAN_CHARS) + 1 or length
+        if _lossless:
+            for text in scan(source, start, cut):
+                end = start + len(text)
+                kind = kind_by_first(text[0]) or _kind_of(text)
+                if kind == "id" or kind == "op":
+                    symbol = find(text)
+                    if symbol is None: symbol = intern(text)
+                    t = Token(kind, texts[symbol], start, end, line, start - line_base, file)
+                    add_token(t); add_significant(t); add_symbol(symbol)
+                elif kind == "space" or kind == "comment":
+                    add_token(Token(kind, text, start, end, line, start - line_base, file))
+                elif kind == "nl":
+                    add_token(Token(kind, text, start, end, line, start - line_base, file))
+                    line += 1; line_base = start
+                else:
+                    t = Token(kind, text, start, end, line, start - line_base, file)
+                    add_token(t); add_significant(t); add_symbol(NO_SYMBOL)
+                    if kind == "bad": diagnostics.append(_unexpected(t))
+                start = end
         else:
-            t = Token(kind, text, start, end, line, start - line_base, file)
-            if _lossless: add_token(t)
-            add_significant(t); add_symbol(NO_SYMBOL)
-            if kind == "bad": diagnostics.append(_unexpected(t))
-        start = end
+            for text in scan(source, start, cut):
+                end = start + len(text)
+                kind = kind_by_first(text[0]) or _kind_of(text)
+                if kind == "id" or kind == "op":
+                    symbol = find(text)
+                    if symbol is None: symbol = intern(text)
+                    add_significant(Token(kind, texts[symbol], start, end, line, start - line_base, file))
+                    add_symbol(symbol)
+                elif kind == "nl":
+                    line += 1; line_base = start
+                elif kind != "space" and kind != "comment":
+                    t = Token(kind, text, start, end, line, start - line_base, file)
+                    add_significant(t); add_symbol(NO_SYMBOL)
+                    if kind == "bad": diagnostics.append(_unexpected(t))
+                start = end
     start = len(source)
     t = Token("eof", "<eof>", start, start, line, start - line_base, file)
     if _lossless: tokens.append(t)
