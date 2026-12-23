@@ -34,6 +34,20 @@ fn main() -> i32 {
 }
 """
 
+LOOP = """type Box { value: i32 }
+fn below(i: i32, n: i32) -> bool { return i < n }
+fn total(box: Box) -> i32 {
+    mut i: i32 = 0
+    mut sum: i32 = 0
+    while below(i, 100) {
+        sum = sum + 1
+        i = i + 1
+    }
+    return sum + box.value
+}
+fn main() -> i32 { return total(Box { value: 1 }) }
+"""
+
 def fresh(profile='hosted'):
     backend = CBackend(compile_fresh_stable(path), profile=profile)
     source, manifest = backend.generate()
@@ -127,19 +141,7 @@ class ContentReuseTests(unittest.TestCase):
     def test_an_edited_predicate_rewrites_the_loops_it_bounds(self):
         self.client('''
             session = CEmissionSession(reuse_unchanged_bundle=False)
-            path.write_text("""type Box { value: i32 }
-fn below(i: i32, n: i32) -> bool { return i < n }
-fn total(box: Box) -> i32 {
-    mut i: i32 = 0
-    mut sum: i32 = 0
-    while below(i, 100) {
-        sum = sum + 1
-        i = i + 1
-    }
-    return sum + box.value
-}
-fn main() -> i32 { return total(Box { value: 1 }) }
-""")
+            path.write_text(LOOP)
             emit(session)
             edit('return i < n', 'return i != n')
             _, written = emit(session)

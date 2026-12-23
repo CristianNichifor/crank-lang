@@ -110,7 +110,6 @@ class CompactSnapshotTests(unittest.TestCase):
         leaf = Node("name", token, "x")
         for attrs in ({"before": vars(token), "leaf": leaf}, {"leaf": leaf, "after": vars(token)}):
             with self.subTest(attrs=tuple(attrs)):
-                # `value` precedes nothing that owns the token in the first case.
                 root = {"attrs": attrs, "again": [leaf, leaf.attrs]}
                 image = _ImageBuilder.capture(root)
                 self.assertEqual(_image_payload(image), reference_payload(root))
@@ -132,9 +131,9 @@ class CompactSnapshotTests(unittest.TestCase):
                         _ImageBuilder.capture(value)
 
     def test_thaws_share_nothing_and_keep_aliases_between_function_and_context(self):
-        name = next(name for name, function in self.ir.functions.items()
-                    if type(function.attrs.get("return_origins")) is list)
-        snapshot = self.freeze(name)
+        name = self.largest()
+        with patch.dict(self.ir.functions[name].attrs, {"return_origins": [0]}):
+            snapshot = self.freeze(name)
         first, second = (thaw_function_with_context(snapshot) for _ in range(2))
         for function, _, summaries in (first, second):
             self.assertIs(summaries["return_origins"], function.attrs["return_origins"])
@@ -151,8 +150,11 @@ class CompactSnapshotTests(unittest.TestCase):
         snapshot = self.freeze(name)
         with self.assertRaises(FrozenInstanceError):
             snapshot.graph = ()
-        with self.assertRaises(FrozenInstanceError):
+        image = snapshot._image
+        # CPython rejects names outside the field list with either error here.
+        with self.assertRaises((AttributeError, TypeError)):
             snapshot._image = b""
+        self.assertIs(snapshot._image, image)
         with self.assertRaises(AttributeError):
             snapshot.missing
         self.assertFalse(hasattr(snapshot, "__dict__"))

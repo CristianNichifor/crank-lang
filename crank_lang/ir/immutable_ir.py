@@ -14,6 +14,8 @@ revision-selection, interning, hashing, cross-edit reuse or binding-remapping
 API. Thawed functions can be reattached only with compatible checked program
 context; a trusted producer must establish any reuse authority.
 
+Producer-built snapshots retain a compact record image. Their graph is expanded
+and validated again when it is first read; thaw decodes the image directly.
 All graph records are slot-frozen and contain only immutable values/handles.
 Handles belong to their snapshot. Mutable aliases, including record state-dict
 aliases, survive thaw; each thaw allocates its own mutable graph. Cycles and

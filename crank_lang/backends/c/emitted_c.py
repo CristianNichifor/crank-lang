@@ -83,6 +83,17 @@ def _token_content(token):
     return tuple, ((token.kind, token.text, token.file),)
 
 
+def _declaration_content(node):
+    """A declaration without the revisions of its original text.
+
+    They name that text, positions included. The emitter reads the lowered
+    form instead.
+    """
+    return (node.kind, node.token, node.value, node.children,
+            {key: value for key, value in node.attrs.items()
+             if not (key.startswith("source_") and key.endswith("_sha256"))})
+
+
 def _content(value):
     """(digest, mentions a task) of checked IR, or None if it has no canonical form.
 
@@ -162,8 +173,10 @@ class _FragmentRecorder:
                 or backend.provider_enabled or backend.task_file_pair_experiment
                 or ir.foreign_functions or ir.native_providers or ir.exports):
             return None
-        records = _content((ir.records, ir.closure_environments, sorted(ir.must_consume),
-                            sorted(ir.must_close), ir.module_names, ir.made_names))
+        records = _content((
+            tuple((name, _declaration_content(record)) for name, record in ir.records.items()),
+            ir.closure_environments, sorted(ir.must_consume), sorted(ir.must_close),
+            ir.module_names, ir.made_names))
         if records is None:
             return None
         declarations = tuple(
@@ -187,12 +200,8 @@ class _FragmentRecorder:
     def _digest(self, name):
         if name not in self._digests:
             function = dict.get(self._functions, name)
-            # The source revisions name the original text, positions included.
-            # The emitter reads the lowered body instead.
-            self._digests[name] = None if function is None else _content((
-                function.kind, function.token, function.value, function.children,
-                {key: value for key, value in function.attrs.items()
-                 if not (key.startswith("source_") and key.endswith("_sha256"))}))
+            self._digests[name] = (None if function is None else
+                                   _content(_declaration_content(function)))
         return self._digests[name]
 
     def lookup(self, function, signature):
