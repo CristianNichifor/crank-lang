@@ -411,6 +411,7 @@ BUFFER_TYPE_OPERANDS = {"buffer", "buffer.reserve", "slab_reserve"}
 SLAB_INTRINSICS = {"slab_reserve", "slab_push", "slab_clear", "id_index"}
 # Checker membership tests on hot paths; spelled once instead of per call.
 _SCALAR_NAMES = frozenset(NUMBERS | {"bool"})
+_VIEWED_NAMES = frozenset({"array", "buffer", "slice"})
 ATOMIC_CELL_TYPES = NUMBERS | {"bool"}
 ATOMIC_ORDERS = frozenset({"relaxed", "sequentially_consistent", "acquire", "release", "acquire_release"})
 ATOMIC_SAFE_ORDERS = frozenset({"relaxed", "sequentially_consistent"})
@@ -4779,11 +4780,23 @@ class Checker(ViewTypes):
         # copy duplicates no ownership and carries no borrow out of the place.
         return self.buffer_element_kind(ty) == 'copy' and not self.owns_value(ty)
     def check_projection(self, n, ty, readonly_slice=False, owning_ok=False):
+        # Only a node marked as a projection of an owning element or of a borrowed
+        # place can be rejected here; expr() tests the same two marks before calling.
         if ty.name in _SCALAR_NAMES or ty.name in self.generics:
             return
-        if n.attrs.get("owning_element_projection") and not owning_ok and not (readonly_slice and ty.name in {'array', 'buffer', 'slice'}) and not self.plain_value(ty):
-            self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
-        if n.attrs.get("borrowed_projection") and not (readonly_slice and ty.name in {"array", "buffer", "slice"}) and not (owning_ok and n.attrs.get("alias_mut")) and not (n.attrs.get("alias_mut") and not self.owns_value(ty)) and not self.plain_value(ty) and not self.derived_equal():
+        attrs = n.attrs
+        owning = attrs.get("owning_element_projection") and not owning_ok
+        borrowed = attrs.get("borrowed_projection")
+        if not (owning or borrowed) or (readonly_slice and ty.name in _VIEWED_NAMES):
+            return
+        if owning:
+            if not self.plain_value(ty):
+                self.fail("E122", "Owning buffer elements expose only read-only scalar projections", n)
+            # A plain value also passes the borrowed rule below, which asks the same question.
+            return
+        if attrs.get("alias_mut") and (owning_ok or not self.owns_value(ty)):
+            return
+        if not self.plain_value(ty) and not self.derived_equal():
             self.fail("E122", "A borrowed aggregate requires a projection or a read-only view", n)
     def derived_equal(self):
         # The generated equal() of impl Equal from fields only reads both operands of its one ==.
@@ -4817,7 +4830,10 @@ class Checker(ViewTypes):
                 from crank_lang.frontend.constant_values import holds_views
                 if holds_views(self, ty) and "constant" not in self.current.attrs:
                     self.fail("E713", f"A copy of {n.value} would be an array of views; use {n.value}[i], {n.value}.len or a for loop", n)
-            self.check_projection(n, ty, readonly_slice)
+            # check_projection only rejects a node that carries one of these marks.
+            attrs = n.attrs
+            if "borrowed_projection" in attrs or "owning_element_projection" in attrs:
+                self.check_projection(n, ty, readonly_slice)
         return ty
     def check_repeated(self, n):
         """Every element of { repeat value } is a copy, so a call in value may only build data."""
