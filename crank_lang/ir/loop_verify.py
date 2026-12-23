@@ -11,6 +11,29 @@ def _scope(node):
             and node.children[0].attrs.get("resolved") == BOOL)
 
 
+def _same_limit(left, right):
+    """Whether two checked limit expressions read the same value: a name, a length or a literal."""
+    return (left.kind == right.kind and left.kind in ("name", "literal", "member", "cast")
+            and type(left.value) is type(right.value) and left.value == right.value
+            and left.attrs.get("resolved") == right.attrs.get("resolved")
+            and left.attrs.get("binding") == right.attrs.get("binding")
+            and len(left.children) == len(right.children)
+            and all(_same_limit(a, b) for a, b in zip(left.children, right.children)))
+
+
+def _last_round(leave, guard, binding):
+    """An inclusive range leaves through `if i == end { break }` placed before its step."""
+    if (leave.kind != "if" or leave.attrs.get("range_exit") is not True or leave.attrs.get("else")
+            or leave.attrs.get("match_scope") or len(leave.children) != 1):
+        return False
+    test, block = leave.children[0], leave.attrs.get("body", ())
+    return (test.kind == "binary" and test.value == "==" and len(test.children) == 2
+            and test.attrs.get("resolved") == BOOL
+            and test.children[0].kind == "name" and test.children[0].attrs.get("binding") == binding
+            and _same_limit(test.children[1], guard.children[1])
+            and len(block) == 1 and block[0].kind == "break" and block[0].value is None)
+
+
 def _alias_roots(all_nodes):
     # Mutable aliases of whole variables share storage. A loan of an
     # element alone cannot replace its container or change its length.
@@ -60,7 +83,8 @@ def ranges(fn, stage):
     all_nodes = tuple(pass_verify.nodes(fn.children))
     candidates = {id(n): n for n in all_nodes
                   if "range_step" in n.attrs or "step_proof" in n.attrs or "index_floor" in n.attrs
-                  or n.attrs.get("loop_index") or n.attrs.get("latched")}
+                  or n.attrs.get("loop_index") or n.attrs.get("latched")
+                  or "range_inclusive" in n.attrs or "range_exit" in n.attrs}
     if not candidates:
         return
 
@@ -103,13 +127,19 @@ def ranges(fn, stage):
         if (binding is None or getattr(ty, 'name', None) not in INTEGER_TYPES or ty.elem is not None
                 or len(decl.children) != 1 or decl.children[0].attrs.get("resolved") != ty):
             reject(decl, "invalid index initializer")
-        if (guard.kind != "binary" or guard.value != "<" or len(guard.children) != 2
-                or guard.attrs.get("resolved") != BOOL):
+        # a..=b tests i <= end and must leave before the step at i == end.
+        inclusive = "range_inclusive" in guard.attrs
+        if (guard.kind != "binary" or guard.value != ("<=" if inclusive else "<") or len(guard.children) != 2
+                or guard.attrs.get("resolved") != BOOL or (inclusive and guard.attrs["range_inclusive"] is not True)):
             reject(guard, "missing strict loop limit")
+        if inclusive:
+            if len(body) < 2 or not _last_round(body[-2], guard, binding):
+                reject(guard, "inclusive range must leave before the step at its end")
+            candidates.pop(id(body[-2]), None)
         if (step.kind != "assign" or step.value != "+=" or len(step.children) != 2
                 or "step_proof" not in step.attrs or not step.children[0].attrs.get("loop_step")):
             reject(step, "missing generated increment")
-        latched = len(body) == 2 and body[0].attrs.get("latched") is True
+        latched = len(body) == (3 if inclusive else 2) and body[0].attrs.get("latched") is True
         if ("range_step" in step.attrs) != latched:
             reject(step, "step and continue latch disagree")
         if latched:
@@ -134,7 +164,7 @@ def ranges(fn, stage):
             floor = guard.attrs["index_floor"]
             if type(floor) is not int or floor != constant_integer(decl.children[0]):
                 reject(guard, "lower bound does not match the initializer")
-            candidates.pop(id(guard))
+        candidates.pop(id(guard), None)
         candidates.pop(id(step), None)
     if candidates:
         reject(next(iter(candidates.values())), "proof outside a range loop")

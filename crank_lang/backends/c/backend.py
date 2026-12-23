@@ -3918,6 +3918,8 @@ class CBackend(NativeBoundsFacts):
         about it removes checks there."""
         from crank_lang.semantics.arena_provenance import walk
         if not (n.attrs["body"] and "step_proof" in n.attrs["body"][-1].attrs): return None
+        # a..=b keeps its own condition: the test below is the strict one.
+        if n.children[0].value != "<": return None
         index, end = n.children[0].children
         if end.kind != "name": return None
         if any(node.kind == "name" and node.value == index.value

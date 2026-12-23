@@ -1,0 +1,2 @@
+// expect: E110
+fn main() { for i in 0..=4 { i += 1 } }

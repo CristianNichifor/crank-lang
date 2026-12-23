@@ -1,2 +1,0 @@
-// expect: E002
-fn main() { for i in 0..=4 {} }

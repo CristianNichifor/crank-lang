@@ -30,6 +30,7 @@ def is_catch_test(node):
 def is_branch(node):
     """An if that the source wrote as a choice: not the scope of a match or the step of a range loop."""
     return (node.kind == "if" and not node.attrs.get("latched") and not node.attrs.get("match_scope")
+            and not node.attrs.get("range_exit")
             and not is_catch_test(node) and bool(node.children) and node.children[0].kind != "literal")
 
 

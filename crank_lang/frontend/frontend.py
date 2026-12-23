@@ -2178,10 +2178,11 @@ class Parser:
             mutable = bool(self.accept("mut")); var = self.ident(); self.expect("in")
             seq = self.expr(record=False)
             if self.accept(".."):
-                if self.t.text == "=": raise Fault("E002", "A range loop leaves out its end", self.t, "Write a..b + 1 to include b.")
+                # a..=b includes b, spelled as in a match arm.
+                inclusive = bool(self.accept("="))
                 if mutable: raise Fault("E002", "The index of a range loop cannot be changed", var, "Write for " + var.text + " in a..b.")
                 # Two children mark a range; its token is the index, which the lowered loop declares.
-                n = Node("for", var, var.text, [seq, self.expr(record=False)], {"mutable": False})
+                n = Node("for", var, var.text, [seq, self.expr(record=False)], {"mutable": False, **({"inclusive": True} if inclusive else {})})
                 n.attrs["body"] = self.block()
             else: n = Node("for", t, var.text, [seq], {"mutable": mutable, "body": self.block()})
         elif text == "unsafe" and self.tokens[self.pos + 1].text == "{":
