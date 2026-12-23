@@ -44,7 +44,9 @@ def main(library, symbol, receipt, coverage=None):
         ctypes.windll.kernel32.SetErrorMode(0x0001 | 0x0002)
     else:
         import resource
-        resource.setrlimit(resource.RLIMIT_CORE, (0, resource.getrlimit(resource.RLIMIT_CORE)[1]))
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+        # As child_process.no_core_dump, which python -I -S cannot import here.
+        resource.setrlimit(resource.RLIMIT_CORE, (1 if sys.platform == "linux" and hard != 0 else 0, hard))
     if coverage is None:
         counts = invoke(library, symbol)
     else:
