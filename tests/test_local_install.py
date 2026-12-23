@@ -78,7 +78,10 @@ class LocalInstallTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, (cmd, result.stdout, result.stderr))
             return result.stdout.strip()
 
-        run(sys.executable, install.ROOT / 'scripts/install.py', self.dest)
+        # Exercise Git for Windows line endings even on Unix runners.
+        with patch.dict(env, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.autocrlf',
+                        GIT_CONFIG_VALUE_0='true'):
+            run(sys.executable, install.ROOT / 'scripts/install.py', self.dest)
         moved = self.dest.rename(self.root / 'new location')
         self.assertEqual((moved / 'REVISION').read_text().strip(),
                          install.git('rev-parse', 'HEAD').decode().strip())
