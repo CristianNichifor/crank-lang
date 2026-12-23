@@ -40,7 +40,7 @@ ownership rules. Programs without `closure_in` take the single-pass path and
 compile to byte-identical output.
 """
 from crank_lang.semantics.affine import Affine
-from crank_lang.frontend.closures import bound_names, capture_hint, complete
+from crank_lang.frontend.closures import body_names, capture_hint, complete
 from crank_lang.frontend.frontend import Node, Parser, Ty, VOID, clone_ast
 from crank_lang.integer_types import LANGUAGE_INTEGERS
 
@@ -94,7 +94,7 @@ def nodes(roots):
         stack.extend(node.attrs.get("fields", {}).values())
         for value in node.attrs.values():
             if isinstance(value, Node): stack.append(value)
-            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+            elif isinstance(value, list): stack.extend([v for v in value if isinstance(v, Node)])
 
 
 def _is_creation(node):
@@ -287,11 +287,12 @@ def check_creation(checker, n):
     for p in params:
         if p.value in seen:
             checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
-    declared |= bound_names(literal.children)
-    for m in nodes(literal.children):
-        if m.kind == "name" and m.value not in declared and any(m.value in scope for scope in checker.scopes):
+    bound, read = body_names(literal.children, into_literals=True)
+    declared |= bound
+    for m in read:
+        if m.value not in declared and any(m.value in scope for scope in checker.scopes):
             checker.fail("E229", f"Closure uses {m.value} without capturing it", m, capture_hint(literal, m.value))
-    _refuse_type_parameters(checker, literal, captures, declared)
+    _refuse_type_parameters(checker, literal, captures, declared, read)
     _check_body(checker, literal, captures)
     for value, mode, ty in captures:
         if mode == "move":
@@ -305,9 +306,10 @@ def check_creation(checker, n):
     return Ty("error", ty, error)
 
 
-def _refuse_type_parameters(checker, literal, captures, declared):
+def _refuse_type_parameters(checker, literal, captures, declared, read):
     """One environment record and one lifted body serve every copy of a generic
-    function, so the literal cannot depend on its compile-time parameters."""
+    function, so the literal cannot depend on its compile-time parameters.
+    `read` is every name node of the body."""
     parameters = checker.generics | set(checker.integer_params)
     if not parameters:
         return
@@ -317,8 +319,7 @@ def _refuse_type_parameters(checker, literal, captures, declared):
                                        or depends(ty.elem) or any(depends(a) for a in ty.args))
     if (any(depends(ty) for _, _, ty in captures)
             or any(depends(ty) for m in nodes([literal]) for ty in m.attrs.values())
-            or any(m.kind == "name" and m.value in parameters and m.value not in declared
-                   for m in nodes(literal.children))):
+            or any(m.value in parameters and m.value not in declared for m in read)):
         checker.fail("E233", "An escaping closure cannot use a compile-time parameter of its generic function yet", literal,
                      "Create it in a function with concrete types.")
 
@@ -388,9 +389,12 @@ def implicit_copies(probe):
     for fn in probe.program.children:
         if fn.kind not in {"fn", "test"}:
             continue
-        allowed = set()
+        allowed, owners = set(), []
         for node in nodes(fn.children):
-            if node.kind == "call" and node.children:
+            kind = node.kind
+            if kind == "name":
+                if is_own_function_type(node.attrs.get("resolved")): owners.append(node)
+            elif kind == "call" and node.children:
                 head = node.children[0]
                 allowed.add(id(head))
                 declaration = probe.functions.get(head.value) if head.kind == "name" else None
@@ -398,11 +402,10 @@ def implicit_copies(probe):
                     for param, arg in zip(declaration.attrs.get("params", ()), node.children[1:]):
                         if param.attrs.get("readonly"):
                             allowed.add(id(arg))
-            elif node.kind == "prefix" and node.value in {"move", "ref"} and node.children:
+            elif kind == "prefix" and node.value in {"move", "ref"} and node.children:
                 allowed.add(id(node.children[0]))
-        for node in nodes(fn.children):
-            if (node.kind == "name" and id(node) not in allowed
-                    and is_own_function_type(node.attrs.get("resolved"))):
+        for node in owners:
+            if id(node) not in allowed:
                 diagnostics.append(Fault("E160", f"Using {node.value} would copy an owning closure",
                                          node.token, f"Write move {node.value} or ref {node.value}.").diagnostic)
     return diagnostics
@@ -460,14 +463,33 @@ def literal_sets(probe):
             ty = ty.elem
         return ty.name if isinstance(ty, Ty) else None
 
-    fields = {}
-    for fn in fns.values():
-        for n in _walk(fn.children, True):
+    # The tree does not change here, so each function is walked once and every
+    # round reads, in source order, only the nodes that carry a value.
+    fields, plans = {}, {}
+    for name, fn in fns.items():
+        outer, whole = list(_walk(fn.children, False)), list(_walk(fn.children, True))
+        nested = {id(m) for c in whole if c.kind == "closure" for m in _walk(c.children, True)}
+        steps = []  # (inside a literal, [(field key, stored expression)], [(parameter key, argument)])
+        for n in whole:
+            stores, passed = [], []
             if n.kind == "record":
-                for field in n.attrs.get("fields", {}):
-                    fields[(n.value, field)] = frozenset()
+                stores = [((n.value, field), expr) for field, expr in n.attrs.get("fields", {}).items()]
             elif n.kind == "assign" and n.children and n.children[0].kind == "member":
-                fields[(record_key(n.children[0].children[0]), n.children[0].value)] = frozenset()
+                target = n.children[0]
+                stores = [((record_key(target.children[0]), target.value), n.children[1])]
+            elif n.kind == "call" and n.children and n.children[0].kind == "name" and n.children[0].value in fns:
+                callee = n.children[0].value
+                passed = [((callee, i), arg) for i, arg in enumerate(n.children[1:]) if (callee, i) in params]
+            for key, _ in stores: fields[key] = frozenset()
+            if stores or passed: steps.append((id(n) in nested, stores, passed))
+        plans[name] = (
+            [(p.value, (name, i)) for i, p in enumerate(fn.attrs.get("params", ())) if (name, i) in params],
+            {n.children[0].value for n in outer
+             if n.kind == "assign" and n.children and n.children[0].kind == "name"},
+            [n for n in outer if n.kind == "bind" and n.children and isinstance(n.value, str)],
+            [n.children[0] for n in outer if n.kind == "return" and n.children],
+            steps,
+            [n for n in outer if n.kind == "call" and n.attrs.get("escaping_id") in calls and n.children[0].kind == "name"])
 
     def value(expr, env):
         while expr.kind == "prefix" and expr.value in {"try", "move", "ref", "borrow"} and expr.children:
@@ -482,61 +504,42 @@ def literal_sets(probe):
             return fields.get((record_key(expr.children[0]), expr.value))
         return None
 
-    def environment(name, fn):
-        env = {p.value: params[(name, i)] for i, p in enumerate(fn.attrs.get("params", ())) if (name, i) in params}
-        assigned = {n.children[0].value for n in _walk(fn.children, False)
-                    if n.kind == "assign" and n.children and n.children[0].kind == "name"}
-        for n in _walk(fn.children, False):
-            if n.kind == "bind" and n.children and isinstance(n.value, str):
-                got = None if n.value in assigned else value(n.children[0], env)
-                env[n.value] = _union(env[n.value], got) if n.value in env else got
+    def environment(name):
+        own, assigned, binds = plans[name][:3]
+        env = {parameter: params[key] for parameter, key in own}
+        for n in binds:
+            got = None if n.value in assigned else value(n.children[0], env)
+            env[n.value] = _union(env[n.value], got) if n.value in env else got
         return env
 
     for _ in range(64):
         changed = False
-        for name, fn in fns.items():
-            env = environment(name, fn)
-            nested = {id(m) for c in _walk(fn.children, True) if c.kind == "closure"
-                      for m in _walk(c.children, True)}
+        for name in fns:
+            env = environment(name)
             if name in returns:
                 ret = returns[name]
-                for n in _walk(fn.children, False):
-                    if n.kind == "return" and n.children:
-                        ret = _union(ret, value(n.children[0], env))
+                for expr in plans[name][3]:
+                    ret = _union(ret, value(expr, env))
                 if ret != returns[name]:
                     returns[name], changed = ret, True
-            for n in _walk(fn.children, True):
-                stores = []
-                if n.kind == "record":
-                    stores = [((n.value, field), expr) for field, expr in n.attrs.get("fields", {}).items()]
-                elif n.kind == "assign" and n.children and n.children[0].kind == "member":
-                    target = n.children[0]
-                    stores = [((record_key(target.children[0]), target.value), n.children[1])]
+            for inside, stores, passed in plans[name][4]:
                 for key, expr in stores:
-                    got = _union(fields[key], value(expr, {} if id(n) in nested else env))
+                    got = _union(fields[key], value(expr, {} if inside else env))
                     if got != fields[key]:
                         fields[key], changed = got, True
-                if not (n.kind == "call" and n.children and n.children[0].kind == "name"
-                        and n.children[0].value in fns):
-                    continue
-                inside = id(n) in nested
-                callee = n.children[0].value
-                for i, arg in enumerate(n.children[1:]):
-                    if (callee, i) not in params:
-                        continue
-                    got = _union(params[(callee, i)], None if inside else value(arg, env))
-                    if got != params[(callee, i)]:
-                        params[(callee, i)], changed = got, True
+                for key, arg in passed:
+                    got = _union(params[key], None if inside else value(arg, env))
+                    if got != params[key]:
+                        params[key], changed = got, True
         if not changed:
             break
     else:
         return {}
     sites = {}
-    for name, fn in fns.items():
-        env = environment(name, fn)
-        for n in _walk(fn.children, False):
-            if n.kind == "call" and n.attrs.get("escaping_id") in calls and n.children[0].kind == "name":
-                sites[n.attrs["escaping_id"]] = env.get(n.children[0].value)
+    for name in fns:
+        env = environment(name)
+        for n in plans[name][5]:
+            sites[n.attrs["escaping_id"]] = env.get(n.children[0].value)
     return sites
 
 
@@ -611,10 +614,15 @@ class _Rewriter:
         return Ty(ty.name, elem, ty.size, args)
 
     def rename_attrs(self):
+        """Rename every own fn type, and drop the id of each call that was not lowered."""
         for node in nodes(self.program.children):
-            for key, value in list(node.attrs.items()):
+            attrs = node.attrs
+            if not attrs:
+                continue
+            attrs.pop("escaping_id", None)
+            for key, value in list(attrs.items()):
                 if isinstance(value, Ty):
-                    node.attrs[key] = self.rename(value)
+                    attrs[key] = self.rename(value)
 
     def run(self):
         creations = []
@@ -637,8 +645,6 @@ class _Rewriter:
             self.creation(node, number)
         for node in calls:
             self.call(node)
-        for node in nodes(self.program.children):
-            node.attrs.pop("escaping_id", None)
         self.rename_attrs()
         self.emit_enums()
         lowered = set(self.signatures.values())

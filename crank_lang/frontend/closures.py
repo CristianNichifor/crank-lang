@@ -21,16 +21,23 @@ def is_ref_fn_param(param):
     return bool(param.attrs.get("readonly")) and is_function_type(param.attrs["type"])
 
 
-def _generic_closure_host(fn, templates):
-    """A generic function whose body passes a literal on or calls a template:
-    it is copied per concrete type like a template, so the literal is lifted
-    and the template specialised with real types."""
+def _generic_candidate(fn):
+    """A function that only takes comptime Type parameters, and at least one."""
     params = fn.attrs["params"]
     return (any(p.attrs["comptime"] for p in params)
-            and all(p.attrs["type"] == Ty("Type") for p in params if p.attrs["comptime"])
-            and any(node.kind == "closure" or (node.kind == "call" and node.children[0].kind == "name"
-                                               and node.children[0].value in templates)
-                    for node in _nodes(fn.children)))
+            and all(p.attrs["type"] == Ty("Type") for p in params if p.attrs["comptime"]))
+
+
+def _body_summary(fn):
+    """Whether a body holds a literal, and the names it calls: one walk answers
+    every round of collect_templates."""
+    literal, called = False, set()
+    for node in _nodes(fn.children):
+        if node.kind == "closure":
+            literal = True
+        elif node.kind == "call" and node.children and node.children[0].kind == "name":
+            called.add(node.children[0].value)
+    return literal, called
 
 
 def collect_templates(checker):
@@ -40,9 +47,21 @@ def collect_templates(checker):
     checker.closure_count = 0
     functions = [n for n in checker.program.children if n.kind == "fn" and not n.attrs.get("foreign")]
     templates = {n.value for n in functions if any(is_ref_fn_param(p) for p in n.attrs["params"])}
+    # A generic function whose body passes a literal on or calls a template is
+    # copied per concrete type like a template, so the literal is lifted and
+    # the template specialised with real types.
+    summaries = {}  # id of a generic candidate -> (holds a literal, names it calls)
     grown = True
     while grown:
-        hosts = {n.value for n in functions if n.value not in templates and _generic_closure_host(n, templates)}
+        hosts = set()
+        for n in functions:
+            if n.value in templates or not _generic_candidate(n):
+                continue
+            summary = summaries.get(id(n))
+            if summary is None:
+                summary = summaries[id(n)] = _body_summary(n)
+            if summary[0] or not summary[1].isdisjoint(templates):
+                hosts.add(n.value)
         grown = bool(hosts)
         templates |= hosts
     for n in functions:
@@ -52,13 +71,23 @@ def collect_templates(checker):
 
 def must_check(checker, fn):
     """Bodies that create or call specialisations are never reused: checking
-    them is what emits the specialised functions."""
+    them is what emits the specialised functions.
+
+    A checker with nothing to reuse checks every body, so it is not searched."""
     templates = getattr(checker, "closure_templates", None)
     if not templates:
         return False
-    return any(node.kind == "closure" or (node.kind == "call" and node.children[0].kind == "name"
-                                          and node.children[0].value in templates)
-               for node in _nodes(fn.children))
+    if getattr(checker, "_source_body_reuse", None) is None and getattr(checker, "_analysis_reuse", None) is None:
+        return False
+    for node in _nodes(fn.children):
+        kind = node.kind
+        if kind == "closure":
+            return True
+        if kind == "call":
+            head = node.children[0]
+            if head.kind == "name" and head.value in templates:
+                return True
+    return False
 
 
 def drop_templates(checker):
@@ -83,7 +112,7 @@ def _nodes(roots):
         stack.extend(node.attrs.get("fields", {}).values())
         for value in node.attrs.values():
             if isinstance(value, Node): stack.append(value)
-            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+            elif isinstance(value, list): stack.extend([v for v in value if isinstance(v, Node)])
 
 
 def bound_names(body):
@@ -97,24 +126,48 @@ def bound_names(body):
     return names
 
 
-def _free_names(roots):
-    """Names a body reads; a nested literal contributes only its captures,
-    since its own parameters and locals are checked when it is lifted."""
-    stack = list(roots)
+def _bind(node, names):
+    """Add what one node binds: a local, loop variable, pattern field or match payload."""
+    kind = node.kind
+    if kind == "bind" or kind == "for":
+        if isinstance(node.value, str): names.add(node.value)
+    elif kind == "destructure" or kind == "arm":
+        pattern = node.attrs.get("pattern")
+        if isinstance(pattern, dict): names.update(field.value for field in pattern.values())
+        if kind == "arm" and node.attrs.get("payload_name"): names.add(node.attrs["payload_name"])
+
+
+def body_names(body, into_literals=False):
+    """bound_names(body) and the names the body reads, from one walk.
+
+    A nested literal reads only its captures, since its own parameters and
+    locals are checked when it is lifted; with into_literals its body is read
+    like any other node. What it binds counts in either case. The names come
+    in the order _nodes visits them."""
+    bound, read, nested = set(), [], []
+    stack = list(body)
     while stack:
         node = stack.pop()
         if not isinstance(node, Node):
             continue
-        if node.kind == "closure":
-            yield from node.attrs["captures"]
+        kind = node.kind
+        if kind == "name":
+            read.append(node)
+        elif kind == "closure" and not into_literals:
+            read.extend(node.attrs["captures"])
+            nested.append(node)
             continue
-        if node.kind == "name":
-            yield node
+        else:
+            _bind(node, bound)
         stack.extend(node.children)
-        stack.extend(node.attrs.get("fields", {}).values())
-        for value in node.attrs.values():
-            if isinstance(value, Node): stack.append(value)
-            elif isinstance(value, list): stack.extend(v for v in value if isinstance(v, Node))
+        attrs = node.attrs
+        if attrs:
+            if "fields" in attrs: stack.extend(attrs["fields"].values())
+            for value in attrs.values():
+                if isinstance(value, Node): stack.append(value)
+                elif isinstance(value, list): stack.extend([v for v in value if isinstance(v, Node)])
+    if nested: bound |= bound_names(nested)
+    return bound, read
 
 
 def _in_scope(checker, name):
@@ -174,8 +227,9 @@ def _lift(checker, literal, want, number):
             checker.fail("E235", f"Closure parameter {p.value} shadows a capture", p)
     declared = seen | {p.value for p in params}
     body = literal.children
-    declared |= bound_names(body)
-    for n in _free_names(body):
+    bound, read = body_names(body)
+    declared |= bound
+    for n in read:
         if n.value not in declared and _in_scope(checker, n.value):
             checker.fail("E229", f"Closure uses {n.value} without capturing it", n, capture_hint(literal, n.value))
     name = f"closure{number}__{''.join(c if c.isalnum() else '_' for c in str(checker.current.value))}"
@@ -441,6 +495,18 @@ def _instantiate(checker, spec, mapping):
                 node.children[index] = replacement
 
 
+def _fresh_names(targets):
+    """Every name a specialisation writes into the clone for these targets:
+    the functions called, the hidden capture parameters and the parameters
+    of a forwarding literal."""
+    names = set()
+    for target, captures, want in targets.values():
+        names.add(target)
+        names.update(name for name, _ in captures)
+        names.update(f"arg{i}" for i in range(len(want.args)))
+    return names
+
+
 def specialise_call(checker, n, expected=None):
     """Rewrite `callee(..., fn [caps](..) {..}, ...)` into a direct call of a clone."""
     callee = n.children[0]
@@ -536,12 +602,21 @@ def specialise_call(checker, n, expected=None):
         _instantiate(checker, spec, mapping)
         spec.attrs["return"] = checker.substitute(template.attrs["return"], mapping)
     callees = set()
+    # Uses of a ref fn parameter that this walk neither calls nor passes on.
+    # The second walk, which reports one, runs only if some are left or a name
+    # this rewrite writes is itself the name of a ref fn parameter.
+    stray = 0
     for node in list(_nodes(spec.children)):
-        if node.kind != "call":
+        kind = node.kind
+        if kind == "name":
+            if node.value in targets: stray += 1
+            continue
+        if kind != "call":
             continue
         for index, argument in enumerate(node.children[1:], 1):
             if argument.kind == "name" and argument.value in targets:
                 node.children[index] = _forwarding_literal(argument.token, *targets[argument.value])
+                stray -= 1
         if node.children[0].kind == "name" and node.children[0].value in targets:
             head = node.children[0]
             target, names, _ = targets[head.value]
@@ -550,10 +625,12 @@ def specialise_call(checker, n, expected=None):
                              *(_argument(head.token, name, mode == "mut") for name, mode in names), *node.children[1:]]
             callees.add(id(node.children[0]))
             node.attrs["supplied"] = "closure"  # whoever wrote the closure answers for it (semantics/host_uses.py)
-    for node in _nodes(spec.children):
-        if node.kind == "name" and node.value in targets and id(node) not in callees:
-            checker.fail("E233", f"ref fn parameter {node.value} can only be called", node,
-                         "Non-escaping closures cannot be stored or returned; pass them to another ref fn parameter.")
+            stray -= 1
+    if stray or not _fresh_names(targets).isdisjoint(targets):
+        for node in _nodes(spec.children):
+            if node.kind == "name" and node.value in targets and id(node) not in callees:
+                checker.fail("E233", f"ref fn parameter {node.value} can only be called", node,
+                             "Non-escaping closures cannot be stored or returned; pass them to another ref fn parameter.")
     checker.program.children.append(spec)
     checker.functions[spec.value] = spec
     checker.chains.record_checked(checker, spec.value, callee.value, tuple(mapping.values()), n.token, lifted_count + 1, closures=True)

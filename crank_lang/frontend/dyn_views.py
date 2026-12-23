@@ -1,13 +1,49 @@
 """Shared and exclusive trait loans for calls and immutable local bindings."""
+from crank_lang.frontend import dyn_lowering
 from crank_lang.frontend.frontend import Node, Ty, VOID, _PLAIN_SCALARS, dyn_loan_result, dyn_slice_argument
 from crank_lang.frontend.traits import _borrowed_view_methods, source_name
 from crank_lang.frontend._borrowed_dispatch import _Layouts, _ordered_methods, _validate_target, _view_width
 
 
+class _CheckedLayouts(_Layouts):
+    """Slot tables of one checked program, each validated against its declarations.
+
+    A table is immutable and its maker is generated once, so a later borrow
+    of the same pair repeats the validation only if a slot's dispatcher or
+    target declaration is no longer the one that passed. A failure is never
+    remembered: every site reports it.
+    """
+
+    def __init__(self, checker):
+        super().__init__(checker)
+        self._validated = {}
+
+    def validated(self, trait, concrete):
+        """The table with every slot target checked. Raises ValueError like table()."""
+        key = trait, concrete
+        dispatch, functions = self.checker.trait_dispatch, self.checker.functions
+        known = self._validated.get(key)
+        if known is not None:
+            table, witness = known
+            for slot, (dispatcher, target) in zip(table.slots, witness):
+                if dispatch.get(slot.method) is not dispatcher or functions.get(slot.function) is not target:
+                    break
+            else:
+                return table
+            del self._validated[key]
+        table = self.table(trait, concrete)
+        for slot in table.slots:
+            result = dispatch[slot.method].attrs["return"]
+            _validate_target(table, slot, allow_records=True, allow_borrowed_result=dyn_loan_result(result))
+        self._validated[key] = table, tuple((dispatch[slot.method], functions[slot.function]) for slot in table.slots)
+        return table
+
+
 def declare(checker):
-    checker.dyn_layouts = _Layouts(checker)
-    checker.dyn_inputs = {p.attrs["dyn_trait"] for fn in checker.functions.values()
-                          for p in fn.attrs.get("params", ()) if p.attrs.get("dyn_trait") and not p.attrs.get("dyn_mut")}
+    checker.dyn_layouts = _CheckedLayouts(checker)
+    # Only the parser marks a trait parameter, together with dyn_params on its function.
+    checker.dyn_inputs = {p.attrs["dyn_trait"] for fn in checker.functions.values() if fn.attrs.get("dyn_params")
+                          for p in fn.attrs["params"] if p.attrs.get("dyn_trait") and not p.attrs.get("dyn_mut")}
     for record in [*checker.records.values(), *checker.data.templates.values()]:
         if record.attrs.get("dyn_fields"):
             for field in record.children:
@@ -61,7 +97,6 @@ def returned(checker, value):
 
 
 def _declare_view(checker, p):
-    from crank_lang.frontend import dyn_lowering
     trait = p.attrs["dyn_trait"]
     exclusive = p.attrs.get("dyn_mut", False)
     view = Ty(("mutdyn$" if exclusive else "dyn$") + trait)
@@ -104,7 +139,7 @@ def _declare_view(checker, p):
 def local(checker, binding):
     """A scoped trait loan starts at a constructor or a checked shared-result call."""
     if not hasattr(checker, "dyn_layouts"):
-        checker.dyn_layouts = _Layouts(checker)
+        checker.dyn_layouts = _CheckedLayouts(checker)
     _declare_view(checker, binding)
     init = binding.children[0]
     if not binding.attrs.get("dyn_mut") and init.kind in {"name", "member"}:
@@ -237,7 +272,6 @@ def _receiver_place(checker, place):
 
 
 def argument(checker, param, arg, args, params):
-    from crank_lang.frontend import dyn_lowering
     trait, view = param.attrs["dyn_trait"], param.attrs["type"]
     exclusive = param.attrs.get("dyn_mut", False)
     mode = "mut" if exclusive else "ref"
@@ -306,10 +340,7 @@ def argument(checker, param, arg, args, params):
                      and not checker.capability_type(concrete) and not checker.view_value(concrete)))):
         checker.fail("E228", "A trait receiver requires a plain record or a shared named owner without views", place)
     try:
-        table = checker.dyn_layouts.table(trait, concrete)
-        for slot in table.slots:
-            result = checker.trait_dispatch[slot.method].attrs["return"]
-            _validate_target(table, slot, allow_records=True, allow_borrowed_result=dyn_loan_result(result))
+        table = checker.dyn_layouts.validated(trait, concrete)
     except ValueError as exc:
         checker.fail("E223", f"Cannot borrow {concrete} as {source_name(trait)}: {exc}", arg)
     maker = dyn_lowering.maker(checker, view, table, arg.token)
@@ -328,7 +359,6 @@ def _field_type(checker, value):
 
 
 def receiver_call(checker, call, value, tag):
-    from crank_lang.frontend import dyn_lowering
     binding = next((scope[value.value] for scope in reversed(checker.scopes) if value.value in scope), None)
     view = _field_type(checker, value) if value.kind == "member" else binding and binding.ty
     if not view or view.name not in checker.dyn_views: return False

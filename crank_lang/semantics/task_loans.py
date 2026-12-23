@@ -111,18 +111,37 @@ def mark_shareable(checker, records):
 
 
 def spawned_calls(roots):
-    return (node for node in every(roots) if "task_spawn" in node.attrs)
+    """The spawned calls under roots, in the order of every(), without a resume for each node."""
+    return _walk(roots, spawned_only=True)
+
+
+_NESTED = frozenset({"body", "else", "arms"})
 
 
 def every(roots):
-    """The statements and expressions under roots, in source order."""
+    """The statements and expressions under roots, each once: the blocks a node nests, last key
+    first, then its operands. The statements of an arm are its children and come before its blocks."""
+    return _walk(roots, spawned_only=False)
+
+
+def _walk(roots, *, spawned_only):
     pending = list(reversed(roots))
+    pop, extend = pending.pop, pending.extend
     while pending:
-        node = pending.pop()
-        yield node
-        pending.extend(reversed(list(expression_children(node))))
-        for key in ("body", "else", "arms"): pending.extend(reversed(node.attrs.get(key) or ()))
-        if node.kind == "arm": pending.extend(reversed(node.children))
+        node = pop()
+        attrs = node.attrs
+        if not spawned_only or "task_spawn" in attrs:
+            yield node
+        children = expression_children(node) if node.kind == "call" or "fields" in attrs else node.children
+        if _NESTED.isdisjoint(attrs):
+            if children: extend(reversed(children))
+            continue
+        arm = node.kind == "arm"
+        if children and not arm: extend(reversed(children))
+        for key in ("body", "else", "arms"):
+            nested = attrs.get(key)
+            if nested: extend(reversed(nested))
+        if children and arm: extend(reversed(children))
 
 
 def refuse_pointers(checker):
@@ -151,7 +170,7 @@ def refuse_pointers(checker):
 def refuse_extern(ir):
     """E305 where a task reaches a C function: nothing says that the function may run on two threads at once."""
     from crank_lang.semantics.host_uses import HostUses
-    uses, checked, values = HostUses(ir), {}, None
+    uses, checked, values, indirect = HostUses(ir), {}, None, {}
 
     def reach(callee):
         """The first C function a task can reach. Any function of the program whose value has the
@@ -163,8 +182,14 @@ def refuse_extern(ir):
                 seen.add(name)
                 found = uses.direct(name)[0].get("extern")
                 if found: return found
-            types = {node.children[0].attrs["resolved"] for name in seen for node in every(ir.functions[name].children)
-                     if node.kind == "call" and "indirect" in node.attrs}
+            types = set()
+            for name in seen:  # a function is read once, however many tasks and rounds reach it
+                called = indirect.get(name)
+                if called is None:
+                    called = indirect[name] = frozenset(
+                        node.children[0].attrs["resolved"] for node in every(ir.functions[name].children)
+                        if node.kind == "call" and "indirect" in node.attrs)
+                types |= called
             if not types: return None
             if values is None:
                 values = {(node.value, node.attrs["resolved"]) for function in ir.functions.values()

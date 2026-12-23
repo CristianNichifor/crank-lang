@@ -34,17 +34,33 @@ def _last_round(leave, guard, binding):
             and len(block) == 1 and block[0].kind == "break" and block[0].value is None)
 
 
-def _alias_roots(all_nodes):
-    # Mutable aliases of whole variables share storage. A loan of an
-    # element alone cannot replace its container or change its length.
-    roots = {}
-    for node in all_nodes:
-        if node.kind == "bind" and node.attrs.get("alias_mutable") and node.children:
-            place = node.children[0]
-            if place.kind == "name":
-                identity = place.attrs.get("binding")
-                roots[node.attrs.get("binding")] = roots.get(identity, identity)
-    return roots
+# Every attribute `ranges` reads off a node before it knows the node belongs
+# to a range loop. A node naming none of them cannot carry or scope a proof.
+_EVIDENCE = frozenset(("range_step", "step_proof", "index_floor", "loop_index", "latched",
+                       "range_inclusive", "range_exit", "range_scope"))
+
+
+def _survey(body):
+    """Walk a function once in `pass_verify.nodes` order: its nodes, and those naming range evidence."""
+    order, named = [], []
+    pending = list(reversed(body))
+    pop, extend, seen, unnamed = pending.pop, pending.extend, order.append, _EVIDENCE.isdisjoint
+    while pending:
+        node = pop()
+        seen(node)
+        attrs = node.attrs
+        if attrs:
+            if not unnamed(attrs):
+                named.append(node)
+            for key in ("arms", "else", "body"):
+                if key in attrs:
+                    extend(reversed(attrs[key]))
+        # Only a call or a record literal has operands other than its children.
+        if node.kind == "call" or "fields" in attrs:
+            extend(reversed(expression_children(node)))
+        else:
+            extend(reversed(node.children))
+    return order, named
 
 
 def _body_evidence(loop, limit, reject, aliases):
@@ -80,8 +96,8 @@ def _body_evidence(loop, limit, reject, aliases):
 
 def ranges(fn, stage):
     """A range proof belongs to one final step under a strict typed guard."""
-    all_nodes = tuple(pass_verify.nodes(fn.children))
-    candidates = {id(n): n for n in all_nodes
+    all_nodes, named = _survey(fn.children)
+    candidates = {id(n): n for n in named
                   if "range_step" in n.attrs or "step_proof" in n.attrs or "index_floor" in n.attrs
                   or n.attrs.get("loop_index") or n.attrs.get("latched")
                   or "range_inclusive" in n.attrs or "range_exit" in n.attrs}
@@ -91,18 +107,31 @@ def ranges(fn, stage):
     def reject(node, reason):
         pass_verify.failure(stage, fn.value, node, "range induction: " + reason)
 
-    # Collect writes once even for nested loops. The generated index has a
+    # Collect aliases and writes once even for nested loops. Mutable aliases
+    # of whole variables share storage. A loan of an element alone cannot
+    # replace its container or change its length. The generated index has a
     # fresh binding and its only assignment must be the latch itself.
-    aliases = _alias_roots(all_nodes)
-    writes = {}
+    aliases, written = {}, []
     for node in all_nodes:
-        if node.kind == "assign" or node.kind == "prefix" and node.value in ("mut", "move"):
+        kind = node.kind
+        if kind == "bind":
+            if node.attrs.get("alias_mutable") and node.children:
+                place = node.children[0]
+                if place.kind == "name":
+                    identity = place.attrs.get("binding")
+                    aliases[node.attrs.get("binding")] = aliases.get(identity, identity)
+        elif kind == "assign" or kind == "prefix" and node.value in ("mut", "move"):
             place = node.children[0]
             if place.kind == "name":
-                target = place.attrs.get("binding")
-                writes.setdefault(aliases.get(target, target), []).append(node)
+                written.append(place.attrs.get("binding"))
+    # A write names its storage through the aliases of the whole function,
+    # including one declared after it.
+    writes = {}
+    for target in written:
+        target = aliases.get(target, target)
+        writes[target] = writes.get(target, 0) + 1
 
-    for scope in all_nodes:
+    for scope in named:
         if not scope.attrs.get("range_scope"):
             continue
         block = scope.attrs.get("body", ())
@@ -158,7 +187,7 @@ def ranges(fn, stage):
         if (any(n.attrs.get("resolved") != ty for n in (index, end, target, delta))
                 or delta.kind != "literal" or type(delta.value) is not int or delta.value != 1):
             reject(step, "expected a same-type unit increment")
-        if len(writes.get(binding, ())) != 1:
+        if writes.get(binding, 0) != 1:
             reject(step, "another write or mutable loan invalidates the guard")
         if "index_floor" in guard.attrs:
             floor = guard.attrs["index_floor"]

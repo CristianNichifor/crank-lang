@@ -49,8 +49,13 @@ def _owned(ty, ir):
 
 
 def _walk(function):
+    """The nodes that a rule of _direct_effects reads, in source order, and None for a value that is no node.
+
+    A kind of _INERT_NODES is walked for its operands and not handed out.
+    """
     pending = list(reversed(function.children))
     seen = set()
+    inert = _INERT_NODES
     while pending:
         node = pending.pop()
         if not isinstance(node, Node):
@@ -60,10 +65,14 @@ def _walk(function):
         if identity in seen:
             continue
         seen.add(identity)
-        yield node
-        nested, attrs = expression_children(node), node.attrs
+        kind, attrs = node.kind, node.attrs
+        if kind not in inert:
+            yield node
+        # The operands of any other node are its children: expression_children drops
+        # the callee and a type operand of a call and adds the fields of a record.
+        nested = expression_children(node) if kind == 'call' or 'fields' in attrs else node.children
         if 'body' in attrs or 'else' in attrs or 'arms' in attrs:
-            # expression_children may return the node's own list.
+            # nested may be the node's own list.
             nested = [*nested]
             for key in ('body', 'else', 'arms'):
                 nested.extend(attrs.get(key, ()))
@@ -95,8 +104,6 @@ def _direct_effects(ir, function, drops):
             unknown('unknown-node-value', function)
             continue
         kind = node.kind
-        if kind in _INERT_NODES:
-            continue
         if kind not in _KNOWN_NODES:
             unknown('unknown-node:' + kind, node)
         if kind in {'bind', 'destructure'} and _owned(node.attrs.get('resolved'), ir):
