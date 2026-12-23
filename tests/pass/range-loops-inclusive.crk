@@ -201,3 +201,5 @@ test "a fixed array is checked at an inclusive literal end" traps index_out_of_b
     for i in 0..=4 { total += values[i] }
     print(total)
 }
+
+fn main() {}
