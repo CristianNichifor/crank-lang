@@ -2694,6 +2694,8 @@ class Checker(ViewTypes):
                 raise TypeError("Analysis reuse requires the compiler's private transaction")
         self.program = program
         self._named_types = {}  # this checker's bare named types (_named_type)
+        # (generic data, {substituted application -> its resolved type}) of this checker (substitute).
+        self._substituted = (None, {})
         self.dyn_views = {}
         self.failure_enums = None  # error_handlers.failure_enum
         self.c_library = program.attrs.get("c_library", "module")  # the root file, for the C names of its exports
@@ -4716,7 +4718,7 @@ class Checker(ViewTypes):
             return ty
         if k == "record":
             if "open_data" in n.attrs: self.refuse_open(n)
-            ty = self.resolve_data_type(n.attrs["instance_type"], n) if "instance_type" in n.attrs else Ty(n.value)
+            ty = self.resolve_data_type(n.attrs["instance_type"], n) if "instance_type" in n.attrs else _named_type(self._named_types, n.value)
             decl = self.nominal_declaration(ty, n)
             if decl is not None and decl.kind == "enum": self.fail("E190", "Construct enums with Enum.Variant(payload)",n)
             if decl is None: self.fail("E102", f"Unknown record {n.value}", n)
@@ -5287,8 +5289,21 @@ class Checker(ViewTypes):
         elem = self.substitute(ty.elem, mapping) if ty.elem else None
         args = tuple(self.substitute(arg, mapping) for arg in ty.args)
         # A type the mapping leaves as it was is that type: nothing new to build.
-        result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
-        return self.resolve_data_type(result, self.current) if result.args or result.name == "@simd.Vector" else result
+        if not args or type(size) not in (int, type(None)):
+            result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
+            return self.resolve_data_type(result, self.current) if result.args or result.name == "@simd.Vector" else result
+        # An application resolves by its parts and the comptime names in scope alone, and
+        # generic data only gains instances, so one that resolved here resolves the same
+        # again. The table is this checker's, for this generic data; a fault is never kept.
+        data, resolved = self._substituted
+        if data is not self.data: data, resolved = self._substituted = self.data, {}
+        key = (ty.name, elem, size, args, frozenset(self.generics))
+        result = resolved.get(key)
+        if result is None:
+            result = ty if elem is ty.elem and size is ty.size and args == ty.args else Ty(ty.name, elem, size, args)
+            result = resolved[key] = self.resolve_data_type(result, self.current)
+        else: self.records.update(data.concrete)  # as resolve_data_type leaves them
+        return result
     def allocation_authority(self, target):
         """Check the allocator of a call, written `mut name`, and note its provider for the IR."""
         if target.kind != "prefix" or target.value != "mut" or target.children[0].kind != "name":
@@ -5638,7 +5653,7 @@ class Checker(ViewTypes):
             # A str view borrows the immutable UTF-8 bytes without copying them.
             # Views are never writable through let bindings, and a str is not a
             # mutable place, so no write can reach the read-only data.
-            if ty.name == "str": return Ty("slice", Ty("u8"))
+            if ty.name == "str": return _BYTE_VIEW
             if ty.name not in {"array", "buffer", "slice"}: self.fail("E103", "view requires array-like storage", n)
             self.require_viewable(ty, n)
             return Ty("slice", ty.elem)
