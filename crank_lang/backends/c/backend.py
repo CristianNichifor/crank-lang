@@ -285,8 +285,9 @@ class _Survey:
     read a static table. Each answer is by function node. A survey belongs to
     one emitter; a function node it does not know has no answer here."""
 
-    def __init__(self):
+    def __init__(self, contents=None):
         self.functions = {}  # name -> (function node, arena, holds, elsewhere, random, tables)
+        self.contents = contents  # emitted_c._FunctionContents of a session, which may know a row already
 
     def add(self, functions):
         """Walk the functions that are not known yet.
@@ -294,8 +295,13 @@ class _Survey:
         The nodes are those of nodes_of() and static_tables(), and the types and
         calls are judged as direct_heap_calls() judges them."""
         known, types, categories, leaves = self.functions, {}, {}, _LEAVES
+        contents = self.contents
         for name, function in functions.items():
             if name in known and known[name][0] is function: continue
+            row = None if contents is None else contents.kept("survey", function)
+            if row is not None:
+                known[name] = function, *row
+                continue
             holds = any(parameter.attrs["type"].name in BORROWED for parameter in function.attrs["params"])
             arena = elsewhere = random = tables = False
             pending = [function]
@@ -334,6 +340,7 @@ class _Survey:
                         if item: extend([part for part in item if type(part) not in leaves])
                     elif cls not in leaves: push(item)
             known[name] = function, arena, holds, elsewhere, random, tables
+            if contents is not None: contents.keep("survey", function, known[name][1:])
 
     def without_unused_arena(self, ir):
         """backend_arena.without_unused_arena(ir), judged from the survey."""
@@ -486,7 +493,9 @@ class CBackend(NativeBoundsFacts):
         self.program = self.ir  # whole keeps its functions that no entry reaches
         if not whole:
             self.ir = self.emission_program(self.ir)
-        self._survey = _Survey()
+        # The digests of a session, whose last request may have walked a function already.
+        self._contents = None if _function_emission_reuse is None else _function_emission_reuse.contents_for(ir)
+        self._survey = _Survey(self._contents)
         self.arena_enabled = uses_arena(self.ir) or self.provider_enabled
         if self.arena_enabled and not self.provider_enabled and not whole:
             used = self._survey.without_unused_arena(self.ir)
@@ -1153,8 +1162,13 @@ class CBackend(NativeBoundsFacts):
         cache = self.__dict__.setdefault("_linkage_facts", {})
         entry = cache.get(fn.value)
         if entry is None or entry[0] is not fn:
+            functions, contents = self.ir.functions, self._contents
+            kept = None if contents is None else contents.kept("linkage", fn, functions)
+            if kept is not None:
+                entry = cache[fn.value] = fn, *kept
+                return entry
             from crank_lang.frontend.frontend import expression_children
-            functions, call_parts = self.ir.functions, self.ir.call_parts
+            call_parts = self.ir.call_parts
             count, called, callees, named, references, loops = 0, set(), [], {}, set(), False
             pending = [fn]
             while pending:
@@ -1177,6 +1191,7 @@ class CBackend(NativeBoundsFacts):
                 if body: pending.extend(reversed(body))
             entry = cache[fn.value] = (fn, count, frozenset(called), tuple(callees), tuple(named),
                                        frozenset(references), loops)
+            if contents is not None: contents.keep("linkage", fn, entry[1:], functions)
         return entry
     def single_call_functions(self):
         # Functions with exactly one call site in the IR, not calling
@@ -4760,7 +4775,11 @@ void crank_run_guarded(void (*test)(void)) {
         # A text refers to functions, by IR name, and to definitions, by C name.
         definitions = self.unit_definitions(tables)
         named = {self.function_symbols[fn.value]: fn.value for fn in self.ir.functions.values()} | {name: name for name in definitions}
-        def referenced(text): return referenced_names(text, named)
+        # The names are the same for every text of this program, so their form is judged once.
+        generated = all(map(_GENERATED_PREFIXES, named))
+        def referenced(text): return referenced_names(text, named, generated)
+        if self._function_emission_reuse is not None:
+            referenced = self._function_emission_reuse.references(named, referenced)
         # Host capability functions (core.host) are a few field copies and
         # masks called once per process from main; separate units would keep
         # Clang from inlining them, so every unit gets them as static inline.
@@ -4873,10 +4892,13 @@ void crank_run_guarded(void (*test)(void)) {
 
 _GENERATED_PREFIXES = operator.methodcaller("startswith", ("u_", "uni_"))
 
-def referenced_names(text, named):
-    """What `named` holds for each C name that occurs in `text`."""
+def referenced_names(text, named, generated=None):
+    """What `named` holds for each C name that occurs in `text`.
+
+    A caller with many texts passes whether every name in `named` has a generated prefix."""
+    if generated is None: generated = all(map(_GENERATED_PREFIXES, named))
     # C_IDENTIFIER and IDENTIFIER split a text alike unless it holds a letter outside ASCII.
-    if text.isascii() and all(map(_GENERATED_PREFIXES, named)):
+    if generated and text.isascii():
         words = {*_LOCAL_WORDS(text), *_RUNTIME_WORDS(text)}
     else:
         words = C_IDENTIFIER.findall(text)

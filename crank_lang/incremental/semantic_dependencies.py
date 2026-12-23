@@ -129,6 +129,32 @@ def _executable_sha256(executable, *, strict=False):
     return digest
 
 
+def _compiler_sources():
+    """(path below ROOT, SHA-256) of every compiler source, as they are now.
+
+    Each validation of a session lists and reads all of them again: nothing is
+    kept, so an edit that leaves size and times alone is still seen. The names
+    and their order are those of sorted(Path.rglob("*.py")), without a Path per
+    file, which cost more than reading and hashing them.
+    """
+    root, normcase = str(ROOT), os.path.normcase
+    found, pending = [], [("crank_lang",)]
+    while pending:
+        folder = pending.pop()
+        with os.scandir(os.path.join(root, *folder)) as entries:
+            for entry in entries:
+                if normcase(entry.name).endswith(".py"):
+                    found.append((*folder, entry.name))
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((*folder, entry.name))
+    found.sort(key=lambda parts: tuple(map(normcase, parts)))
+    sources = []
+    for parts in found:
+        with open(os.path.join(root, *parts), "rb", buffering=0) as stream:
+            sources.append(("/".join(parts), _digest(stream.read())))
+    return tuple(sources)
+
+
 def _compiler_identity(*, verify_executable_hash=False):
     # Deliberately over-invalidates: adding/changing any compiler Python source is a
     # change, including the loader, generic/lifetime passes and this manifest code.
@@ -137,9 +163,7 @@ def _compiler_identity(*, verify_executable_hash=False):
         executable, strict=_strict_rehash(verify_executable_hash))
     with TextIOWrapper(BytesIO()) as stream:
         text_encoding = stream.encoding
-    return CompilerIdentity(str(ROOT), tuple((path.relative_to(ROOT).as_posix(), _digest(path.read_bytes()))
-                                            for path in sorted((ROOT / "crank_lang").rglob("*.py"))),
-                            str(executable), executable_sha256, sys.version,
+    return CompilerIdentity(str(ROOT), _compiler_sources(), str(executable), executable_sha256, sys.version,
                             sys.implementation.name, sys.implementation.cache_tag,
                             platform.machine(), sys.byteorder, tuple(sys.flags),
                             sys.getrecursionlimit(), text_encoding, sys.getfilesystemencoding())
