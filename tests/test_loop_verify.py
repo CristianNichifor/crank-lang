@@ -110,6 +110,12 @@ class LoopVerificationTests(unittest.TestCase):
                     with pass_verify.verification(target), self.assertRaisesRegex(IRInvariantError, "range induction"):
                         backend(ir).generate()
 
+    def test_negative_range_limits_verify_after_lowering(self):
+        for op in ("..", "..="):
+            for end in ("-2", "(1 - 3)", "-128"):
+                with self.subTest(op=op, end=end), pass_verify.verification("both"):
+                    program("fn main() { for i in -3 as i8" + op + end + " { print(i) } }")
+
     def test_inclusive_range_keeps_its_own_condition_in_c(self):
         counting = INCLUSIVE.replace("if i == 5 { continue }", "").replace("sum += i", "sum += 2")
         for source in (INCLUSIVE, counting):

@@ -78,7 +78,12 @@ def lower_range(checker, n):
         # With two literals, or one, the literal takes the type of the other end.
         ty = declare(index, start, bound_type if untyped(start) else None, loop_index=True)
         if literals: checker.scopes[-1][index].literal_start = values[0]
-        if limit is end and bound_type is None: declare(held, end, ty, hidden=True); limit = None
+        # A negative integer expression remains a prefix or binary node so its
+        # operands are checked in the induction type. Evaluate it exactly once,
+        # then give both the guard and final iteration test the same binding.
+        if limit is end and (bound_type is None or (end.kind != "literal" and untyped(end))):
+            declare(held, end, ty, hidden=True)
+            limit = None
         if limit is None: limit = Node("name", token, held)
         condition = Node("binary", token, "<=" if inclusive else "<", [Node("name", token, index), limit])
         floor = constant_integer(start)

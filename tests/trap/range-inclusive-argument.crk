@@ -1,0 +1,12 @@
+// expect: R004
+
+fn sum_through(values: []i32, last: usize) -> i32 {
+    mut total = 0
+    for i in 0..=last { total += values[i] }
+    return total
+}
+
+fn main() {
+    let values = [3]i32 { 1, 2, 3 }
+    print(sum_through(view(values), 3))
+}

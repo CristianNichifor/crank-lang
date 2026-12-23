@@ -91,3 +91,5 @@ test "an ordinary fallible generic under try and catch" {
     let other: u16 = parse(9, false) catch 3
     assert_equal(other, 3)
 }
+
+fn main() {}
