@@ -160,7 +160,7 @@ class FixedRegionTests(unittest.TestCase):
             let item=try owned_list.pop(Buffer(u8),mut list) assert_equal(item[0],11 as u8)
             mut words=try set.create(mut a,1)
             assert(try set.insert(mut words,view([1]u8{{120}})))
-            assert(set.has(mut words,view([1]u8{{120}}))) assert_equal(set.size(words),1)
+            assert(set.has(words,view([1]u8{{120}}))) assert_equal(set.size(words),1)
             let text=try core_text.from_slice(mut a,view([2]u8{{65,66}}))
             let bytes=core_text.into_bytes(move text) assert_equal(bytes[1],66 as u8)
             let used=1024-arena_remaining(mut a)

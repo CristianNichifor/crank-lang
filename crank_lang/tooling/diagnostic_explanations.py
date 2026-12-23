@@ -164,6 +164,20 @@ GUIDANCE = {
 }
 
 
+def references():
+    """Every page a lookup reads or names. A local installation ships exactly these."""
+    return sorted({REGISTRY, *(f'docs/reference/{guide}' for guide, _ in GUIDANCE.values())})
+
+
+def location(reference):
+    """Spell a reference so it opens from the current directory, wherever the toolchain lives."""
+    try:
+        local = Path.cwd().resolve() == ROOT
+    except OSError:
+        local = False
+    return reference if local else str(ROOT / reference)
+
+
 def lookup(code):
     code = code.strip().upper()
     result = {'schema': 'crank.diagnostic_explanation', 'version': 1, 'code': code, 'ok': False}
@@ -177,7 +191,8 @@ def lookup(code):
         try:
             summary = registry((ROOT / REGISTRY).read_text(encoding='utf-8')).get(code)
         except (OSError, IndexError):
-            return {**result, 'error': f'Cannot read the diagnostic registry at {REGISTRY}.'}
+            return {**result, 'error': f'Cannot read the diagnostic registry at {ROOT / REGISTRY}. '
+                                       'Use a complete checkout or a toolchain from scripts/install.py.'}
     if not summary:
         return {**result, 'error': f'No explanation for {code}. Check the code in the original diagnostic.'}
     guide, suggestion = GUIDANCE.get(code, (None, None))
@@ -195,5 +210,5 @@ def explain(code, *, as_json=False):
         print(result['code'], result['summary'])
         if result['suggestion']:
             print('\n' + result['suggestion'])
-        print('\nSee ' + result['reference'])
+        print('\nSee ' + location(result['reference']))
     return 0 if result['ok'] else 1

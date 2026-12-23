@@ -29,7 +29,7 @@ fn main() -> map.Error!void {
     assert(map.add(mut owned, name, try buffer(u8, mut heap, 9)) == dup())
     let empty = [0]u8 {}
     try map.add(mut owned, empty, try buffer(u8, mut heap, 0))
-    assert(map.contains(mut owned, empty))
+    assert(map.contains(owned, empty))
     print(map.len(counts) as i32 + (try map.get(counts, k3)))
     print(map.len(owned))
     print(live_allocations())

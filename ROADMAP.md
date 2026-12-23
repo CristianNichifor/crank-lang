@@ -32,9 +32,9 @@ between four-engine behavior, worker execution and platform coverage.
 The [general-purpose plan](docs/design/general-purpose.md) extends the
 [language release plan](docs/design/full-language.md) through G0–G5.
 See the [principles review](docs/design/full-language-spec.md#fit-with-the-language-principles) for syntax decisions.
-The [original checklist](docs/status/completeness.md) stays separate. Of its
-25 entries, 24 are recorded as met. F23 tracks the release evidence for
-[scoped team reuse](docs/reference/work.md#reusing-a-scoped-team). There is no percentage estimate for language completion.
+The [#290 qualification record](docs/status/qualification-290.md) closes G0
+and F23, the final entry on the [original checklist](docs/status/completeness.md).
+Phase A compares each workload against the measured baseline. Self-hosting follows Phase A.
 
 | Order | Batch | Evidence required to move on |
 | --- | --- | --- |

@@ -508,6 +508,7 @@ Additions to the design above:
 
 | Rule | Rewrites |
 | --- | --- |
+| `view-arguments` | Remove a redundant `view(items)` wrapper for a named array passed to a known read-only slice parameter. Preview with `crank fix view-arguments --diff`. |
 | `catch-exit` | `A catch \|e\| { fail X }` to `A catch fail X` when `e` is unused; also `return`, `break`, `continue` |
 | `field-shorthand` | `Entry { level: level }` to `Entry { level }` |
 | `final-return` | the bare `return` that ends a `E!void` function goes |

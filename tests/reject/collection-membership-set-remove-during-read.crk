@@ -1,0 +1,15 @@
+// expect: E172
+import "core:map"
+import "core:set"
+
+fn main() -> map.Error!void {
+    mut heap = system_allocator()
+    mut table = try map.new(i32, mut heap, 2)
+    try map.add(mut table, "ada", 1)
+    mut words = try set.create(mut heap, 2)
+    assert(try set.insert(mut words, "ada"))
+    let stored = try set.get(words, "ada")
+    assert(set.has(words, "ada"))
+    assert(set.remove(mut words, "ada"))
+    assert(stored.len == 3)
+}

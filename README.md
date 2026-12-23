@@ -6,7 +6,7 @@ errors. The compiler checks loans and runs cleanup at last use. Native code
 builds through Clang. WebAssembly builds directly or through Clang. A Python
 interpreter runs the same checked program.
 
-[Try it](#try-it) · [Language specification](SPEC.md) · [Examples](examples/) · [Applications](applications/) · [Documentation](docs/README.md)
+[Start a project](#start-a-project) · [Try it](#try-it) · [Language specification](SPEC.md) · [Examples](examples/) · [Applications](applications/) · [Documentation](docs/README.md)
 
 ## A borrowed interface
 
@@ -51,7 +51,8 @@ crank run
 crank test --backend all
 ```
 
-The program prints `42`. Use [`crank init`](docs/reference/project-creation.md)
+The program prints `42`. [Connect your editor](docs/guides/editor-projects.md)
+to check changes as you type. Use [`crank init`](docs/reference/project-creation.md)
 for an existing directory. Commands find [the nearest project entry](docs/reference/project-entry.md)
 when you omit a filename. Explicit files still work. Try the
 [shipping quote client](applications/package_client/README.md) to add a
@@ -70,7 +71,7 @@ change. The Python compiler remains authoritative.
 
 The [#289 snapshot](https://github.com/CristianNichifor/crank-lang/pull/289)
 (`db437c5e`) includes hosted networking, file metadata, two-stage Linux
-pipelines, Unicode 16.0 and native and Wasm debuggers. This candidate adds
+pipelines, Unicode 16.0 and native and Wasm debuggers. The [#290 snapshot](docs/status/qualification-290.md) adds
 [project editor tasks](docs/guides/bench.md) and checks the
 [migration walkthrough](docs/guides/migration.md) from an installed toolchain.
 See the [qualification matrix](docs/status/production-readiness.md#general-purpose-candidate)

@@ -233,7 +233,7 @@ fn work()->Error!i32 {
     let item=try owned_list.pop(Buffer(u8),mut list) assert_equal(item[0],11 as u8)
     mut words=try set.create(mut a,1)
     assert(try set.insert(mut words,view([1]u8{120})))
-    assert(set.has(mut words,view([1]u8{120})))
+    assert(set.has(words,view([1]u8{120})))
     let word=try text.from_slice(mut a,view([2]u8{65,66}))
     let bytes=core_text.into_bytes(move word) assert_equal(bytes[1],66 as u8)
     mut bb=try byte_builder.with_capacity(mut a,0)

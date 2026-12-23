@@ -5,6 +5,12 @@ Start with the [README](../README.md), the [language specification](../SPEC.md) 
 The [snapshot table](../README.md#which-checkout-has-what) identifies features
 by revision. Use the reference for the checkout you build.
 
+## Choose the right reference
+
+- For current syntax and behavior, use the [specification](../SPEC.md) and [quick reference](reference/agent-quick-reference.md).
+- To check which hosts ran an operation, read the [application matrix](status/production-readiness.md#general-purpose-candidate) and [#290 qualification record](status/qualification-290.md).
+- For planned changes, start with the [design principles](design/full-language-spec.md#fit-with-the-language-principles) and [implementation plan](design/general-purpose.md). The [release checklist](design/full-language.md#ci-tree-check) explains how to verify one source tree.
+
 ## Work outside the checkout
 
 1. [Install the toolchain](guides/local-install.md) and [create a project](reference/project-creation.md).
@@ -82,6 +88,7 @@ Implemented behaviour, next to [SPEC.md](../SPEC.md).
 - [Indexed collection changes](reference/indexed-collections.md)
 - [Iteration protocol](reference/iteration.md)
 - [Explicit key policies](reference/key-policies.md)
+- [Collection operations and shared membership](guides/collection-operations.md)
 - [core.map](reference/map.md)
 - [Native allocator providers](reference/native-provider-runtime.md)
 - [Operational contract: access, initialization, cleanup and failure](reference/operational-contract.md)

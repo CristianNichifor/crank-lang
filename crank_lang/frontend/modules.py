@@ -85,6 +85,7 @@ class ParseCache:
         self.max_entries = max_entries
         self._collect_identities = collect_identities
         self._entries = OrderedDict()
+        self._by_path = {}
         self._identities = {}
         self._item_docs = {}
         self.hits = 0
@@ -115,9 +116,7 @@ class ParseCache:
                     item_docs.update(copy.deepcopy(self._item_docs[key]))
             except RecursionError:
                 # Cache reuse must not lower the parser/checker's nesting limit.
-                del self._entries[key]
-                self._identities.pop(key, None)
-                self._item_docs.pop(key, None)
+                self._discard(key)
             else:
                 self.hits += 1
                 self._entries.move_to_end(key)
@@ -142,21 +141,27 @@ class ParseCache:
         except RecursionError:
             return result, identity  # Valid deep trees remain usable without caching.
         # Keep only the current revision of a path within this session.
-        for old in tuple(self._entries):
-            if old[0] == key[0]:
-                del self._entries[old]
-                self._identities.pop(old, None)
-                self._item_docs.pop(old, None)
+        old = self._by_path.get(key[0])
+        if old is not None:
+            self._discard(old)
+        self._by_path[key[0]] = key
         self._entries[key] = snapshot
         if doc_snapshot is not None:
             self._item_docs[key] = doc_snapshot
         if identity is not None:
             self._identities[key] = identity
-        while len(self._entries) > self.max_entries:
-            evicted, _ = self._entries.popitem(last=False)
-            self._identities.pop(evicted, None)
-            self._item_docs.pop(evicted, None)
+        self._trim()
         return result, identity
+
+    def _discard(self, key):
+        del self._entries[key]
+        del self._by_path[key[0]]
+        self._identities.pop(key, None)
+        self._item_docs.pop(key, None)
+
+    def _trim(self):
+        while len(self._entries) > self.max_entries:
+            self._discard(next(iter(self._entries)))
 
 
 def _parse_module(path, source, *, _identity_sink=None, item_docs=None):

@@ -17,6 +17,7 @@ import re
 from crank_lang.tooling.compiler_profile import phase
 from crank_lang.frontend.frontend import (INT, Node, Ty, NUMBERS, native_only_feature_token, INT_BINARY_INTRINSICS,
                       INT_UNARY_INTRINSICS, INT_CHECKED_INTRINSICS)
+from crank_lang.frontend.modules import ParseCache
 from crank_lang.ir.immutable_ir import (FunctionSnapshot, _CheckedGeneration, _ImageBuilder,
                           _freeze_functions_verified, _thaw_lowered_body)
 from crank_lang.incremental.liveness_sidecar import _ScalarBody, _project, _raw_ordinary_call, _restore_i32_body
@@ -678,6 +679,33 @@ class _StagedFunctions:
     manifest: object = None
 
 
+class _ProgramParseCache(ParseCache):
+    """Parse cache bounded by the one program its session retains.
+
+    A fixed bound smaller than a program evicts, on every request, exactly the
+    trees the next request asks for first, so no unchanged source is ever
+    reused. Here the bound is the configured floor or the number of distinct
+    sources of the request in flight, whichever is larger: a request never
+    evicts its own sources, and the next request starts from the size of the
+    last one, so a program that shrank gives the room back. Keys, hashing and
+    the private copy handed to each loader are the inherited ones.
+    """
+    def __init__(self, max_entries=128, *, collect_identities=False):
+        super().__init__(max_entries, collect_identities=collect_identities)
+        self._floor = max_entries
+        self._request_paths = set()
+
+    def begin_request(self):
+        self.max_entries = max(self._floor, len(self._request_paths))
+        self._request_paths = set()
+        self._trim()
+
+    def _parse(self, path, source, *, item_docs=None):
+        self._request_paths.add(str(path))
+        self.max_entries = max(self.max_entries, len(self._request_paths))
+        return super()._parse(path, source, item_docs=item_docs)
+
+
 class FunctionReuseSession:
     """Experimental strict-bootstrap client, retaining one successful program.
 
@@ -694,8 +722,7 @@ class FunctionReuseSession:
         self._entries = _Entries()
         # Unchanged sources (by path and SHA-256) reuse their parse tree and
         # syntax identity; each request still receives a private deep copy.
-        from crank_lang.frontend.modules import ParseCache
-        self._parse_cache = ParseCache(collect_identities=True)
+        self._parse_cache = _ProgramParseCache(collect_identities=True)
 
     def clear(self):
         self._entries.clear()
@@ -730,6 +757,7 @@ class FunctionReuseSession:
         source_eligible = (_allow_parser_replay
                            or any(not entry.recipes and type(entry.body) is bytes
                                   for entry in self._entries.values()))
+        self._parse_cache.begin_request()
         loader = dep._RecordingLoader(
             self._parse_cache, stable_identities=True,
             _certify_source_node=_closed_scalar_node if source_eligible else None,

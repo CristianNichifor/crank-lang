@@ -55,7 +55,7 @@ fn work() -> ProgramError!i32 {
     mut words = try set.create(mut slabs, 1)
     assert(try set.insert(mut words, view([1]u8 {98})))
     assert(!(try set.insert(mut words, view([1]u8 {98}))))
-    assert(set.has(mut words, view([1]u8 {98})))
+    assert(set.has(words, view([1]u8 {98})))
     assert(set.remove(mut words, view([1]u8 {98})))
     assert_equal(set.size(words), 0)
 

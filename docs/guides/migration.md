@@ -5,6 +5,14 @@ old installation and a clean copy of your project, including manifests,
 locks and pinned dependencies. Record the old toolchain's `REVISION`, test
 results and expected application output before changing anything.
 
+## Updating from #290
+
+Remove the explicit `mut` argument from `map.contains` and `set.has`. See
+the [migration examples](collection-operations.md#migrating-callers) for
+explicit type arguments and the operations that still need `mut`. Refresh
+the lock after selecting the new toolchain. Existing half-open loops and
+explicit element types for `buffer.reserve` need no changes.
+
 ## Install alongside the old snapshot
 
 From the root of a clean Git checkout of the intended candidate, choose a

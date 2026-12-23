@@ -60,7 +60,7 @@ fn entry_room(keys: usize) -> usize {
 ///     try map.set(mut ages, "alan", 41)
 ///     try map.set(mut ages, "ada", 37)
 ///     let age: i32 = try map.get(ages, "ada")
-///     print(map.len(ages), age, map.contains(mut ages, "kurt"))
+///     print(map.len(ages), age, map.contains(ages, "kurt"))
 /// }
 /// ```
 /// ```text
@@ -139,7 +139,9 @@ export fn key_of(comptime V: Type, map: ref Map(V), entry: ref Entry(V)) -> []u8
 }
 
 // Lookups never validate: an invalid slice equals no stored (valid) key.
-export fn contains(comptime V: Type, map: mut Map(V), key: []u8) -> bool {
+// Shared membership: no allocation, value copy or write, so it can run while
+// a value or key borrowed by get or get_key_ref is still in use.
+export fn contains(comptime V: Type, map: ref Map(V), key: []u8) -> bool {
     return lookup(map, tag_of(key), key) != 0
 }
 

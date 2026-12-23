@@ -10,6 +10,7 @@ the original proposal or the later v2 suggestions.
 For a project built with a different snapshot, follow the
 [migration guide](docs/guides/migration.md) and check the
 [host support matrix](docs/status/production-readiness.md#general-purpose-candidate).
+The [#290 qualification record](docs/status/qualification-290.md) identifies the tested tree and host exclusions.
 Editor diagnostics and debugger displays do not change program semantics.
 
 ## Trust boundary and assumptions
@@ -396,6 +397,9 @@ make a match. Runtime argument types bind first. A known expected result
 (for example a local annotation, return type or concrete parameter type)
 can fill remaining slots by the same structural match. Thus
 `let x: u8 = keep(7)` can select `keep(u8, 7)` for `keep(comptime T: Type, x: T) -> T`.
+A known success type can also supply the expected type for a fallible call
+under `try` or `catch` with a fallback value. A `catch` handler block
+does not forward the expected type. The callee keeps its own error set.
 A numeric literal binds nothing and is typed after these facts. E360 reports
 an undetermined parameter or an inferred type with no spelling as a comptime
 argument. E361 reports conflicting bindings. Passing only
@@ -488,6 +492,12 @@ observed; an error return writes it back first.
 and stops before `b`, as the slice `x[a..b]` does. When `a >= b` the body never
 runs.
 
+`for i in a..=b { ... }` includes the end. When `a == b` it runs once.
+When `a > b` it runs zero times. Both forms count upwards. A slice end
+remains exclusive. The inclusive end alone cannot prove an index safe.
+For example, the last iteration of `0..=items.len` would index past the
+end of `items`.
+
 - Both ends are evaluated once, `a` first. A change of a variable that `b`
   names does not change the number of rounds.
 - Both ends have one integer type, which `i` takes; any other type, a float
@@ -496,10 +506,11 @@ runs.
   or `u8` when one is a byte literal (`for c in 'a'..'z' + 1`). To count from a
   negative literal, give it a type: `for i in -3 as i32..3`.
 - `i` is visible in the body only and may hide an outer name, which `a` and `b`
-  still see. Assigning it or lending it `mut` is E110; `for mut i in a..b` and
-  `a..=b` are E002.
+  still see. Assigning it or lending it `mut` is E110. A mutable
+  range binding such as `for mut i in a..b` is E002.
 - `continue`, with or without this loop's label, ends the round: deferred calls
-  and owners of the body are cleaned up once, then `i` steps. The step runs only
+  and owners of the body are cleaned up once. An inclusive loop exits at
+  `i == b` before stepping, even on `continue`. The step runs only
   while `i < b`, so it never overflows, even when `b` is the largest value of
   the type.
 - A `--no-trap` build accepts that step without a check (it is not E720) and
@@ -508,13 +519,27 @@ runs.
   an end expression that can trap, and an index that is not proven in range stay
   E720. Without `--no-trap` the emitted code does not change.
 
-The checker turns the loop into `mut i = a` and `while i < b { ...; i += 1 }`
+The checker turns a half-open loop into `mut i = a` and `while i < b { ...; i += 1 }`
 (`crank_lang/frontend/range_loops.py`), and `b` is first read into a local unless it is a literal, or
 a variable or `.len` that the body cannot change. A body without `continue`,
 `defer` or a local named `i` emits exactly the code of that `while`. Otherwise the
 body is a block of its own before the step; a `continue` jumps to the end of that
 block, so each loop has one step. Direct Wasm leaves the overflow check out of a
 step that a `continue` reaches.
+
+The inclusive form checks `i <= b` at entry and exits on `i == b`
+before the generated increment. This avoids computing `b + 1`.
+
+```crk test
+test "the final byte needs no successor" {
+    mut rounds = 0
+    for byte in 254 as u8..=255 {
+        rounds += 1
+        if byte == 255 { continue }
+    }
+    assert_equal(rounds, 2)
+}
+```
 
 ### Labelled loops
 
@@ -888,6 +913,12 @@ limit checks apply. `buffer.push(mut items, item) -> mem.Error!void` captures th
 place before evaluating the item once, retaining exclusive access across that
 evaluation. Named owning items require `move`; copyable items copy. Success transfers the complete item and
 increments length. Argument propagation occurs before push.
+
+A known result type can supply the element type to `buffer.reserve`.
+For example, `mut bytes: Buffer(u8) = try buffer.reserve(mut heap, 16)`
+has the same allocation, ownership and error behavior as writing `u8`
+explicitly. The allocator and capacity are always explicit. Neither
+argument determines the element type.
 
 `buffer.push`, `buffer.append` and `buffer.extend` grow a full buffer by one rule. The new
 capacity is double the old one, at most the 64 MiB limit, or what is needed if that is more.
@@ -4463,6 +4494,10 @@ and emitted Wasm must have zero imports, no memory.grow and fixed memory limits.
 See docs/reference/allocator-authority.md for the closed-provider boundary.
 
 ## String map removal
+
+`map.contains` and `set.has` take a shared reference. An existing shared
+loan may remain live across a membership query. See the
+[collection migration guide](docs/guides/collection-operations.md).
 
 In [`core:map`](docs/reference/map.md), `map.take_ordered(V, mut m, key)`
 removes an entry and transfers its value to the caller, preserving the

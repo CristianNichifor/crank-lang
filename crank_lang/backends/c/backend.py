@@ -3918,6 +3918,8 @@ class CBackend(NativeBoundsFacts):
         about it removes checks there."""
         from crank_lang.semantics.arena_provenance import walk
         if not (n.attrs["body"] and "step_proof" in n.attrs["body"][-1].attrs): return None
+        # a..=b keeps its own condition: the test below is the strict one.
+        if n.children[0].value != "<": return None
         index, end = n.children[0].children
         if end.kind != "name": return None
         if any(node.kind == "name" and node.value == index.value
@@ -4156,7 +4158,7 @@ class CBackend(NativeBoundsFacts):
                     if self.kept_checks is None:
                         self.kept_checks = []
                     first_check = len(self.kept_checks)
-                from crank_lang.backends.direct_wasm.direct_wasm_memory import address_taken_bindings
+                from crank_lang.backends.shared.place_addresses import address_taken_bindings
                 self.address_taken = address_taken_bindings(fn, self.ir)
                 self.reset_bounds_facts(fn)
                 self.shared_slices = {p.attrs["binding"] for p in fn.attrs["params"]

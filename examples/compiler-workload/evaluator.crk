@@ -34,7 +34,7 @@ export fn evaluate(nodes: []Node) -> EvaluatorError!u64 {
             value = a * b
         } else if node.kind == 5 {
             let name = text.as_bytes(node.name)
-            if map.contains(mut symbols, name) { fail EvaluatorError.DuplicateSymbol }
+            if map.contains(symbols, name) { fail EvaluatorError.DuplicateSymbol }
             value = values[node.left]
             try map.add(mut symbols, name, value)
             digest = (digest * 131 + value as u64) % 2147483647

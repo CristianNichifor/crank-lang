@@ -22,8 +22,8 @@ def _source_text(node):
 
 
 def _analysis():
-    # Imported on first use: stable_view_bindings sits with the Wasm emitter.
-    from crank_lang.backends.direct_wasm import direct_wasm_memory as memory
+    # Imported on first use; the walks are shared with the Direct Wasm emitter.
+    from crank_lang.backends.shared import place_addresses as memory
     return memory
 
 

@@ -1,6 +1,7 @@
 """Run the VS Code process task template with a saved file in a nested project."""
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -48,6 +49,29 @@ class EditorTaskTests(unittest.TestCase):
                 output = self.invoke(label)
                 for prefix in ("", "[native] ", "[wasm] ", "[direct-wasm] "):
                     self.assertIn(f"PASS {prefix}{name}", output.splitlines())
+
+    def test_test_tasks_report_source_locations(self):
+        for label, path in (("Crank test current file", self.active),
+                            ("Crank test project entry", self.active.parent.parent / "app.crk")):
+            with self.subTest(label=label):
+                path.write_text('fn main() { print(missing) }\n')
+                task = self.tasks[label]
+                matcher = task["problemMatcher"]
+                self.assertEqual(matcher["fileLocation"], "absolute")
+                pattern = matcher["pattern"]
+                args = [str(self.active) if arg == "${file}" else arg for arg in task["args"]]
+                result = subprocess.run([sys.executable, ROOT / "crank", *args],
+                                        cwd=self.active.parent, text=True, capture_output=True, timeout=100)
+                self.assertNotEqual(result.returncode, 0)
+                matches = [m for line in (result.stdout + result.stderr).splitlines()
+                           if (m := re.match(pattern["regexp"], line))]
+                self.assertEqual(len(matches), 1, result.stdout + result.stderr)
+                match = matches[0]
+                self.assertEqual(Path(match[pattern["file"]]), path)
+                self.assertEqual((match[pattern["line"]], match[pattern["column"]]), ("1", "19"))
+                self.assertEqual(match[pattern["severity"]], "error")
+                self.assertEqual(match[pattern["code"]], "E101")
+                self.assertIn("missing", match[pattern["message"]])
 
     def test_selected_benchmarks(self):
         for label, value in (("Crank benchmark current program", b"42"),

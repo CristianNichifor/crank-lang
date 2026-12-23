@@ -2,6 +2,7 @@
 
 ```sh
 ./crank api core/pool.crk                     # the declarations that importers can use
+./crank api core:pool                         # by import name
 ./crank api core/pool.crk > pool.txt          # keep a copy
 ./crank api core/pool.crk --check pool.txt    # print the difference; exit 1 when there is one
 ./crank api core/pool.crk --json              # the whole interface, with hashes

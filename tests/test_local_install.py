@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from crank_lang.tooling import diagnostic_explanations as explanations
 from scripts import install
 
 PROGRAM = '''import "base:mem"
@@ -67,6 +68,94 @@ class LocalInstallTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     install.install(self.dest)
                 self.assertEqual(list(self.root.iterdir()), [source])
+
+    def test_installed_pages_are_the_ones_explanations_name(self):
+        self.assertEqual(sorted(install.DOCS), explanations.references())
+        for page in install.DOCS:
+            self.assertTrue((install.ROOT / page).is_file(), page)
+
+    def test_only_listed_pages_are_unpacked(self):
+        page = 'docs/reference/stored-views.md'
+        for name, kind, accepted in [
+                (page, tarfile.REGTYPE, True), ('docs/reference', tarfile.DIRTYPE, True),
+                ('docs/README.md', tarfile.REGTYPE, False), ('docs/guides', tarfile.DIRTYPE, False),
+                ('docs', tarfile.REGTYPE, False), (page, tarfile.DIRTYPE, False),
+                (page + '/extra.md', tarfile.REGTYPE, False), ('docs/reference/../../crank', tarfile.REGTYPE, False)]:
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode='w') as archive:
+                member = tarfile.TarInfo(name)
+                member.type = kind
+                archive.addfile(member)
+            folder = self.root / f'stage {len(list(self.root.iterdir()))}'
+            (folder / 'docs/reference').mkdir(parents=True)
+            with self.subTest(name=name, kind=kind):
+                if accepted:
+                    if kind == tarfile.DIRTYPE:
+                        (folder / name).rmdir()
+                    install.unpack(data.getvalue(), folder)
+                    self.assertTrue((folder / name).exists())
+                else:
+                    with self.assertRaises(ValueError):
+                        install.unpack(data.getvalue(), folder)
+                    self.assertEqual([p.name for p in folder.rglob('*')], ['docs', 'reference'])
+
+    @unittest.skipUnless((install.ROOT / '.git').exists(), 'installer uses the current commit')
+    def test_relocated_explanations_name_installed_pages(self):
+        install.install(self.dest)
+        moved = self.dest.rename(self.root / 'moved tools')
+        catalogue = 'crank_lang/tooling/diagnostic_explanations.py'
+        if (moved / catalogue).read_bytes() != (install.ROOT / catalogue).read_bytes():
+            # The installer archives HEAD. Carry an uncommitted catalogue so this
+            # test covers the lookup under review with the pages HEAD installs.
+            shutil.copyfile(install.ROOT / catalogue, moved / catalogue)
+        pages = sorted(p.relative_to(moved).as_posix() for p in (moved / 'docs').rglob('*') if p.is_file())
+        self.assertEqual(pages, sorted(install.DOCS))
+        for page in pages:
+            self.assertEqual((moved / page).read_bytes(), install.git('show', f'HEAD:{page}'), page)
+        project = self.root / 'project'
+        project.mkdir()
+        env = os.environ.copy()
+        env.pop('PYTHONPATH', None)
+
+        def run(*cmd, status=0):
+            result = subprocess.run([sys.executable, *cmd], cwd=project, env=env, text=True,
+                                    capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, status, (cmd, result.stdout, result.stderr))
+            return result.stdout
+
+        # Every code the installed catalogue can answer, in one process.
+        entries = json.loads(run('-c', '''import json, sys
+sys.path.insert(0, sys.argv[1])
+from crank_lang.tooling import diagnostic_explanations as e
+from crank_lang.interpreter.runtime import RAW_ACCESS_TRAPS
+codes = {*e.registry((e.ROOT / e.REGISTRY).read_text(encoding="utf-8")), *e.MEANINGS, *e.GUIDANCE, *RAW_ACCESS_TRAPS}
+print(json.dumps({"root": str(e.ROOT), "entries": [e.lookup(code) for code in sorted(codes)]}))
+''', moved))
+        self.assertEqual(Path(entries['root']), moved)
+        self.assertGreater(len(entries['entries']), 150)
+        for entry in entries['entries']:
+            with self.subTest(code=entry['code']):
+                self.assertTrue(entry['ok'], entry)
+                self.assertTrue(entry['summary'])
+                self.assertIn(entry['reference'], install.DOCS)
+                self.assertTrue((moved / entry['reference']).is_file())
+
+        # From a failing check in a project elsewhere to a page that opens.
+        source = install.ROOT / 'tests/reject/views-split-mut-local-whole.crk'
+        (project / 'main.crk').write_bytes(source.read_bytes())
+        code = json.loads(run(moved / 'crank', 'check', '--json', 'main.crk', status=1))['issues'][0]['code']
+        self.assertEqual(code, 'E172')
+        entry = json.loads(run(moved / 'crank', '--explain', code, '--json'))
+        self.assertEqual(entry['reference'], 'docs/reference/stored-views.md')
+        for code, reference in ((code.lower(), entry['reference']), ('W001', explanations.REGISTRY)):
+            with self.subTest(code=code):
+                lines = run(moved / 'crank', '--explain', code).splitlines()
+                self.assertTrue(lines[-1].startswith('See '), lines)
+                page = Path(lines[-1][len('See '):])
+                self.assertTrue(page.is_absolute(), page)
+                self.assertTrue(page.is_file(), page)
+                self.assertEqual(page, moved / reference)
+        self.assertFalse((project / 'docs').exists())
 
     @unittest.skipUnless((install.ROOT / '.git').exists(), 'requires a Git checkout')
     def test_relocated_install(self):
