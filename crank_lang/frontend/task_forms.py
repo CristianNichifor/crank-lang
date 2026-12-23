@@ -157,20 +157,32 @@ def _time_call(node, member, count):
             and callee.children[0].kind == "name" and callee.children[0].value == "time")
 
 
+# Attribute values of exactly these types hold no node, so the scan below skips them untested.
+_SCAN_LEAVES = frozenset({Ty, bool, str, int, type(None)})
+
+
 def _sets_deadline(program):
     """Whether any call in the program is time.cancel_after(scope, clock, ns): only then can a token hold a live deadline."""
     stack = [program]
+    pop, extend, leaves = stack.pop, stack.extend, _SCAN_LEAVES
     while stack:
-        node = stack.pop()
+        node = pop()
         if isinstance(node, Node):
-            if node.kind == "call" and _time_call(node, "cancel_after", 3): return True
-            if node.children: stack.extend(node.children)
-            if node.attrs:
-                for value in node.attrs.values():
-                    if isinstance(value, list): stack.extend(value)
+            children = node.children
+            if children:
+                if node.kind == "call" and len(children) == 4:  # _time_call(node, "cancel_after", 3), in its order
+                    callee = children[0]
+                    if (callee.kind == "member" and callee.value == "cancel_after" and callee.children[0].kind == "name"
+                            and callee.children[0].value == "time"): return True
+                extend(children)
+            attrs = node.attrs
+            if attrs:
+                for value in attrs.values():
+                    if type(value) in leaves: continue
+                    if isinstance(value, list): extend(value)
                     elif isinstance(value, Node): stack.append(value)
-                    elif isinstance(value, dict): stack.extend(value.values())
-        elif isinstance(node, list): stack.extend(node)
+                    elif isinstance(value, dict): extend(value.values())
+        elif isinstance(node, list): extend(node)
     return False
 
 
@@ -270,13 +282,11 @@ class _Rewriter:
         self.tasks = 0
         self.conditional = False
         self.helpers = {}
+        self.live_deadlines = None  # whether the program arms a deadline; None until arms_deadline is asked
         # task.Error, where the module loader read it.
         self.enum = next((n.value for n in program.children if n.kind == "enum" and _bundled_module(n.token) == "compiler.task"), None)
 
     def run(self):
-        # Interface facts use static_cost alone. Only rewriting task.check
-        # needs this scan, and it must see the program before any rewrites.
-        self.live_deadlines = _sets_deadline(self.program)
         for declaration in self.functions.values():
             if _opens_scope(declaration): self.written[declaration.value] = deepcopy(declaration)
         for declaration in list(self.program.children):
@@ -336,6 +346,7 @@ class _Rewriter:
                 if "task_wait" in statement.attrs: body[index].attrs["task_wait"] = statement.attrs["task_wait"]
                 continue
             if statement.kind == "expr" and _time_call(statement.children[0], "cancel_after", 3):
+                self.live_deadlines = True  # this call leaves the tree here, so arms_deadline could not find it later
                 body[index], after[index] = self.cancel_after(statement, scope, top)
                 if "task_wait" in statement.attrs: body[index].attrs["task_wait"] = statement.attrs["task_wait"]
                 continue
@@ -489,6 +500,17 @@ class _Rewriter:
             Node("return", t, children=[_state(t, 0)])])
         return Node("call", token, children=[Node("name", token, name), Node("name", token, scope.flag)])
 
+    def arms_deadline(self):
+        """Whether any call of the program as written is time.cancel_after(scope, clock, span).
+
+        Only the first task.check asks, so a program this pass rewrites without one is never
+        scanned. By then the tree is partly rewritten, and the scan of what is left still
+        answers for the program as written: the one rewrite that takes such a call out of the
+        tree is the cancel_after statement, which statements() records before it does; every
+        other form keeps its operands or drops only names, and no generated node is such a call."""
+        if self.live_deadlines is None: self.live_deadlines = _sets_deadline(self.program)
+        return self.live_deadlines
+
     def check(self, node):
         """task.check(cancel) -> task.Error!void: an explicit cancellation point (section 4).
 
@@ -498,6 +520,7 @@ class _Rewriter:
         return before any clock read; programs without time.cancel_after keep
         the plain state test."""
         error = Ty(self.enum)
+        live = self.arms_deadline()
         def body(t):
             raw = lambda: Node("cast", t, None, [Node("name", t, "cancel")], {"type": Ty("i64"), "task_internal": True})
             name = lambda text: Node("name", t, text)
@@ -505,7 +528,7 @@ class _Rewriter:
             fail = lambda message: self.failure(t, error, message)
             when = lambda condition, then: Node("if", t, children=[condition], attrs={"else": [], "body": then})
             state = lambda value, message: when(Node("binary", t, "==", [raw(), literal(value)]), [fail(message)])
-            if not self.live_deadlines:
+            if not live:
                 return [state(1, CANCELLED), state(2, DEADLINE), Node("return", t)]
             bind = lambda text, value: Node("bind", t, text, [value], {"mutable": False, "type": None})
             binary = lambda op, left, right: Node("binary", t, op, [left, right])
@@ -520,7 +543,7 @@ class _Rewriter:
                     Node("return", t)]),
                 when(binary("<=", name("deadline"), literal(0)), [fail(DEADLINE)]),  # the test clock always reads 0
                 Node("return", t)]
-        helper = "__task_check_live" if self.live_deadlines else "__task_check"
+        helper = "__task_check_live" if live else "__task_check"
         name = self.helper(helper, [("cancel", TASK_CANCEL)], Ty("error", Ty("void"), error), body)
         return Node("call", node.token, children=[Node("name", node.token, name), node.children[1]])
 

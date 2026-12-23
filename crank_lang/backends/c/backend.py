@@ -1507,11 +1507,9 @@ class CBackend(NativeBoundsFacts):
             nonlocal result, snapshot, checkpoint, unset
             for step in steps:
                 k, i = step.kind, step.index
-                if k == StepKind.MARK_TEMPORARIES:
-                    checkpoint = (self.scopes.current, self.scopes.current.mark())
-                elif k == StepKind.RELEASE_TEMPORARIES:
-                    self.release_temporaries(*checkpoint)
-                elif k == StepKind.EVALUATE:
+                # Kinds are distinct enum members, so the order of these tests only
+                # sets how many run: the two most frequent kinds come first.
+                if k is StepKind.EVALUATE:
                     extra = self.operand_extra_facts(operands[i])
                     if extra:
                         outer = self.proven
@@ -1520,64 +1518,68 @@ class CBackend(NativeBoundsFacts):
                         finally: self.proven = outer
                     else:
                         originals[i] = values[i] = self.expr(operands[i])
-                elif k == StepKind.READONLY_BORROW:
+                elif k is StepKind.ADAPT:
+                    values[i] = self.adapt(values[i], step.source_type, step.target_type)
+                elif k is StepKind.MARK_TEMPORARIES:
+                    checkpoint = (self.scopes.current, self.scopes.current.mark())
+                elif k is StepKind.RELEASE_TEMPORARIES:
+                    self.release_temporaries(*checkpoint)
+                elif k is StepKind.READONLY_BORROW:
                     originals[i] = values[i] = self.readonly_address(operands[i], step.target_type)
-                elif k == StepKind.BORROW:
+                elif k is StepKind.BORROW:
                     originals[i] = values[i] = self.borrow(operands[i])
-                elif k == StepKind.MUTABLE_PLACE:
+                elif k is StepKind.MUTABLE_PLACE:
                     # A mutable subslice is a fresh descriptor over the base's storage.
                     subslice = operands[i].kind == "slice" and step.target_type.name == "slice"
                     originals[i] = values[i] = self.expr(operands[i]) if subslice else self.place(operands[i])
-                elif k == StepKind.CAPTURE_ADDRESS:
+                elif k is StepKind.CAPTURE_ADDRESS:
                     ptr = self.fresh("ptr")
                     self.line(f"{self.ctype(step.target_type)} *{ptr} = &({values[i]});")
                     values[i] = ptr
-                elif k == StepKind.ADAPT:
-                    values[i] = self.adapt(values[i], step.source_type, step.target_type)
-                elif k in {StepKind.CAPTURE_VALUE, StepKind.STAGE_OWNER}:
+                elif k is StepKind.CAPTURE_VALUE or k is StepKind.STAGE_OWNER:
                     values[i] = self.temporary(step.target_type, values[i])
-                elif k == StepKind.CLEAR_SOURCE:
+                elif k is StepKind.CLEAR_SOURCE:
                     self.clear(originals[i], step.source_type)
-                elif k == StepKind.HANDOFF_OWNER:
+                elif k is StepKind.HANDOFF_OWNER:
                     pending = values[i]
                     values[i] = self.temporary(step.target_type, pending, track=False)
                     self.clear(pending, step.source_type)
-                elif k == StepKind.INVOKE:
+                elif k is StepKind.INVOKE:
                     result = invoke([values[i] for i in range(len(operands))])
-                elif k == StepKind.CAPTURE_RESULT:
+                elif k is StepKind.CAPTURE_RESULT:
                     result = construct([values[i] for i in range(len(operands))])
-                elif k == StepKind.SNAPSHOT:
+                elif k is StepKind.SNAPSHOT:
                     snapshot = self.temporary(step.target_type, f"*{values[i]}")
-                elif k == StepKind.COMBINE:
+                elif k is StepKind.COMBINE:
                     values[i] = self.arithmetic(step.operator, snapshot, values[i], step.target_type, operands[0])
-                elif k == StepKind.STORE:
+                elif k is StepKind.STORE:
                     self.line(f"*{values[0]} = {values[i]};")
-                elif k == StepKind.CAPTURE_RETURN:
+                elif k is StepKind.CAPTURE_RETURN:
                     result = self.temporary(step.target_type, values[i], track=False)
-                elif k == StepKind.EMPTY_RETURN:
+                elif k is StepKind.EMPTY_RETURN:
                     result = self.temporary(step.target_type, f"({self.ctype(step.target_type)}){{0}}", track=False) if step.target_type.name == "error" else ""
-                elif k == StepKind.CLEANUP_ALL:
+                elif k is StepKind.CLEANUP_ALL:
                     self.cleanup(0, site=exit_site, edge="return")
-                elif k == StepKind.RETURN:
+                elif k is StepKind.RETURN:
                     self.leave_function(result)
-                elif k == StepKind.INITIALIZE_RESULT:
+                elif k is StepKind.INITIALIZE_RESULT:
                     initial = f"{values[i]}.value" if step.operator == "catch" else values[i]
                     result = "0" if step.target_type == VOID else self.temporary(step.target_type, initial)
                     if step.operator == "catch" and self.destruction.calls_drop(step.target_type):
                         # On the failed branch it holds nothing until the fallback succeeds.
                         unset = self.scopes.snapshot()
                         self.scopes.forget(result)
-                elif k == StepKind.BRANCH:
+                elif k is StepKind.BRANCH:
                     condition = {Gate.TRUE: values[i], Gate.FALSE: f"!{values[i]}", Gate.FAILED: f"{values[i]}.failed"}[step.gate]
                     self.line(f"if ({condition}) {{"); self.indent += 1
                     emit(step.body)
                     self.indent -= 1; self.line("}")
                     if unset is not None: self.scopes.restore(unset)
-                elif k == StepKind.ENTER_SCOPE:
+                elif k is StepKind.ENTER_SCOPE:
                     self.scopes.push()
-                elif k == StepKind.SET_RESULT:
+                elif k is StepKind.SET_RESULT:
                     if step.target_type != VOID: self.line(f"{result} = {self.adapt(values[i], self.ty(operands[i]), step.target_type)};")
-                elif k == StepKind.CLEANUP_BRANCH:
+                elif k is StepKind.CLEANUP_BRANCH:
                     self.cleanup(len(self.scopes)-1); self.scopes.pop()
                 else:
                     raise ValueError(f"Unsupported sequencing step: {k}")
@@ -4810,6 +4812,31 @@ NATIVE_THREADS = 0
 TASK_THUNK_END = "#endif /* uni task thunks */"
 
 
+def _foreign_scan(program, foreign, paths):
+    """Whether the program declares anything foreign, and the files its tokens name.
+
+    paths=False leaves the file set empty: the caller has the loaded source text
+    instead. Nothing else is then asked, so a foreign answer ends the walk.
+    """
+    from crank_lang.frontend.frontend import expression_children
+    token_paths = set()
+    if foreign and not paths:
+        return foreign, token_paths
+    pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
+    while pending:
+        node = pending.pop()
+        attrs = node.attrs
+        if paths and node.token.file:
+            token_paths.add(str(node.token.file))
+        if attrs.get("foreign"):
+            if not paths: return True, token_paths
+            foreign = True
+        pending.extend(expression_children(node))
+        pending.extend(attrs.get("body", ()))
+        pending.extend(attrs.get("else", ()))
+    return foreign, token_paths
+
+
 def build(checker, output, target="both", optimize=False, *, native_artifact=None,
           profile="hosted", wasm_memory_pages=None, native_lto="none",
           foreign_objects=(), source_inputs=None, _owned_lowering=False, target_cpu=None,
@@ -4927,21 +4954,14 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
         raise ValueError("--native-lto requires --target native or both")
     from crank_lang.backends.c.native_build import (lto_link_options, foreign_object_inputs, stage_foreign_objects,
                               verify_foreign_inputs, digest_file)
-    from crank_lang.frontend.frontend import expression_children, reject_foreign_features
+    from crank_lang.frontend.frontend import reject_foreign_features
     program = checker if hasattr(checker, "exports") else checker.program
     foreign = bool(getattr(checker, "foreign_functions", {}) or getattr(checker, "native_providers", {}))
+    source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
+    # Token paths stand in for loaded source text only: with source_inputs every later
+    # reader takes those, so the scan then answers one question and stops once it has.
+    foreign, token_paths = _foreign_scan(program, foreign, not source_inputs)
     declarations = foreign
-    pending = list(getattr(program, "children", ())) + list(getattr(program, "functions", {}).values())
-    token_paths = set()
-    while pending:
-        node = pending.pop()
-        if node.token.file:
-            token_paths.add(str(node.token.file))
-        foreign |= bool(node.attrs.get("foreign"))
-        declarations |= bool(node.attrs.get("foreign"))
-        pending.extend(expression_children(node))
-        pending.extend(node.attrs.get("body", ()))
-        pending.extend(node.attrs.get("else", ()))
     if profile == "freestanding" and target == "native" and no_trap:
         reject_kernel_providers(program, getattr(checker, "native_providers", None))
     if target != "native":
@@ -4963,7 +4983,6 @@ def build(checker, output, target="both", optimize=False, *, native_artifact=Non
             from crank_lang.frontend.permissions import require_extern
             require_extern(getattr(checker, "permissions", None), option, names[0])
     foreign_inputs = foreign_object_inputs(foreign_objects)
-    source_inputs = source_inputs if source_inputs is not None else getattr(checker, "source_inputs", None)
     snapshots = {}
     if foreign or foreign_inputs:
         byte_digests = getattr(checker, "source_byte_digests", {})
@@ -5829,8 +5848,9 @@ def dependency_file(output, targets, sources):
     from crank_lang.frontend.modules import nearest_config
     def spelled(path): return re.sub(r"([ #])", r"\\\1", os.fspath(path).replace("$", "$$"))
     files = dict.fromkeys(str(Path(path).resolve()) for path in sources if Path(path).is_file())
+    folders = {}  # one search per folder of this rule: the modules of a folder share their crank.toml
     for path in list(files):
-        config = nearest_config(path)
+        config = nearest_config(path, folders)
         if config is not None: files[str(config)] = None
     rule = " ".join(spelled(os.path.join(output, name)) for name in targets) + ":"
     return (" \\\n  ".join([rule, *map(spelled, files)]) + "\n"

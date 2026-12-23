@@ -30,5 +30,9 @@ class FrontendWalks(unittest.TestCase):
             scan.assert_not_called()
             rewriter = task_forms._Rewriter(program)
             rewriter.run()
+            scan.assert_not_called()  # Only the first task.check asks.
+            self.assertIsNone(rewriter.live_deadlines)
+            self.assertTrue(rewriter.arms_deadline())
+            self.assertTrue(rewriter.arms_deadline())
             scan.assert_called_once_with(program)
             self.assertTrue(rewriter.live_deadlines)

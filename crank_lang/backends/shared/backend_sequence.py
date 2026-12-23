@@ -90,6 +90,18 @@ class Step:
     body: tuple["Step", ...] = ()
 
 
+# Steps without an operand or type are the same value in every plan. Plans
+# hold them by reference: a Step is frozen and holds no node, so sharing one
+# is not state. Consumers compare steps by value, never by identity.
+_MARK_TEMPORARIES = Step(StepKind.MARK_TEMPORARIES)
+_RELEASE_TEMPORARIES = Step(StepKind.RELEASE_TEMPORARIES)
+_INVOKE = Step(StepKind.INVOKE)
+_ENTER_SCOPE = Step(StepKind.ENTER_SCOPE)
+_CLEANUP_BRANCH = Step(StepKind.CLEANUP_BRANCH)
+_RETURN_TAIL = (Step(StepKind.CLEANUP_ALL), Step(StepKind.RETURN))
+_GATES = {"and": Gate.TRUE, "or": Gate.FALSE, "catch": Gate.FAILED}
+
+
 def plan_eager(types) -> tuple[Step, ...]:
     """Evaluate operands once, left to right; caller then applies its operation."""
     return tuple(Step(StepKind.EVALUATE, i, ty) for i, ty in enumerate(types))
@@ -99,10 +111,10 @@ def plan_condition(source_type: Ty) -> tuple[Step, ...]:
     """Capture a checked boolean condition, releasing its owners before testing."""
     if source_type != BOOL:
         raise ValueError("Condition must have boolean type")
-    return (Step(StepKind.MARK_TEMPORARIES),
+    return (_MARK_TEMPORARIES,
             Step(StepKind.EVALUATE, 0, source_type),
             Step(StepKind.INITIALIZE_RESULT, 0, source_type, BOOL),
-            Step(StepKind.RELEASE_TEMPORARIES))
+            _RELEASE_TEMPORARIES)
 
 
 def plan_constructor(types, result_type: Ty) -> tuple[Step, ...]:
@@ -124,27 +136,32 @@ def plan_call(source_types, parameters, records) -> tuple[Step, ...]:
     if len(sources) != len(params):
         raise ValueError("Call argument and parameter counts differ")
     steps, handoffs = [], []
-    for i, (source, param) in enumerate(zip(sources, params)):
+    add = steps.append
+    for i, source in enumerate(sources):
+        param = params[i]
         target = param.ty
-        def step(kind):
-            return Step(kind, i, source, target)
         if param.readonly:
             if param.mutable: raise ValueError("A parameter cannot be mutable and readonly")
-            steps.append(step(StepKind.READONLY_BORROW))
+            add(Step(StepKind.READONLY_BORROW, i, source, target))
         elif param.mutable:
-            steps.append(step(StepKind.MUTABLE_PLACE))
+            add(Step(StepKind.MUTABLE_PLACE, i, source, target))
             if target.name == "slice":
-                steps.extend((step(StepKind.ADAPT), step(StepKind.CAPTURE_VALUE)))
+                add(Step(StepKind.ADAPT, i, source, target))
+                add(Step(StepKind.CAPTURE_VALUE, i, source, target))
             else:
-                steps.append(step(StepKind.CAPTURE_ADDRESS))
+                add(Step(StepKind.CAPTURE_ADDRESS, i, source, target))
         elif target.name == "slice":
-            steps.append(step(StepKind.BORROW))
+            add(Step(StepKind.BORROW, i, source, target))
         else:
-            steps.extend((step(StepKind.EVALUATE), step(StepKind.ADAPT)))
+            add(Step(StepKind.EVALUATE, i, source, target))
+            add(Step(StepKind.ADAPT, i, source, target))
             if owns(target, records):
-                steps.extend((step(StepKind.STAGE_OWNER), step(StepKind.CLEAR_SOURCE)))
+                add(Step(StepKind.STAGE_OWNER, i, source, target))
+                add(Step(StepKind.CLEAR_SOURCE, i, source, target))
                 handoffs.append(Step(StepKind.HANDOFF_OWNER, i, target, target))
-    return tuple(steps + handoffs + [Step(StepKind.INVOKE)])
+    steps += handoffs
+    add(_INVOKE)
+    return tuple(steps)
 
 
 def plan_assignment(source_type: Ty, target_type: Ty,
@@ -186,25 +203,25 @@ def plan_return(source_type: Ty | None, target_type: Ty) -> tuple[Step, ...]:
                  Step(StepKind.ADAPT, 0, source_type, target_type),
                  Step(StepKind.CAPTURE_RETURN, 0, source_type, target_type),
                  Step(StepKind.CLEAR_SOURCE, 0, source_type))
-    return steps + (Step(StepKind.CLEANUP_ALL), Step(StepKind.RETURN))
+    return steps + _RETURN_TAIL
 
 
 def plan_short_circuit(operator: str, left_type: Ty,
                        result_type: Ty) -> tuple[Step, ...]:
     """RHS index 1 exists only inside the conditional branch's cleanup scope."""
-    gates = {"and": Gate.TRUE, "or": Gate.FALSE, "catch": Gate.FAILED}
-    if operator not in gates:
+    gate = _GATES.get(operator)
+    if gate is None:
         raise ValueError(f"Unsupported short-circuit operator: {operator!r}")
-    body = (Step(StepKind.ENTER_SCOPE),
+    body = (_ENTER_SCOPE,
             Step(StepKind.EVALUATE, 1, result_type),
             Step(StepKind.SET_RESULT, 1, result_type, result_type),
             Step(StepKind.CLEAR_SOURCE, 1, result_type),
-            Step(StepKind.CLEANUP_BRANCH))
+            _CLEANUP_BRANCH)
     steps = (Step(StepKind.EVALUATE, 0, left_type),
              Step(StepKind.INITIALIZE_RESULT, 0, left_type, result_type,
                   operator=operator),
              Step(StepKind.BRANCH, 0, left_type, result_type,
-                  gate=gates[operator], body=body))
+                  gate=gate, body=body))
     if operator == "catch":
         steps += (Step(StepKind.CLEAR_SOURCE, 0, left_type),)
     return steps

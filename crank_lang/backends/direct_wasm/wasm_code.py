@@ -51,6 +51,18 @@ def decode(code):
     return list(cached)
 
 
+def _remember(code, instructions):
+    """Record the instructions of code that a pass has just built from decoded
+    items, so the next pass does not decode those bytes again.
+
+    Each item must be what _decode() returns for its own raw bytes; code is
+    their raw bytes joined, which decode to the same items in the same order
+    because an instruction's length is fixed by its own leading bytes."""
+    if len(_DECODED) >= 8 and code not in _DECODED:
+        _DECODED.pop(next(iter(_DECODED)))
+    _DECODED[code] = tuple(instructions)
+
+
 def decode_structure(code):
     """Walk calls and source locations across Direct SIMD and worker atomics.
 
@@ -226,7 +238,7 @@ def tee_pairs(code):
     except Unsupported:
         return code
     from crank_lang.backends.direct_wasm.wasm_binary import LOCATION_MARK_BIT, is_line_mark
-    out, index, count = bytearray(), 0, len(instructions)
+    kept, index, count, changed = [], 0, len(instructions), False
     while index < count:
         op, immediate, raw = instructions[index]
         if op == LOCAL_SET:
@@ -237,19 +249,24 @@ def tee_pairs(code):
                 after += 2
             if after < count and instructions[after][0] == LOCAL_GET and instructions[after][1] == immediate:
                 # Storage transitions describe the completed write.
-                after_write = b""
+                after_write = []
                 for mark in range(index + 1, after, 2):
-                    constant, drop = instructions[mark][2], instructions[mark + 1][2]
-                    if constant[5] & (LOCATION_MARK_BIT >> 28):
-                        after_write += constant + drop
+                    if instructions[mark][2][5] & (LOCATION_MARK_BIT >> 28):
+                        after_write += instructions[mark:mark + 2]
                     else:
-                        out += constant + drop
-                out += bytes([LOCAL_TEE]) + raw[1:] + after_write
+                        kept += instructions[mark:mark + 2]
+                kept.append([LOCAL_TEE, immediate, bytes([LOCAL_TEE]) + raw[1:]])
+                kept += after_write
                 index = after + 1
+                changed = True
                 continue
-        out += raw
+        kept.append(instructions[index])
         index += 1
-    return bytes(out)
+    if not changed:
+        return bytes(code)
+    merged = b''.join([item[2] for item in kept])
+    _remember(merged, kept)
+    return merged
 
 
 _LOCAL_WRITES = (LOCAL_SET, LOCAL_TEE)
@@ -411,7 +428,9 @@ def fold_offsets(code):
             kept[-1] = [op, None, raw[:position] + _encode_u32(offset)]
     if not changed:
         return code
-    return b''.join(raw for _, _, raw in kept)
+    folded = b''.join([item[2] for item in kept])
+    _remember(folded, kept)
+    return folded
 
 
 _FULL_STORES = {0x36: 0x28, 0x37: 0x29}
@@ -517,6 +536,7 @@ def forward_loads(code):
 
 
 _OR_ARM = 4
+_OR_SHAPE = bytes((IF, 0x7f, 0x41, 0x01, ELSE))
 
 
 def flatten_or(code):
@@ -527,6 +547,9 @@ def flatten_or(code):
     Both sides are 0 or 1, so the or is the same value. b reads no memory and
     cannot trap, so evaluating it when a holds is unobservable, and it holds
     no branch or label, so removing the if moves no branch target."""
+    # Every rewrite starts at `if (result i32); i32.const 1; else`, whose bytes are fixed.
+    if _OR_SHAPE not in code:
+        return code
     try:
         instructions = decode(code)
     except Unsupported:
@@ -560,6 +583,7 @@ def flatten_or(code):
 
 
 _I32_EQ, _I32_OR, _MASK_TERMS = 0x46, 0x72, 3
+_EQ_THEN_OR = bytes((_I32_EQ, _I32_OR))
 
 
 def _encode_s64(value):
@@ -585,6 +609,9 @@ def mask_tests(code):
     below 64; the comparison is 0 above it, as every equality was, and its 0
     or 1 also selects that low bit. The local is read, never written, except
     that a leading local.tee becomes local.set followed by the reads."""
+    # A chain of three terms holds an i32.eq directly in front of an i32.or.
+    if _EQ_THEN_OR not in code:
+        return code
     try:
         instructions = decode(code)
     except Unsupported:
@@ -742,6 +769,7 @@ def _signed_leb(raw):
 
 # (const, and, ge_u) opcodes of i32 and i64.
 _MASK_RANGE_OPS = ((0x41, 0x71, 0x4f), (0x42, 0x83, 0x5a))
+_MASKED_SET = tuple(bytes((shape[1], LOCAL_SET)) for shape in _MASK_RANGE_OPS)
 
 
 def drop_masked_range_checks(code):
@@ -754,6 +782,9 @@ def drop_masked_range_checks(code):
     the four instructions from local.get S go. A variable shift such as
     WIDTHS >> ((lead >> 3) & 30) carries exactly this guard (the amount must
     be below the bit width), so a masked shift amount costs no check."""
+    # The mask is an `and` directly in front of a local.set, i32 or i64.
+    if _MASKED_SET[0] not in code and _MASKED_SET[1] not in code:
+        return code
     try:
         instructions = decode(code)
     except Unsupported:
@@ -786,6 +817,7 @@ def drop_masked_range_checks(code):
 
 _BRANCHES = frozenset((BR, BR_IF, BR_TABLE, RETURN))
 _I32_LT_U = 0x49
+_WIDTH_ARM = bytes((_I32_LT_U, IF, 0x40))
 
 
 def _matching_end(instructions, index):
@@ -912,6 +944,9 @@ def thread_width_chains(code):
     then local.get W) with the same constants in the same order, V is not
     written after PREFIX, and no arm branches anywhere but out of its block,
     so the arm the second chain takes is always the one the first took."""
+    # Every chain has an arm, which opens with i32.lt_u; if (no result).
+    if _WIDTH_ARM not in code:
+        return code
     try:
         instructions = decode(code)
     except Unsupported:

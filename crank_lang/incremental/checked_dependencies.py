@@ -115,6 +115,9 @@ def _instance_id(value, source_id):
 
 
 _WALKED_CONTAINERS = frozenset({Node, tuple, list, dict, set, frozenset})
+# Exact types the walk acts on. A value of any other type is dropped unread.
+_holds_nothing_walked = (_WALKED_CONTAINERS | {Ty}).isdisjoint
+_only_ints = frozenset({int}).issuperset
 
 
 def _walk_function(function):
@@ -151,6 +154,12 @@ def _walk_function(function):
                         if value.elem is not None:
                             types.append(value.elem)
                         types.extend(value.args)
+                elif kind is list:
+                    # Liveness lists hold only binding numbers. Queueing one
+                    # would pop every number just to drop it, so a list is
+                    # queued only when an item is a node, type or container.
+                    if not _holds_nothing_walked(map(type, value)):
+                        pending.append(value)
                 elif kind in _WALKED_CONTAINERS:
                     pending.append(value)
         elif kind is Ty:
@@ -442,6 +451,11 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
     # layout, in sorted order, depend only on its keys, so they are selected
     # once per layout within this call.
     layouts = {}
+    # Liveness lists repeat from one statement to the next. Lists of plain
+    # binding numbers are converted once per distinct content in this call and
+    # the converted tuple is shared; ``_freeze`` gives the same value each time.
+    stable_lists = {}
+    stable_binding = binding_ids.__getitem__ if binding_ids is not None else None
     for node in nodes:
         attrs = node.attrs
         if not attrs:
@@ -458,9 +472,34 @@ def _checked_facts(function, nodes, binding_ids, local_binding_info, fallback, t
         for key, binding_key in present:
             frozen = attrs[key]
             kind = type(frozen)
-            # A scalar is its own frozen form unless it names a binding;
-            # _freeze decides every other value, including that one.
-            if kind not in _SELF_FROZEN or binding_key and kind is int and frozen >= 0:
+            # A scalar is its own frozen form unless it names a binding.
+            # The two branches after it give what _freeze gives for a binding
+            # number and for a list of them; _freeze decides everything else.
+            if kind in _SELF_FROZEN:
+                if binding_key and kind is int and frozen >= 0:
+                    frozen = (binding_ids.get(frozen, _UNSUPPORTED)
+                              if binding_ids is not None else _UNSUPPORTED)
+                    if frozen is _UNSUPPORTED:
+                        fallback.add('unsupported checked node attribute: ' + key)
+                        continue
+            elif (binding_key and kind is list and stable_binding is not None
+                    and _only_ints(map(type, frozen))):
+                content = tuple(frozen)
+                frozen = stable_lists.get(content)
+                if frozen is None:
+                    if not content or min(content) >= 0:
+                        try:
+                            frozen = tuple(map(stable_binding, content))
+                        except KeyError:
+                            frozen = _UNSUPPORTED
+                    else:
+                        # A negative number is kept as it is.
+                        frozen = _freeze(content, binding_ids=binding_ids, key=key, types=types)
+                    stable_lists[content] = frozen
+                if frozen is _UNSUPPORTED:
+                    fallback.add('unsupported checked node attribute: ' + key)
+                    continue
+            else:
                 frozen = _freeze(frozen, binding_ids=binding_ids, key=key, types=types)
                 if frozen is _UNSUPPORTED:
                     fallback.add('unsupported checked node attribute: ' + key)

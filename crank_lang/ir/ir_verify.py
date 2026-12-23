@@ -40,6 +40,11 @@ def operands(node):
     return [*node.children, *fields.values()] if fields else node.children
 
 
+# Ty is frozen, so the types every node is compared with are built once.
+_NATIVE_ALLOCATOR = Ty('NativeAllocator')
+_ALLOCATOR = Ty('Allocator')
+
+
 class _Context(tuple):
     """(deferred, capability, unsafe_depth) to restore; no IR value has this class."""
     __slots__ = ()
@@ -297,16 +302,16 @@ def verify_ir(ir):
         native_arguments, native_constructors = set(), set()
         if contains_native(fn.attrs.get('return')): fail('returned native authority', fn)
         for param in fn.attrs['params']:
-            if contains_native(param.attrs['type']) and (param.attrs['type'] != Ty('NativeAllocator') or not param.attrs.get('mutable')):
+            if contains_native(param.attrs['type']) and (param.attrs['type'] != _NATIVE_ALLOCATOR or not param.attrs.get('mutable')):
                 fail('native authority requires a direct mutable parameter', param)
         def native_check(node, deferred, parts):
-            if node.kind == 'bind' and node.attrs.get('resolved') == Ty('Allocator'):
+            if node.kind == 'bind' and node.attrs.get('resolved') == _ALLOCATOR:
                 init = node.children[0]
                 if node.attrs.get('borrow_alias') or init.kind != 'call' or init.children[0].value != 'allocator_of':
                     fail('a local allocator has no owner', node)
             if node.kind == 'bind' and contains_native(node.attrs.get('resolved')):
                 init = node.children[0]
-                valid = (node.attrs['resolved'] == Ty('NativeAllocator') and node.attrs.get('mutable') and not node.attrs.get('borrow_alias')
+                valid = (node.attrs['resolved'] == _NATIVE_ALLOCATOR and node.attrs.get('mutable') and not node.attrs.get('borrow_alias')
                          and init.kind == 'prefix' and init.value == 'try' and init.children[0].kind == 'call'
                          and init.children[0].children[0].value == 'native_allocator')
                 if not valid: fail('native authority must be directly constructed into a mutable local', node)
@@ -315,7 +320,7 @@ def verify_ir(ir):
                 name, args = parts
                 target = ir.functions.get(name)
                 for index, arg in enumerate(args):
-                    if arg.kind == 'prefix' and arg.value == 'mut' and arg.children[0].attrs.get('resolved') == Ty('NativeAllocator'):
+                    if arg.kind == 'prefix' and arg.value == 'mut' and arg.children[0].attrs.get('resolved') == _NATIVE_ALLOCATOR:
                         if deferred: fail('deferred native authority', arg)
                         valid = name in {*ALLOCATOR_FORMS.values(), 'allocator_byte_builder_with_capacity', 'allocator_read_stdin', 'allocator_read_file', 'os.args', 'os.env'} and index == 0
                         if target and index < len(target.attrs['params']):
@@ -374,43 +379,60 @@ def verify_ir(ir):
 
         def visit(node, capability, unsafe_depth, parts):
             """Check one node; the walk below supplies its lexical context and call parts."""
-            if node.kind == 'name' and node.attrs.get('resolved') == Ty('NativeAllocator') and id(node) not in native_arguments:
-                fail('native authority escaped a direct mutable argument', node)
-            if node.kind == 'assign' and readonly_owner_projection(node.children[0]):
-                fail('write through an owning-element view', node)
-            if node.kind == 'prefix' and node.value == 'mut' and readonly_owner_projection(node.children[0]):
-                fail('mutable borrow through an owning-element view', node)
-            if 'resolved' in node.attrs:
-                concrete(node.attrs['resolved'], node)
-            elif node.kind in {'literal', 'name', 'member', 'index', 'slice', 'cast', 'binary', 'call', 'array', 'record', 'enum_is', 'enum_take', 'enum_borrow'}:
+            kind, attrs = node.kind, node.attrs
+            if kind == 'name':
+                resolved = attrs.get('resolved')
+                # A plain Ty with another string name cannot equal NativeAllocator;
+                # anything else keeps the full comparison.
+                if type(resolved) is Ty:
+                    name = resolved.name
+                    native = (type(name) is not str or name == 'NativeAllocator') and resolved == _NATIVE_ALLOCATOR
+                else:
+                    native = resolved == _NATIVE_ALLOCATOR
+                if native and id(node) not in native_arguments:
+                    fail('native authority escaped a direct mutable argument', node)
+            elif kind == 'assign':
+                if readonly_owner_projection(node.children[0]):
+                    fail('write through an owning-element view', node)
+            elif kind == 'prefix':
+                if node.value == 'mut' and readonly_owner_projection(node.children[0]):
+                    fail('mutable borrow through an owning-element view', node)
+            if 'resolved' in attrs:
+                ty = attrs['resolved']
+                # concrete() returns at once for a type object it already passed.
+                if type(ty) is not Ty or concrete_objects.get(id(ty)) is not ty:
+                    concrete(ty, node)
+            elif kind in {'literal', 'name', 'member', 'index', 'slice', 'cast', 'binary', 'call', 'array', 'record', 'enum_is', 'enum_take', 'enum_borrow'}:
                 fail('value has no resolved type', node)
             if check_values:
                 _value_contract(node, fn.attrs["return"], ir, fail)
-            if node.kind in {'name', 'drop'}:
-                identity = node.attrs.get('binding')
-                if node.kind == 'name' and node.value == 'context':
+            if kind in {'name', 'drop'}:
+                identity = attrs.get('binding')
+                if kind == 'name' and node.value == 'context':
                     if (capability is None or capability not in ir.contexts or identity is not None
-                            or node.attrs.get('resolved') != Ty(capability)):
+                            or attrs.get('resolved') != Ty(capability)):
                         fail('implicit context disagrees with active capability storage', node)
                 else:
                     if identity not in declared:
                         fail('reference has no declaration in this function', node)
                     info = ir.binding_info[identity]
-                    ty = node.attrs.get('type') if node.kind == 'drop' else node.attrs.get('resolved')
-                    if info['name'] != node.value or info['type'] != ty:
+                    ty = attrs.get('type') if kind == 'drop' else attrs.get('resolved')
+                    known = info['type']
+                    # One plain Ty object equals itself; any other pair is compared in full.
+                    if info['name'] != node.value or (known is not ty or type(ty) is not Ty) and known != ty:
                         fail('reference disagrees with binding metadata', node)
-                    if node.kind == 'drop' and (identity in borrowed or not owns(ty, ir.records)):
+                    if kind == 'drop' and (identity in borrowed or not owns(ty, ir.records)):
                         fail('cleanup targets borrowed or nonowning storage', node)
-            if node.kind == 'index' and 'proof' in node.attrs:
+            elif kind == 'index' and 'proof' in attrs:
                 # An unchecked index names its proof; slab-brand is the only one
                 # carried in IR (range and fixed-array proofs stay in the backend).
                 base, index = node.children
                 source = base.attrs.get('resolved')
-                if (node.attrs['proof'] != 'slab-brand' or source is None or source.name != 'buffer' or source.size != 'slab'
+                if (attrs['proof'] != 'slab-brand' or source is None or source.name != 'buffer' or source.size != 'slab'
                         or index.kind != 'cast' or not index.attrs.get('id_index')
                         or index.children[0].attrs.get('resolved') != Ty('u32', source.elem, 'id')):
                     fail('unchecked index without a recognised proof', node)
-            if node.kind == 'deref':
+            elif kind == 'deref':
                 source = node.children[0].attrs.get('resolved')
                 if source is None or source.name != 'ref' or source.elem != node.attrs.get('resolved') or not node.attrs.get('borrowed_projection'):
                     fail('invalid borrowed-result dereference', node)
@@ -479,8 +501,14 @@ def verify_ir(ir):
                 deferred, capability, unsafe_depth = node
                 continue
             kind = node.kind
-            parts = ir.call_parts(node) if kind == 'call' else None
-            native_check(node, deferred, parts)
+            if kind == 'call':
+                parts = ir.call_parts(node)
+                native_check(node, deferred, parts)
+            else:
+                parts = None
+                # native_check inspects only bindings and calls.
+                if kind == 'bind':
+                    native_check(node, deferred, None)
             if visiting:
                 try:
                     visit(node, capability, unsafe_depth, parts)
@@ -503,7 +531,9 @@ def verify_ir(ir):
                 elif 'body' in attrs:
                     stack.extend(reversed(attrs['body']))
                 deferred = inner
-            stack.extend(reversed(operands(node)))
+            below = operands(node)
+            if below or type(below) is not list:
+                stack.extend(reversed(below))
         if pending_error is not None:
             raise pending_error
         if check_values:
