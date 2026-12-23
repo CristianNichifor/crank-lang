@@ -18,6 +18,8 @@ That changes offsets and local indices, so a module that carries line marks,
 trap sites or DWARF locations must not use them. Code decode() declines (SIMD
 and worker atomics) is returned unchanged.
 """
+from collections import Counter
+
 from crank_lang.backends.direct_wasm.wasm_binary import const
 from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABLE, CALL, ELSE, END, GLOBAL_SET, IF,
                                                        LOCAL_GET, LOCAL_SET, LOCAL_TEE, LOOP, MEMORY_COPY,
@@ -25,6 +27,7 @@ from crank_lang.backends.direct_wasm.wasm_code import (BLOCK, BR, BR_IF, BR_TABL
                                                        _leb, _signed_leb, _stack_effect, decode)
 
 _OPENERS = (BLOCK, LOOP, IF)
+_STRUCTURE = frozenset((BLOCK, LOOP, IF, END, BR, BR_IF, BR_TABLE))
 _LEAVES = (UNREACHABLE, BR, BR_TABLE, RETURN)
 _DROP = 0x1a
 _I32_CONST, _I64_CONST, _I32_EQZ, _I64_EQZ = 0x41, 0x42, 0x45, 0x50
@@ -83,6 +86,8 @@ def _unwrap_blocks(instructions):
     one count one label fewer."""
     stack, targets, blocks = [], set(), set()
     for at, (op, immediate, raw) in enumerate(instructions):
+        if op not in _STRUCTURE:
+            continue
         if op in _OPENERS:
             stack.append(at)
             if op == BLOCK and immediate is not None:
@@ -123,30 +128,38 @@ def _unwrap_blocks(instructions):
     return kept
 
 
+# What each instruction with a fixed stack effect adds to the operand stack.
+# One lookup answers for most of a function; the rest take the longer way.
+_HEIGHT = {op: effect[1] - effect[0] for op in range(0x100)
+           if op not in _LEAVES and op not in _OPENERS and op not in (ELSE, END, CALL)
+           for effect in (_EFFECTS.get(op) or _stack_effect(op),) if effect is not None}
+_HEIGHT.update({op: _EFFECTS[op][1] - _EFFECTS[op][0] for op in (MEMORY_COPY, MEMORY_FILL)})
+
+
 def _drop_fallthrough(instructions, results, arity):
-    """instructions without a branch to the end it stands in front of, or a
-    return at the end of the function.
+    """(instructions, freed) without a branch to the end it stands in front
+    of, or a return at the end of the function. freed tells whether a branch
+    went, which can leave its block without one.
 
     A branch discards operands below the values it carries and falling through
     does not, so the operand stack must hold exactly those values. An
     instruction with an unknown stack effect ends the pass."""
-    last = len(instructions) - 1
-    if not (instructions and instructions[last][0] in (BR, RETURN)
-            or any(item[0] == BR and item[1] == 0 and after[0] in (END, ELSE)
-                   for item, after in zip(instructions, instructions[1:]))):
-        return instructions
-    kept, frames, height = [], [(BLOCK, 0, results)], 0
-    for at, item in enumerate(instructions):
-        op, immediate, _ = item
-        if op in _LEAVES:
+    last, dropped, freed = len(instructions) - 1, [], False
+    frames, height, known = [(BLOCK, 0, results)], 0, _HEIGHT.get
+    for at, (op, immediate, _) in enumerate(instructions):
+        change = known(op)
+        if change is not None:
+            height += change
+        elif op in _LEAVES:
             opener, entry, values = frames[-1]
             closes = at == last if len(frames) == 1 else instructions[at + 1][0] in (END, ELSE)
             if (closes and height == entry + values
                     and (op == BR and immediate == 0 and opener != LOOP or op == RETURN and len(frames) == 1)):
-                continue
+                dropped.append(at)
+                freed |= op == BR
         elif op in _OPENERS:
             if immediate is None:
-                return kept + instructions[at:]
+                break
             height -= op == IF
             frames.append((op, height, int(immediate != 0x40)))
         elif op == ELSE:
@@ -154,13 +167,16 @@ def _drop_fallthrough(instructions, results, arity):
         elif op == END:
             _, entry, values = frames.pop()
             height = entry + values
+        elif op == CALL:
+            pops, pushes = arity(immediate)
+            height += pushes - pops
         else:
-            effect = arity(immediate) if op == CALL else _EFFECTS.get(op) or _stack_effect(op)
-            if effect is None:
-                return kept + instructions[at:]
-            height += effect[1] - effect[0]
-        kept.append(item)
-    return kept
+            break
+    if dropped:
+        instructions = instructions[:]
+        for at in reversed(dropped):
+            del instructions[at]
+    return instructions, freed
 
 
 def _fold(instructions):
@@ -219,9 +235,13 @@ def _fold(instructions):
 def _tidied(instructions, results, arity):
     instructions = _drop_unreachable(instructions)
     gets = sum([item[0] == LOCAL_GET for item in instructions])
+    freed = False
     while True:
         unwrapped = _unwrap_blocks(instructions)
-        if unwrapped is not instructions:
+        if unwrapped is instructions:
+            if freed:
+                return instructions
+        else:
             # An exit can now stand in front of code its block hid.
             instructions = _drop_unreachable(unwrapped)
         while True:
@@ -230,10 +250,10 @@ def _tidied(instructions, results, arity):
             before, gets = gets, sum([item[0] == LOCAL_GET for item in instructions])
             if gets == before:
                 break
-        size = len(instructions)
-        # Only a dropped branch can leave another block without one.
-        instructions = _drop_fallthrough(instructions, results, arity)
-        if len(instructions) == size:
+        # Only a dropped branch can leave another block without one, and only
+        # a block that goes brings instructions together that could fold.
+        instructions, freed = _drop_fallthrough(instructions, results, arity)
+        if not freed:
             return instructions
 
 
@@ -257,10 +277,7 @@ def _compact_locals(instructions, params, locals_):
 
     Every local a function declares starts at zero, wherever it stands, so
     only the index changes. Parameters keep theirs."""
-    uses = {}
-    for op, local, _ in instructions:
-        if LOCAL_GET <= op <= LOCAL_TEE and local >= params:
-            uses[local] = uses.get(local, 0) + 1
+    uses = Counter([local for op, local, _ in instructions if LOCAL_GET <= op <= LOCAL_TEE and local >= params])
 
     def grouped(slots):
         return sorted(slots, key=lambda slot: (_TYPE_ORDER[locals_[slot - params]], slot))
@@ -275,5 +292,6 @@ def _compact_locals(instructions, params, locals_):
         encoded = _encode_u32(index)
         for op in (LOCAL_GET, LOCAL_SET, LOCAL_TEE):
             renamed[op, slot] = bytes((op,)) + encoded
-    code = b''.join([renamed.get((op, local), raw) for op, local, raw in instructions])
+    code = b''.join([renamed.get((op, local), raw) if LOCAL_GET <= op <= LOCAL_TEE else raw
+                     for op, local, raw in instructions])
     return code, tuple([locals_[slot - params] for slot in order])
