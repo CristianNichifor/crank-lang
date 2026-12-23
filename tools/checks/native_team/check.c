@@ -5,7 +5,21 @@
 #include "module.h"
 
 static unsigned creates, fail_at;
+/* Count owner wakes of one team's idle peers. Only the owner sets or signals
+   the watched condition, and it sets it while that team has no worker. */
+static unsigned wake_ones, wake_alls;
 #ifdef _WIN32
+static CONDITION_VARIABLE *watched;
+static void wake_one(CONDITION_VARIABLE *condition) {
+    if (condition == watched) ++wake_ones;
+    WakeConditionVariable(condition);
+}
+static void wake_all(CONDITION_VARIABLE *condition) {
+    if (condition == watched) ++wake_alls;
+    WakeAllConditionVariable(condition);
+}
+#define WakeConditionVariable wake_one
+#define WakeAllConditionVariable wake_all
 static uintptr_t start(void *security, unsigned stack, unsigned (__stdcall *fn)(void *),
                        void *arg, unsigned flags, unsigned *id) {
     if (++creates == fail_at) return 0;
@@ -13,6 +27,17 @@ static uintptr_t start(void *security, unsigned stack, unsigned (__stdcall *fn)(
 }
 #define _beginthreadex start
 #else
+static pthread_cond_t *watched;
+static int wake_one(pthread_cond_t *condition) {
+    if (condition == watched) ++wake_ones;
+    return pthread_cond_signal(condition);
+}
+static int wake_all(pthread_cond_t *condition) {
+    if (condition == watched) ++wake_alls;
+    return pthread_cond_broadcast(condition);
+}
+#define pthread_cond_signal wake_one
+#define pthread_cond_broadcast wake_all
 static int start(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     if (++creates == fail_at) return 1;
     return pthread_create(thread, attr, fn, arg);
@@ -23,8 +48,12 @@ static int start(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void
 #include "crank_team.h"
 #ifdef _WIN32
 #undef _beginthreadex
+#undef WakeConditionVariable
+#undef WakeAllConditionVariable
 #else
 #undef pthread_create
+#undef pthread_cond_signal
+#undef pthread_cond_broadcast
 #endif
 
 static atomic_uint calls;
@@ -136,6 +165,61 @@ static void cancel_during_work(void) {
     for (unsigned i = 1; i < CRANK_TEAM_CAPACITY; ++i) assert(results.slots[i].cancelled);
 }
 
+/* Each job waits until enough jobs of its batch are claimed, so that many
+   distinct peers must run without the owner. */
+static unsigned arrived, expected;
+static int32_t crowd(int32_t value, int64_t *out) {
+    crank_team_detail_lock(&gate);
+    ++arrived;
+    crank_team_detail_notify(&gate);
+    while (arrived < expected) crank_team_detail_wait(&gate, &gate.ready);
+    crank_team_detail_unlock(&gate);
+    return evaluate(value, out);
+}
+
+/* A one-job batch wakes one peer and larger batches wake every peer. Either
+   way the peers start the jobs before join. A serial team wakes nobody.
+   Results keep input order. */
+static void small_batches(void) {
+    crank_team t = {0}, serial = {0};
+    crank_team_results results;
+    crank_team_ticket ticket;
+    int32_t inputs[CRANK_TEAM_CAPACITY];
+    for (int i = 0; i < CRANK_TEAM_CAPACITY; ++i) inputs[i] = i + 1;
+    watched = &t.ready;
+    assert(crank_team_detail_open(&gate, 1, evaluate));
+    assert(crank_team_detail_open(&t, CRANK_TEAM_MAX_WIDTH, crowd));
+    assert(t.peers == CRANK_TEAM_MAX_WIDTH - 1);
+    for (unsigned n = 1; n <= CRANK_TEAM_MAX_WIDTH + 1; ++n) {
+        crank_team_detail_lock(&gate);
+        arrived = wake_ones = wake_alls = 0;
+        expected = n < t.peers ? n : t.peers;
+        assert(crank_team_submit(&t, inputs, n, &ticket));
+        assert(wake_ones == (n == 1) && wake_alls == (n > 1));
+        while (arrived < expected) crank_team_detail_wait(&gate, &gate.ready);
+        crank_team_detail_unlock(&gate);
+        assert(crank_team_join(&t, ticket, &results));
+        assert(results.count == n && arrived == n);
+        for (unsigned i = 0; i < n; ++i) {
+            assert(!results.slots[i].cancelled && !results.slots[i].error);
+            assert(results.slots[i].value == (int64_t)(i + 1) * (i + 1));
+        }
+    }
+    assert(crank_team_shutdown(&t, &results) && !results.count);
+    assert(crank_team_shutdown(&gate, &results));
+    watched = &serial.ready;
+    assert(crank_team_detail_open(&serial, 1, evaluate) && !serial.peers);
+    for (unsigned n = 1; n <= 2; ++n) {
+        wake_ones = wake_alls = 0;
+        assert(crank_team_submit(&serial, inputs, n, &ticket));
+        assert(!wake_ones && !wake_alls);
+        assert(crank_team_join(&serial, ticket, &results));
+        assert(results.count == n && results.slots[n - 1].value == (int64_t)n * n);
+    }
+    assert(crank_team_shutdown(&serial, &results) && !results.count);
+    watched = NULL;
+}
+
 static int early_exit(crank_team *t, void *context) {
     int32_t inputs[] = {2, -1, 0, *(int32_t *)context};
     crank_team_ticket ticket;
@@ -231,6 +315,7 @@ int main(void) {
     repeated(8);
     fail_at = 0;
     cancel_during_work();
+    small_batches();
     unsigned width = 4;
     assert(crank_team_scope(4, evaluate, finish, &width, &status, &tail));
     assert(status == 5 && !tail.count);
