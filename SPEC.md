@@ -398,7 +398,8 @@ make a match. Runtime argument types bind first. A known expected result
 can fill remaining slots by the same structural match. Thus
 `let x: u8 = keep(7)` can select `keep(u8, 7)` for `keep(comptime T: Type, x: T) -> T`.
 A known success type can also supply the expected type for a fallible call
-under `try` or `catch`. The callee keeps its own error set.
+under `try` or `catch` with a fallback value. A `catch` handler block
+does not forward the expected type. The callee keeps its own error set.
 A numeric literal binds nothing and is typed after these facts. E360 reports
 an undetermined parameter or an inferred type with no spelling as a comptime
 argument. E361 reports conflicting bindings. Passing only
